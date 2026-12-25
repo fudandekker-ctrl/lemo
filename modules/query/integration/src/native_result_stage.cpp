@@ -238,6 +238,7 @@ public:
     // Preserve repeated output identities without keeping the old ExprIds.
     std::vector<size_t> first_slots;
     std::string environment;
+    std::string udf_bindings;
 };
 bool result_recipe_matches_environment(const NativeResultRecipe &recipe, const std::string &environment) {
     return recipe.environment == environment;
@@ -335,7 +336,7 @@ public:
             first_slots.push_back(std::find(ids.begin(), ids.end(), id) - ids.begin());
         return std::make_shared<const NativeResultRecipe>(NativeResultRecipe{plan, binding_.validation,
             *plan.adaptive->shuffle_read_policy, std::move(shape), result.public_schema, result.result,
-            std::move(first_slots), std::move(environment)});
+            std::move(first_slots), std::move(environment), plan.udf_bindings});
     }
     std::unique_ptr<ResultAction> create() const override {
         std::unique_ptr<ResultAction> result;
@@ -381,7 +382,8 @@ bool charge_computation(Budget &budget, const TaskComputationBase &base) {
 bool within_result_budget(const NativeReadCompilationResult &result, Budget &budget) {
     const auto &plan = result.query;
     const auto &stage = plan.stages.front();
-    if (!budget.charge(plan.strategy_reason.size()) || !budget.array(plan.snapshots) ||
+    if (!budget.charge(plan.strategy_reason.size()) || !budget.charge(plan.udf_bindings.size()) ||
+            !budget.array(plan.snapshots) ||
             !budget.array(stage.tasks) || stage.checked_computations.size() > 1) return false;
     for (const auto &snapshot : plan.snapshots)
         if (!budget.charge(snapshot.table_id.size()) || !budget.charge(snapshot.metadata_uri.size())) return false;
@@ -454,6 +456,7 @@ std::optional<NativeReadCompilationResult> bind_result_recipe(const NativeResult
     // A valid but different environment is a miss. A broken freeze must fail.
     if (!result_recipe_matches_environment(recipe, result_binding_environment(access, session))) return {};
     CompiledQuery query(recipe.plan);
+    query.udf_bindings = recipe.udf_bindings;
     query.validation = recipe.validation;
     auto adaptive = std::make_shared<AdaptivePhysicalPlan>();
     adaptive->shuffle_read_policy = recipe.policy;

@@ -38,11 +38,12 @@ struct EnvironmentState : d::ClientContextState {
     bool ready = false;
 };
 const char *backend_mode(SqlDialect dialect) {
-    switch (dialect) {
-    case SqlDialect::Spark: return "SPARK";
-    case SqlDialect::Postgres: return "NONE";
-    default: throw std::invalid_argument("unsupported marked SQL dialect");
+    switch (dialect_profile(dialect).backend) {
+    case DialectBackend::Spark: return "SPARK";
+    case DialectBackend::None: return "NONE";
+    case DialectBackend::Inherit: break;
     }
+    throw std::invalid_argument("unsupported marked SQL dialect");
 }
 void check_mode(SqlDialect dialect, const Settings &settings) {
     if (dialect != SqlDialect::Default)
@@ -134,7 +135,7 @@ std::string encode(SqlDialect dialect, const Settings &settings) {
         out.append(environment_prefix);
     } else {
         out.append(marked_prefix);
-        append_quoted(out, dialect_profiles[static_cast<size_t>(dialect)].marker);
+        append_quoted(out, dialect_profile(dialect).marker);
         out.push_back(' ');
     }
     append_quoted(out, d::DuckDB::LibraryVersion());
@@ -181,10 +182,9 @@ Environment decode(const std::string &bytes) {
     std::string_view input(bytes);
     SqlDialect dialect = SqlDialect::Default;
     if (consume(input, marked_prefix)) {
-        const auto marker = read_quoted(input);
-        for (auto profile : dialect_profiles)
-            if (profile.marker == marker) dialect = profile.id;
-        require(dialect != SqlDialect::Default && consume(input, " "), "unknown SQL dialect");
+        const auto *profile = marked_dialect_profile(read_quoted(input));
+        require(profile && consume(input, " "), "unknown SQL dialect");
+        dialect = profile->id;
     } else {
         require(consume(input, environment_prefix), "version mismatch or noncanonical or trailing metadata");
     }
@@ -226,18 +226,27 @@ bool matches_installed(const EnvironmentState &state, const std::string &environ
     return state.ready && encode(state.dialect, *state.frozen) == environment;
 }
 } // namespace
-void configure_binding_dialect(d::Connection &connection, SqlDialect dialect) {
+void configure_binding_dialect(d::Connection &connection, SqlDialect dialect, DivisionPolicy division) {
     auto &context = *connection.context;
     const auto mode = backend_mode(dialect);
     require(!context.registered_state->Get<EnvironmentState>(state_key), "connection already configured");
     context.RunFunctionInTransaction([&] {
         d::PhysicalSet::SetVariable(context, d::Identifier("dialect_compatibility_mode"),
             d::SetScope::SESSION, d::Value(mode));
+        if (division != DivisionPolicy::Native) {
+            // IEEE mode also affects POW, LOG, etc. Only the selected division
+            // and remainder definitions may adapt their floating zero branch.
+            d::PhysicalSet::SetVariable(context, d::Identifier("error_on_division_by_zero"),
+                d::SetScope::SESSION, d::Value::BOOLEAN(division == DivisionPolicy::Error));
+        }
     });
     context.registered_state->GetOrCreate<EnvironmentState>(state_key, dialect);
 }
 SqlDialect binding_dialect(d::Connection &connection) {
-    const auto state = connection.context->registered_state->Get<EnvironmentState>(state_key);
+    return binding_dialect(*connection.context);
+}
+SqlDialect binding_dialect(d::ClientContext &context) {
+    const auto state = context.registered_state->Get<EnvironmentState>(state_key);
     if (!state) return SqlDialect::Default;
     require(!state->frozen || state->ready, "frozen connection changed or installation failed");
     return state->dialect;
@@ -246,8 +255,14 @@ std::string capture_native_binding_environment(d::Connection &connection) {
     const auto settings = read_settings(*connection.context);
     return encode(check_state(*connection.context, settings), settings);
 }
-void check_native_binding_environment(d::Connection &connection) {
-    check_state(*connection.context, read_settings(*connection.context));
+void check_native_binding_environment(d::Connection &connection, DivisionPolicy division) {
+    const auto actual = read_settings(*connection.context);
+    check_state(*connection.context, actual);
+    if (division != DivisionPolicy::Native) {
+        static_assert(std::string_view(setting_names[7]) == "error_on_division_by_zero");
+        require(actual[7] == (division == DivisionPolicy::Error ? "true" : "false"),
+            "incompatible division policy");
+    }
 }
 void freeze_native_binding_environment(d::Connection &connection) {
     auto environment = capture_native_binding_environment(connection);

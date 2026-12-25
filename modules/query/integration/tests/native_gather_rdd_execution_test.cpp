@@ -58,6 +58,9 @@
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <algorithm>
 #include <chrono>
 #include <set>
@@ -267,10 +270,9 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
             make<c::HashPartitioning>(c::LogicalPlan::Expressions{plain}, int32_t(buckets)),
             e::SparkPlan::Attributes{plain}, collated_schema);
         direct->validate_comparison_domain(*connection, {});
-        for (const auto *mode : {"NONE", "SPARK"}) {
+        for (auto dialect : {SqlDialect::Default, SqlDialect::Spark, SqlDialect::Postgres}) {
             d::Connection session(runtime->database());
-            check(!session.Query(std::string("SET SESSION dialect_compatibility_mode='") + mode + "'")->HasError(),
-                "Hash key dialect fixture");
+            if (dialect != SqlDialect::Default) configure_binding_dialect(session, dialect);
             direct->validate_comparison_domain(session, {});
             check(!session.Query("SET SESSION default_collation='nocase'")->HasError(), "default collation fixture");
             rejected_collation = false;
@@ -453,6 +455,7 @@ struct JoinCase {
     bool partition_pruning=false;
     bool shuffle_probe=false;
     bool limit_build=false;
+    NativeQueryDialect dialect = NativeQueryDialect::Unspecified;
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
         JoinCase options_join={},bool owner_call=false,bool named_origin=false) {
@@ -471,7 +474,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         context->set_call_site(util::CallSite{
             named_origin ? "compile_join inner sort merge" : "compile_join nested full outer", __FILE__});
     auto services=Services::create(runtime,context);
-    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto query = test::scan_query_fixture("left", left);
+    query.dialect = options_join.dialect;
+    auto fresh = std::make_unique<d::Connection>(runtime->database());
+    configure_native_query_dialect(*fresh, query);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::move(fresh));
     auto connection=connection_owner.get();
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
@@ -494,10 +501,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     }
     options.preparations.requirements.num_shuffle_partitions=4;
     options.preparations.requirements.default_num_shuffle_partitions=4;
+    auto attachment = NativePlanningServicesAttachment::from(c::qualify_native(services));
+    if (query.dialect != NativeQueryDialect::Unspecified) attachment = attachment.with_environment(*connection);
     auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
-        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(std::move(attachment)),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,options);
-    auto query=test::scan_query_fixture("left",left);
     TableDefinition bound({},right.schema);bound.snapshot=right.snapshot;
     query.relational->relations.push_back({2,"right","r",bound});
     auto &block=query.native_blocks[0];block.inputs.push_back({2,0,"r",right.schema});
@@ -970,6 +978,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         check(bool(cast<NativeJoinPlanningRDD>(input)), "SMJ fixture lost the prepared Join RDD");
         // to_rdd() opens the Sort binding sessions before lowering begins.
         compiled_sessions-=before_export;
+    } else if (left.schema.at(0).type.kind == LogicalTypeId::Varchar) {
+        // One comparison probe per text Hash Exchange, before lowering.
+        check(before_export == 2, "text Hash Join must qualify both Shuffle routes");
+        compiled_sessions -= before_export;
     }
     check(compiled_sessions==expected_compilations,
         ("Join lowering recompiled or duplicated selected computations: expected "+
@@ -980,6 +992,29 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         else maps.emplace(stage.id,&stage);
     }
     check(join_stage && maps.size()==2 && join_stage->tasks.size()==4,"Join is not two map stages and one reducer stage");
+    if (options_join.dialect != NativeQueryDialect::Unspecified) {
+        const auto expected = query_dialect_profile(options_join.dialect).id;
+        const auto environment = capture_native_binding_environment(*connection);
+        // Binary equality alone cannot distinguish PG from an unmarked Task.
+        // Restore each fragment independently so no prior node can supply its settings.
+        for (const auto &stage : compiled.query.stages) {
+            size_t checked = 0;
+            std::function<void(const NativeTaskFragment &)> inspect = [&](const NativeTaskFragment &fragment) {
+                if (is_native_region(fragment)) {
+                    for (const auto &node : decode_native_region(fragment).nodes) inspect(node.fragment);
+                    return;
+                }
+                d::Connection target(runtime->database());
+                (void)native_fragment_layout(target, fragment.payload);
+                check(binding_dialect(target) == expected && capture_native_binding_environment(target) == environment,
+                    "Join Task changed its SQL profile or frozen settings");
+                ++checked;
+            };
+            if (stage.native_fragment) inspect(*stage.native_fragment);
+            for (const auto &fragment : stage.native_variants) inspect(fragment);
+            check(checked != 0, "Join stage has no inspectable native definition");
+        }
+    }
     std::vector<size_t> sizes;
     for(const auto &entry:maps) {
         const auto &map=*entry.second;sizes.push_back(map.tasks.size());
@@ -1633,12 +1668,32 @@ void run_join(const Directory &directory,bool merge=false) {
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
                 "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
-                "no-hint Join changed output ordinals, NULL keys or duplicate multiplicities");
+                "distributed Join changed keys, output ordinals or duplicate multiplicities");
         };
         verify(right_build,"automatic-build-right",l,r);
         verify(left_build,"automatic-build-left",r,l);
         verify(sort_merge,"automatic-broadcast-disabled",l,r);
         run_cbo_join(directory,oracle,left,right,l,r,first.endpoint(),second.endpoint());
+
+        // Independent single-engine oracle, same two Workers. A leading or
+        // trailing space is data. NULL never matches under ordinary equality.
+        const auto text_a = directory.path / "keys-a.parquet", text_b = directory.path / "keys-b.parquet";
+        oracle.query("COPY (SELECT * FROM (VALUES ('a',1::BIGINT),('a',2),('A',3),(' a',4),('a ',5),(NULL,6)) "
+            "t(key,value)) TO " + sql_string(text_a.string()) + " (FORMAT PARQUET)");
+        oracle.query("COPY (SELECT * FROM (VALUES ('a',11::BIGINT),('a ',12),(NULL,13)) "
+            "t(key,value)) TO " + sql_string(text_b.string()) + " (FORMAT PARQUET)");
+        const auto text_left = discover_parquet_table({text_a}), text_right = discover_parquet_table({text_b});
+        const auto text_l = "read_parquet(" + sql_string(text_a.string()) + ")";
+        const auto text_r = "read_parquet(" + sql_string(text_b.string()) + ")";
+        check(oracle.query("SELECT * FROM " + text_l + " l JOIN " + text_r + " r ON l.key=r.key").rows == 3,
+            "binary VARCHAR oracle must distinguish case and both space positions");
+        for (auto dialect : {NativeQueryDialect::Spark401V1, NativeQueryDialect::Postgres174V1}) {
+            JoinCase text;
+            text.dialect = dialect;
+            const auto candidate = compile_join(text_left, text_right, true, text);
+            const auto label = dialect == NativeQueryDialect::Spark401V1 ? "text-spark" : "text-pg";
+            verify(candidate, label, text_l, text_r);
+        }
     }
 }
 // Expected bags come from independent SQL, following Spark OuterJoinSuite's

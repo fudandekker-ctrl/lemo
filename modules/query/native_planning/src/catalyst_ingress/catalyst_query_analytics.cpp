@@ -56,14 +56,6 @@ bool is_native_aggregate(const std::string &name) {
         "regr_sxx", "regr_syy", "regr_sxy"};
     return functions.count(name)!=0 || native_bitwise_aggregate(name);
 }
-c::PlanningBorrow<const c::NativeAggregateFunction> bind_query_aggregate(d::Connection &connection,
-        const std::string &name, c::Expression::Children arguments) {
-    // The PG query descriptor uses DuckDB CORR, whose one-pair result is NaN.
-    // Spark's direct Catalyst binding retains its own singleton policy.
-    if (name == "corr" && arguments.size() == 2)
-        return bind_native_corr(connection, std::move(arguments[0]), std::move(arguments[1]), false);
-    return bind_native_catalyst_aggregate(connection, name, std::move(arguments));
-}
 bool calendar_has_scale(const CalendarOffset &offset) {
     return offset.factor || std::any_of(offset.arguments.begin(),offset.arguments.end(),calendar_has_scale);
 }
@@ -511,7 +503,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 // Window would evaluate them even for rejected input rows.
                 arguments.push_back(call.filter?expression:extract_argument(expression));
             }
-            const auto native=bind_query_aggregate(connection_,call.function,std::move(arguments));
+            const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
             std::optional<c::Expression::Ptr> filter;
             if(call.filter) {
                 filter=scalar(call.filter,input);
@@ -719,7 +711,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     // compatible SUM or COUNT regardless of the output order.
     const auto bind_aggregate = [&](const std::string &name, c::Expression::Children arguments,
                                     bool distinct, std::optional<c::Expression::Ptr> filter = {}) {
-        auto function = bind_query_aggregate(connection_,name,std::move(arguments));
+        auto function = bind_native_catalyst_aggregate(connection_,name,std::move(arguments));
         return c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
             distinct,std::move(filter));
     };
@@ -760,7 +752,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
                     return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::DOUBLE));
                 };
                 expression = bind_native_binary_arithmetic(connection_,
-                    c::NodeFactory<c::Divide>::make(access,to_double(sum),to_double(count)));
+                    c::NodeFactory<c::Divide>::make(access,to_double(sum),to_double(count),native_division_mode(connection_)));
             }
         }
         auto alias = c::NodeFactory<c::Alias>::make(access,expression,

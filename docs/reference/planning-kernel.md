@@ -24,11 +24,25 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 [查询描述](protocols/bound-plan.md#查询编码)使用 [Lemo 方言表](../../modules/foundation/common/include/lemo/common/sql_dialect.hpp)。[绑定环境](../../modules/engine/duckdb/src/binding_environment.cpp)在分析和执行的新连接上应用映射，仅设置当前会话。旧查询使用 v2，带标记的查询使用 v3，在原有字段前增加版本化方言名。未知版本、非预期的引擎模式、已冻结连接的环境变化及跨方言恢复均拒绝。
 
-| 查询来源 | Lemo 身份 | DuckDB 兼容模式 | 文本 LENGTH 入口 |
-|---|---|---|---|
-| 未标记 | Default | 保留会话原值 | `main.length` |
-| Spark SQL | Spark | SPARK | `main.length` |
-| PostgreSQL | Postgres | NONE | `main.char_length` |
+| 查询来源 | DuckDB 兼容模式 | 除零默认值及覆盖 | 文本 LENGTH | 单对 CORR 默认值 | 比较键 |
+|---|---|---|---|---|---|
+| Default（未标记） | 保留会话原值 | 继承原生设置 | `length` | 原生 | 原生 collation |
+| Spark | SPARK | 报错，关闭 ANSI 后返回 NULL | `length` | NULL | 原生 collation |
+| Postgres | NONE | 报错 | `char_length` | 原生 | 原生 collation |
+
+**新增方言的定义模板**
+
+在 `SqlDialect::Count` 之前追加身份，在 `dialect_profiles` 同序声明一行。下例为现有 Spark 定义。
+
+```cpp
+{SqlDialect::Spark, "spark_4_0_1_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
+    TextLengthPolicy::Length, SinglePairCorrelation::Null, ComparisonKeyPolicy::NativeCollation},
+```
+
+1. 身份和标记决定查询及冻结环境的版本，后端模式只用于设置和校验连接。两个读取入口共用 `marked_dialect_profile`，仅缺少标记的旧格式使用 Default。新增标记仍需单独评审协议、前端及旧端拒绝行为。既有版本的含义不能就地改变。
+2. 优先选择已有策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
+3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 从连接身份选择 `keys`。当前只支持 DuckDB 2.0.0 `ExpressionBinder::PushCollation`，优先使用显式 collation，再看会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
+4. 用 `native_query_contract`、`engine_contract` 检查标记、配置和恢复拒绝，用 `spark_command_exec`、`catalyst_query_ingress` 检查候选覆盖与实际绑定，再核对相关前端、键路由和 Worker 重试。测试按实际影响扩展。
 
 PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB 2.0.0 的 `length` 别名，提供独立的目录入口选择，计算内核仍共享。PG 17.4 的 `exec_parse_message`、`exec_bind_message` 和 `prepare.sql` 为分析与绑定分离的参考。这里保持 PG 已确定的类型和权限，不承诺 PostgreSQL 计算语义等价。
 
@@ -37,7 +51,7 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | 定义 | 需要声明或验证的内容 |
 |---|---|
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
-| `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。显式集合只覆盖列出的方言，例如 `{SqlDialect::Default, SqlDialect::Spark}`。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
+| `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
 | `select` 与 `complete` | 绑定时从连接和已验证的参数提取事实，要求恰好一个候选。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
@@ -47,11 +61,29 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 `spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 对未标记、Spark、PG 三种身份以及未标记但手动设置 DuckDB SPARK 模式的会话，交叉检查 IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言身份或引擎模式不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。
 
-[跨 Worker 用例](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) `native_udf_retry` 从 `bind_native_scalar_function` 核对逻辑名、物理入口及内核，经 `compile_native_scalar_eval` 生成原生片段。规划连接销毁后，测试驱动只改变 Attempt 编号，将相同片段发给另一 Worker 进程。用例覆盖 Spark 模式 BIGINT 取余的 NULL 与报错、默认模式 DOUBLE 除法的 IEEE 与 NULL、启动前取消及原进程完成后未下载即退出。PG 取余重试还核对了与默认模式同为 NONE 的环境隔离。一个区域内混用方言或除零策略时，两个 Worker 都必须拒绝恢复且不发布结果。这些用例检查 Worker 的可观察行为，未覆盖调度器自动重派或独立 Spark 引擎对照。
+**规划、复用与跨 Worker 恢复**
+
+[查询准备](../../modules/query/integration/src/query_preparation.cpp)的 ReadKey 核对完整查询编码（含方言、显式 ANSI 选项）、主体、分区、SQLConf 和固定输入。[结果复用](../../modules/query/integration/src/native_result_stage.cpp)只接纳受限的确定性单阶段计划，复用前另查当前查询连接的冻结环境。合法差异回到正常规划，冻结后设置漂移则拒绝。命中沿用原生 Task 和绑定摘要，为当前请求新建 Job 和 Result 动作。[RDD 编译服务](../../modules/query/spark_task/src/native_rdd_services.cpp)把同一环境交给延迟编译连接，Worker 从片段恢复。
+
+本地 Debug 回归覆盖以下路径。以 0e2d3f608 为基线的工作区在 `runs/test-runner/20261225T114138Z-4bd346b6` 通过 68 项。主机睡眠期间 `pg_native_query_scalars_prepared` 和 `spark_sql_statistical_aggregates` 超时，在同一制品上按原配置复跑 `20261225T124044Z-710a3066`，两项共 8 个用例通过。按入口合并，70 项共 1,054 个用例通过。
+
+- [结果复用](../../modules/query/integration/tests/native_read_planning_test.cpp)在 `native_mapped_required_read` 中直接向新会话提交同一份非 ANSI 列除法定义，绕开外层键单独核对命中、拒绝、再次命中及 Task 载荷。另由 [PG 驻留会话](../../scripts/pg_resident_lifecycle.py) 的 `native_execution_path` 核对真实命中日志与结果，[Spark CLI](../../scripts/spark_sql_session_cases.py) 在同一会话重复执行含零除数的列查询，再切换 ANSI 检查错误。
+- [AQE](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp) 的 `native_aqe_extended_source_chains` 保留未标记 COUNT，增加 Spark 非 ANSI 的分组查询。用两个 Worker 服务检查 Hash Shuffle 合并分区后的结果，分别由 NULLIF 和有效对数给出除零与单对相关系数的预期。该例限定在最终读取合并分区。
+- [跨 Worker 用例](../../modules/cluster/worker/tests/native_udf_retry_test.cpp) `native_udf_retry` 从 `bind_native_scalar_function` 核对逻辑名、物理入口及内核，经 `compile_native_scalar_eval` 生成原生片段。规划连接销毁后，测试驱动只改变 Attempt 编号，将相同片段发给另一 Worker 进程。用例覆盖 Spark 模式 BIGINT 取余的 NULL 与报错、默认模式 DOUBLE 除法的 IEEE 与 NULL、启动前取消及原进程完成后未下载即退出。PG 取余重试还核对了与默认模式同为 NONE 的环境隔离。新增 SQL 除法路径通过查询方言配置、`bind_native_binary_arithmetic` 和 `compile_native_project` 生成带保护的列除法，分别检查 Spark 两种 ANSI 策略和 PG 默认策略。一个区域内混用方言或除零策略时，两个 Worker 都必须拒绝恢复且不发布结果。这些用例检查 Worker 的可观察行为，未覆盖调度器自动重派或独立 Spark 引擎对照。
+
+对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `CacheManager`、`AdaptiveSparkPlanExec`、`TaskSetManager` 和 `InMemoryRelationSuite`、`AdaptiveQueryExecSuite`、`TaskSetManagerSuite`，关注等价复用、会话内重规划、失败后的阶段清理与原任务重新入队。Lemo 的 Result 缓存复用已编译定义，保留本地的快照和尝试归属检查。DuckDB 2.0.0 的 `BindBinaryFloatingPoint` 在 IEEE 模式优先选择原生行为，带标记查询还需保留绑定期的 SQL 保护表达式。
 
 例如，`LENGTH` 对 BLOB 在三个方言下都绑定 `octet_length`，普通文本按上表选择。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 
-[数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仍要求严格除零。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
+[数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仅在 Spark 的非 ANSI 算术策略下允许除零返回 NULL。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
+
+**除法和取余的策略选择**
+
+`NativeQuery::division_policy()` 先验证方言，再用显式 Spark 算术选项覆盖默认策略。未标记查询继承原生配置。PG 和 Spark 默认报错，Spark 关闭 ANSI 时返回 NULL。分析、分区值绑定和读取规划在各自的连接上设置 `error_on_division_by_zero`。Worker 从冻结的实际设置恢复，执行时不读取 CLI 的当前配置。保留 `ieee_floating_point_ops`，避免连带改变 POW、LOG 等函数。
+
+整数、DECIMAL 及非 IEEE 重载沿用原生检查。若 SQL 的浮点除法或取余匹配 IEEE 重载，未标记查询继续直接使用原生入口。Spark 和 PG 的二元表达式根据已冻结策略选择 `GuardedFloatingError` 或 `GuardedFloatingNull`。复用 DuckDB 的 invoke 和 CASE，先算除数，NULL 或非 ANSI 零值可跳过被除数，严格模式先检查被除数是否为 NULL。严格模式仅在零分支对已求值的参数调用 DuckDB 2.0.0 `arithmetic.cpp` 中走 `BindDivisionByZero` 的浮点 `//` 重载，保留原生报错并避免易变的 `error()` 阻止 `VALUES` 常量折叠。非零分支执行已验证的原生函数。直接原生函数接口仍按 DuckDB 设置绑定。Spark 4.0.1 的 `arithmetic.scala::DivModLike`、`SQLConf.ANSI_ENABLED` 和 `ArithmeticExpressionSuite` 为行为依据。PG 17.4 对照 `float.h::float8_div`、`float8.sql`，这里只接入常规零除数行为，未覆盖 NaN 例外和溢出规则。
+
+EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查识别的优化前绑定。例如关闭 ANSI 后，`EXPLAIN SELECT 7 / 2` 的绑定记录包含 `udf logical=DIVIDE physical=main./ kernel=GuardedFloatingNull inputs=DOUBLE,DOUBLE`。相同记录合并，输入类型最多八个，摘要按 4 KiB 限制并在超限时标记。记录已识别的标量定义和六类统计聚合（含窗口），常量折叠后不保证仍有运行时调用。结果复用保留摘要并计入缓存预算，摘要不进入 Task 或计划身份。
 
 规划阶段可用 `native_scalar_selection`（`scalar_selection.hpp`）读取逻辑名、原生入口和实现类别。它只用于观察，不能取代完整定义做缓存键或执行资格证明。ROUND、TRUNC 区分运行时精度和已冻结精度，精度表达式和值仍由原专用定义持有。未识别的普通函数没有专用选择结果。
 
@@ -61,11 +93,23 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 - `BindDivisionByZero` 对整数取余和整除按除零配置绑定。`DecimalModuloResolveTypes` 将 DECIMAL 放宽到 DOUBLE 时仍沿用原重载的除零策略。只能根据原始重载识别实现，恢复时在同一进程内单独核对原生计算和选择回调，计算内核不一致时拒绝。
 - 对照 DuckDB 的 `src/function/function_binder.cpp`、`src/function/scalar/operator/arithmetic.cpp` 和 `test/sql/function/operator/test_division_by_zero.test`。项目验证入口为 `spark_command_exec`、`catalyst_query_ingress`、`catalyst_query_type_coercion`、`catalyst_division_type_coercion` 和 `catalyst_integral_division_type_coercion`。
 
-[统计聚合](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)在解析语义参数后，为 CORR、COVAR_SAMP、VAR_SAMP、STDDEV_SAMP、SKEWNESS、KURTOSIS 选择未定义结果返回 NULL 或按原生行为计算的入口。绑定定义保留实际函数名、状态类型和合并资格。单行输入的 NULL 与 NaN 由 `catalyst_native_aggregate` 验证。该选择不授予新的部分聚合或跨 Task 合并能力。
+**统计聚合的选择与状态资格**
 
-DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/function/scalar/string/length.cpp` 和 `extension/core_functions/aggregate/algebraic/` 提供原生计算。对照上游 `encode.test`、`test_length.test`、`test_corr.test`、`test_stddev.test` 的输入与错误边界。Lemo 负责登记已支持的语义入口和复核冻结定义。Join 与 Shuffle 仍按比较域和现有 Hash 合同准入，对照 `src/execution/join_hashtable.cpp` 的首列 Hash 和后续列 CombineHash。`spark_native_join` 和 `native_hash_rdd_execution` 分别覆盖两种模式下的字符串等值匹配和原始键路由限制。
+[统计聚合](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)在绑定时为 CORR、COVAR_SAMP、VAR_SAMP、STDDEV_SAMP、SKEWNESS 和 KURTOSIS 选择原生实现。普通和窗口 CORR 共用同一入口。非 NULL 布尔字面量优先，绑定后只保留两个数据参数。省略策略时，Spark 选择单对返回 NULL 的 `main.corr_null`，PG 和未标记查询沿用单对返回 NaN 的 `main.corr`。内部 C++ 调用省略策略时也按此表选择。Spark CLI 仍显式传 true，保留旧描述符。该选择独立于除零策略，不提供新的统计配置项。EXPLAIN 例如 `udf logical=CORR physical=main.corr_null kernel=Aggregate inputs=DOUBLE,DOUBLE`。
 
-[原生 Hash Exchange](../../modules/query/spark_task/src/native_rdd.cpp)对直接 VARCHAR 键额外使用查询编译连接核实 DuckDB 分组键。若默认 collation 会改写直接引用，拒绝按原始字节路由。已准备的 VARCHAR 键必须从实际输入沿 Project、聚合阶段等追溯到可恢复的原生分组调用，避免再次应用 collation。Hash 聚合的资格和计划相等性包含完整绑定环境，合并能力、状态布局和代表值仍按各自合同校验。
+分组键沿用原生准备结果。COLLECT_SET 内部按原始值生成成员键，无法应用额外的字符串比较变换。绑定时递归检查字符串叶子，显式排序规则或需要变换的会话默认规则均拒绝。COLLECT_LIST 不做集合去重，不受此限制。
+
+[状态资格](../../modules/query/native_planning/src/state_binding/aggregate_state_binding.cpp)从已认证的函数和导出状态恢复定义，在同一环境中用类型槽绑定 `combine_aggr` 和 `finalize`，要求分别返回原状态类型和投影前的原生结果类型。缺少回调、签名不匹配或无法恢复时拒绝。内部定义身份 v2 包含方言和逻辑角色，REGR_COUNT 与双参数 COUNT 即使共享状态布局也不能互换。未修改 Task 协议，未放宽部分聚合、顺序或跨 Task 合并限制，未开放通用 UDAF 注册。
+
+上游依据为 Spark 4.0.1 的 `Corr.scala`、`collect.scala`、`interfaces.scala`、`AggUtils.scala` 和 `DataFrameAggregateSuite.scala`。沿用绑定期确定统计策略、集合键要求二进制稳定、Partial 和 Final 分工。DuckDB 2.0.0 的 `src/function/scalar/system/aggregate_export.cpp`、`test_corr_state_export.test` 和 `test_corr.test` 覆盖状态重绑定与相关系数语义。Lemo 复用原生状态和本仓补丁中的单对策略，不移植 Spark 缓冲区。新增场景归 `catalyst_native_aggregate`、`native_aggregate_state_binding`、`catalyst_query_ingress` 和 Spark CLI，本地 Debug 回归通过。
+
+DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/function/scalar/string/length.cpp` 和 `extension/core_functions/aggregate/algebraic/` 提供原生计算。对照上游 `encode.test`、`test_length.test`、`test_corr.test`、`test_stddev.test` 的输入与错误边界。Lemo 负责登记已支持的语义入口和复核冻结定义。Join 与 Shuffle 沿用 DuckDB 的 Hash 合同，对照 `src/execution/join_hashtable.cpp` 的首列 Hash 和后续列 CombineHash。
+
+**比较键与分桶。** [比较绑定](../../modules/engine/duckdb/src/semantic.cpp)、[排序](../../modules/engine/duckdb/src/order.cpp)、[分组](../../modules/engine/duckdb/src/grouping.cpp)和 [Join 键](../../modules/query/native_planning/src/catalyst_binding/catalyst_collation.cpp)通过 `apply_native_comparison_key` 使用同一查询环境。三个现有方言身份共享 DuckDB 2.0.0 的 `ExpressionBinder::PushCollation`。显式 collation 和会话默认值的解析归原生绑定器。普通二进制 VARCHAR 保留前导和尾随空格，`nocase` 不负责去空格。这里没有实现 PG 定长字符填充或 Spark 的 `RTRIM` 规则。排序方向、NULL 位置、普通与 NULL 安全等号、分组代表值分别由原算子决定。
+
+`native_direct_hash_key` 对输入槽做零行原生准备。只有无需转换、序号和类型都未变的槽才能直接参与 Hash。转换后的 Join 键沿用 `CollationKey` 的 BLOB 表示。已准备的 VARCHAR 分组键须由[实际输入](../../modules/query/spark_task/src/aggregate.cpp)沿 Project、聚合等节点追溯到可恢复的原生分组调用，避免重复应用 collation。[Hash Exchange](../../modules/query/spark_task/src/native_rdd.cpp)核实生产端路由。[分区 Join 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)在核对两侧有序 Hash 合同后，以实际编译会话复核共同的字符串域。窗口也复核继承的 Hash。消费端重新按 SQL 值比较的 VARCHAR 不能借用其他算子的分组准备证明。未经证明的直接路由须在规划时另选合法路径或拒绝。完整单分区 Join 不需要分桶证明。Hash 聚合的合并能力、状态布局、代表值仍按原合同校验。
+
+上游对照采用 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `RewriteCollationJoin`、`CollationSuite`、`HashPartitioning.partitionIdExpression` 与 `EnsureRequirements` 的键准备和双侧分区兼容要求。Lemo 继续使用 DuckDB 的比较键和向量 Hash，桶号不承诺与 Spark Murmur3 相同。DuckDB 的 `collation_binding.cpp`、`bind_comparison_expression.cpp`、`vector_hash.cpp` 和 `test_default_collations.test` 提供原生依据。[重写用例](../../modules/query/catalyst/tests/rewrite_collation_join_test.cpp)对照 SQL 的 NULL 安全比较与实际 BLOB Hash，[分区用例](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)对照 Spark 和 PG 标记下二进制字符串 Join 与单机结果。自动改写任意表达式键、跨 Worker 非二进制排序及完整方言兼容均不在该范围内。
 
 正式 C++ Spark 入口在分析前固定查询连接，全部已记录设置显式写入 SESSION。连接借用及快照恢复核对环境漂移，NativeLogicalPlan 的复制保留环境身份。查询级 RDD 服务为后续编译和 AQE 会话继承该环境。
 
@@ -1016,15 +1060,15 @@ EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般日历及完�
 PG 已有 mod/余数白名单接标准 Remainder/DivModLike/BinaryArithmetic：保二元数值
 输入、nullable=true、evalMode、ANSI failOnError、% symbol、mod FUNC_ALIAS 的 SQL
 打印、换子与非交换身份。原生类型/DECIMAL 结果由固定 DuckDB 绑定，未复制 Spark 的
-精度公式或 JVM integral.rem；不新增协议/SDK/PP。现入口选 ANSI 描述，LEGACY/TRY
-绑定仍明确拒绝，不把原生配置混同为 Spark 的旧模式实现。
+精度公式或 JVM integral.rem。PG 保留 ANSI 描述。Spark 关闭算术 ANSI 后允许
+DivModLike 绑定 LEGACY，TRY_MOD 使用单独的条件表达式。
 
 在既有固定 intrinsic 表追加 OperatorModuloFun；沿原绑定保真实 literal/计算类型
 探针、显式原生 Cast 及原始参数事实。Remainder 另冻结 ieee_floating_point_ops 和
 error_on_division_by_zero；两项参与身份/hash，恢复前必须一致，其它算术种类沿原值。
 整数最小值 % -1 按固定 BinaryNumericDivideWrapper 报 Overflow，保留与 Spark 的
-差异；浮点 IEEE 开启时按 fmod 保 NaN，关闭后按除零设置报错或 NULL，整数除零也
-按原生设置。新增节点不获交换/重结合资格，错误候选域沿既有 barrier 保留。
+差异。原生 IEEE 重载按 fmod 产生 NaN，带方言的 SQL 浮点运算在零值时使用
+[方言保护分支](#查询语义环境的固定与执行交接)。非 IEEE 重载和整数除零按原生设置执行。新增节点不获交换/重结合资格，错误候选域沿既有 barrier 保留。
 
 编译前认证私有算术定义/设置，再编译真实参数。实际参数通过已认证 system.main.%
 选中 overload 的原生 Binder，保 constant-NULL 裁剪与 FoldConstantArgument 行为；

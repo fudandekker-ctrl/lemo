@@ -962,7 +962,7 @@ void inferred_group_limit(const Directory &directory, DuckDBExecutor &oracle, co
             options.source_small_file_packing = false;
             auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
             auto compiled = application.compile(query, {{"window_source", fixed}}, prepared.conf, prepared.configure,
-                prepared.identity, prepared.session, [] {}, query.native_blocks.back().output_schema);
+                prepared.identity, prepared.session, [] {}, scalar_storage_schema(query.native_blocks.back().output_schema));
             bool candidate = false, complete = false;
             const auto inspect = [&](const auto &self, const NativeTaskFragment &fragment) -> void {
                 if (fragment.format_version == 89 || fragment.format_version == 97) candidate = true;
@@ -1081,7 +1081,8 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
             const auto actual_schema=discover_parquet_table({path}).schema;
             check(actual_schema.size()==frozen_schema.size(),"Hash Window downloaded storage schema width differs from frozen artifact");
             for(size_t column=0;column<actual_schema.size();++column)
-                check(actual_schema[column].name==frozen_schema[column].name && actual_schema[column].type==frozen_schema[column].type,
+                check(actual_schema[column].name==frozen_schema[column].name &&
+                    scalar_storage_type(actual_schema[column].type)==frozen_schema[column].type,
                     "Hash Window downloaded storage column/type differs from actual frozen schema");
             // Parquet reader nullability is not the native public non-NULL
             // proof. Public metadata was checked separately against root PP.
@@ -1165,7 +1166,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 options.preparations.requirements.default_num_shuffle_partitions=2;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(600+serial),0},p::SessionId(700+serial),[]{},query.native_blocks[0].output_schema);
+            },{p::PlanId(600+serial),0},p::SessionId(700+serial),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
             check(compiled.query.validation && compiled.public_schema.fields.size()==9 &&
                 !compiled.public_schema.fields[3].nullable && !compiled.public_schema.fields[4].nullable &&
                 compiled.public_schema.fields[5].nullable,"aggregate Window lost formal artifact or actual output nullable facts");
@@ -1212,7 +1213,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 options.preparations.requirements.default_num_shuffle_partitions = shuffle_partitions;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(1300+scenario),0},p::SessionId(1400+scenario),[]{},query.native_blocks[0].output_schema);
+            },{p::PlanId(1300+scenario),0},p::SessionId(1400+scenario),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
             if (single_bucket) {
                 const auto has_hash_exchange = std::any_of(compiled.query.stages.begin(), compiled.query.stages.end(),
                     [](const auto &stage) {
@@ -1260,7 +1261,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 options.preparations.requirements.default_num_shuffle_partitions=2;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(1500+profile*4+replace*2+require_all),0},p::SessionId(1600+profile*4+replace*2+require_all),[]{},query.native_blocks.back().output_schema);
+            },{p::PlanId(1500+profile*4+replace*2+require_all),0},p::SessionId(1600+profile*4+replace*2+require_all),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
             const auto window=profile==5?"sum(value) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)":
                 std::string("row_number() OVER (")+(profile==2?"":"PARTITION BY grp ")+"ORDER BY grp NULLS FIRST,key NULLS FIRST,value NULLS FIRST)";
             const auto group=profile==4 || profile==8?"":profile==3?"key":profile==1?"key,grp":"grp,key";
@@ -1320,7 +1321,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             auto query=test::window_distinct_consumer_query(fixed,profile);
             const auto plan_id=serial+4100;
             auto compiled=application.compile(query,{{"window_set",fixed}},set_conf(replace,require_all),set_configuration(replace),
-                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks[0].output_schema);
+                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
             check_window_bag(compiled,"SELECT DISTINCT * FROM ("+window_bag(profile,profile==5?"value>100000":"")+") ranked");
         }
         for(auto kind:{NativeQueryKind::UnionAll,NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,
@@ -1329,7 +1330,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             auto query=test::window_set_consumer_query(fixed,kind,profile);
             const auto plan_id=serial+4100;const bool replace=profile>=3,require_all=profile%2!=0;
             auto compiled=application.compile(query,{{"window_set",fixed}},set_conf(replace,require_all),set_configuration(replace),
-                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks[2].output_schema);
+                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},scalar_storage_schema(query.native_blocks[2].output_schema));
             const unsigned window_profile=profile==1?2:profile==2?4:profile==5?1:0;
             const auto left=window_bag(window_profile,profile==4?"value>100000":"");
             const auto right=window_bag(window_profile,profile==3?"value>100000":profile==2?"key=1":"value>15");
@@ -1345,7 +1346,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             auto query=test::union_native_bridge_query(fixed,profile);
             const auto plan_id=serial+6100;
             auto compiled=application.compile(query,{{"union_bridge",fixed}},set_conf(false,false),set_configuration(false),
-                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks[query.native_root-1].output_schema);
+                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},scalar_storage_schema(query.native_blocks[query.native_root-1].output_schema));
             const auto branch=[&](bool raw,bool missing,bool decimal,bool filtered) {
                 const auto group=profile==7?"CAST(grp AS DOUBLE)":"grp";
                 const auto window=std::string("sum(value) OVER (")+(profile==9?"":"PARTITION BY grp ")+
@@ -1390,7 +1391,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             };
             const auto plan_id=serial+8100;
             auto compiled=application.compile(query,{{"union_bridge",fixed}},conf,configured,
-                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks.back().output_schema);
+                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
             const auto branch=[&](bool right) {
                 const auto window=std::string("sum(")+(profile==7?"CAST(NULL AS BIGINT)":"value")+
                     ") OVER ("+(profile==9?"":"PARTITION BY grp ")+"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
@@ -1446,7 +1447,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             };
             const auto plan_id=serial+10100;
             auto compiled=application.compile(query,{{"union_bridge",fixed}},conf,configured,
-                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks.back().output_schema);
+                {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
             const auto branch=[&](bool right) {
                 const auto window=std::string("sum(")+(profile==7?"CAST(NULL AS BIGINT)":"value")+
                     ") OVER ("+(profile==9?"":"PARTITION BY grp ")+"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
@@ -1508,7 +1509,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 }
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(serial+12100),0},p::SessionId(serial+13100),[]{},query.native_blocks.back().output_schema);
+            },{p::PlanId(serial+12100),0},p::SessionId(serial+13100),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
             const auto side=[&](bool right) {
                 if((profile==1 && right) || (profile==2 && !right))return "SELECT grp AS g,value AS w,key AS k FROM "+scan;
                 const bool empty=(profile==6 && !right) || (profile==7 && right);
@@ -1568,7 +1569,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 options.preparations.requirements.num_shuffle_partitions=2;options.preparations.requirements.default_num_shuffle_partitions=2;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(2100+serial),0},p::SessionId(3100+serial),[]{},query.native_blocks.back().output_schema);
+            },{p::PlanId(2100+serial),0},p::SessionId(3100+serial),[]{},scalar_storage_schema(query.native_blocks.back().output_schema));
             const auto partition=profile==2?"":profile==3?"PARTITION BY grp,key ":"PARTITION BY grp ";
             const auto window=profile==7?std::string("sum(value) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"):
                 std::string("row_number() OVER (")+partition+"ORDER BY grp NULLS FIRST,key NULLS FIRST,value NULLS FIRST)";
@@ -1617,7 +1618,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 options.preparations.requirements.default_num_shuffle_partitions=2;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(800+shape),0},p::SessionId(900+shape),[]{},query.native_blocks[0].output_schema);
+            },{p::PlanId(800+shape),0},p::SessionId(900+shape),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
             std::string expected;
             if(shape==0)expected="SELECT l.grp k,l.key v,r.key r,row_number() OVER (PARTITION BY l.grp ORDER BY l.key NULLS FIRST,r.key NULLS FIRST) rn FROM "+scan+" l LEFT JOIN "+scan+" r ON l.grp=r.grp";
             else if(shape==5)expected="SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v NULLS FIRST) rn FROM (VALUES (1::BIGINT,2::BIGINT),(1,2),(2,1)) t(k,v)";
@@ -1648,7 +1649,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
                 if(profile==7)options.planner.top_k_sort_fallback_threshold=1;
                 return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                     [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-            },{p::PlanId(1000+profile),0},p::SessionId(1100+profile),[]{},query.native_blocks[0].output_schema);
+            },{p::PlanId(1000+profile),0},p::SessionId(1100+profile),[]{},scalar_storage_schema(query.native_blocks[0].output_schema));
             const auto spec=std::string(profile==1?"PARTITION BY grp ":"")+"ORDER BY grp NULLS FIRST,key NULLS LAST";
             const auto complete="SELECT grp k,key v,row_number() OVER ("+spec+") renamed_rank FROM "+scan;
             std::string expected="SELECT "+std::string(profile==2?"k,v":"*")+" FROM ("+complete+") ranked";
@@ -1690,7 +1691,7 @@ void run_aggregate(const Directory &directory, AggregateWindowCases cases,test::
             options.preparations.requirements.default_num_shuffle_partitions=2;
             return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                 [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-        },{p::PlanId(1200),0},p::SessionId(1201),[]{},bridge.native_blocks[0].output_schema);
+        },{p::PlanId(1200),0},p::SessionId(1201),[]{},scalar_storage_schema(bridge.native_blocks[0].output_schema));
         test::RegisteredCoordinator bridge_run(directory.path/"window-terminal-bridge",{workers[0],workers[1]});
         const auto bridge_result=bridge_run.execute(bridged.query);
         const auto expected="SELECT k,CAST(s AS DECIMAL(38,0)) s FROM (SELECT grp k,sum(key) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) s FROM "+scan+") w ORDER BY k NULLS FIRST LIMIT 3";

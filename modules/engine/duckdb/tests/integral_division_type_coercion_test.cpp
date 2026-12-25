@@ -10,6 +10,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
@@ -136,6 +137,16 @@ void native_errors_and_lifetime() {
     PlanningBorrow<const BinaryArithmetic> retained;
     { d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);retained=lemo::bind_native_binary_arithmetic(producer,planning_node<IntegralDivide>(longlit(7),longlit(2))); }
     check(compiler.evaluate_constant(retained)==d::Value::BIGINT(3), "owned native descriptor restores after producer database destroyed");
+    d::DuckDB spark_db(nullptr);
+    d::Connection spark_nullable(spark_db);
+    lemo::configure_binding_dialect(spark_nullable, lemo::SqlDialect::Spark, lemo::DivisionPolicy::Null);
+    rejects([&] {
+        lemo::bind_native_binary_arithmetic(spark_nullable, planning_node<IntegralDivide>(longlit(7), longlit(0)));
+    }, "mode conflicts with the division policy");
+    auto nullable = lemo::bind_native_binary_arithmetic(spark_nullable,
+        planning_node<IntegralDivide>(longlit(7), longlit(0), EvalMode::Legacy));
+    lemo::CatalystExpressionCompiler nullable_compiler(spark_nullable, AttributeSeq({}));
+    check(nullable_compiler.evaluate_constant(nullable).IsNull(), "non-ANSI Spark DIV returns NULL");
     d::DuckDB altered_db(nullptr);
     d::Connection altered(altered_db);
     auto setting=altered.Query("SET error_on_division_by_zero=false");

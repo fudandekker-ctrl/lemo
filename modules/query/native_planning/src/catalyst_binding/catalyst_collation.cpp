@@ -39,7 +39,7 @@
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include <duckdb/planner/expression_binder.hpp>
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/type_visitor.hpp>
 namespace lemo {
 namespace d=duckdb;
@@ -48,7 +48,7 @@ namespace {
 d::unique_ptr<d::Expression> raw_key(d::Connection &connection,const d::LogicalType &type) {
     if(type.id()!=d::LogicalTypeId::VARCHAR)throw std::invalid_argument("native CollationKey requires VARCHAR");
     d::unique_ptr<d::Expression> result=d::make_uniq<d::BoundReferenceExpression>(type,0);
-    connection.context->RunFunctionInTransaction([&]{d::ExpressionBinder::PushCollation(*connection.context,result,type);});
+    connection.context->RunFunctionInTransaction([&]{apply_native_comparison_key(*connection.context, result);});
     return result;
 }
 d::unique_ptr<d::Expression> key_template(d::Connection &connection,const c::AnnotatedType &input) {
@@ -134,9 +134,7 @@ bool NativeCollationJoinBackend::is_binary_stable(const c::AnnotatedType &input)
     if(opaque_container)throw std::invalid_argument("aliased native container join key requires explicit collation callback adaptation");
     return !d::TypeVisitor::Contains(input.native_type,[&](const d::LogicalType &type) {
         if(type.id()!=d::LogicalTypeId::VARCHAR)return false;
-        auto key=raw_key(*owner(),type);
-        const auto *ref=dynamic_cast<const d::BoundReferenceExpression *>(key.get());
-        return !ref || ref->Index()!=0 || !ref->GetReturnType().EqualsIncludingCollation(type);
+        return !native_direct_hash_key(*owner(), type);
     });
 }
 c::Expression::Ptr NativeCollationJoinBackend::collation_key(c::Expression::Ptr e) const {

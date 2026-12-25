@@ -466,8 +466,29 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     require(bool(compilation),"native RDD compile session unavailable");
     auto &connection=compilation->connection();
     auto binder=d::Binder::CreateBinder(*connection.context);
-    const auto qualify_sorts=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
+    const auto qualify_bindings=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
         if(cutoffs.count((node ? &*node : nullptr)))return;
+        if (const auto join = e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(node)) {
+            // collect_correspondence checked both ordered tuples against the
+            // same Hash family. Recheck the shared domain on this connection,
+            // including when no new Exchange was needed. A prepared Join key
+            // is BLOB. A VARCHAR here is compared again as a SQL value.
+            const auto keys = join->left_keys();
+            if (std::any_of(keys.begin(), keys.end(), [](const auto &key) {
+                    return key->data_type().id() == d::LogicalTypeId::VARCHAR;
+                })) {
+                const auto actual = std::find_if(allowed.begin(), allowed.end(),
+                    [&](const auto &entry) { return entry.boundary == node; });
+                require(actual != allowed.end(), "native Join has no actual RDD owner");
+                const auto owner = e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(actual->owner);
+                require(bool(owner), "native Join lost its routing owner");
+                if (!owner->single_input_domain()) {
+                    const auto route = owner->input_hash_binding(false);
+                    require(bool(route), "native Join lost its Hash binding");
+                    route->validate_comparison_domain(connection, {});
+                }
+            }
+        }
         if(const auto actual_window=e::CurrentAccess::get().cast<const e::window::WindowExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
             require(actual!=allowed.end(),"native Window has no actual RDD owner");
@@ -507,7 +528,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         }
         for(const auto &child:node->children())self(self,child);
     };
-    qualify_sorts(qualify_sorts,rdd.region());
+    qualify_bindings(qualify_bindings,rdd.region());
     std::vector<NativeTaskInputBinding> bindings;
     for(size_t i=0;i<selection.inputs.size();++i) {
         const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];const auto projection=projections[i];

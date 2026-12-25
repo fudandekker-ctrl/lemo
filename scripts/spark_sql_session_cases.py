@@ -464,6 +464,55 @@ def cte_shadowing(binary, root, settings):
             check_cli_failure(binary, settings, statement, [], 'unsupported Spark SQL session setting')
 
 
+def arithmetic_policy(binary, root, settings):
+    key = 'spark.sql.ansi.enabled'
+    null = r'\N'
+    check_cli_success(binary, settings,
+        f"SET {key}; SET {key}=false; "
+        "SELECT 7 / d, 7 DIV d, 7 % d, MOD(7D, d) FROM VALUES (1, 0), (2, 2), (3, NULL) AS t(k,d) ORDER BY k; "
+        "SELECT 7 / -0.0D, MOD(1.2BD, 0.0BD), TRY_DIVIDE(7, 0), POW(-2, 0.5); "
+        f"SET {key}=true; SELECT TRY_DIVIDE(7, 0), TRY_MOD(7, 0); RESET {key}; SET {key}",
+        [key + '\ttrue', key + '\tfalse', '\t'.join([null] * 4), '3.5\t3\t1\t1.0', '\t'.join([null] * 4),
+         '\t'.join([null] * 3 + ['NaN']), key + '\ttrue', '\t'.join([null] * 2), key + '\ttrue'])
+    check_cli_failure(binary, settings, f"SET {key}=false; SELECT 3 / 0; RESET {key}; SELECT 3 / 0",
+                      [key + '\tfalse', null], 'zero')
+    check_cli_failure(binary, settings, "SELECT MOD(7D, -0.0D)", [], 'zero')
+    check_cli_failure(binary, settings, f"SET {key}=maybe", [], 'true or false')
+    # Identical column expressions on a fixed input, including the only zero
+    # divisor row. A repeat can reuse a plan, a policy change must not.
+    column = "SELECT amount / user_id FROM slice_source WHERE user_id < 1"
+    check_cli_failure(binary, settings,
+        f"SET {key}=false; {column}; {column}; SET {key}=true; {column}",
+        [key + '\tfalse', null, null, key + '\ttrue'], 'zero')
+
+
+def explain_arithmetic_policy(binary, root, settings):
+    key = 'spark.sql.ansi.enabled'
+    sql = 'EXPLAIN SELECT user_id / 2, user_id % 2 FROM slice_source'
+    result = run_metadata_sql(binary, settings, f"SET {key}=false; {sql}; SET {key}=true; {sql}; RESET {key}; {sql}")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    plans = result.stdout.split('planning_path native\n')
+    assert len(plans) == 4, result.stdout
+    for text, source, mode, suffix in zip(plans[1:], [key, key, 'dialect'], ['null', 'error', 'error'],
+                                          ['Null', 'Error', 'Error']):
+        assert f'udf_policy dialect=spark_4_0_1_v1 source={source} division={mode}' in text, text
+        assert f'udf logical=DIVIDE physical=main./ kernel=GuardedFloating{suffix} inputs=DOUBLE,DOUBLE' in text, text
+        assert f'udf logical=REMAINDER physical=main.% kernel=Integral{suffix}' in text, text
+
+
+def explain_window_argument(binary, root, settings):
+    result = run_metadata_sql(binary, settings,
+        "EXPLAIN SELECT FIRST_VALUE(user_id / 2) OVER (ORDER BY user_id) AS ratio FROM slice_source")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'udf logical=DIVIDE physical=main./ kernel=GuardedFloatingError' in result.stdout, result.stdout
+    for window in ("", " OVER ()"):
+        result = run_metadata_sql(binary, settings,
+            f"EXPLAIN SELECT CORR(CAST(amount AS DOUBLE), CAST(amount AS DOUBLE)){window} FROM slice_source")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        expected = 'udf logical=CORR physical=main.corr_null kernel=Aggregate inputs=DOUBLE,DOUBLE'
+        assert result.stdout.count(expected) == 1, result.stdout
+
+
 def list_reset_config(binary, root, settings):
     conf_list = subprocess.run(
         [str(binary), 'frontend', 'spark-sql', '-e',
@@ -1850,6 +1899,9 @@ SESSION_ENTRY_CASES = {
         quoted_identifiers,
         cte_shadowing,
         list_reset_config,
+        arithmetic_policy,
+        explain_arithmetic_policy,
+        explain_window_argument,
         cyclic_substitution,
         unauthorized_substitution,
         trailing_substitution,

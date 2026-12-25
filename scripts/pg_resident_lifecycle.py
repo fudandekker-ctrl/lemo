@@ -3657,6 +3657,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
 
             try:
                 query('SET trace=on')
+                # The Portal has to execute the same bound PG operator on
+                # both paths. A CAST and a column keep the division in the Task.
+                ratio = ('SELECT user_id::DOUBLE PRECISION / 2::DOUBLE PRECISION '
+                         'FROM business.orders WHERE user_id>998')
+                check_read(ratio, [['499.5']], False)
+                check_read(ratio, [['499.5']], True)
                 repeated = 'SELECT user_id,user_id FROM business.orders WHERE user_id=999'
                 check_read(repeated, [['999', '999']], False)
                 check_read(repeated, [['999', '999']], True)

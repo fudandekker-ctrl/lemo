@@ -1729,6 +1729,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
         auto *reuse = !table_write && jobs && !query_conf->adaptive_execution_enabled() ? &range_reuse : nullptr;
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         std::optional<NativeReadCompilationResult> restored;
+        std::string udf_bindings;
         auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
@@ -1740,7 +1741,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
                 auto session_connection = std::make_unique<duckdb::Connection>(runtime_->database());
-                configure_native_query_dialect(*session_connection, query.dialect);
+                configure_native_query_dialect(*session_connection, query);
                 auto connection=native_cancellation.create_connection(std::move(session_connection));
                 const bool try_restore = recipe && !table_write && !bypass_cache && !planning_heap_ &&
                     !configuration.session.cache_host && !configuration.session.cache_runtime &&
@@ -1796,7 +1797,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 if (ndv_ordinal) logical = build_native_ndv_aggregate(*connection.get(), logical, *ndv_ordinal, true);
                 auto execution=native_session->execute_plan(logical);
                 if (bypass_cache || table_write) execution=execution->without_cache_substitution();
-                validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);
+                validate_native_optimizer_read_plan(*connection.get(), execution->logical(),
+                    c::OptimizerReadPhase::Before, {}, &udf_bindings);
                 if (configuration.register_disk_cache) {
                     auto active = native_session->activate_query();
                     std::optional<std::string> name;
@@ -2131,6 +2133,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                     return lower_native_rdd_execution(rdd,identity,session,storage,access.dispatcher(),
                         nullptr,{},jobs?stage_ids.get():nullptr,final_reuse,&request);
                 }();
+                result.query.udf_bindings = std::move(udf_bindings);
                 if (source_reuse) source_reuse->finish_preparation();
                 if (state->controller()) {
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);

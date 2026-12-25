@@ -16,8 +16,9 @@
 
 NativeQuery 使用 `LEMO_NATIVE_QUERY "PAYLOAD"`。PAYLOAD 以 `LEMO_NATIVE_COMPOSITION` 开始。
 未指定方言的旧查询下一行直接写 `relations N`，保留原有字节和连接语义。
-指定方言时，两者之间只允许一行标记。Spark SQL 写入 `dialect spark_4_0_1_v1`，PG 适配器写入
+指定方言时先写唯一的方言标记。Spark SQL 写入 `dialect spark_4_0_1_v1`，PG 适配器写入
 `dialect postgres_17_4_v1`。PG 的分析和执行共用入口映射，Portal 绑定须与缓存模板的方言相同。
+仅 Spark 可紧跟一行 `spark_arithmetic_v1 0` 或 `spark_arithmetic_v1 1`，表示对除零策略的显式 ANSI 开关。未设置时省略，沿用方言默认值及原编码。其他值、重复字段、未知版本或跨方言使用均拒绝。分析请求和执行请求使用同一字段。已设置的请求需要支持该字段的读取端。
 版本号表示查询要求和映射版本，不保证目标引擎所有语义已兼容。标记
 不改变查询块布局。未知标记、重复标记或未识别版本一律拒绝。分析模板、可执行查询和写入源查询
 共用该编码，缓存键包含完整查询描述。其他可选字段和数组仍显式写存在标记或长度。

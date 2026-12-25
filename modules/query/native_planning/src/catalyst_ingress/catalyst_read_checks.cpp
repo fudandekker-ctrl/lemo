@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "catalyst_read_checks.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
 #include "../catalyst_binding/native_read_validation_trace.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -84,6 +86,67 @@ template<class T, class Node> bool exact(const Node &node) { return typeid(node)
 void require(bool value, const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
     if (value) return;
     lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw std::invalid_argument(message); });
+}
+
+// Report only qualified providers reached by the existing read validation.
+// No expression SQL, aliases, literal values or callback addresses escape.
+const char *kernel_name(NativeScalarKernel kernel) {
+    using K = NativeScalarKernel;
+    switch (kernel) {
+    case K::Template: return "Template";
+    case K::RuntimePrecision: return "RuntimePrecision";
+    case K::FrozenPrecision: return "FrozenPrecision";
+    case K::IntegralError: return "IntegralError";
+    case K::IntegralNull: return "IntegralNull";
+    case K::DecimalError: return "DecimalError";
+    case K::DecimalNull: return "DecimalNull";
+    case K::FloatingError: return "FloatingError";
+    case K::FloatingNull: return "FloatingNull";
+    case K::FloatingIEEE: return "FloatingIEEE";
+    case K::GuardedFloatingError: return "GuardedFloatingError";
+    case K::GuardedFloatingNull: return "GuardedFloatingNull";
+    case K::LambdaIndexSubtractOne: return "LambdaIndexSubtractOne";
+    case K::LambdaIndexDirect: return "LambdaIndexDirect";
+    case K::Catalog: return "Catalog";
+    case K::Expression: return "Expression";
+    }
+    return "unknown";
+}
+constexpr size_t summary_limit = 4096;
+constexpr std::string_view truncated = "udf_bindings_truncated\n";
+bool collecting(const std::string *summary) {
+    return summary && (summary->size() < truncated.size() ||
+        summary->compare(summary->size() - truncated.size(), truncated.size(), truncated) != 0);
+}
+void append_binding_line(const c::Expression &expression, std::string &summary, std::string line) {
+    const auto &children = expression.children();
+    for (size_t i = 0; i < children.size() && i < 8; ++i) {
+        if (i) line += ',';
+        line += duckdb::LogicalTypeIdToString(children[i]->data_type().id());
+    }
+    if (children.size() > 8) line += ",...";
+    line += '\n';
+    if (summary.find(line) == std::string::npos) {
+        if (summary.size() + line.size() + truncated.size() <= summary_limit) summary += line;
+        else summary += truncated;
+    }
+}
+template<class Node>
+bool append_binding(const c::Expression &expression, std::string &summary) {
+    const auto *node = dynamic_cast<const Node *>(&expression);
+    if (!node) return false;
+    const auto function = node->function();
+    if (!function) return true;
+    const auto selected = native_scalar_selection(*function);
+    if (!selected) return true;
+    std::string line = "udf logical=" + selected->logical_name + " physical=" + selected->native_name +
+        " kernel=" + kernel_name(selected->kernel) + " inputs=";
+    append_binding_line(expression, summary, std::move(line));
+    return true;
+}
+template<class... Nodes>
+void describe_binding(const c::Expression &expression, std::string &summary) {
+    (void)(append_binding<Nodes>(expression, summary) || ...);
 }
 
 Expr partition_input(const Expr &key) {
@@ -256,6 +319,13 @@ void ReadChecks::check_expand_projections(const c::Expand &expand, duckdb::Conne
                 "Expand projection requires a nonthrowing deterministic native definition");
         }
     }
+}
+
+void ReadChecks::describe_statistic(const c::NativeAggregateFunction &function) const {
+    if (!collecting(summary_)) return;
+    if (const auto *logical = aggregate_detail::statistic_logical_name(function))
+        append_binding_line(function, *summary_, std::string("udf logical=") + logical +
+            " physical=main." + function.definition()->name() + " kernel=Aggregate inputs=");
 }
 
 void ReadChecks::check_aggregate(const c::Aggregate &aggregate, const Attributes &visible,
@@ -569,6 +639,12 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
         duckdb::unique_ptr<duckdb::Expression> *compiled_root) const {
     const bool optimizing = stage_ == Stage::Optimization;
     require(bool(expression), optimizing ? "null native optimizer expression" : "null native analysis expression");
+    if (collecting(summary_) && !expression->children().empty())
+        describe_binding<c::BinaryArithmetic, c::ApplyFunctionExpression, c::UnaryArithmeticExpression,
+            c::Length, c::OctetLength, c::BitLength, c::Ascii, c::Chr, c::CaseConversionExpression,
+            c::StringPredicate, c::UnaryMathExpression, c::BinaryMathExpression, c::RoundBase,
+            c::Concat, c::ConcatWs, c::Left, c::Right, c::StringLPad, c::StringRPad, c::StringTrim,
+            c::StringTrimLeft, c::StringTrimRight, c::Reverse>(*expression, *summary_);
     auto access=c::CurrentAccess::get();
     const auto compile_in_scope = [&](const Expr &value) {
         // A lambda body uses its own slots; only its enclosing complete HOF
@@ -704,6 +780,7 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
         // The semantic owner proves the real private definition and environment.
         // This foundation does not depend on Task/Shuffle storage adapters.
         const bool intrinsic_filter = aggregate_detail::inspect_definition(connection, *function).intrinsic_filter;
+        describe_statistic(*function);
         for (const auto &argument:function->children()) {
             duckdb::unique_ptr<duckdb::Expression> native;
             check_expression(argument, visible, compiler, connection, false, false, false,

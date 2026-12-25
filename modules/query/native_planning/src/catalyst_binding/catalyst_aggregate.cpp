@@ -60,10 +60,13 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     if (name == "collect_list" || name == "collect_set") {
         if (types.size() != 1 || !types[0].native_type.IsComplete())
             throw std::invalid_argument("native collection aggregate requires one prepared value");
-        if (name == "collect_set" && d::TypeVisitor::Contains(types[0].native_type, [](const d::LogicalType &type) {
+        // The set kernel encodes raw values, including nested leaves. A
+        // session collation can change equality even on an untagged VARCHAR.
+        if (name == "collect_set" && d::TypeVisitor::Contains(types[0].native_type, [&](const d::LogicalType &type) {
                 if (type.id() == d::LogicalTypeId::SQLNULL) return false;
                 if (type.HasAlias() || type.id() == d::LogicalTypeId::MAP || type.id() == d::LogicalTypeId::UNION ||
-                    (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())) return true;
+                    (type.id() == d::LogicalTypeId::VARCHAR &&
+                        (!d::StringType::GetCollation(type).empty() || !native_direct_hash_key(connection, type)))) return true;
                 switch (type.InternalType()) {
                 case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
                 case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
@@ -509,13 +512,22 @@ void identity_properties(std::string &out,const NativeExpressionProperties &prop
 }
 void identity_snapshot(std::string &out,const NativeExpressionSnapshot &snapshot) {
     identity_number(out,snapshot.version);identity_field(out,identity_hex(snapshot.build));
+    identity_number(out, static_cast<int64_t>(snapshot.sql_dialect));
     identity_number(out,snapshot.dialect_compatibility_mode);identity_properties(out,snapshot.properties);
     identity_field(out,identity_hex(snapshot.payload));
 }
 std::string definition_identity(const Definition &definition) {
-    std::string out="native-aggregate-state-identity:1:";
+    std::string out="native-aggregate-state-identity:2:";
     identity_snapshot(out,definition.function_snapshot());identity_snapshot(out,definition.state_snapshot());
     identity_field(out,identity_hex(definition.name()));identity_number(out,int64_t(definition.count_role()));
+    // A logical role can share both kernels and the exported state layout,
+    // e.g. REGR_COUNT and a filtered two-input COUNT.
+    identity_number(out, definition.regression_count());
+    identity_number(out, definition.last_ignore_nulls());
+    identity_number(out, definition.builtin_sum());
+    const auto raw = definition.raw_sum_type();
+    identity_number(out, raw.has_value());
+    if (raw) identity_native(out, *raw);
     identity_number(out,int64_t(definition.argument_types().size()));
     for(const auto &argument:definition.argument_types()) {identity_native(out,argument.native_type);identity_annotations(out,argument.annotations);}
     identity_native(out,definition.result_type().native_type);identity_annotations(out,definition.result_type().annotations);
@@ -863,7 +875,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
     if (name == "covar_samp" || name == "corr") {
         if (children.size() < 2 || children.size() > 3)
             throw std::invalid_argument("native paired statistic requires two values and optional Boolean literal singleton policy");
-        bool null_on_singleton = true;
+        std::optional<bool> null_on_singleton;
         if (children.size() == 3) {
             const auto literal = c::CurrentAccess::get().cast<const c::Literal>(children[2]);
             if (!literal || literal->data_type() != d::LogicalType::BOOLEAN || literal->value().IsNull())
@@ -871,7 +883,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
             null_on_singleton = literal->value().GetValue<bool>();
         }
         return name == "covar_samp" ?
-            bind_native_covar_samp(connection, children[0], children[1], null_on_singleton) :
+            bind_native_covar_samp(connection, children[0], children[1], null_on_singleton.value_or(true)) :
             bind_native_corr(connection, children[0], children[1], null_on_singleton);
     }
     if (name == "var_samp" || name == "variance" || name == "stddev_samp" || name == "stddev") {
@@ -986,7 +998,7 @@ enum class Statistic { Skewness, CovarSamp, Corr, VarSamp, StddevSamp, Kurtosis 
 constexpr udf::LogicalUdf<Statistic> stats_logical[] = {
     {Statistic::Skewness, "SKEWNESS", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
     {Statistic::CovarSamp, "COVAR_SAMP", 2, 2, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
-    {Statistic::Corr, "CORR", 2, 2, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
+    {Statistic::Corr, "CORR", 2, 2, udf::domains(udf::Domain::Standard, udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
     {Statistic::VarSamp, "VAR_SAMP", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
     {Statistic::StddevSamp, "STDDEV_SAMP", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
     {Statistic::Kurtosis, "KURTOSIS", 1, 1, udf::domains(udf::Domain::NullOnUndefined, udf::Domain::NativeOnUndefined)},
@@ -996,6 +1008,11 @@ constexpr udf::PhysicalUdf<Statistic, const char *> stats_physical[] = {
     {Statistic::Skewness, "skewness_pop_nan", {udf::Domain::NativeOnUndefined}},
     {Statistic::CovarSamp, "covar_samp", {udf::Domain::NullOnUndefined}},
     {Statistic::CovarSamp, "covar_samp_nan", {udf::Domain::NativeOnUndefined}},
+    // Explicit singleton policy is independent of the dialect default.
+    {Statistic::Corr, "corr_null", {udf::Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.single_pair == SinglePairCorrelation::Null; })}},
+    {Statistic::Corr, "corr", {udf::Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.single_pair == SinglePairCorrelation::Native; })}},
     {Statistic::Corr, "corr_null", {udf::Domain::NullOnUndefined}},
     {Statistic::Corr, "corr", {udf::Domain::NativeOnUndefined}},
     {Statistic::VarSamp, "var_samp", {udf::Domain::NullOnUndefined}},
@@ -1006,12 +1023,20 @@ constexpr udf::PhysicalUdf<Statistic, const char *> stats_physical[] = {
     {Statistic::Kurtosis, "kurtosis_pop_nan", {udf::Domain::NativeOnUndefined}},
 };
 static_assert(udf::complete(stats_logical, stats_physical));
-const char *statistic_provider(duckdb::Connection &connection, Statistic kind, size_t arity, bool null_on_undefined) {
-    const auto domain = null_on_undefined ? udf::Domain::NullOnUndefined : udf::Domain::NativeOnUndefined;
+const char *statistic_provider(duckdb::Connection &connection, Statistic kind, size_t arity,
+        std::optional<bool> null_on_undefined) {
+    const auto domain = !null_on_undefined ? udf::Domain::Standard :
+        *null_on_undefined ? udf::Domain::NullOnUndefined : udf::Domain::NativeOnUndefined;
     return udf::select(udf::lookup(stats_logical, kind), arity,
         {binding_detail::udf_dialect(connection), domain}, stats_physical);
 }
 } // namespace
+const char *aggregate_detail::statistic_logical_name(const catalyst::NativeAggregateFunction &function) {
+    const auto &name = function.definition()->name();
+    for (const auto &candidate : stats_physical)
+        if (name == candidate.provider) return udf::lookup(stats_logical, candidate.logical).name;
+    return nullptr;
+}
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     // Spark Skewness is the uncorrected population third moment. Capture the
     // bound zero-variance policy in the actual native function/state identity.
@@ -1022,7 +1047,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
     return bind_function(connection, {std::move(left), std::move(right)},
         statistic_provider(connection, Statistic::CovarSamp, 2, null_on_divide_by_zero), ResultPolicy::BoundType);
 }
-catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &connection, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right, bool null_on_divide_by_zero) {
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &connection, catalyst::Expression::Ptr left,
+        catalyst::Expression::Ptr right, std::optional<bool> null_on_divide_by_zero) {
     return bind_function(connection, {std::move(left), std::move(right)},
         statistic_provider(connection, Statistic::Corr, 2, null_on_divide_by_zero), ResultPolicy::BoundType);
 }

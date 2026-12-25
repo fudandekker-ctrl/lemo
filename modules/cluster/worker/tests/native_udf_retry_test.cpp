@@ -5,6 +5,7 @@
 #include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -35,7 +36,9 @@ struct Policy {
 };
 
 void configure(d::Connection &connection, Policy policy) {
-    configure_native_query_dialect(connection, policy.dialect);
+    NativeQuery query;
+    query.dialect = policy.dialect;
+    configure_native_query_dialect(connection, query);
     for (auto sql : {policy.ieee ? "SET SESSION ieee_floating_point_ops=true" :
                                    "SET SESSION ieee_floating_point_ops=false",
                      policy.strict ? "SET SESSION error_on_division_by_zero=true" :
@@ -43,18 +46,17 @@ void configure(d::Connection &connection, Policy policy) {
         auto result = connection.Query(sql);
         require(result && !result->HasError(), sql);
     }
+}
+
+NativeTaskFragment compile_configured_fragment(d::Connection &connection, std::optional<K> kernel) {
     freeze_native_binding_environment(connection);
     register_native_fragment_source(connection, {input.port, input.identity, {"a", "b"},
         {d::LogicalType::BIGINT, d::LogicalType::BIGINT}});
-}
 
-// SQL supplies only the input slots. The actual function comes from the
-// selected NativeScalarUDF and the same projection compiler as a Task region.
-NativeTaskFragment compile_fragment(Policy policy, std::optional<K> kernel) {
-    d::DuckDB database(nullptr);
-    d::Connection connection(database);
-    configure(connection, policy);
-    const bool divide = kernel == K::FloatingIEEE || kernel == K::FloatingNull;
+    // Raw callable tests exercise DuckDB overloads. SQL division also needs
+    // Catalyst's guarded expression around that overload.
+    const bool guarded = kernel == K::GuardedFloatingNull || kernel == K::GuardedFloatingError;
+    const bool divide = guarded || kernel == K::FloatingIEEE || kernel == K::FloatingNull;
     d::Parser parser(*connection.context);
     parser.ParseQuery(divide ? "SELECT a::DOUBLE AS a, b::DOUBLE AS b FROM lemo_fragment_input_1()" :
                                "SELECT a, b FROM lemo_fragment_input_1()");
@@ -70,6 +72,18 @@ NativeTaskFragment compile_fragment(Policy policy, std::optional<K> kernel) {
             // input below is the file-backed logical operator in plan.root.
             auto logical = c::NodeFactory<c::LocalRelation>::make(access, e::SparkPlan::Attributes{a, b});
             auto child = c::NodeFactory<e::EmptyRelationExec>::make(access, logical);
+            if (guarded) {
+                auto operation = c::NodeFactory<c::Divide>::make(access, a, b, native_division_mode(connection));
+                auto expression = bind_native_binary_arithmetic(connection, operation);
+                const auto selected = native_scalar_selection(*expression->function());
+                require(selected && selected->logical_name == "DIVIDE" && selected->native_name == "main./" &&
+                    selected->kernel == *kernel, "query selected an unexpected division kernel");
+                auto answer = c::NodeFactory<c::Alias>::make(access, expression, "answer");
+                auto project = c::NodeFactory<e::ProjectExec>::make(access,
+                    e::ProjectExec::NamedList{a, b, answer}, child);
+                plan.root = compile_native_project(connection, *project, std::move(plan.root), d::TableIndex(17000));
+                return;
+            }
             auto fn = bind_native_scalar_function(connection, "main", divide ? "/" : "%",
                 {c::AnnotatedType(type), c::AnnotatedType(type)});
             const auto selected = native_scalar_selection(*fn);
@@ -91,6 +105,23 @@ NativeTaskFragment compile_fragment(Policy policy, std::optional<K> kernel) {
         output.push_back({3, "answer", output[0].type, true});
     }
     return native_task_fragment(serialize_native_fragment(connection, plan), {input}, std::move(output));
+}
+
+NativeTaskFragment compile_fragment(Policy policy, std::optional<K> kernel) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    configure(connection, policy);
+    return compile_configured_fragment(connection, kernel);
+}
+
+NativeTaskFragment query_division(NativeQueryDialect dialect, std::optional<bool> ansi, K expected) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    NativeQuery query;
+    query.dialect = dialect;
+    query.spark_ansi = ansi;
+    configure_native_query_dialect(connection, query);
+    return compile_configured_fragment(connection, expected);
 }
 
 NativeTaskFragment region(Policy source, const NativeTaskFragment &udf) {
@@ -261,6 +292,21 @@ TEST_F(NativeUdfRetry, FloatingDivisionRetainsIeeeAcrossOppositeWorkerHistory) {
     nullable.spec.identity.attempt_id = 1;
     verify_result(*second, infinity, quotient, inf);
     verify_result(*first, nullable, quotient, missing);
+}
+
+TEST_F(NativeUdfRetry, GuardedSqlDivisionSurvivesRetryAcrossOppositePolicies) {
+    auto nullable = request(1, query_division(NativeQueryDialect::Spark401V1, false, K::GuardedFloatingNull));
+    auto strict = request(2, query_division(NativeQueryDialect::Spark401V1, true, K::GuardedFloatingError));
+    auto pg = request(3, query_division(NativeQueryDialect::Postgres174V1, std::nullopt, K::GuardedFloatingError));
+    const auto normal = d::Value::DOUBLE(3.5);
+    const d::Value missing(d::LogicalType::DOUBLE);
+    verify_result(*first, nullable, normal, missing);
+    verify_failure(*second, strict, "Division by zero", true);
+    verify_failure(*first, pg, "Division by zero", true);
+    nullable.spec.identity.attempt_id = strict.spec.identity.attempt_id = pg.spec.identity.attempt_id = 1;
+    verify_result(*second, nullable, normal, missing);
+    verify_failure(*first, strict, "Division by zero", true);
+    verify_failure(*second, pg, "Division by zero", true);
 }
 
 TEST_F(NativeUdfRetry, RejectMixedRegionDialectsThenAcceptConsistentRegion) {

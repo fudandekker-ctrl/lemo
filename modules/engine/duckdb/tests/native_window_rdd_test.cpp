@@ -399,6 +399,17 @@ void hash_windows(const fs::path &directory) {
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services=Services::create(host);auto backend=test::native_rdd::backend(services);
         d::DuckDB database(nullptr);d::Connection oracle(database);
+        {
+            const auto text_file = directory / "hash-text.parquet";
+            router.query("COPY (SELECT 'a'::VARCHAR g1, 1::BIGINT g2, 2::BIGINT AS key, 3::BIGINT payload) TO " +
+                sql_string(text_file.string()) + " (FORMAT PARQUET)");
+            auto text = build_hash(discover_parquet_table({text_file}), services, c::RankingWindowKind::Rank, false);
+            auto binding = text.rdd->window_binding();
+            binding->revalidate(oracle, *text.plan);
+            d::Connection changed(database);
+            check(!changed.Query("SET SESSION default_collation='nocase'")->HasError(), "Window collation fixture");
+            rejects([&] { binding->revalidate(changed, *text.plan); }, "prepared binary key");
+        }
         size_t scenario=0;
         for(const bool composite:{false,true})for(const auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) {
             auto built=build_hash(fixed,services,kind,composite);const auto window=built.rdd;

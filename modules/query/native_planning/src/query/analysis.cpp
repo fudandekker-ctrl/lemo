@@ -111,7 +111,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
     const auto expected=requested_ids(request.query);
     auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
     d::Connection connection(runtime ? runtime->database() : *private_database);
-    configure_native_query_dialect(connection, request.query.dialect);
+    configure_native_query_dialect(connection, request.query);
     if(private_database) {
         if(!builtin_identities_ready())initialize_builtin_identities(connection);
         native_query_detail::register_public_sum_result(connection);

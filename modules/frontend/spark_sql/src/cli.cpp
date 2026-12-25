@@ -643,7 +643,7 @@ void execute_query(const spark_sql::Query &statement, QueryAction action, const 
     ClusterClient client(Endpoint::parse(setting("LEMO_SPARK_SQL_MASTER")), 3000);
     std::vector<SourceBinding> bindings;
     if (!sources.empty()) bindings = client.read_context(principal, sources);
-    auto bound = spark_sql::bind_query(statement, bindings);
+    auto bound = spark_sql::bind_query(statement, bindings, options.ansi_enabled);
     check_interrupt();
     if (insert) {
         insert_query(client, principal, std::move(bound), *insert);

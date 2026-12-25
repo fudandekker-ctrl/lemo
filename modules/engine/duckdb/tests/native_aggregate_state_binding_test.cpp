@@ -1,3 +1,4 @@
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/aggregate_state_binding.hpp"
 #include "lemo/native_planning/detail/aggregate_restoration.hpp"
@@ -85,9 +86,27 @@ void identity_contracts() {
         s->function_identity() == lemo::native_aggregate_definition_identity(connection, *star),
         "qualification and independent identity issuance disagree");
     check(identity.size()>128 && identity.find('\0')==std::string::npos &&
-        identity.find("native-aggregate-state-identity:1:")==0,"binary metadata identity is incomplete or unsafe text");
+        identity.find("native-aggregate-state-identity:2:")==0,"binary metadata identity is incomplete or unsafe text");
     a->revalidate(connection,*same);
     rejects([&]{a->revalidate(connection,*star);},"differs from its actual definition");
+    auto x = attribute("x", d::LogicalType::DOUBLE), y = attribute("y", d::LogicalType::DOUBLE);
+    auto regression = lemo::bind_native_catalyst_aggregate(connection, "regr_count", {x, y});
+    auto counted = lemo::bind_native_catalyst_aggregate(connection, "count", {x, y});
+    auto paired = lemo::qualify_native_aggregate_state(connection, *regression);
+    auto ordinary = lemo::qualify_native_aggregate_state(connection, *counted);
+    check(paired->state_type().EqualsIncludingCollation(ordinary->state_type()) &&
+        paired->function_identity() != ordinary->function_identity() && !paired->equals(*ordinary),
+        "shared Count state layout must not erase the regression role");
+    rejects([&] { paired->revalidate(connection, *counted); }, "differs from its actual definition");
+    d::Connection pg(database);
+    lemo::configure_binding_dialect(pg, lemo::SqlDialect::Postgres);
+    auto pg_count = lemo::bind_native_count(pg, input);
+    auto pg_binding = lemo::qualify_native_aggregate_state(pg, *pg_count);
+    check(pg_binding->state_type().EqualsIncludingCollation(a->state_type()) &&
+        pg_binding->function_identity() != identity && !pg_binding->equals(*a),
+        "sharing a backend mode must not authorize cross-profile state reuse");
+    pg_binding->revalidate(pg, *pg_count);
+    rejects([&] { a->revalidate(pg, *count); }, "binding environment changed");
     auto unknown=input->with_type_annotations({});
     auto annotated=lemo::bind_native_count(connection,unknown);
     auto annotation_binding=lemo::qualify_native_aggregate_state(connection,*annotated);

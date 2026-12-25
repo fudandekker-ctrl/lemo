@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/planning_request_context.hpp"
 #include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
@@ -305,6 +306,7 @@ void independent_query_planning_owners() {
             }
             (void)native_fragment_layout(target, fragment.payload);
             check(binding_dialect(target) == profile, "Task lost its SQL profile");
+            check_native_binding_environment(target, query.division_policy());
             ++checked;
         };
         for (const auto &stage : planned.query.stages) {
@@ -317,6 +319,9 @@ void independent_query_planning_owners() {
     };
     query.dialect = NativeQueryDialect::Spark401V1;
     check_dialect(compile(configuration, [] {}, true), SqlDialect::Spark, "SPARK");
+    query.spark_ansi = false;
+    check_dialect(compile(configuration, [] {}, true), SqlDialect::Spark, "SPARK");
+    query.spark_ansi.reset();
     query.dialect = NativeQueryDialect::Postgres174V1;
     check_dialect(compile(configuration, [] {}, true), SqlDialect::Postgres, "NONE");
     query.dialect = NativeQueryDialect::Unspecified;
@@ -2004,6 +2009,65 @@ void materialized_cte_execution_contract() {
     check(split_count()==before && !util::ThreadContext::is_bound(),
         "cancelled CTE request preserves cancellation identity and allocates no source/shuffle producer");
 }
+// Exercise the actual recipe binder after the outer read key has matched.
+// The key is deliberately bypassed here so it cannot hide a missing second
+// check on the new query's frozen environment.
+void division_result_recipe_contract() {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
+    NativeReadPlanningApplication application(runtime, context);
+    TableDefinition input({"division-must-not-open.parquet"}, {{1, "n", {LogicalTypeId::Double}, true},
+        {2, "d", {LogicalTypeId::Double}, true}});
+    input.snapshot = SourceSnapshot{"division", 1, "hdfs://division.json", 1};
+    auto query = test::scan_query_fixture("operands", input);
+    query.dialect = NativeQueryDialect::Spark401V1;
+    query.spark_ansi = false;
+    test::query_outputs(query, {{"ratio", arithmetic_expression(ExpressionKind::Divide,
+        test::query_column(query, 1, "n"), test::query_column(query, 1, "d"))}});
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    auto compiled = application.compile(query, {{"operands", input}}, conf,
+        [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; },
+        identity(), session_identity(), [] {}, scalar_storage_schema(query.native_blocks.front().output_schema));
+    const auto recipe = capture_result_recipe(compiled, conf);
+    check(recipe && compiled.query.udf_bindings.find("logical=DIVIDE physical=main./ kernel=GuardedFloatingNull") !=
+        std::string::npos, "non-ANSI column division must produce a reusable result and binding summary");
+
+    e::PlanningHeapHost owner;
+    const auto restore = [&](NativeQueryDialect dialect, std::optional<bool> ansi, bool hit) {
+        auto new_conf = sql::internal::SQLConf::create_native_safe();
+        auto request = PlanningRequestContext::capture(context, new_conf);
+        owner.invoke([&](e::PlanningOwnerAccess &access) {
+            auto scope = request.activate_captured();
+            auto next = query;
+            next.dialect = dialect;
+            next.spark_ansi = ansi;
+            auto raw = std::make_unique<duckdb::Connection>(runtime->database());
+            configure_native_query_dialect(*raw, next);
+            auto connection = NativeReadConnectionAttachment::create(std::move(raw));
+            auto session = NativeReadSession::create(access, connection, make_bound_native_read_catalog(access),
+                c::NodeFactory<Hints>::make(access), NativeReadSQLConfAttachment::acquire(new_conf),
+                c::NodeFactory<sql::ExperimentalMethods>::make(access),
+                c::NodeFactory<NativeSparkPlanRDDBackend>::make(access, services.with_environment(*connection.get())),
+                make_native_read_log_diagnostics(access), NativeReadCachePolicy::DisabledRegistration, {});
+            auto restored = bind_result_recipe(*recipe, access, session, context, request);
+            check(bool(restored) == hit, "result reuse did not enforce the new session's SQL environment");
+            if (!restored) return;
+            check(restored->query.udf_bindings == compiled.query.udf_bindings &&
+                restored->query.native_job != compiled.query.native_job && restored->query.result_action_factory,
+                "recipe hit must retain the original UDF and issue a fresh job and Result action");
+            const auto &fragment = restored->query.stages.at(0).native_fragment;
+            check(fragment && fragment->payload == compiled.query.stages.at(0).native_fragment->payload,
+                "recipe hit changed the compiled Task payload");
+        });
+    };
+    restore(NativeQueryDialect::Spark401V1, false, true);
+    restore(NativeQueryDialect::Spark401V1, true, false);
+    restore(NativeQueryDialect::Spark401V1, std::nullopt, false);
+    restore(NativeQueryDialect::Postgres174V1, std::nullopt, false);
+    restore(NativeQueryDialect::Unspecified, std::nullopt, false);
+    restore(NativeQueryDialect::Spark401V1, false, true);
+}
 void mapped_required_read_contract() {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
@@ -2473,6 +2537,7 @@ int main(int argc,char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--mapped-required-read") {
             mapped_required_read_contract();
+            division_result_recipe_contract();
             return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");

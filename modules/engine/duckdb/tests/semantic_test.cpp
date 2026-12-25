@@ -95,6 +95,12 @@ void grouping_key_preparation() {
         auto original = d::make_uniq<d::BoundReferenceExpression>(type,0);
         auto prepared = prepare_native_grouping_key(con, original->Copy());
         check(prepared.requires_representative == representative, "native grouping reports representative requirement");
+        check(native_direct_hash_key(con, type) == !representative,
+            "raw Hash admission follows effective grouping preparation");
+        if (type.id() == d::LogicalTypeId::VARCHAR) {
+            auto ordered = prepare_native_order_key(con, original->Copy());
+            check(ordered->Equals(*prepared.key), "ORDER BY and GROUP BY agree on the text key before NULL ordering");
+        }
         d::DataChunk batch; batch.Initialize(d::Allocator::DefaultAllocator(), {type});
         batch.SetChildCardinality(2); batch.data[0].SetValue(0,first); batch.data[0].SetValue(1,second);
         d::Vector keys(prepared.key->GetReturnType());
@@ -126,6 +132,10 @@ void grouping_key_preparation() {
     pair(d::LogicalType::VARCHAR_COLLATION("nocase"),d::Value("Z"),d::Value("z"),true,"VARCHAR COLLATE nocase");
     query("SET default_collation='nocase'");
     pair(d::LogicalType::VARCHAR,d::Value("Z"),d::Value("z"),true,"VARCHAR");
+    check(native_direct_hash_key(con, d::LogicalType::VARCHAR_COLLATION("binary")),
+        "explicit binary comparison overrides a nocase default");
+    check(native_direct_hash_key(con, d::LogicalType::BLOB),
+        "prepared binary Join keys must not inherit text collation");
     const auto nested_text=d::LogicalType::STRUCT({{"x",d::LogicalType::VARCHAR}});
     pair(nested_text,d::Value::STRUCT(nested_text,{d::Value("Z")}),
         d::Value::STRUCT(nested_text,{d::Value("z")}),true,"STRUCT(x VARCHAR)");

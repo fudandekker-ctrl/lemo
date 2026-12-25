@@ -1,6 +1,7 @@
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/spark_task/join.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/spark_task/region.hpp"
@@ -121,19 +122,22 @@ d::unique_ptr<d::LogicalOperator> region(d::Connection &con,e::SparkPlan::Ptr pl
 }
 void run(){
     d::DuckDB db(nullptr);d::Connection con(db);
-    phase = "binary string keys under both dialects";
-    for (const auto *mode : {"NONE", "SPARK"}) {
+    phase = "binary string keys and effective collation across profiles";
+    for (const auto dialect : {lemo::SqlDialect::Default, lemo::SqlDialect::Spark, lemo::SqlDialect::Postgres}) {
         d::Connection session(db);
-        check(!session.Query(std::string("SET SESSION dialect_compatibility_mode='") + mode + "'")->HasError(),
-            "Join key dialect fixture");
+        if (dialect != lemo::SqlDialect::Default) lemo::configure_binding_dialect(session, dialect);
         auto x = attr("x", d::LogicalType::VARCHAR), y = attr("y", d::LogicalType::VARCHAR);
         auto lhs = make<Input>(Attrs{x}), rhs = make<Input>(Attrs{y});
         auto join = make<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{x}, e::SparkPlan::Expressions{y},
             make<c::Inner>(), c::BuildRight, std::nullopt, lhs, rhs);
         const auto missing = d::Value(d::LogicalType::VARCHAR);
-        auto rows = execute(session, region(session, join, lhs, rhs,
-            {{d::Value("A")}, {d::Value("a")}, {missing}}, {{d::Value("a")}, {missing}}));
+        const Rows strings{{d::Value("A")}, {d::Value("a")}, {d::Value(" a")}, {d::Value("a ")}, {missing}};
+        const Rows probe{{d::Value("a")}, {missing}};
+        auto rows = execute(session, region(session, join, lhs, rhs, strings, probe));
         expect(*rows, {"a|a"});
+        check(!session.Query("SET SESSION default_collation='nocase'")->HasError(), "Join collation fixture");
+        auto folded = execute(session, region(session, join, lhs, rhs, strings, probe));
+        expect(*folded, {"A|a", "a|a"});
     }
     phase = "ordinary Join cases";
     auto a=attr("a"),lv=attr("lv"),b=attr("b"),rv=attr("rv");

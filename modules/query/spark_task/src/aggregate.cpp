@@ -190,8 +190,7 @@ execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Conn
     for(const auto &group:request.grouping_expressions){
         require(group && group->resolved(),"Native hash aggregate requires resolved grouping expressions");
         require(native_grouping_type_supported(connection,group->data_type()),"Native hash aggregate grouping type is unsupported");
-        const auto key=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(group->data_type(),0));
-        require(!key.requires_representative || prepared_group_key(connection,group,request.child),
+        require(native_direct_hash_key(connection, group->data_type()) || prepared_group_key(connection, group, request.child),
             "Native hash aggregate collation requires prepared grouping keys and representative outputs");
         support.grouping_types.emplace_back(group->data_type(),group->type_annotations());
     }

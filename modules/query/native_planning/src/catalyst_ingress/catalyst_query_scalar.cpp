@@ -381,8 +381,8 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
                 if (!type.EqualsIncludingCollation(target))
                     *operand=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,*operand,target));
             }
-            raw=integral?execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::IntegralDivide>::make(access,left,right)):
-                execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::Divide>::make(access,left,right));
+            raw=integral?execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::IntegralDivide>::make(access,left,right,native_division_mode(connection_))):
+                execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::Divide>::make(access,left,right,native_division_mode(connection_)));
             auto bound=bind_native_binary_arithmetic(connection_,raw);
             if (integral && result!=target)
                 return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,bound,result));
@@ -1288,7 +1288,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
     if(value->kind==ExpressionKind::Scalar && value->name=="mod") {
         require(value->children.size()==2,"Catalyst ingress MOD arity");
         auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
-        auto node=c::NodeFactory<c::Remainder>::make(access,left,right,c::EvalMode::Ansi);
+        auto node=c::NodeFactory<c::Remainder>::make(access,left,right,native_division_mode(connection_));
         node->set_tag_value(c::Remainder::FUNC_ALIAS,std::string("mod"));
         return bind_native_binary_arithmetic(connection_,node);
     }

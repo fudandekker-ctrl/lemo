@@ -3595,7 +3595,7 @@ DeliveredQueryResult execute_source_action(test::RegisteredCoordinator &coordina
 }
 
 void source_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
-        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers) {
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers, bool spark) {
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
     NativeReadPlanningApplication application(runtime,context);
@@ -3605,12 +3605,26 @@ void source_application_entry(const Directory &directory,const TableDefinition &
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","true");
     conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","true");
-    auto query=test::scan_query_fixture("orders",fixed);
-    auto &block=query.native_blocks.front();
-    const auto key=test::query_column(query,1,"key");
-    block.aggregation=true;block.groups={key};
-    block.aggregates={{"count_star",{LogicalTypeId::BigInt},{}}};
-    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({LogicalTypeId::BigInt},1,false)}});
+    auto query = test::scan_query_fixture("orders", fixed);
+    auto &block = query.native_blocks.front();
+    const auto key = test::query_column(query, 1, "key");
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"count_star", {LogicalTypeId::BigInt}, {}}};
+    const auto rows = test::aggregate_reference({LogicalTypeId::BigInt}, 1, false);
+    if (spark) {
+        query.dialect = NativeQueryDialect::Spark401V1;
+        query.spark_ansi = false;
+        const auto value = cast_expression(test::query_column(query, 1, "value"), {LogicalTypeId::Double});
+        block.aggregates.push_back({"corr", {LogicalTypeId::Double}, {value, value}});
+        const auto denominator = arithmetic_expression(ExpressionKind::Subtract, key, integer_expression(1));
+        const auto ratio = arithmetic_expression(ExpressionKind::Divide, cast_expression(rows, {LogicalTypeId::Double}),
+            cast_expression(denominator, {LogicalTypeId::Double}));
+        test::query_outputs(query, {{"key", key}, {"rows", rows}, {"ratio", ratio},
+            {"coefficient", test::aggregate_reference({LogicalTypeId::Double}, 2)}});
+    } else {
+        test::query_outputs(query, {{"key", key}, {"rows", rows}});
+    }
     const auto configuration=[](e::PlanningOwnerAccess &) {
         NativeReadPlanningConfiguration value;value.source_coalesced_aqe=true;
         value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
@@ -3621,14 +3635,33 @@ void source_application_entry(const Directory &directory,const TableDefinition &
     auto execution=application.compile(query,{{"orders",fixed}},conf,configuration,
         {p::PlanId(190),0},p::SessionId(191),[] {},scalar_storage_schema(block.output_schema));
     check(bool(execution.query.result_action_factory),"explicit application source mode did not install its actual Result action");
+    const auto &stages = execution.query.stages;
+    const auto terminal = std::find_if(stages.begin(), stages.end(), [&](const auto &stage) {
+        return stage.id == execution.query.result_stage;
+    });
+    check(terminal != stages.end() && terminal->tasks.size() == 4,
+        "source AQE must start with the configured four reducers before coalescing");
+    if (spark) {
+        check(execution.query.udf_bindings.find("logical=DIVIDE physical=main./ kernel=GuardedFloatingNull") != std::string::npos &&
+            execution.query.udf_bindings.find("logical=CORR physical=main.corr_null kernel=Aggregate") != std::string::npos,
+            "source AQE lost the non-ANSI division or default Spark correlation binding");
+        // Mutating the caller's descriptor must not affect the deferred Result action.
+        query.spark_ansi = true;
+    }
     NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
-    test::RegisteredCoordinator coordinator(directory.path/"source-application-entry",workers,options);
+    const auto name = spark ? "source-application-spark" : "source-application-entry";
+    test::RegisteredCoordinator coordinator(directory.path / name, workers, options);
     auto result=execute_source_action(coordinator,execution.query);
     size_t selected=0;
     for(const auto &attempt:coordinator.attempts())
         selected+=attempt.state=="selected" && attempt.identity.stage_id==execution.query.result_stage;
     check(selected==1,"explicit application source mode did not install source coalesced Tasks");
-    const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
+    // Key 1 divides by zero. The NULL key has exactly one non-NULL pair
+    // across the physical files, where unmarked CORR would return NaN.
+    const auto expected = spark ?
+        "SELECT key, count(*), count(*)::DOUBLE / NULLIF(key - 1, 0)::DOUBLE, "
+        "CASE WHEN count(value) = 1 THEN NULL ELSE corr(value::DOUBLE, value::DOUBLE) END FROM " +
+        source + " GROUP BY key" : "SELECT key,count(*) FROM " + source + " GROUP BY key";
     check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
         " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"source application result differs from oracle");
     auto scan=test::scan_query_fixture("orders",fixed);
@@ -6086,7 +6119,8 @@ void run_source_cases(const Directory &directory, const TableDefinition &fixed, 
         for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true);
         for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true,true);
         for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,workers,heap,{},0,false,true,cuts,true,true,false,true);
-        source_application_entry(directory,fixed,source,oracle,workers);
+        source_application_entry(directory, fixed, source, oracle, workers, false);
+        source_application_entry(directory, fixed, source, oracle, workers, true);
         return;
     }
     throw std::invalid_argument("case is not approved for the shared AQE fixture");

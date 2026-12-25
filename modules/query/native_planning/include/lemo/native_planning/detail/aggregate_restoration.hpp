@@ -3,6 +3,8 @@
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 
 namespace lemo::aggregate_detail {
+// Diagnostic only. The caller authenticates the definition before reporting it.
+const char *statistic_logical_name(const catalyst::NativeAggregateFunction &);
 struct AggregateInspection {
     std::string identity;
     bool intrinsic_filter;

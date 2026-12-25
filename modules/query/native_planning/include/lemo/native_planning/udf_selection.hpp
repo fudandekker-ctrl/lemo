@@ -23,6 +23,16 @@ public:
             bits_ |= bit(id);
         }
     }
+    // Derive shared eligibility from one policy, independently of the
+    // backend mode or the choices made by unrelated function families.
+    template<class Predicate>
+    static constexpr DialectSet where(Predicate accepts) {
+        DialectSet result;
+        result.bits_ = 0;
+        for (const auto &profile : dialect_profiles)
+            if (accepts(profile)) result.bits_ |= bit(profile.id);
+        return result;
+    }
     constexpr bool contains(Dialect id) const { return (bits_ & bit(id)) != 0; }
 private:
     static_assert(static_cast<unsigned>(Dialect::Count) < 32);
@@ -127,7 +137,7 @@ constexpr bool complete(const LogicalUdf<Id> (&logical)[N], const PhysicalUdf<Id
             if (!candidate.has_provider() || !domains(candidate.when.domain)) return false;
             bool reachable = false;
             covered |= domains(candidate.when.domain);
-            for (auto profile : dialect_profiles) for (unsigned bits = 0; bits < 4; ++bits) {
+            for (const auto &profile : dialect_profiles) for (unsigned bits = 0; bits < 4; ++bits) {
                 const Facts facts{profile.id, candidate.when.domain, bool(bits & 1), bool(bits & 2)};
                 reachable |= candidate.when.matches(facts);
                 size_t matches = 0;

@@ -130,16 +130,16 @@ execution::PlanningBorrow<const NativeQueryTable> native_scan_source(c::Table::P
     return access.cast<const NativeQueryTable>(table);
 }
 namespace {
-void check_query_dialect(d::Connection &connection, NativeQueryDialect dialect) {
-    require(query_dialect_profile(dialect).id == binding_dialect(connection),
+void check_query_dialect(d::Connection &connection, const NativeQuery &query) {
+    require(query_dialect_profile(query.dialect).id == binding_dialect(connection),
         "Catalyst query dialect does not match the binding connection");
     // A plan without function snapshots still has to honor the session mapping.
-    check_native_binding_environment(connection);
+    check_native_binding_environment(connection, query.division_policy());
 }
 }
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
-    check_query_dialect(connection, query.dialect);
+    check_query_dialect(connection, query);
     size_t expanded_entries=0;
     BoundValues values;
     return Builder(connection, std::move(read_builder),expanded_entries,values).build(query);
@@ -147,7 +147,7 @@ c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const Native
 c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     require(bool(connection),"Catalyst bound ingress requires its controlled native Connection");
-    check_query_dialect(*connection.get(), query.dialect);
+    check_query_dialect(*connection.get(), query);
     auto access=execution::CurrentAccess::get();
     auto values=c::NodeFactory<NativeInlineTableEvaluator>::make(access,connection);
     size_t expanded_entries=0;

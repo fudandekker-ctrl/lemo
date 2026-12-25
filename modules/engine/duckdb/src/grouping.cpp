@@ -2,7 +2,6 @@
 #include <duckdb/common/type_visitor.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/main/client_context.hpp>
 namespace lemo {
 PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &connection,
@@ -10,8 +9,7 @@ PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &connec
     if (!key || !key->GetReturnType().IsComplete()) throw std::invalid_argument("native grouping key is missing or incomplete");
     bool requires_representative = false;
     connection.context->RunFunctionInTransaction([&] {
-        const auto type = key->GetReturnType();
-        requires_representative = duckdb::ExpressionBinder::PushCollation(*connection.context, key, type);
+        requires_representative = apply_native_comparison_key(*connection.context, key);
         duckdb::TypeVisitor::VisitReplace(key->GetReturnType(), [](const duckdb::LogicalType &part) {
             duckdb::Vector input(part, duckdb::idx_t(0)), hashes(duckdb::LogicalType::HASH, duckdb::idx_t(0));
             duckdb::VectorOperations::Hash(input, hashes, 0);
@@ -19,6 +17,15 @@ PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &connec
         });
     });
     return {std::move(key), requires_representative};
+}
+bool native_direct_hash_key(duckdb::Connection &connection, const duckdb::LogicalType &type) {
+    auto prepared = prepare_native_grouping_key(connection,
+        duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+    if (prepared.requires_representative) return false;
+    const auto *slot = dynamic_cast<const duckdb::BoundReferenceExpression *>(prepared.key.get());
+    if (!slot || slot->Index() != 0 || !slot->GetReturnType().EqualsIncludingCollation(type))
+        throw std::invalid_argument("native Hash preparation changed its scalar slot/type");
+    return true;
 }
 bool native_grouping_type_supported(duckdb::Connection &connection, const duckdb::LogicalType &type) {
     try {

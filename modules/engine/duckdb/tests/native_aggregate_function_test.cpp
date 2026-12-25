@@ -1,3 +1,4 @@
+#include "lemo/duckdb/binding_environment.hpp"
 #include <cmath>
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -433,6 +434,13 @@ void run() {
     d::Connection collated(collated_database);
     query(collated,"SET default_collation='nocase'");
     rejects([&]{lemo::restore_native_aggregate_function(collated,*string_max);},"binding environment changed");
+    const auto text = attr("text", d::LogicalType::VARCHAR);
+    const auto nested_text = attr("nested", d::LogicalType::STRUCT({{"field", d::LogicalType::VARCHAR}}));
+    for (const auto &value : {text, nested_text}) {
+        check(lemo::bind_native_collect_set(con, value)->resolved(), "binary strings support set membership");
+        rejects([&] { lemo::bind_native_collect_set(collated, value); }, "binary-stable");
+        check(lemo::bind_native_collect_list(collated, value)->resolved(), "list collection has no membership key");
+    }
     auto x=attr("x",d::LogicalType::INTEGER),y=attr("y",d::LogicalType::INTEGER),f=attr("f",d::LogicalType::BOOLEAN);
     lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(c::LogicalPlan::Attributes{x,y,f}));
     c::RewriteDistinctAggregateBindings bindings;
@@ -556,10 +564,33 @@ TEST(CatalystNativeAggregate, UndefinedStatisticsKeepTheirPolicyAcrossRestore) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](Access &) {
         d::DuckDB db(nullptr);
-        d::Connection baseline(db), spark(db);
-        query(spark, "SET SESSION dialect_compatibility_mode='SPARK'");
+        d::Connection baseline(db), spark(db), pg(db);
+        lemo::configure_binding_dialect(spark, lemo::SqlDialect::Spark, lemo::DivisionPolicy::Error);
+        lemo::configure_binding_dialect(pg, lemo::SqlDialect::Postgres);
         auto x = attr("x", d::LogicalType::DOUBLE), y = attr("y", d::LogicalType::DOUBLE);
-        for (auto *session : {&baseline, &spark}) {
+        for (auto *session : {&baseline, &spark, &pg}) {
+            const bool spark_default = session == &spark;
+            const auto implicit = lemo::bind_native_catalyst_aggregate(*session, "corr", {x, y});
+            const auto policy = spark_default ? c::Literal::false_literal() : c::Literal::true_literal();
+            const auto overridden = lemo::bind_native_catalyst_aggregate(*session, "corr", {x, y, policy});
+            EXPECT_EQ(implicit->definition()->name(), spark_default ? "corr_null" : "corr");
+            EXPECT_EQ(overridden->definition()->name(), spark_default ? "corr" : "corr_null");
+            EXPECT_EQ(overridden->children().size(), 2U);
+            const auto singleton = "SELECT 0 AS part, 1::DOUBLE AS x, 2::DOUBLE AS y";
+            const auto result = execute(*session, implicit, singleton, false, true);
+            EXPECT_EQ(result.IsNull(), spark_default);
+            if (!result.IsNull()) EXPECT_TRUE(std::isnan(result.GetValue<double>()));
+            const auto compare_merge = [&](const std::string &source, bool expect_null) {
+                const auto columns = "x::DOUBLE, y::DOUBLE FROM " + source;
+                const auto merged = execute(*session, implicit, "SELECT part, " + columns, false, true);
+                const auto direct = execute(*session, implicit, "SELECT " + columns);
+                EXPECT_EQ(direct.IsNull(), expect_null);
+                if (!direct.IsNull()) EXPECT_NEAR(direct.GetValue<double>(), 1.0, 1e-12);
+                equal(merged, direct, "partial and complete CORR disagree");
+            };
+            compare_merge("(VALUES (0, 1, 1)) pairs(part, x, y) WHERE false", true);
+            compare_merge("(VALUES (0, NULL, NULL), (1, NULL, NULL)) pairs(part, x, y)", true);
+            compare_merge("(VALUES (0, 1, 1), (1, 2, 2)) pairs(part, x, y)", false);
             const auto verify = [&](Fn nullable, Fn native, const char *null_name, const char *nan_name) {
                 SCOPED_TRACE(nan_name);
                 EXPECT_EQ(nullable->definition()->name(), null_name);

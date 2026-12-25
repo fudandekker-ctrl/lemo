@@ -327,7 +327,7 @@ void dialect_admission(d::Connection &owner) {
     query.native_blocks.emplace_back();
     query.dialect = NativeQueryDialect::Postgres174V1;
     rejects([&] { build_catalyst_query(connection, query); }, "query dialect does not match");
-    configure_native_query_dialect(connection, query.dialect);
+    configure_native_query_dialect(connection, query);
     check(build_catalyst_query(connection, query)->resolved(), "PG accepts an empty projection");
     auto legacy = query;
     legacy.dialect = NativeQueryDialect::Unspecified;
@@ -336,6 +336,15 @@ void dialect_admission(d::Connection &owner) {
     check(!result->HasError(), "change the backend mode after PG configuration");
     rejects([&] { build_catalyst_query(connection, query); }, "incompatible dialect setting");
     check(build_catalyst_query(owner, legacy)->resolved(), "a sibling session retains its original profile");
+
+    d::Connection spark(*owner.context->db);
+    query.dialect = NativeQueryDialect::Spark401V1;
+    query.spark_ansi = false;
+    configure_native_query_dialect(spark, query);
+    freeze_native_binding_environment(spark);
+    check(build_catalyst_query(spark, query)->resolved(), "non-ANSI query admitted on its own session");
+    query.spark_ansi = true;
+    rejects([&] { build_catalyst_query(spark, query); }, "incompatible division policy");
 }
 void zero_column_project(d::Connection &connection) {
     NativeQuery query;query.relational=LogicalPlan{};
@@ -2321,6 +2330,22 @@ void window_function_lp_ingress(d::Connection &connection) {
         check(plan->resolved() && aggregate && bool(aggregate->filter())==filtered &&
             aggregate->aggregate_function()->children().size()==call.arguments.size(),
             "canonical aggregate Window retains its full argument tuple and per-call FILTER");
+        if (call.function == "corr") {
+            for (const auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1,
+                    NativeQueryDialect::Postgres174V1}) {
+                d::Connection session(*connection.context->db);
+                query.dialect = dialect;
+                configure_native_query_dialect(session, query);
+                const auto selected = find_window(build_catalyst_query(session, query));
+                const auto alias = planning_cast<const c::Alias>(selected->window_expressions().at(0));
+                const auto window_call = planning_cast<const c::WindowExpression>(alias->child());
+                const auto agg = planning_cast<const c::AggregateExpression>(window_call->window_function());
+                const auto native = planning_cast<const c::NativeAggregateFunction>(agg->aggregate_function());
+                const auto expected = dialect == NativeQueryDialect::Spark401V1 ? "corr_null" : "corr";
+                check(native && native->definition()->name() == expected && bool(agg->filter()) == filtered,
+                    "two-input Window CORR must follow the query profile without losing FILTER");
+            }
+        }
         if(filtered)check((*aggregate->filter())->references().subset_of(window->child()->output_set()),"Window FILTER remains in its actual child scope");
     }
     auto filtered=test::scan_query_fixture("fallible_window_argument",source);
@@ -9088,7 +9113,7 @@ void register_scalar_query(const std::string &name, NativeQuery query, Verify ve
                 const auto decoded = decode_native_query(encode_native_query(query));
                 ASSERT_EQ(decoded.dialect, query.dialect);
                 d::Connection connection(fixture.database);
-                configure_native_query_dialect(connection, decoded.dialect);
+                configure_native_query_dialect(connection, decoded);
                 freeze_native_binding_environment(connection);
                 using Mode = d::DialectCompatibilityMode;
                 ASSERT_EQ(static_cast<Mode>(native_expression_dialect(connection)),
@@ -9175,6 +9200,40 @@ void register_runtime_precision(const char *name, const char *logical, const cha
 void register_scalar_contract_cases() {
     namespace cases = lemo::test::scalar_cases;
     register_ingress("scalar_registry_coverage", [](IngressFixture &) { cases::check_coverage(); });
+    register_ingress("division_policy_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using K = NativeScalarKernel;
+            using Dialect = NativeQueryDialect;
+            BoundExpression divide{ExpressionKind::Divide, {LogicalTypeId::Double}, true};
+            divide.children = {cases::real("7"), cases::real("-0.0")};
+            auto query = scalar_constant_query(std::make_shared<const BoundExpression>(divide));
+            for (auto dialect : {Dialect::Postgres174V1, Dialect::Spark401V1, Dialect::Unspecified}) {
+                query.dialect = dialect;
+                query.spark_ansi.reset();
+                if (dialect == Dialect::Spark401V1) query.spark_ansi = false;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                const auto plan = admitted_scalar_query(origin, query);
+                const auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                const auto expected = dialect == Dialect::Postgres174V1 ? K::GuardedFloatingError :
+                    dialect == Dialect::Spark401V1 ? K::GuardedFloatingNull : K::FloatingIEEE;
+                cases::bound<c::Divide>("DIVIDE", "main./", expected)(*alias->child());
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                if (dialect == Dialect::Postgres174V1) {
+                    rejects([&] { (void)compiler.evaluate_constant(alias->child()); }, "zero");
+                } else {
+                    const auto value = compiler.evaluate_constant(alias->child());
+                    if (dialect == Dialect::Spark401V1) EXPECT_TRUE(value.IsNull());
+                    else EXPECT_EQ(value.GetValue<double>(), -std::numeric_limits<double>::infinity());
+                }
+            }
+        });
+    });
     for (const auto &sample : cases::samples())
         register_scalar_sample(std::string("scalar_registry_") + sample.name, sample);
     // The unary LOG alias and fixed-point example alone cannot distinguish

@@ -72,9 +72,8 @@ void require(bool value, const char *message, const char *file=__builtin_FILE(),
 }
 using native_read_detail::contains_planning_subquery;
 using native_read_detail::SubqueryReadScope;
-constexpr native_read_detail::ReadChecks checks(native_read_detail::ReadChecks::Stage::Optimization);
-
-void check_window(const c::Window &node, duckdb::Connection &connection) {
+void check_window(const c::Window &node, duckdb::Connection &connection,
+        const native_read_detail::ReadChecks &checks) {
     // WindowExecBase accepts the real child; distribution and ordering are
     // prepared later. Each child/consumer is independently admitted by visit.
     if (node.is_streaming() || node.window_expressions().empty())
@@ -161,12 +160,14 @@ void check_window(const c::Window &node, duckdb::Connection &connection) {
         const auto bound=compile_native_basic_window_expression(connection,*checked,c::AttributeSeq(visible));
         require(bound->GetReturnType().EqualsIncludingCollation(named->data_type()) && named->resolved() &&
             named->nullable()==expression->window_function()->nullable(),"native Window output differs from its actual native definition");
+        if (native) checks.describe_statistic(*native);
     }
     require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");
 }
 } // namespace
 void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase,
-        const NativeReadCacheLeaf &cache_leaf) {
+        const NativeReadCacheLeaf &cache_leaf, std::string *binding_summary) {
+    const native_read_detail::ReadChecks checks(native_read_detail::ReadChecks::Stage::Optimization, binding_summary);
     native_read_detail::ValidationTrace trace(phase == c::OptimizerReadPhase::Before ? "optimizer.before" : "optimizer.after");
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
@@ -303,7 +304,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             enqueue_children(pending,node);return;
         }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
-            check_window(*window,connection);
+            check_window(*window, connection, checks);
             enqueue_children(pending,node);
             return; // Window owns its native window verifier, never scalar/aggregate buffers.
         }

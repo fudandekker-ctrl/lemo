@@ -189,7 +189,7 @@ OrderObservations execute(const Built &built,const std::string &source,DuckDBExe
         const auto schema=discover_parquet_table({path}).schema;
         f::check(schema.size()==frozen.size(),"downloaded reducer schema width differs from frozen artifact");
         for(size_t i=0;i<schema.size();++i)f::check(schema[i].name==frozen[i].name &&
-            schema[i].type==frozen[i].type,
+            scalar_storage_type(schema[i].type)==frozen[i].type,
             "downloaded reducer storage column/type differs from frozen artifact");
         const auto query="SELECT * FROM read_parquet("+sql_string(path.string())+")";
         auto emitted=connection.Query(query),ordered=connection.Query(query+" ORDER BY 1 ASC NULLS FIRST");

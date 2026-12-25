@@ -73,8 +73,9 @@ def functions_in_values(binary, settings, db):
 
 
 def try_divide_values(binary, settings, db):
-    verify_cli_batches(binary, (("SELECT * FROM VALUES (TRY_DIVIDE(5, 2), TRY_DIVIDE(5, 0), 10 + TRY_DIVIDE(5, 0))",
-             ['2.5\t' + r'\N' + '\t' + r'\N']),), settings, timeout=15)
+    verify_cli_batches(binary, (("SELECT * FROM VALUES (TRY_DIVIDE(5, 2), TRY_DIVIDE(5, 0), "
+              "10 + TRY_DIVIDE(5, 0), TRY_MOD(5D, 2D), TRY_MOD(5D, -0.0D), TRY_DIVIDE(1D, -0.0D))",
+             ['\t'.join(['2.5', r'\N', r'\N', '1.0', r'\N', r'\N'])]),), settings, timeout=15)
 
 
 def try_divide_rows(binary, settings, db):

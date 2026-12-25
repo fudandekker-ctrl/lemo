@@ -28,6 +28,7 @@ class NativeQueryTable;
 namespace catalyst {
 class DataSourceRelation;
 class WindowExpression;
+class NativeAggregateFunction;
 }
 
 namespace native_read_detail {
@@ -43,7 +44,7 @@ struct SubqueryReadScope {
 class ReadChecks {
 public:
     enum class Stage { Analysis, Optimization };
-    constexpr explicit ReadChecks(Stage stage) : stage_(stage) {}
+    constexpr explicit ReadChecks(Stage stage, std::string *summary = nullptr) : stage_(stage), summary_(summary) {}
 
     execution::PlanningBorrow<const NativeQueryTable> check_source(
         const execution::PlanningBorrow<const catalyst::DataSourceRelation> &) const;
@@ -54,6 +55,7 @@ public:
     void check_expand_projections(const catalyst::Expand &, duckdb::Connection &) const;
     void check_aggregate(const catalyst::Aggregate &, const catalyst::LogicalPlan::Attributes &,
         const CatalystExpressionCompiler &, duckdb::Connection &) const;
+    void describe_statistic(const catalyst::NativeAggregateFunction &) const;
     void check_window_group_limit(const catalyst::WindowGroupLimit &, duckdb::Connection &) const;
     execution::PlanningBorrow<const catalyst::WindowGroupLimit> check_window_candidate(
         const catalyst::Window &, duckdb::Connection &) const;
@@ -88,6 +90,7 @@ private:
     void unsupported(const std::string &, const char *file = __builtin_FILE(),
         int line = __builtin_LINE()) const;
     Stage stage_;
+    std::string *summary_;
 };
 
 bool contains_planning_subquery(const catalyst::Expression::Ptr &);

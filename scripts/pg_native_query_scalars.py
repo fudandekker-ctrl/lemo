@@ -90,6 +90,14 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         for case_id, (native_scalar_sql, native_scalar_mode) in native_scalar_cases:
             if not selected(case_id, 'distributed_scalar_families'):
                 continue
+            if case_id in ('double_division_as_numeric', 'length_functions'):
+                lines, errors, _, _ = client.query("EXPLAIN " + native_scalar_sql)
+                assert not errors, errors
+                plan = '\n'.join(row[0] for row in lines)
+                assert 'udf_policy dialect=postgres_17_4_v1 source=dialect division=error' in plan, plan
+                expected = ('udf logical=DIVIDE physical=main./ kernel=GuardedFloatingError' if case_id == 'double_division_as_numeric'
+                            else 'udf logical=LENGTH physical=main.char_length kernel=Catalog')
+                assert expected in plan, plan
             native_scalar_oracle=native_scalar_sql
             native_scalar_oracle=native_scalar_oracle.replace('octet_length(', 'strlen(').replace('btrim(', 'trim(')
             native_scalar_actual,native_scalar_errors,native_scalar_desc,_=client.query(native_scalar_sql)

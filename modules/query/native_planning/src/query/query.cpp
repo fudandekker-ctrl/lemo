@@ -71,9 +71,10 @@
 #include <stdexcept>
 
 namespace lemo {
-void configure_native_query_dialect(duckdb::Connection &connection, NativeQueryDialect dialect) {
-    const auto profile = query_dialect_profile(dialect);
-    if (profile.id != SqlDialect::Default) configure_binding_dialect(connection, profile.id);
+void configure_native_query_dialect(duckdb::Connection &connection, const NativeQuery &query) {
+    const auto division = query.division_policy();
+    const auto &profile = query_dialect_profile(query.dialect);
+    if (profile.id != SqlDialect::Default) configure_binding_dialect(connection, profile.id, division);
 }
 namespace {
 namespace d=duckdb;

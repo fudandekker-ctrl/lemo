@@ -199,6 +199,7 @@ struct SessionOptions {
     std::optional<std::string> time_zone;
     std::string current_namespace{default_namespace};
     std::optional<bool> variable_substitute;
+    std::optional<bool> ansi_enabled;
     std::optional<bool> double_quoted_identifiers;
     std::optional<bool> order_by_ordinal;
     std::optional<bool> group_by_ordinal;
@@ -289,6 +290,7 @@ struct BoundQuery {
     std::vector<bool> void_output_columns;
 };
 
-BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings);
+BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings,
+    std::optional<bool> ansi_enabled = std::nullopt);
 StatementPlan bind_insert(BoundQuery input, SourceBinding target, const InsertQuery &insert);
 }

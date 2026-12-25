@@ -293,6 +293,38 @@ INSTANTIATE_TEST_SUITE_P(Dialects, NativeDivisionMatrix, testing::Combine(testin
         return std::string(std::get<0>(info.param).name) + std::get<1>(info.param).name;
     });
 
+TEST(NativeLeafContract, SharedPoliciesSelectIndependentlyAcrossFamilies) {
+    namespace u = lemo::udf;
+    using D = lemo::SqlDialect;
+    enum class Op { Text, Correlation };
+    constexpr u::LogicalUdf<Op> ops[] = {{Op::Text, "text", 1, 1}, {Op::Correlation, "correlation", 2, 2}};
+    using Candidate = u::PhysicalUdf<Op, const char *>;
+    constexpr Candidate choices[] = {
+        {Op::Text, "length", {u::Domain::Standard,
+            u::DialectSet::where([](const auto &p) { return p.text_length == lemo::TextLengthPolicy::Length; })}},
+        {Op::Text, "char_length", {u::Domain::Standard,
+            u::DialectSet::where([](const auto &p) { return p.text_length == lemo::TextLengthPolicy::CharLength; })}},
+        {Op::Correlation, "corr", {u::Domain::Standard,
+            u::DialectSet::where([](const auto &p) { return p.single_pair == lemo::SinglePairCorrelation::Native; })}},
+        {Op::Correlation, "corr_null", {u::Domain::Standard,
+            u::DialectSet::where([](const auto &p) { return p.single_pair == lemo::SinglePairCorrelation::Null; })}},
+    };
+    static_assert(u::complete(ops, choices));
+    constexpr Candidate gap[] = {choices[0], choices[2], choices[3]};
+    constexpr Candidate overlap[] = {choices[0], choices[1], choices[2], choices[3],
+        {Op::Text, "extra", {u::Domain::Standard, D::Spark}}};
+    static_assert(!u::complete(ops, gap));
+    static_assert(!u::complete(ops, overlap));
+    EXPECT_STREQ(u::select(ops[0], 1, {D::Default}, choices), "length");
+    EXPECT_STREQ(u::select(ops[0], 1, {D::Spark}, choices), "length");
+    EXPECT_STREQ(u::select(ops[0], 1, {D::Postgres}, choices), "char_length");
+    EXPECT_STREQ(u::select(ops[1], 2, {D::Default}, choices), "corr");
+    EXPECT_STREQ(u::select(ops[1], 2, {D::Spark}, choices), "corr_null");
+    EXPECT_STREQ(u::select(ops[1], 2, {D::Postgres}, choices), "corr");
+    EXPECT_THROW(u::select(ops[0], 1, {D::Spark}, overlap), std::invalid_argument);
+    EXPECT_THROW(u::select(ops[0], 1, {D::Postgres}, gap), std::invalid_argument);
+}
+
 TEST(NativeLeafContract, EmptyProviderCannotSatisfyCoverage) {
     namespace u = lemo::udf;
     enum class Op { Unary };

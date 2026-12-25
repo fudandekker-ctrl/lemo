@@ -1204,7 +1204,7 @@ NULL 裁剪、两 read/类型探针和旧快照不支持的 DECIMAL fallback 拒
 
 [IntegralDivision owner](catalyst-rules.md#integral-division-type-coercion)统一维护固定源位置、精确三种整数提升、DivModLike/IntegralDivide节点与原生资格/待办、验证报告。永久结构沿BinaryArithmetic保留nullable=true、固定BIGINT结果、mode/overflow和内部 `/`/SQL `div`区别；native provider的固定返回域受节点验证。普通Add/Subtract/Multiply继续走原绑定与证明，IntegralDivide绝不获得交换/重结合资格。
 
-准入要求精确 BIGINT、无类型附件，并启用 ANSI 与原生除零报错配置，实际Task计算及错误顺序由DuckDB提供。Decimal NativeInputType为native类型族描述，抽象类型自动转换仍未核证时拒绝。完整Decimal/interval、Legacy/TRY、Spark右先求值/JVM代码生成、异常上下文及生产PG/Task恢复没有由此闭合。[Divide自身、原类型规则和非双Decimal分析前置](catalyst-rules.md#division-type-coercion)已迁限定域；双Decimal及完整默认接线仍缺，不能用已存在BinaryArithmetic名字推定全域已迁。
+准入要求精确 BIGINT、无类型附件，节点模式必须符合[除零策略](planning-kernel.md#查询语义环境的固定与执行交接)。实际 Task 计算及错误顺序由 DuckDB 提供。Decimal NativeInputType为native类型族描述，抽象类型自动转换仍未核证时拒绝。完整Decimal/interval、Legacy/TRY、Spark右先求值/JVM代码生成、异常上下文及生产PG/Task恢复没有由此闭合。[Divide自身、原类型规则和非双Decimal分析前置](catalyst-rules.md#division-type-coercion)已迁限定域；双Decimal及完整默认接线仍缺，不能用已存在BinaryArithmetic名字推定全域已迁。
 
 [普通PromoteStrings](catalyst-rules.md#string-promotion-type-coercion)已通过原CastSupport/typed NULL Literal和精确TIMESTAMP_TZ matcher接永久BinaryArithmetic/BinaryComparison；普通comparison资格与native目标分开，目标/转换/计算仍由DuckDB提供。string/Decimal的native目标差异、非literal NULL消除未迁、ANSI专用helper及完整环境/父准备边界由该owner统一维护，不能用已有表达式类推断这些已闭合。
 

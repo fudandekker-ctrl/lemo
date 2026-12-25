@@ -26,7 +26,6 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/duckdb/semantic.hpp"
-#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include <algorithm>
@@ -105,12 +104,8 @@ public:
             throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
         // A session default collation may transform even a plain VARCHAR.
         // Binary scalar routing cannot advertise that transformed key as raw.
-        auto grouped = prepare_native_grouping_key(*connection,
-            duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
-        const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
-        if (grouped.requires_representative) return false;
-        if (!facts->non_null_inputs_produce_non_null || !reference || reference->Index() != 0 ||
-            !reference->GetReturnType().EqualsIncludingCollation(type))
+        if (!native_direct_hash_key(*connection, type)) return false;
+        if (!facts->non_null_inputs_produce_non_null)
             throw std::invalid_argument("native Join hash preparation changed its scalar slot/type");
         return true;
     }

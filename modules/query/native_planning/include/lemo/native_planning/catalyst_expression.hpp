@@ -94,6 +94,7 @@ private:
     CompileMatch compile_scalar_and_string(const catalyst::Expression::Ptr &, CompilationScope &) const;
     CompileMatch compile_lambda_and_higher_order(const catalyst::Expression::Ptr &, CompilationScope &) const;
     CompileMatch compile_scalar_adapters(const catalyst::Expression::Ptr &, CompilationScope &) const;
+    CompileMatch compile_binary_arithmetic(const catalyst::Expression::Ptr &, CompilationScope &) const;
     CompileMatch compile_arithmetic_and_predicates(const catalyst::Expression::Ptr &, CompilationScope &) const;
     CompileMatch compile_collection_and_conditional(const catalyst::Expression::Ptr &, CompilationScope &) const;
     duckdb::unique_ptr<duckdb::Expression> compile_bound(const catalyst::Expression::Ptr &, CompilationScope &) const;

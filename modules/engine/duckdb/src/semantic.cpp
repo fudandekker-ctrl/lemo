@@ -1,4 +1,5 @@
 #include "lemo/duckdb/semantic.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -332,6 +333,16 @@ d::unique_ptr<d::Expression> bind_native_cast(d::Connection &connection,
     });
     return result;
 }
+bool apply_native_comparison_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key) {
+    require(key && key->GetReturnType().IsComplete(), "native comparison key is missing or incomplete");
+    // Keep the type alive when the binder replaces the input expression.
+    const auto type = key->GetReturnType();
+    switch (dialect_profile(binding_dialect(context)).keys) {
+    case ComparisonKeyPolicy::NativeCollation:
+        return d::ExpressionBinder::PushCollation(context, key, type);
+    }
+    throw std::invalid_argument("unsupported dialect comparison key policy");
+}
 d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d::unique_ptr<d::Expression> left,
     d::unique_ptr<d::Expression> right, d::ExpressionType operation) {
     require(bool(left) && bool(right), "native comparison operand is missing");
@@ -342,8 +353,8 @@ d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d
         require(d::BoundComparisonExpression::IsComparison(operation), "invalid native comparison operation");
         const auto common = d::BoundComparisonExpression::BindComparison(*connection.context, type, type, operation);
         require(common.EqualsIncludingCollation(type), "native comparison requires explicit operand casts");
-        d::ExpressionBinder::PushCollation(*connection.context, left, type);
-        d::ExpressionBinder::PushCollation(*connection.context, right, type);
+        apply_native_comparison_key(*connection.context, left);
+        apply_native_comparison_key(*connection.context, right);
         result = d::BoundComparisonExpression::Create(operation,std::move(left),std::move(right));
     });
     return result;

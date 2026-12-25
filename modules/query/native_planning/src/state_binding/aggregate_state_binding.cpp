@@ -4,11 +4,28 @@
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <stdexcept>
 #include <utility>
 namespace lemo {
 namespace {
 namespace d=duckdb;namespace c=catalyst;
+// An exportable state and a combine callback alone do not prove that the
+// catalog can reconstruct its parameterized aggregate. Bind both consumers
+// to a typed slot, without touching data or running the user aggregate.
+void check_merge_contract(d::Connection &connection, const d::LogicalType &state, const d::LogicalType &result) {
+    const auto argument = [&] {
+        d::vector<d::unique_ptr<d::Expression>> args;
+        args.push_back(d::make_uniq<d::BoundReferenceExpression>(state, 0));
+        return args;
+    };
+    const auto merge = bind_native_aggregate(connection, "main", "combine_aggr", argument());
+    if (!merge->GetReturnType().EqualsIncludingCollation(state))
+        throw std::invalid_argument("Native aggregate merge changed exported state type");
+    const auto finalized = bind_native_scalar(connection, "main", "finalize", argument());
+    if (!finalized->GetReturnType().EqualsIncludingCollation(result))
+        throw std::invalid_argument("Native aggregate finalization changed native result type");
+}
 bool same_native_facts(const NativeAggregateProperties &a,const NativeAggregateProperties &b) {
     if(!a.expression.type.EqualsIncludingCollation(b.expression.type) || a.expression.foldable!=b.expression.foldable ||
         a.expression.consistent!=b.expression.consistent || a.expression.volatile_expression!=b.expression.volatile_expression ||
@@ -32,8 +49,12 @@ NativeAggregateStateBinding::GCArgs NativeAggregateStateBinding::prepare(executi
     if (!state.IsAggregateState() || !state.IsComplete() ||
         !state_expression->GetReturnType().EqualsIncludingCollation(state) || !native_facts.has_combine ||
         !call->Function().HasGetStateTypeCallback() || !call->Function().HasStateCombineCallback() ||
+        !call->Function().HasStateInitCallback() || !call->Function().HasStateFinalizeCallback() ||
         call->Function().HasExportAggregateStateCallback() != call->Function().HasImportAggregateStateCallback())
         throw std::invalid_argument("Native aggregate state does not have a qualified native restoration/codec contract");
+    // Compare to the actual aggregate, before any outer result projection
+    // (notably the private NDV register projection).
+    check_merge_contract(connection, state, call->GetReturnType());
     auto carrier = native_boundary_vector_type(state);
     auto arguments = native_facts.argument_types;
     auto stored_definition = access.member(definition);

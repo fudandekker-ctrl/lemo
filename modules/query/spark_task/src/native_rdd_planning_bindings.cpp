@@ -151,12 +151,7 @@ void NativeHashShuffleBinding::validate_comparison_domain(d::Connection &connect
         // A Project may already have materialized the comparison key. Require
         // its actual expression lineage, even for an intermediate aggregate.
         if (native_prepared_group_key(connection, attributes.at(input_ordinals().at(i)), child)) continue;
-        // An unannotated VARCHAR can still inherit default_collation.
-        // Use the same DuckDB collation preparation as GROUP BY and equality.
-        auto prepared = prepare_native_grouping_key(connection, d::make_uniq<d::BoundReferenceExpression>(type, 0));
-        const auto *slot = dynamic_cast<const d::BoundReferenceExpression *>(prepared.key.get());
-        require(!prepared.requires_representative && slot && slot->Index() == 0 &&
-            slot->GetReturnType().EqualsIncludingCollation(type),
+        require(native_direct_hash_key(connection, type),
             "native Hash requires a prepared binary key for the effective collation");
     }
 }
@@ -1294,11 +1289,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(native_join_hash_type(type,true) && !type.HasAlias() &&
             (!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())),
             "native aggregate grouping is outside the qualified scalar domain");
-        auto prepared=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(type,0));
-        const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(prepared.key.get());
-        require(native_prepared_group_key(connection,group,request.child) ||
-            (!prepared.requires_representative && reference && reference->Index()==0 &&
-             reference->GetReturnType().EqualsIncludingCollation(type)),
+        require(native_prepared_group_key(connection, group, request.child) || native_direct_hash_key(connection, type),
             "native aggregate grouping requires unchanged or authenticated prepared scalar identity");
         groups.push_back(uint32_t(ordinal));
     }
@@ -2002,6 +1993,9 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
         e::PlanningBorrow<const e::window::WindowExec> actual, NativeRDDOutputLayout::Ptr layout,
         NativeHashShuffleBinding::Ptr hash) {
     validate_prepared(node, actual, layout, hash, *layout->owner());
+    // An inherited partitioning has no new Exchange to check the effective
+    // collation. Window partitions compare the actual slots as SQL values.
+    if (hash) hash->validate_comparison_domain(connection, {});
     auto access = e::CurrentAccess::get();
     if(const auto candidate=access.cast<const NativeWindowGroupLimitPlanningRDD>(layout->owner())) {
         // validate_prepared authenticated the actual Final / Partial / Hash

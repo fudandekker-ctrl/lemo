@@ -22,8 +22,10 @@ constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
     {c::StringUnaryKind::Chr, "CHR", 1, 1},
 };
 constexpr udf::PhysicalUdf<c::StringUnaryKind, const char *> string_physical[] = {
-    {c::StringUnaryKind::Length, "length", {udf::Domain::Standard, {SqlDialect::Default, SqlDialect::Spark}}},
-    {c::StringUnaryKind::Length, "char_length", {udf::Domain::Standard, SqlDialect::Postgres}},
+    {c::StringUnaryKind::Length, "length", {udf::Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::Length; })}},
+    {c::StringUnaryKind::Length, "char_length", {udf::Domain::Standard,
+        udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::CharLength; })}},
     {c::StringUnaryKind::Length, "octet_length", {udf::Domain::Binary}},
     {c::StringUnaryKind::OctetLength, "octet_length"},
     {c::StringUnaryKind::OctetLength, "strlen", {udf::Domain::Text}},

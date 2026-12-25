@@ -88,8 +88,13 @@ public:
     }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++compilations; return std::make_unique<Compile>();
+        ++compilations;
+        auto session = std::make_unique<Compile>();
+        if (nocase) check(!session->connection().Query("SET SESSION default_collation='nocase'")->HasError(),
+            "Join compile session collation fixture");
+        return session;
     }
+    bool nocase = false;
     mutable int compilations = 0;
 private: explicit Services(std::shared_ptr<NativeSparkContext> context):context_(std::move(context)){}
     std::weak_ptr<Services> owner_;const std::shared_ptr<NativeSparkContext> context_;
@@ -183,6 +188,24 @@ void exercise(const TableDefinition &fixed) {
             compiled.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
             compiled.computation->fragment().partitioning.keys.size()==2 && splits.value()==2,
             "Join compilation did not preserve two fresh Task ports or resplit input");
+        // Keep the two binary routes but change the late compiler's text comparison.
+        {
+            auto text_exchange = [](const auto &scan) {
+                return test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+                    test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{scan->output().at(1)}, 2), scan);
+            };
+            auto l = text_exchange(left_scan), r = text_exchange(right_scan);
+            auto lhs = test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(l, left_source));
+            auto rhs = test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(r, right_source));
+            auto text_plan = test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                e::SparkPlan::Expressions{l->output().at(1)}, e::SparkPlan::Expressions{r->output().at(1)},
+                test::native_rdd::make<c::Inner>(), c::BuildRight, std::nullopt, l, r);
+            auto text_join = test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(text_plan, lhs, rhs));
+            check(compile_native_rdd_region(*text_join).ports.size() == 2, "binary text Join preserves both routes");
+            services->nocase = true;
+            rejects([&] { compile_native_rdd_region(*text_join); }, "prepared binary key");
+            services->nocase = false;
+        }
         auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
             test::native_rdd::make<c::Alias>(plan->output().at(0),"duplicate"),test::native_rdd::make<c::Alias>(plan->output().at(1),"duplicate")},plan);
         auto narrow=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,join));

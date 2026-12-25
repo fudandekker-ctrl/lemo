@@ -26,6 +26,7 @@
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/main/client_context.hpp>
 #include "lemo/execution/planning_heap.hpp"
 #include <duckdb/common/exception.hpp>
@@ -114,11 +115,27 @@ void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
         auto eq=cast<const EqualTo>(result->condition().value());
         check(eq && cast<const CollationKey>(eq->left()) && cast<const CollationKey>(eq->right()) && eq->resolved(),"source equality contains two bound CollationKey nodes");
         const std::string rows="SELECT l COLLATE "+collation+" l,r COLLATE "+collation+" r FROM "
-            "(VALUES ('AA','aa'),('Hëllö','hello'),('é','é'),(NULL::VARCHAR,'a'),('a',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
+            "(VALUES ('AA','aa'),('Hëllö','hello'),('é','é'),(' a','a'),('a ','a'),(NULL::VARCHAR,'a'),('a',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
         equal_values(compiled(*con,result->condition().value(),q.input(),rows),sql_values(*con,"SELECT l=r FROM ("+rows+") v"),"rewritten key comparison matches native SQL equality including NULL");
         auto safe=rewrite(q,backend,true);
         check(cast<const EqualNullSafe>(safe->condition().value()) && safe->resolved(),"source null-safe equality class retained");
-        equal_values(compiled(*con,safe->condition().value(),q.input(),rows),sql_values(*con,"SELECT l IS NOT DISTINCT FROM r FROM ("+rows+")v"),"rewritten null-safe equality matches native SQL");
+        const auto matches = sql_values(*con, "SELECT l IS NOT DISTINCT FROM r FROM (" + rows + ")v");
+        equal_values(compiled(*con,safe->condition().value(),q.input(),rows),matches,"rewritten null-safe equality matches native SQL");
+        // Use the actual rewritten BLOB expressions, including the NULL pair.
+        // The independent SQL comparison determines which pairs must co-locate.
+        const auto hashes = [&](const Expr &operand) {
+            const auto values = compiled(*con, operand, q.input(), rows);
+            check(values.size() == matches.size(), "collation routing fixture width");
+            d::Vector keys(d::LogicalType::BLOB), hash(d::LogicalType::HASH);
+            for (size_t i = 0; i < values.size(); ++i) keys.SetValue(i, values[i]);
+            d::VectorOperations::Hash(keys, hash, values.size());
+            std::vector<uint64_t> result;
+            for (size_t i = 0; i < values.size(); ++i) result.push_back(hash.GetValue(i).GetValue<uint64_t>());
+            return result;
+        };
+        const auto left = hashes(eq->left()), right = hashes(eq->right());
+        for (size_t i = 0; i < matches.size(); ++i)
+            if (matches[i].GetValue<bool>()) check(left[i] == right[i], "matching Join keys must have equal routing hashes");
         check(rule->apply(result)==result,"key rewrite is idempotent");
     }
     // Compare the compiled rewritten predicate over all candidate pairs with

@@ -90,6 +90,8 @@ public:
 // Execution bytes remain a value. This query-local compilation attachment is
 // never encoded in a Task, diagnostic plan or selected-output definition.
 struct CompiledQuery : ExecutionPlan {
+    // Bounded pre-optimization observations for EXPLAIN, never Task input.
+    std::string udf_bindings;
     // Optional foreground observation. Only the service publishing a successful
     // read may consume this callback. Never transfer it into task definitions.
     std::function<void()> read_published;

@@ -178,6 +178,10 @@ TEST_F(EngineContract, InvalidDialectEnvelopeCannotChangeTheTargetSession) {
     const std::string marker = "postgres_17_4_v1";
     const auto pos = bad.find(marker);
     ASSERT_NE(pos, std::string::npos);
+    bad.erase(pos, marker.size());
+    EXPECT_THROW(adopt_native_binding_environment(worker, bad), std::invalid_argument);
+    EXPECT_EQ(capture_native_binding_environment(worker), original);
+    bad = pg;
     bad.replace(pos, marker.size(), "postgres_17_4_v2");
     EXPECT_THROW(adopt_native_binding_environment(worker, bad), std::invalid_argument);
     bad = pg;
@@ -189,6 +193,28 @@ TEST_F(EngineContract, InvalidDialectEnvelopeCannotChangeTheTargetSession) {
     EXPECT_EQ(binding_dialect(worker), SqlDialect::Default);
     sql("SET SESSION dialect_compatibility_mode='SPARK'");
     EXPECT_THROW(freeze_native_binding_environment(connection), std::invalid_argument);
+}
+
+TEST_F(EngineContract, RecoveredComparisonKeysUseTheProfileAndFrozenCollation) {
+    for (auto dialect : {SqlDialect::Default, SqlDialect::Spark, SqlDialect::Postgres}) {
+        SCOPED_TRACE(static_cast<int>(dialect));
+        d::Connection origin(database), worker(database);
+        if (dialect != SqlDialect::Default) configure_binding_dialect(origin, dialect);
+        ASSERT_FALSE(origin.Query("SET SESSION default_collation='nocase'")->HasError());
+        freeze_native_binding_environment(origin);
+        adopt_native_binding_environment(worker, capture_native_binding_environment(origin));
+        ASSERT_EQ(binding_dialect(*worker.context), dialect);
+        EXPECT_FALSE(native_direct_hash_key(worker, d::LogicalType::VARCHAR));
+        EXPECT_TRUE(native_direct_hash_key(worker, d::LogicalType::VARCHAR_COLLATION("binary")));
+        const auto equals = [&](const char *other) {
+            auto expression = bind_native_comparison(worker, value(d::Value("a")), value(d::Value(other)),
+                d::ExpressionType::COMPARE_EQUAL);
+            return evaluate_native_constant(worker, *expression).GetValue<bool>();
+        };
+        EXPECT_TRUE(equals("A"));
+        EXPECT_FALSE(equals("a "));
+        EXPECT_FALSE(equals(" a"));
+    }
 }
 
 TEST_F(EngineContract, BackendSettingAloneDoesNotAssignAFrontendProfile) {

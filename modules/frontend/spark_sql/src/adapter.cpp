@@ -342,6 +342,7 @@ struct SessionSetting {
 };
 
 constexpr SessionSetting session_settings[] = {
+    {"spark.sql.ansi.enabled", &SessionOptions::ansi_enabled, true},
     {"spark.sql.variable.substitute", &SessionOptions::variable_substitute, true},
     {"spark.sql.ansi.doubleQuotedIdentifiers", &SessionOptions::double_quoted_identifiers, false},
     {"spark.sql.groupByAliases", &SessionOptions::group_by_aliases, true},
@@ -3681,32 +3682,6 @@ Expression date_shift_expression(Expression source, Expression days, bool subtra
         0, 0, {}, {}, 0, {std::move(source), std::move(days)}});
 }
 
-Expression guard_floating_zero_divisor(Expression left, Expression right, Expression result) {
-    const auto type = result->type;
-    const LogicalType boolean{LogicalTypeId::Boolean};
-    const LogicalType integer{LogicalTypeId::Integer};
-    auto zero = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::DoubleLiteral, type, false, 0, 0, {}, "0", 0, {}});
-    auto divisor_is_zero = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Compare, boolean, right->nullable, 0, 0, {}, "=", 0, {right, std::move(zero)}});
-    auto dividend_is_null = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::IsNull, boolean, false, 0, 0, {}, {}, 0, {std::move(left)}});
-    auto checked_dividend = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Case, integer, true, 0, 0, {}, {}, 0,
-        {std::move(dividend_is_null), null_expression(integer), integer_literal(1, '\0')}});
-    // The native integer remainder reports zero division while retaining
-    // strict NULL propagation. Floating arithmetic uses IEEE zero behavior instead.
-    auto zero_branch = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Scalar, integer, true, 0, 0, {}, "mod", 0,
-        {std::move(checked_dividend), integer_literal(0, '\0')}});
-    auto divisor_is_null = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::IsNull, boolean, false, 0, 0, {}, {}, 0, {std::move(right)}});
-    return std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::Case, type, true, 0, 0, {}, {}, 0,
-        {std::move(divisor_is_null), null_expression(type),
-         std::move(divisor_is_zero), cast_expression(std::move(zero_branch), type), std::move(result)}});
-}
-
 Expression null_on_zero_divisor(const Expression &right, Expression result) {
     const auto type = result->type;
     auto zero = cast_expression(integer_literal(0, '\0'), right->type);
@@ -3860,7 +3835,7 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
             ExpressionKind::Divide, real, true, 0, 0, {}, {}, 0, {left, right}});
         if (nonzero_literal) return quotient;
         if (operation == Arithmetic::TryDivide) return null_on_zero_divisor(right, std::move(quotient));
-        return guard_floating_zero_divisor(std::move(left), std::move(right), std::move(quotient));
+        return quotient;
     }
     const bool left_date = left && left->type.kind == LogicalTypeId::Date;
     const bool right_date = right && right->type.kind == LogicalTypeId::Date;
@@ -3968,10 +3943,8 @@ Expression compose_arithmetic(Arithmetic operation, Expression left, Expression 
         auto result = std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Scalar, type, true, 0, 0, {}, "mod", 0, {left, right}});
         if (operation == Arithmetic::TryRemainder) return null_on_zero_divisor(right, std::move(result));
-        Expression remainder = approximate ? guard_floating_zero_divisor(std::move(left), right, std::move(result)) :
-            std::move(result);
-        if (operation == Arithmetic::PositiveModulo) return positive_modulo(std::move(remainder), std::move(right));
-        return remainder;
+        if (operation == Arithmetic::PositiveModulo) return positive_modulo(std::move(result), std::move(right));
+        return result;
     }
     return std::make_shared<const BoundExpression>(BoundExpression{
         kind, type, left->nullable || right->nullable, 0, 0, {}, {}, 0,
@@ -7234,10 +7207,12 @@ std::vector<std::string> normalize_projection_names(NativeQueryBlock &block) {
 
 } // namespace
 
-BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings) {
+BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &bindings,
+        std::optional<bool> ansi_enabled) {
     BoundQuery result;
     auto &query = result.query;
     query.dialect = NativeQueryDialect::Spark401V1;
+    query.spark_ansi = ansi_enabled;
     query.relational.emplace();
     std::optional<std::string> query_timestamp;
     // Binding can insert branch projections before the current query term.

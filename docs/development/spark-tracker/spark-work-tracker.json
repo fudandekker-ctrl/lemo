@@ -1646,8 +1646,8 @@
       "next": "核对新增设置的消费者、缓存及跨版本拒绝。",
       "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "工作区将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。",
+      "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+      "note": "0e2d3f608 将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。工作区接入 Spark 显式算术策略，未标记查询继续继承会话配置。本地 Debug 的协议、连接恢复及 CLI 会话回归通过。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1711,7 +1711,7 @@
       "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
       "published": false,
       "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。工作区加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。未开放通用 UDF 部署。",
+      "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。0e2d3f608 加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。工作区增加浮点除零分支及 EXPLAIN 绑定摘要。本地 Debug 已通过跨连接负零、深层算术和 Spark VALUES 回归。未开放通用 UDF 部署。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1743,8 +1743,8 @@
       "next": "核对各已准入组合的跨分区实测证据及合法回退。",
       "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。8af7a64e7 补充默认与 Spark 模式下字符串 Join 和原始键分桶的回归，保留现有 Hash 合同。",
+      "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+      "note": "比较、排序、分组和 Join 共用 DuckDB 键准备。Hash Exchange 追溯准备键，分区 Join 和窗口在实际编译连接复核路由。已补 Spark 与 PG 标记下的二进制字符串分区 Join、非二进制准备键 Hash 和环境变化拒绝用例。本地 Debug 已通过上述用例及范围 Shuffle、排序和窗口回归。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1776,8 +1776,8 @@
       "next": "按受支持的聚合和分组键核对重建、合并与结果。",
       "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "HashAggregate 的资格、相等和哈希包含冻结环境。8af7a64e7 中六个统计聚合按未定义结果策略选择原生实现，保留原有状态与合并合同。未增加通用 UDAF 注册。",
+      "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+      "note": "HashAggregate 的资格、相等和哈希包含冻结环境。普通与窗口 CORR 共享方言默认值和显式策略，六类统计聚合进入 EXPLAIN。COLLECT_SET 递归核对字符串键，状态资格核对逻辑角色与原生合并、终结签名。本地 Debug 已通过状态绑定、分组、DISTINCT 和窗口回归。未增加通用 UDAF 注册。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -1810,8 +1810,8 @@
       "next": "核定各范围真实执行路径、目标引擎对照和剩余缺口。",
       "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
       "published": false,
-      "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。工作区增加 PG 逐名入口与同为 NONE 的环境隔离用例。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+      "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+      "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。0e2d3f608 增加 PG 逐名入口与同为 NONE 的环境隔离用例。工作区补充 Spark 会话切换、PG 与 Spark 计划说明、Result 定义跨会话复用和拒绝、PG 实际命中、AQE 合并分区后的除法与 CORR 结果，以及带 SQL 保护的列除法换 Worker 重试。本地 Debug 回归通过。实测范围和超时复跑报告见《规划内核》的“规划、复用与跨 Worker 恢复”。跨进程用例由测试驱动重发，未验证调度器自动重派或独立 Spark 集群兼容性。",
       "owner_documents": [
         "docs/design/planning/spark-framework.md#dialect-function-selection",
         "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6689,8 +6689,8 @@
         "next": "核对新增设置的消费者、缓存及跨版本拒绝。",
         "acceptance": "Spark 标记与旧查询隔离，配置漂移、未知标记和不完整环境拒绝，跨连接恢复保留错误策略。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "工作区将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。",
+        "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+        "note": "0e2d3f608 将 Spark 和 PG 的版本化请求写入环境 v3，旧查询保留 v2。Lemo 方言身份独立于 DuckDB 兼容模式。工作区接入 Spark 显式算术策略，未标记查询继续继承会话配置。本地 Debug 的协议、连接恢复及 CLI 会话回归通过。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6762,7 +6762,7 @@
         "acceptance": "同一逻辑操作的不同模式有可区分的结果或错误，等价候选可共享实现，定义不匹配时拒绝。",
         "published": false,
         "delivery": "基础实现（1d73c8b59）、选择诊断（f5b4218f2）及逻辑定义与物理候选（8af7a64e7）已进入 main，后续候选按函数验收。",
-        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。工作区加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。未开放通用 UDF 部署。",
+        "note": "固定模板、显式目录入口、组合表达式和专用函数族共用匹配与完整性检查。77a071677 已加入公共及原生专用标量表与逐名绑定样例的双向核对。% 和 mod 共享逻辑身份，Lambda 索引按引擎的索引基准适配。0e2d3f608 加入方言集合与 PG 文本 LENGTH 入口，BLOB 继续共用原生实现。工作区增加浮点除零分支及 EXPLAIN 绑定摘要。本地 Debug 已通过跨连接负零、深层算术和 Spark VALUES 回归。未开放通用 UDF 部署。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6798,8 +6798,8 @@
         "next": "核对各已准入组合的跨分区实测证据及合法回退。",
         "acceptance": "可匹配的键同桶，结果与单机对照一致。覆盖默认及显式 collation、NULL、NaN 和正负零，未经证明的键不按原值分桶。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "Hash Exchange 按实际输入追溯准备键，只对未准备的 VARCHAR 检查默认 collation。8af7a64e7 补充默认与 Spark 模式下字符串 Join 和原始键分桶的回归，保留现有 Hash 合同。",
+        "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+        "note": "比较、排序、分组和 Join 共用 DuckDB 键准备。Hash Exchange 追溯准备键，分区 Join 和窗口在实际编译连接复核路由。已补 Spark 与 PG 标记下的二进制字符串分区 Join、非二进制准备键 Hash 和环境变化拒绝用例。本地 Debug 已通过上述用例及范围 Shuffle、排序和窗口回归。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6835,8 +6835,8 @@
         "next": "按受支持的聚合和分组键核对重建、合并与结果。",
         "acceptance": "环境或状态身份变化拒绝复用。部分与完整聚合对空组、全 NULL 和 DISTINCT 等价，缺合并证明时选择合法完整组或拒绝。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "HashAggregate 的资格、相等和哈希包含冻结环境。8af7a64e7 中六个统计聚合按未定义结果策略选择原生实现，保留原有状态与合并合同。未增加通用 UDAF 注册。",
+        "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+        "note": "HashAggregate 的资格、相等和哈希包含冻结环境。普通与窗口 CORR 共享方言默认值和显式策略，六类统计聚合进入 EXPLAIN。COLLECT_SET 递归核对字符串键，状态资格核对逻辑角色与原生合并、终结签名。本地 Debug 已通过状态绑定、分组、DISTINCT 和窗口回归。未增加通用 UDAF 注册。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"
@@ -6873,8 +6873,8 @@
         "next": "核定各范围真实执行路径、目标引擎对照和剩余缺口。",
         "acceptance": "匹配制品覆盖 Spark 与未标记查询隔离、参数与列、配置变化、跨 Worker 重试及错误拒绝。兼容性按固定目标引擎独立对照。",
         "published": false,
-        "delivery": "基础实现已进入 main（1d73c8b59），本阶段限定范围仍待验收。",
-        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。工作区增加 PG 逐名入口与同为 NONE 的环境隔离用例。跨进程用例覆盖已编译 UDF 的换 Worker 重算、策略隔离及混合环境拒绝，由测试驱动发起重试。PG 驻留连接另查复用路径。未执行独立 Spark 集群兼容性对照。",
+        "delivery": "基础实现已进入 main（1d73c8b59）。工作区增量已通过本地限定回归，尚未发布。",
+        "note": "已增加 Spark 前端、查询协议、分析及 Task 环境隔离、取余重试断言。2da565aac 和 c193b8cd4 已加入逐名绑定及跨连接、跨进程验证。0e2d3f608 增加 PG 逐名入口与同为 NONE 的环境隔离用例。工作区补充 Spark 会话切换、PG 与 Spark 计划说明、Result 定义跨会话复用和拒绝、PG 实际命中、AQE 合并分区后的除法与 CORR 结果，以及带 SQL 保护的列除法换 Worker 重试。本地 Debug 回归通过。实测范围和超时复跑报告见《规划内核》的“规划、复用与跨 Worker 恢复”。跨进程用例由测试驱动重发，未验证调度器自动重派或独立 Spark 集群兼容性。",
         "owner_documents": [
           "docs/design/planning/spark-framework.md#dialect-function-selection",
           "docs/reference/planning-kernel.md#查询语义环境的固定与执行交接"

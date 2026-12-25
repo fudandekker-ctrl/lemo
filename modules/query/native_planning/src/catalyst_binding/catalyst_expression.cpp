@@ -495,6 +495,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     auto compiled = compile_scalar_and_string(expression, scope);
     if (!compiled) compiled = compile_lambda_and_higher_order(expression, scope);
     if (!compiled) compiled = compile_scalar_adapters(expression, scope);
+    if (!compiled) compiled = compile_binary_arithmetic(expression, scope);
     if (!compiled) compiled = compile_arithmetic_and_predicates(expression, scope);
     if (!compiled) compiled = compile_collection_and_conditional(expression, scope);
     auto result = std::move(*compiled);
@@ -1656,6 +1657,121 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     return CompileMatch(std::move(result));
 }
 
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_binary_arithmetic(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto division = access.cast<const c::DivModLike>(expression);
+            division && native_division_guard(*division) != DivisionPolicy::Native) {
+        // DivModLike evaluates the divisor once. Its NULL/legacy-zero branch
+        // skips the dividend. The inner frame is [dividend, divisor], exactly
+        // the slots of the authenticated native binary operation.
+        const auto policy = native_division_guard(*division);
+        const auto type = division->data_type();
+        auto right = compile_child(division->right());
+        const auto divisor = right->GetReturnType();
+        CompilationScope frame;
+        frame.parent = &scope;
+        frame.slots = {divisor};
+        auto left = compile_bound(division->left(), frame);
+        const auto dividend = left->GetReturnType();
+        if (auto remainder = access.cast<const c::Remainder>(expression)) {
+            d::vector<d::unique_ptr<d::Expression>> slots;
+            slots.push_back(d::make_uniq<d::BoundReferenceExpression>(dividend, 0));
+            slots.push_back(d::make_uniq<d::BoundReferenceExpression>(divisor, 1));
+            result = compile_native_remainder(connection_, *remainder, std::move(slots));
+        } else {
+            result = restore_native_binary_arithmetic(connection_, *division);
+        }
+        const auto null_result = [&] { return d::make_uniq<d::BoundConstantExpression>(d::Value(type)); };
+        const auto if_null = [&](const d::LogicalType &input, d::unique_ptr<d::Expression> body) {
+            auto test = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            test->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(test), null_result(), std::move(body));
+        };
+        auto zero = bind_native_comparison(connection_,
+            d::make_uniq<d::BoundReferenceExpression>(divisor, policy == DivisionPolicy::Error ? 1 : 0),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::Numeric(divisor, int64_t(0))), d::ExpressionType::COMPARE_EQUAL);
+        if (policy == DivisionPolicy::Error) {
+            // DuckDB 2.0.0 binds floating // with BindDivisionByZero even
+            // in IEEE mode. Use it only on zero, with the same value slots.
+            // The volatile error() builtin would prevent folding VALUES.
+            d::vector<d::unique_ptr<d::Expression>> checked;
+            checked.push_back(d::make_uniq<d::BoundReferenceExpression>(dividend, 0));
+            checked.push_back(d::make_uniq<d::BoundReferenceExpression>(divisor, 1));
+            auto on_zero = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::IntegralDivide,
+                std::move(checked));
+            if (!on_zero->GetReturnType().EqualsIncludingCollation(type))
+                throw std::invalid_argument("native zero guard differs from bound arithmetic type");
+            result = d::make_uniq<d::BoundCaseExpression>(std::move(zero), std::move(on_zero), std::move(result));
+        }
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(divisor, 0));
+        result = bind_native_lambda_invoke(connection_, std::move(left), if_null(dividend, std::move(result)),
+            std::move(captures));
+        if (policy == DivisionPolicy::Null)
+            result = d::make_uniq<d::BoundCaseExpression>(std::move(zero), null_result(), std::move(result));
+        result = bind_native_lambda_invoke(connection_, std::move(right), if_null(divisor, std::move(result)),
+            std::move(frame.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto remainder = access.cast<const c::Remainder>(expression)) {
+        (void)restore_native_binary_arithmetic(connection_,*remainder);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:remainder->children())arguments.push_back(compile_child(child));
+        result=compile_native_remainder(connection_,*remainder,std::move(arguments));
+        if((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())result=d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
+        result = restore_native_binary_arithmetic(connection_, *arithmetic);
+        if(arithmetic->eval_mode()==c::EvalMode::Try || c::is_bitwise_arithmetic(arithmetic->kind())) {
+            // Spark BinaryArithmetic evaluates each operand before entering
+            // its TRY block. Freeze those values in separate invoke frames;
+            // only the native operation on references may be retried/caught.
+            // Fixed LEGACY bitwise nodes use the same NULL/operand order but
+            // their restored operation has no TRY wrapper.
+            const auto output_type=result->GetReturnType();
+            auto left=compile_child(arithmetic->left());
+            const auto left_type=left->GetReturnType();
+            CompilationScope left_scope;left_scope.parent=&scope;left_scope.slots={left_type};
+            auto right=compile_bound(arithmetic->right(),left_scope);
+            const auto right_type=right->GetReturnType();
+            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+                const auto index=reference.Index();
+                if(index>1 || !reference.GetReturnType().EqualsIncludingCollation(index?right_type:left_type))
+                    throw std::invalid_argument("native guarded arithmetic slot differs from bound operand");
+                // The inner frame is [right, already-computed left].
+                node=d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(),index?0:1);
+            });
+            const auto guard=[&](const d::LogicalType &type,d::unique_ptr<d::Expression> body) {
+                auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type,0));
+                return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value(output_type)),std::move(body));
+            };
+            d::vector<d::unique_ptr<d::Expression>> captures;
+            captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type,0));
+            auto operation=bind_native_lambda_invoke(connection_,std::move(right),guard(right_type,std::move(result)),std::move(captures));
+            result=bind_native_lambda_invoke(connection_,std::move(left),guard(left_type,std::move(operation)),std::move(left_scope.native_captures));
+        } else {
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            for (const auto &child : arithmetic->children()) arguments.push_back(compile_child(child));
+            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+                if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                    throw std::invalid_argument("native binary arithmetic slot differs from bound input");
+                node = arguments[reference.Index()]->Copy();
+            });
+            // Filters/Join predicates must retain checked arithmetic in their
+            // candidate-row domain. This includes nested and non-offset arithmetic.
+            if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->eval_mode()==c::EvalMode::Ansi && result->CanThrow())
+                result=d::ExpressionBarrier::Wrap(std::move(result));
+        }
+    } else {
+        return std::nullopt;
+    }
+    return CompileMatch(std::move(result));
+}
+
 CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_arithmetic_and_predicates(
         const c::Expression::Ptr &expression, CompilationScope &scope) const {
     auto access = execution::CurrentAccess::get();
@@ -1765,56 +1881,6 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         if (!date->resolved()) throw std::invalid_argument("DateSub requires DATE and prepared day count");
         result = bind_native_date_days(connection_, true, compile_child(date->start_date()), compile_child(date->days()));
         if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
-    } else if (auto remainder = access.cast<const c::Remainder>(expression)) {
-        (void)restore_native_binary_arithmetic(connection_,*remainder);
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:remainder->children())arguments.push_back(compile_child(child));
-        result=compile_native_remainder(connection_,*remainder,std::move(arguments));
-        if((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())result=d::ExpressionBarrier::Wrap(std::move(result));
-    } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
-        result = restore_native_binary_arithmetic(connection_, *arithmetic);
-        if(arithmetic->eval_mode()==c::EvalMode::Try || c::is_bitwise_arithmetic(arithmetic->kind())) {
-            // Spark BinaryArithmetic evaluates each operand before entering
-            // its TRY block. Freeze those values in separate invoke frames;
-            // only the native operation on references may be retried/caught.
-            // Fixed LEGACY bitwise nodes use the same NULL/operand order but
-            // their restored operation has no TRY wrapper.
-            const auto output_type=result->GetReturnType();
-            auto left=compile_child(arithmetic->left());
-            const auto left_type=left->GetReturnType();
-            CompilationScope left_scope;left_scope.parent=&scope;left_scope.slots={left_type};
-            auto right=compile_bound(arithmetic->right(),left_scope);
-            const auto right_type=right->GetReturnType();
-            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
-                const auto index=reference.Index();
-                if(index>1 || !reference.GetReturnType().EqualsIncludingCollation(index?right_type:left_type))
-                    throw std::invalid_argument("native guarded arithmetic slot differs from bound operand");
-                // The inner frame is [right, already-computed left].
-                node=d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(),index?0:1);
-            });
-            const auto guard=[&](const d::LogicalType &type,d::unique_ptr<d::Expression> body) {
-                auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
-                is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type,0));
-                return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
-                    d::make_uniq<d::BoundConstantExpression>(d::Value(output_type)),std::move(body));
-            };
-            d::vector<d::unique_ptr<d::Expression>> captures;
-            captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type,0));
-            auto operation=bind_native_lambda_invoke(connection_,std::move(right),guard(right_type,std::move(result)),std::move(captures));
-            result=bind_native_lambda_invoke(connection_,std::move(left),guard(left_type,std::move(operation)),std::move(left_scope.native_captures));
-        } else {
-            d::vector<d::unique_ptr<d::Expression>> arguments;
-            for (const auto &child : arithmetic->children()) arguments.push_back(compile_child(child));
-            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-                if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                    throw std::invalid_argument("native binary arithmetic slot differs from bound input");
-                node = arguments[reference.Index()]->Copy();
-            });
-            // Filters/Join predicates must retain checked arithmetic in their
-            // candidate-row domain. This includes nested and non-offset arithmetic.
-            if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->eval_mode()==c::EvalMode::Ansi && result->CanThrow())
-                result=d::ExpressionBarrier::Wrap(std::move(result));
-        }
     } else if (auto arithmetic = access.cast<const c::UnaryArithmeticExpression>(expression)) {
         result = restore_native_unary_arithmetic(connection_, *arithmetic);
         auto child = compile_child(arithmetic->child());

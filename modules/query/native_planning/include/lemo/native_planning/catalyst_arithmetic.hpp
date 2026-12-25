@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/common/sql_dialect.hpp"
 #include <duckdb/main/connection.hpp>
 namespace lemo {
 // Fixed intrinsic overload selection for native expression templates. This
@@ -21,6 +22,9 @@ execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_binary_a
 // boundary when selected. Compile actual operands outside that boundary.
 duckdb::unique_ptr<duckdb::Expression> restore_native_binary_arithmetic(
     duckdb::Connection &, const catalyst::BinaryArithmetic &);
+catalyst::EvalMode native_division_mode(duckdb::Connection &);
+// A guarded SQL operator keeps the IEEE callback for nonzero inputs.
+DivisionPolicy native_division_guard(const catalyst::BinaryArithmetic &);
 // Preserve native constant-NULL pruning while executing the frozen modulo kernel.
 duckdb::unique_ptr<duckdb::Expression> compile_native_remainder(duckdb::Connection &,
     const catalyst::Remainder &, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>);

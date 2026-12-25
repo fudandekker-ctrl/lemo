@@ -23,5 +23,6 @@ using NativeReadCacheLeaf = catalyst::PlanningClosure<bool(const catalyst::Logic
 // Metadata/binding proof for the exact native read optimization closure. Does
 // not execute query rows, open source files, plan partitions or mark analysis.
 void validate_native_optimizer_read_plan(duckdb::Connection &,
-    const catalyst::LogicalPlan::Ptr &, catalyst::OptimizerReadPhase, const NativeReadCacheLeaf & = {});
+    const catalyst::LogicalPlan::Ptr &, catalyst::OptimizerReadPhase, const NativeReadCacheLeaf & = {},
+    std::string *binding_summary = nullptr);
 } // namespace lemo
