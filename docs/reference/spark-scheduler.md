@@ -1,6 +1,6 @@
 # Spark Stage：结构对应与元数据合同
 
-本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久Stage节点/工厂/attempt](#stage-core)已迁入；native Result Job已沿[明确输入适配](#native-result-job-handoff)接入现唯一DAG的生产登记与围栏后清理；完整源DAGScheduler/application宿主及mapJob仍未接入。
+本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久 Stage 节点与工厂](#stage-core)已用于原生 Job。结果交付、Exchange 准备和[广播构建](#native-broadcast-collection-job)共用原有 DAG。通用 Spark 应用宿主和任意 `submitMapStage` 提交仍超出这些入口的范围。
 
 查询执行时，先看[真实 RDD 如何确定父 Stage](rdd-core.md#native-rdd-stage-handoff)，再看[登记与结果发布](#native-result-job-handoff)及[FetchFailed 后的补算](#native-fetch-recovery)。
 
@@ -8,7 +8,7 @@
 
 | 固定源码实际读取 | 当前结构 / 必要适配 / 下一步 |
 |---|---|
-| scheduler/Stage.scala全文 | 源id、RDD、numTasks、parents、firstJobId、CallSite、resourceProfileId、jobIds、failedAttemptIds、nextAttemptId/latestInfo均需保留；[Stage永久节点](#stage-core)已接，旧master Stage仍是当前生产执行设施，不能直接当作源调度完成 |
+| scheduler/Stage.scala全文 | 源id、RDD、numTasks、parents、firstJobId、CallSite、resourceProfileId、jobIds、failedAttemptIds、nextAttemptId/latestInfo均需保留；[Stage永久节点](#stage-core)已接，原生 Stage 观察执行轮次，实际推进和恢复由 master 的 [DAGScheduler](#native-task-submission) 负责 |
 | Stage.scala:84–85及StageInfo.scala:96–123 | 初始info存在且attempt=0，metrics默认null；不要求先伪造TaskMetrics才能构造源初始观察记录。fromStage必须汇集RDD自身与窄祖先RDDInfo、父Stage ID及可选shuffle ID，[工厂已接通](#stage-core)，消费真实RDDInfo；缺来源/provider的路径仍拒绝 |
 | Stage.scala:100–115 | makeNewStageAttempt必须new真实metrics→register→更新latestInfo→递增attempt；首次skip仅0→1且不创建metrics/info。[真实metrics注册与attempt顺序已接](#stage-core)，注册/工厂失败不发布新info或递增；不代表Task实际采集已接 |
 | ShuffleMapStage.scala全文、MapOutputTracker.scala:956–970 | 实际类没有outputLocs字段，旧注释不是实现。可用数/缺失map来自tracker，未注册时返回全map域；适配必须查询现有唯一OutputTracker事实，不新增选择账本或把pendingPartitions当输出事实 |
@@ -84,14 +84,14 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 
 原生 Result Job 采用方案 B，由编译器提取静态信息，运行时使用当前计划。方案 A 要求执行期间持有完整 RDD，可能延长规划服务和私有 DuckDB 数据库的寿命。现有适配保留真实依赖、分区和来源信息，同时允许编译结束后释放规划图。
 
-从 `NativeReadPlanningApplication::compile` 经 `lower_native_rdd_execution` 和 selector 生成 `CompiledQuery`。[Job 编译器](../../modules/query/integration/src/native_job_compilation.cpp)沿实际 Shuffle 依赖核对最终 Exchange 的生产者。`CompiledQuery` 和 `QueryExecutionDefinition` 通过私有附件传递 Stage 映射与来源信息，不将附件编码进 Task 或执行计划的传输协议。SQLExecutionRDD 在构造时深拷贝 LocalProperties。
+常规读查询从 [NativeReadPlanningApplication::compile](../../modules/query/integration/src/native_read_planning.cpp) 进入 `compile_with_recipe`。需要从 RDD 编译时，`lower_native_rdd_execution` 生成包含 `CompiledQuery` 的结果。[Job 编译器](../../modules/query/integration/src/native_job_compilation.cpp)沿实际 Shuffle 依赖核对最终 Exchange 的生产者。`CompiledQuery` 和 `QueryExecutionDefinition` 通过私有附件传递 Stage 映射与来源信息，不将附件编码进 Task 或执行计划的传输协议。SQLExecutionRDD 在构造时深拷贝 LocalProperties。
 
 [NativeStage 输入](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp)区分真实 RDD 与原生描述。编译时保存 RDD ID、创建位置、确定性、窄依赖祖先信息和实际默认资源配置 ID。跨 Context、Barrier、已设置缓存存储级别、已物化检查点及自定义资源配置均不在该路径支持范围内。`Stage.rdd()` 只适用于真实 RDD。
 
 [NetworkCoordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 持有 DAG 和 [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp)。Stage 推进、Attempt 分配和恢复始终由原调度路径负责。登记和结果交付按以下顺序进行。
 
 1. **确定当前任务范围**　`DAGScheduler::submit_ready` 先准备并安装允许的 AQE 变更，再从同一计划快照构造 Task 工厂和 Stage 输入。安装中途失败按[原查询失败及排空规则](../design/master.md)退出，诊断可能看到已完成的步骤。初始计划不能替代当前快照，例如历史用例 `native_aqe_rdd_execution` 将 4 个分区合并为 1 个。
-2. **派发前登记**　`before_begin` 核对快照及缺失任务集合，源 Stage 只观察 DAG 即将开始的轮次和缺失数。准备 Exchange 与广播构建分别登记相应 Job。纯 `ExchangePreparation` 到此返回。常规结果 Stage 首次派发须覆盖完整任务域，此时才创建编号 0 的最终 ActiveJob。补算时清除借用的准备结果，沿用已登记 Job 和冻结编号。即使 Task ID 为 `[0, 3]`，完成标志仍按输出声明顺序使用连续的 outputId。
+2. **派发前登记**　`before_begin` 核对快照及缺失任务集合，源 Stage 只观察 DAG 即将开始的轮次和缺失数。准备 Exchange 与广播构建分别登记相应 Job。纯 `ExchangePreparation` 在登记后跳过最终结果 Job，完成条件见[准备回执](#native-exchange-receipt)。常规结果 Stage 首次派发须覆盖完整任务域，此时才创建编号 0 的最终 ActiveJob。补算时清除借用的准备结果，沿用已登记 Job 和冻结编号。即使 Task ID 为 `[0, 3]`，完成标志仍按输出声明顺序使用连续的 outputId。
 3. **准备与发布**　Stage 完成且 manifest 已选中后，还需下载或保留结果。发布前获取失败可沿 `dag.output_lost` 补算。准备结果时核对查询、快照、轮次和选中 Attempt。本地结果在暂存文件上计算摘要，随后在终态锁内改名、保存回执并提交。只有发布成功才结算文件结果 Job。监听器在锁外调用，异常单独记录为 action 失败，不撤销已发布结果，也不触发补算。发布后的读取故障由结果服务处理。表写入交接见下节。
 4. **关闭查询**　取消请求、`dag.abort` 或 future 就绪都不能证明异步工作已经退出。查询持有运行图直至 `TaskSchedulerQuery::detach` 排空访问，随后 `close` 先解除全部剩余 Job 的登记和回链，再通知失败监听器。一次查询结束不会停止共享 TaskScheduler。
 
@@ -109,17 +109,45 @@ NativeSparkContext 以 SparkConf(false) 通过默认 ResourceProfile 工厂取�
 
 历史记录包括产品构建 prepared（57.5s）、中断后恢复的独立源码审查、15 项主验和两项补验。native_job 单测覆盖元数据，原 AQE 网络用例观察实际 Job 和回执。派发前取消排空、LocalFile 末端读取恢复、发布后重入取消、Remote retain 故障及 [Worker 运行中取消](#native-worker-cancel-evidence)各有独立记录。参见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)与页末具名报告。
 
+<a id="native-task-submission"></a>
+### 原生 TaskSet 提交
+
+[DAGScheduler::submit_ready](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 取当前计划中的缺失任务，可以直接构造请求，也可以传入按任务身份构造请求的工厂。`before_begin` 观察下一轮及缺失集合。`begin` 检查等待状态、父输出就绪和任务归属，递增 Stage 轮次与总尝试数，清除上一轮补报标记，再转入 Running。
+
+[TaskSchedulerQuery::submit_tasks](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp) 接收执行轮次和 `RemoteTask` 请求，检查取消、查询与 Stage 归属、轮次递增及同一 Stage 是否已有活跃任务集。通过后登记 `TaskSetManager` 并唤醒调度器。此时尚不能判定 Worker 已接收或完成任务。提交抛出取消异常时 DAG 将 Stage 标为 Cancelled，其他提交异常标为 Failed。退役任务集的在途请求仍可占用资源，派发结果未知时的释放条件见 [master 的确认规则](../design/master.md#registered-submit-unknown)。
+
+这里使用 master 的 `TaskSetSubmission`。下文的 [Spark TaskSet 描述](#task-set)保存上游字段和事件引用，其夹具不验证这条生产路径。
+
+<a id="native-exchange-receipt"></a>
+### Exchange 准备回执
+
+[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 经 `run_exchanges` 等待指定根完成，取得各目标的当前物化快照，在终态锁内检查取消，再交给 [NativeJobExecution::exchanges_prepared](../../modules/query/runtime/master/src/query/native_job.cpp)。准备回执包含当前计划、物化快照和默认并行度，不发布 SQL 结果。
+
+通知首个监听器前，执行器先检查计划对象、目标数和按 Stage ID 严格递增的完整目标集合。每个快照必须有有效代次，且仍是跟踪器中该 Stage 的当前物化对象。直接复用已有输出、没有新登记 Job 的目标也要检查。保留旧快照引用不能恢复已失效的选择。通过后逐个标记已登记的准备 Job 完成，解除登记，再通知对应监听器。
+
+[Native Job 断言](../../modules/query/runtime/master/tests/native_job_test.cpp)中的 `exchange_preparation_handoff` 和 `ExchangePreparationChecksEveryTargetBeforeNotification` 覆盖准备与结果发布的区别、失效快照和多目标通知顺序。
+
 <a id="native-fetch-recovery"></a>
 ### FetchFailed 后哪些分区需要补算
 
 [Worker 的传输重试](../design/execution/shuffle.md#shuffle-retry-budgets)结束后，Master 按失败轮次、生产者身份和下游依赖决定补算范围。
 
 1. **核对失败轮次**　[DAGScheduler::handle_events](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 只接纳与运行中 Stage、TaskSet 和轮次匹配的终态，忽略已被 AQE 淘汰的事件。先收集已成功的部分结果，缓存分区不可用走独立错误路径。有效 FetchFailed 达到[连续失败上限](../design/master.md#stage-retry-budgets)时 Stage 失败，否则转回等待。同一失败 TaskSet 和轮次的 `FetchFailureNotice` 仍可补报丢块，不再结算一次终态或扣减预算。
-2. **核对丢失的输出**　[StageOutputTracker::input_lost](../../modules/query/runtime/master/src/query/stage_outputs.cpp) 根据输入定位父 Stage。共享读取核对快照、查询、端口、桶范围、map 序号、生产 Attempt 和 Worker incarnation，普通文件输入比对原 key 与 owner。已被替换的选择和紧凑空块不会触发撤销。输出已缺失时只返回父 Stage，缺少生产者谱系的外部输入无法由 DAG 补算。
-3. **确定失效范围**　[OutputTracker::invalidate](../../modules/query/runtime/master/src/query/output_tracker.cpp) 只撤销仍匹配的 TaskIdentity，废弃相关物化状态。通常只需补算缺失分区，已完整选中的下游结果可以保留。若生产 Stage 涉及版本化扫描依赖、被多个 Stage 消费，或任一生产 Task 有多个输出端口，`output_lost` 会先停用所有传递下游的执行轮次，再撤销其选择并置回等待，避免混用两代结果。
-4. **重新提交**　首个有效失败开启[共享的 200 ms 窗口](../design/master.md#fetch-failure-coalescing)，后续通知不延长截止时间。到期后从结果或准备中的 Exchange 反查仍需执行的 Stage，只提交缺失任务。遇到已完成或仍在运行的消费者就停止向上追溯，因为它可能已经读完输入。若执行期间又丢失分区，收集现有结果后仍须检查完整性，只有完整提交才清零连续失败轮次。
+2. **核对丢失的输出**　[StageOutputTracker::input_lost](../../modules/query/runtime/master/src/query/stage_outputs.cpp) 根据输入定位父 Stage。共享读取核对快照、查询、端口、桶范围、按父任务 ID 升序计算的 map 序号、生产 Attempt 和 Worker incarnation，普通文件输入比对原 key 与 owner。已被替换的选择和紧凑空块不会触发撤销。输出已缺失时只返回父 Stage。越出绑定读域、父子关系不符或外部输入缺少生产者谱系时会报错。
+3. **确定失效范围**　[OutputTracker::invalidate](../../modules/query/runtime/master/src/query/output_tracker.cpp) 只撤销仍匹配的 TaskIdentity，废弃相关物化状态。若仍需该生产者，只补算缺失分区。通常可以保留已完整选中的下游结果。以下三种情况会扩大撤销范围。
 
-对应断言见[丢块恢复用例](../../modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp)、[Stage 预算与成功后重置](../../modules/query/runtime/master/tests/control_test.cpp)和[输出撤销状态](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp)。
+   - [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 已将生产 Stage 登记为版本化扫描依赖。
+   - 生产 Stage 有多个直接消费 Stage。这里统计不同的 Stage，同一 Stage 多次引用只计一次。
+   - 生产 Stage 中至少一个任务声明了多个输出端口。
+
+   命中任一条件时，`DAGScheduler::output_lost` 先停用所有传递下游的执行轮次，再逐个清除任务集、将 Stage 置回等待并撤销其选中输出。已完成的下游也在此范围内。
+
+4. **重新提交**　可恢复的 FetchFailed 终态即使没有撤销生产者，也会将消费者纳入[共享的 200 ms 窗口](../design/master.md#fetch-failure-coalescing)。同轮补报只有定位到待修复父 Stage 才会安排恢复。窗口覆盖相关 Stage 和依赖它们的下游，后续通知不延长截止时间。到期后从结果或准备中的 Exchange 反查仍需执行的 Stage，只提交缺失任务。遇到已完成或仍在运行的消费者就停止向上追溯，因为它可能已经读完输入。若执行期间又丢失分区，收集现有结果后仍须检查完整性，只有完整提交才清零连续失败轮次。
+
+[DAG 生命周期测试](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp)对照了同一个丢块场景。父 Stage 的任务 0 丢失输出时，`CompletedOrdinaryConsumerDoesNotRequireLostParentToBeRecomputed` 断言已完成的普通消费者保留原快照，不再派发任务。`VersionedScanLossRevokesDescendantBeforeRepairingSelectedGeneration` 则要求重跑父任务 0 和消费任务，父任务 1 仍只派发一次。
+
+其他断言见[丢块恢复用例](../../modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp)、[Stage 预算与成功后重置](../../modules/query/runtime/master/tests/control_test.cpp)和[共享 Exchange 的重复丢块和迟到事件](../../modules/query/runtime/master/tests/exchange_reuse_recovery_test.cpp)。
+
 ### Native 表 action 的完成边界
 
 查询发布和表写入交接分别校验成功条件，再由 NativeJobExecution 统一按计划中的任务顺序标记分区完成。查询物化清单及统计均按任务 ID 排序，准备回执时优先核对同一位置，顺序不同时按 ID 二分定位，并与输出跟踪器核对完整 Attempt 身份。最后一个分区回调前解除登记，空结果直接解除登记。分区回调抛错时将原异常交给失败监听器，后续回调仍继续执行，保留首个 action 错误。查询结果观察者在全部分区回调结束后收到发布回执和错误。
@@ -392,7 +420,7 @@ start单次，stop-before-start拒绝；首次stop先stopped CAS、count++、**�
 <a id="task-set"></a>
 ## TaskSet提交描述与Task运行前置
 
-**状态：2026-11-22，TaskSet提交描述及事件载荷接缝已迁入并通过本批三项聚焦验证；实际提交/Task运行尚未接。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskSet.scala`全文、`FakeTask.scala`构造helper、`TaskSetManager.scala:65-105/134-140`实际字段消费者、`TaskSetManagerSuite.scala:76-83`的TaskSetFailed观察。原索引已含TaskSet，未找到专名TaskSetSuite，不据此推断无间接覆盖。
+**状态：2026-11-22，TaskSet提交描述及事件载荷接缝已迁入并通过本批三项聚焦验证；当时实际提交/Task 运行尚未接。** 当前 master 的提交路径见[原生 TaskSet 提交](#native-task-submission)。 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskSet.scala`全文、`FakeTask.scala`构造helper、`TaskSetManager.scala:65-105/134-140`实际字段消费者、`TaskSetManagerSuite.scala:76-83`的TaskSetFailed观察。原索引已含TaskSet，未找到专名TaskSetSuite，不据此推断无间接覆盖。
 
 [TaskSet](../../modules/query/scheduler/include/lemo/scheduler/task_set.hpp)按原顺序保留tasks/stageId/stageAttemptId/priority/properties/resourceProfileId/shuffleId；id只由stageId.stageAttemptId生成，to_string保持`TaskSet `前缀。tasks以共享数组容器、properties以原LocalProperties引用持有，不拷贝为另一套Task值协议，不从任务数组推导分区域或额外验证参数。None与Some(0)、nullable数组/属性、空数组仍能描述；这不表示TaskSetManager能够接纳空或无效Task数组。源class可派生，native保留虚析构/显示覆写。
 

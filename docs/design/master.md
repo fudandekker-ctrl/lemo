@@ -78,7 +78,11 @@ Worker 注册建立当前启动实例与注册代次的有效关系；心跳维�
 
 派发顺序为：选择候选 Worker、原子预留容量、发送指定 Attempt、确认接收或核对未知结果。明确拒绝和确认终止后可释放；派发超时不证明未启动，须保留其占用可能性并核对。重复派发同一 Attempt 不得重复执行或重复扣费；创建新 Attempt 与重发同一 Attempt 分别处理。每个预留按完整执行身份和注册关系释放，重复释放无副作用。
 
-Drain 只停止新任务准入，已有任务可以结束；失联影响调度可用性，输出是否丢失由其实际存储位置和可用性判断。默认 Worker 本地中间输出没有独立副本，确认实例或注册代次失效后批量撤销该代次的有效输出；单次网络超时不等同整批输出丢失。不跨分支共享的普通单输出路径，其已完成下游继续有效；多输出或被多个 Stage 消费的共享生产者失效必须撤销所有传递下游候选并退休旧 TaskSet 轮次，避免易变计算的新旧求值混用。只补算缺失生产任务，下游按新固定输入整体重跑。独立 Shuffle 服务和持久表输出按其自身存储可用性判断，不跟随计算 Worker 一并撤销。集群模块报告成员及资源变化，任务重试由调度模块决定，上游依赖修复由查询协调组织。
+Drain 只停止新任务准入，已有任务可以结束；失联影响调度可用性，输出是否丢失由其实际存储位置和可用性判断。默认 Worker 本地中间输出没有独立副本，确认实例或注册代次失效后批量撤销该代次的有效输出；单次网络超时不等同整批输出丢失。
+
+普通单输出、单消费 Stage 且无版本化扫描依赖时，已完成下游继续有效。对版本化扫描依赖、跨 Stage 共享或有多输出端口的生产者，失效后须先停用传递下游的旧 TaskSet，再撤销这些下游的选中输出。生产者只补算缺失任务，受影响的下游按新固定输入重跑。具体判定见[调度器的失效范围](../reference/spark-scheduler.md#native-fetch-recovery)。
+
+独立 Shuffle 服务和持久表输出按其自身存储可用性判断，不跟随计算 Worker 一并撤销。集群模块报告成员及资源变化，任务重试由调度模块决定，上游依赖修复由查询协调组织。
 
 Shuffle 读取在传输失败后可向 Master 的 `CheckShuffleOutput` 核验原生产 Query/Stage/Task/Attempt、Worker incarnation 及输出 port/bucket。OutputTracker 仍唯一写入选中输出的撤销事实；元数据注册表只保留选中对象的弱引用和线程安全的一次性撤销标记，不选择新输出，不把旧固定快照改成新 Attempt。直接输入与共享输入的原请求在现有 TaskSet/Attempt 生命周期内共同持有核验依据和固定快照；每个 Stage 仅分配一次共享持有对象，不按消费者复制输入清单。仅肯定的 `Revoked` 回复允许提前结束该输入的传输重试并报告既有 FetchFailed；未知、已退休、身份不匹配、旧服务不支持或控制调用失败均保留原重试。成功读取不核验，不取消已取齐输入的消费者；存在备用位置的读取仍保留既有 fallback 路径。普通控制 RPC 的额度和 500ms 调用上限限制核验开销。
 
@@ -626,11 +630,11 @@ QueryService 的 caller 名额覆盖规划、等待执行及结果/表交接线�
 <a id="fetch-failure-coalescing"></a>
 ### FetchFailed 事实汇聚与恢复窗口
 
-一个 TaskSet 轮次仍只交付一次成功/失败终态。首个 FetchFailed 将该 TaskSet 退役并交 DAG 扣一次 Stage 连续失败预算；其余在途 Attempt 的完整 Status 若也报告 FetchFailed，由原 TaskSetManager 生成内部 `FetchFailureNotice`，不再生成终态、不选择输出，也不额外扣 Task/Stage 预算。每个原 Attempt 最多提供一条事实，随已有有界推进和查询事件交接流转，manager 删除前交出剩余通知；没有增加 RPC/wire 格式或独立状态权威。
+一个 TaskSet 轮次仍只交付一次成功/失败终态。首个 FetchFailed 将该 TaskSet 退役。DAG 收集部分成功输出并排除缓存分区不可用的情况后，按失败轮次计入 Stage 连续失败预算。其余在途 Attempt 的完整 Status 若也报告 FetchFailed，由原 TaskSetManager 生成内部 `FetchFailureNotice`，不再生成终态、不选择输出，也不额外扣 Task/Stage 预算。每个原 Attempt 最多提供一条事实，随已有有界推进和查询事件交接流转，manager 删除前交出剩余通知；没有增加 RPC/wire 格式或独立状态权威。
 
 退役路径保留既有在途 Status 的失败信息，并检查原注册关系。主动终态通知只有状态标签：遇到 fetch_failed 时用原 Status RPC 取得输入身份，再沿同一路径核对。取消、终态确认、未知预留及读者/回调排空仍由原 TaskSet/Registry 退出规则裁决；失效事实本身不授权归还容量。旧 TaskSet 只可在其消费 Stage 仍为原轮次时补充事实，DAG 同时核对已登记的失败 TaskSet 和轮次，再由原 OutputTracker 以固定输入/精确生产者校验有效性；新消费轮次开始、AQE Stage 退役或 DAG abort 后拒绝旧事实。
 
-DAG 在首次 FetchFailed 后建立固定 **200ms** 恢复窗口，汇聚受影响的消费 Stage、生产者及依赖后缀。窗口内这些 Waiting Stage 暂不准备/重提，同一窗口不因后续通知延长；其他就绪分支和其他 Query 仍可推进。窗口结束后沿原缺失集合提交，已经 Running 的生产者继续当前子集，不并发创建第二轮；其完成时仍有新缺失则再按原 DAG 状态修复。后续有效失效可形成新窗口，不承诺任意慢通知均能合并进首轮。窗口与可选准备共用现有 `wait_events` 期限交接，不新增线程、周期轮询或占住控制线程睡眠；取消/失败撤销待恢复窗口。总尝试耗尽仍在补算父 Stage 前拒绝，不因窗口延迟改变预算含义。
+DAG 对可恢复的 FetchFailed 终态建立固定 **200 ms** 恢复窗口，汇聚受影响的消费 Stage、生产者及依赖后缀。窗口内这些 Waiting Stage 暂不准备/重提，同一窗口不因后续通知延长；其他就绪分支和其他 Query 仍可推进。窗口结束后沿原缺失集合提交，已经 Running 的生产者继续当前子集，不并发创建第二轮；其完成时仍有新缺失则再按原 DAG 状态修复。后续有效失效可形成新窗口，不承诺任意慢通知均能合并进首轮。窗口与可选准备共用现有 `wait_events` 期限交接，不新增线程、周期轮询或占住控制线程睡眠；取消/失败撤销待恢复窗口。总尝试耗尽仍在补算父 Stage 前拒绝，不因窗口延迟改变预算含义。
 
 固定依据为 Spark **4.0.1**、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 `TaskSetManager.handleFailedTask` 对 zombie TaskSet 仍通知 DAGScheduler、`DAGScheduler.handleTaskCompletion` 对当前消费轮次的 FetchFailed 分区失效、`failedStages/ResubmitFailedStages` 去重，以及 `RESUBMIT_TIMEOUT=200`；读取 `DAGSchedulerSuite` 的 “trivial shuffle with multiple fetch failures”、late/extremely late fetch failures 不产生并发生产者轮次的测试。采用分开处理终态与失效事实、精确失效及延迟合并恢复机制；Lemo 保留 gRPC Status/主动标签适配、Query 事件交接、注册围栏和原输出权威，不迁入 JVM 事件线程池、推测执行、Barrier 或外部 Shuffle Service 机制。上游测试只读未运行。
 

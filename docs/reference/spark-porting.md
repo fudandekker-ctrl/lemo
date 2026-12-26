@@ -331,7 +331,7 @@ CollectMetricsExec 的交接见[指标包](spark-aqe.md#collect-metrics-translat
 
 **对应测试入口：** [PartitioningSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[RDDSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/rdd/RDDSuite.scala)。
 
-**当前结构与必要适配：** [Partition/Dependency/NarrowDependency/OneToOneDependency/RangeDependency](rdd-core.md)已按固定源码接入独立验证，RDD 元数据主类、缓存快照、窄 ancestry 与检查点状态/lineage 替换已接入，TaskContext 生命周期和 InterruptibleIterator lease 包装已接入；RDD.iterator的缓存/compute与checkpoint分派已接永久RDD，并由限定native Task消费者验证；真实BlockManager数据缓存、生产compute provider与Stage组合仍未接齐。候选位置为 [include/lemo/plan/rdd.hpp](../../modules/query/plan/include/lemo/plan/rdd.hpp)、[modules/query/plan/src/physical_rdd.cpp](../../modules/query/plan/src/physical_rdd.cpp)。现有运行图按源码核对；compute 对接完整 DuckDB Task。候选存在不表示已经符合上游合同。
+**当前结构与必要适配：** [Partition/Dependency/NarrowDependency/OneToOneDependency/RangeDependency](rdd-core.md)已按固定源码接入独立验证，RDD 元数据主类、缓存快照、窄 ancestry 与检查点状态/lineage 替换已接入，TaskContext 生命周期和 InterruptibleIterator lease 包装已接入；RDD.iterator的缓存/compute与checkpoint分派已接永久RDD，并由限定native Task消费者验证；该证据不覆盖通用 BlockManager 数据缓存或任意 compute provider。执行计划的 RDD 描述见 [modules/query/plan/include/lemo/plan/rdd.hpp](../../modules/query/plan/include/lemo/plan/rdd.hpp)、[modules/query/plan/src/physical_rdd.cpp](../../modules/query/plan/src/physical_rdd.cpp)。原生查询沿[真实 RDD 到 Stage 的交接](rdd-core.md#native-rdd-stage-handoff)核对父依赖与生产者。Task 内计算由 DuckDB 执行。
 
 <a id="runtime-scheduler"></a>
 ### 调度/任务复用核对（runtime-scheduler）
@@ -342,15 +342,15 @@ CollectMetricsExec 的交接见[指标包](spark-aqe.md#collect-metrics-translat
 
 **对应测试入口：** [DAGSchedulerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala)、[TaskSchedulerImplSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala)、[TaskSetManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala)。
 
-**当前结构与必要适配：** [TaskContext 生命周期与 InterruptibleIterator](rdd-core.md#taskcontext-生命周期与可中断迭代器)已接入独立验证；底层[ListenerBus/SparkListenerBus](spark-scheduler.md#listener-bus)已接当前事件域的分发夹具；[AsyncEventQueue/完整LiveListenerBus](spark-scheduler.md#live-listener-bus)已迁入限定内部组合，真实指标/Context宿主安装、Task runner 和生产取消仍待实现，不据此宣布 scheduler 完成。对应固定实现为 TaskContextImpl.scala、InterruptibleIterator.scala、TaskKilledException.scala、util/taskListeners.scala；已核读 scheduler/TaskContextSuite.scala 的回调主题和 JobCancellationSuite.scala 的 SPARK-50768 主题。其余候选位置为 [include/lemo/master/dag_scheduler.hpp](../../modules/query/runtime/master/include/lemo/master/dag_scheduler.hpp)、[include/lemo/master/task_scheduler.hpp](../../modules/query/runtime/master/include/lemo/master/task_scheduler.hpp)、[modules/query/runtime/master/src/recovery](../../modules/query/runtime/master/src/recovery)。保留唯一状态权威；不搬 JVM/RPC 基础设施，差异逐项核对。候选存在不表示已经符合上游合同。
+**当前结构与必要适配：** [TaskContext 生命周期与 InterruptibleIterator](rdd-core.md#taskcontext-生命周期与可中断迭代器)已接入独立验证；底层[ListenerBus/SparkListenerBus](spark-scheduler.md#listener-bus)已接当前事件域的分发夹具；[AsyncEventQueue/完整LiveListenerBus](spark-scheduler.md#live-listener-bus)已迁入限定内部组合，通用应用宿主安装和完整 Spark Task runner 仍需单独验证。原生查询的取消与排空见[运行图退出边界](spark-scheduler.md#runtime-job-lifetime)及[实际 Worker 取消记录](spark-scheduler.md#native-worker-cancel-evidence)。对应固定实现为 TaskContextImpl.scala、InterruptibleIterator.scala、TaskKilledException.scala、util/taskListeners.scala；已核读 scheduler/TaskContextSuite.scala 的回调主题和 JobCancellationSuite.scala 的 SPARK-50768 主题。实际调度接口见 [DAGScheduler](../../modules/query/runtime/master/include/lemo/master/dag_scheduler.hpp)、[TaskScheduler](../../modules/query/runtime/master/include/lemo/master/task_scheduler.hpp)。自适应计划的物化证据另见 [modules/query/runtime/master/src/recovery](../../modules/query/runtime/master/src/recovery)。轮次推进和缺失集合的处理见[调度参考](spark-scheduler.md#native-fetch-recovery)。
 
 Task元数据的固定源依赖、非空事件字段及语言适配范围见[调度owner](spark-scheduler.md#task-metadata)。TaskState/ExecutorExitCode/SparkExitCode三个必要依赖已补入原索引；来源定位不表示调度模块闭合。
 
-[TaskSet提交描述](spark-scheduler.md#task-set)已迁入原字段及TaskSetFailed非空引用，Task运行与真实提交仍未接；Task.run所需实际Context/环境/取消和错误收尾合同归同一owner。
+[TaskSet 提交描述](spark-scheduler.md#task-set)保留 Spark 的字段和 TaskSetFailed 事件引用。master 沿[原生 TaskSet 提交路径](spark-scheduler.md#native-task-submission)登记任务，按当前计划推进[准备 Job](spark-scheduler.md#native-exchange-receipt)和[结果 Job](spark-scheduler.md#native-result-job-handoff)。
 
 [MetricsSystem来源/命名、MetricsConfig内存域及实际TaskContext查询](spark-scheduler.md#metrics-system-sources)已接；[原静态来源/普通sink与启停内部机制](spark-scheduler.md#metrics-system-lifecycle)已接native类构造边界；文件/servlet与应用级实际安装仍未齐，不以查询或控制流UT证明生产Task/Context可运行。
 
-[Task永久基类、kill与累加器收集](spark-scheduler.md#task-core)已迁入并供非空TaskSet/事件引用；完整run、指标恢复与实际Worker交接仍未齐，不以基类结构宣称Task已可运行。
+[Task永久基类、kill与累加器收集](spark-scheduler.md#task-core)已迁入并供非空TaskSet/事件引用；通用 Task.run 所需的环境、指标恢复和异常清理仍须单独核对。
 
 <a id="runtime-shuffle"></a>
 ### Shuffle 复用核对（runtime-shuffle）
@@ -361,7 +361,7 @@ Task元数据的固定源依赖、非空事件字段及语言适配范围见[调
 
 **对应测试入口：** [SortShuffleManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/shuffle/sort/SortShuffleManagerSuite.scala)。
 
-**当前结构与必要适配：** [writer/MapStatus/reporter抽象与processor非push生命周期](rdd-core.md#shuffle-write-processor)已接入；[TaskMetrics结构/default reporter](rdd-core.md#task-metrics)已接，真实指标采集/回传、native backend、push与正式Task接线未完成。候选位置为 [include/lemo/master/shuffle_manager.hpp](../../modules/query/runtime/master/include/lemo/master/shuffle_manager.hpp)、[modules/query/runtime/master/src/query/shuffle_manager.cpp](../../modules/query/runtime/master/src/query/shuffle_manager.cpp)、[modules/cluster/worker/src/shuffle_io.cpp](../../modules/cluster/worker/src/shuffle_io.cpp)。复用现有传输/物化；按输出/Attempt 合同适配，Task 内算子不强制物化。候选存在不表示已经符合上游合同。
+**当前结构与必要适配：** [writer/MapStatus/reporter抽象与processor非push生命周期](rdd-core.md#shuffle-write-processor)已接入；[TaskMetrics结构/default reporter](rdd-core.md#task-metrics)已接，这些接口不证明默认 writer、push 或完整 Spark 指标链可用。原生查询的指标接纳见[Stage 指标](spark-scheduler.md#待办影响与完成条件)。原生 Shuffle 使用 [master 布局接口](../../modules/query/runtime/master/include/lemo/master/shuffle_manager.hpp)及其[实现](../../modules/query/runtime/master/src/query/shuffle_manager.cpp)。[Worker 读取器](../../modules/cluster/worker/src/shuffle_io.cpp)按[传输重试规则](../design/execution/shuffle.md#shuffle-retry-budgets)读取同一选中输出。失败后由 DAG [核对生产者和补算范围](spark-scheduler.md#native-fetch-recovery)。Task 内算子不因这一交接强制物化。
 
 <a id="catalyst-support"></a>
 ### Catalyst 支撑依赖核对（catalyst-support）

@@ -125,7 +125,7 @@ StageOutputTracker 在同一串行控制回合先准备布局差量：核对 Exc
 
 正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 本地块借用或远端内存/磁盘获取、长度与选中摘要核对 → 原生片段消费。远端 Shuffle 优先预留 Worker 共享内存缓冲；块过大、额度不足或分配失败时落盘，磁盘路径先写临时文件再改名。完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。
 
-备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。读取失败先保留输入索引交给 DAG，DAG 对照当前生产者及失效关系，Shuffle 层不自行选择另一个 Attempt；已完成下游不因上游随后失效而回滚。
+备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。[传输重试](#shuffle-retry-budgets)结束后仍无法读取时，Worker 保留输入索引上报 FetchFailed。Shuffle 层不能自行选择另一个 Attempt。已完成的下游能否保留，取决于 [DAG 核对的生产者依赖和输出端口](../../reference/spark-scheduler.md#native-fetch-recovery)。
 
 AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputTracker 按[增量布局采用](#aqe-layout-adoption)准备并采用变化注册。异常安装边界继续由[master AQE 设计](../master.md#adaptive-plan-evolution)维护。
 
