@@ -30,28 +30,21 @@
 #include "lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
-#include "lemo/execution/datasources/create_temp_view_using.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/plans/logical/insert_into_statement.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
-#include "lemo/execution/datasources/create_table.hpp"
 #include "lemo/catalyst/analysis/sql_function_node.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/create_index.hpp"
-#include "lemo/execution/command/table_creation_descriptions.hpp"
-#include "lemo/execution/command/legacy_column_schema_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_column_identity_commands.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
-#include "lemo/execution/command/legacy_describe_commands.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/execution/command/configuration_descriptions.hpp"
-#include "lemo/execution/command/describe_relation_json_command.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
-#include "lemo/execution/command/partition_command_descriptions.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
@@ -464,10 +457,9 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     rejects([&] { validate_native_analyzer_read_plan(connection, binding); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, binding, c::OptimizerReadPhase::Before); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, binding, c::OptimizerReadPhase::After); }, "logical node family");
-    const auto create_temp = c::NodeFactory<lemo::execution::datasources::CreateTempViewUsing>::make(access, c::TableIdentifier("temp"), std::optional<c::PlanSchema>{}, false, false, "parquet", std::map<std::string, std::string>{});
     const auto legacy_create_view_description = c::NodeFactory<lemo::execution::command::CreateViewCommand>::make(access, c::TableIdentifier("view"), lemo::execution::command::CreateViewCommand::UserColumns{}, std::optional<std::string>{}, std::optional<std::string>{}, std::map<std::string, std::string>{}, std::optional<std::string>{}, input, false, false, c::ViewType::LocalTempView);
     const auto alter_view_as = c::NodeFactory<lemo::execution::command::AlterViewAsCommand>::make(access, c::TableIdentifier("view"), "sql", input);
-    for (const auto &node : {c::LogicalPlan::Ptr(create_temp), c::LogicalPlan::Ptr(legacy_create_view_description), c::LogicalPlan::Ptr(alter_view_as)}) {
+    for (const auto &node : {c::LogicalPlan::Ptr(legacy_create_view_description), c::LogicalPlan::Ptr(alter_view_as)}) {
         rejects([&] { validate_native_analyzer_read_plan(connection, node); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "logical node family");
@@ -684,17 +676,8 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto legacy_show_columns = c::NodeFactory<command::ShowColumnsCommand>::make(access, std::optional<std::string>{}, legacy_table_id, c::LogicalPlan::Attributes{});
     const auto legacy_show_partitions = c::NodeFactory<command::ShowPartitionsCommand>::make(access, legacy_table_id, c::LogicalPlan::Attributes{}, std::optional<std::map<std::string, std::string>>{});
     const auto legacy_show_views = c::NodeFactory<command::ShowViewsCommand>::make(access, "db", std::optional<std::string>{}, c::LogicalPlan::Attributes{});
-    using LegacySpec = std::map<std::string, std::string>;
-    const auto legacy_serde = c::NodeFactory<command::AlterTableSerDePropertiesCommand>::make(access, legacy_table_id, std::optional<std::string>{"not.loaded"}, std::optional<LegacySpec>{}, std::optional<LegacySpec>{});
-    const auto legacy_add_partition = c::NodeFactory<command::AlterTableAddPartitionCommand>::make(access, legacy_table_id, std::vector<std::pair<LegacySpec, std::optional<std::string>>>{}, true);
-    const auto legacy_rename_partition = c::NodeFactory<command::AlterTableRenamePartitionCommand>::make(access, legacy_table_id, properties, properties);
-    const auto legacy_drop_partition = c::NodeFactory<command::AlterTableDropPartitionCommand>::make(access, legacy_table_id, std::vector<LegacySpec>{}, true, false, true);
-    const auto legacy_repair = c::NodeFactory<command::RepairTableCommand>::make(access, legacy_table_id, true, false);
-    const auto legacy_location = c::NodeFactory<command::AlterTableSetLocationCommand>::make(access, legacy_table_id, std::optional<LegacySpec>{}, "not/read");
-    const auto legacy_load_data = c::NodeFactory<command::LoadDataCommand>::make(access, legacy_table_id, "not/read", true, false, std::optional<LegacySpec>{});
     const auto set_configuration = c::NodeFactory<command::SetCommand>::make(access, command::SetCommand::KeyValue{});
     const auto reset_configuration = c::NodeFactory<command::ResetCommand>::make(access, std::optional<std::string>{});
-    const auto describe_metadata_json = c::NodeFactory<command::DescribeRelationJsonCommand>::make(access, input, command::DescribeRelationJsonCommand::PartitionSpec{}, true);
     const auto loop_reference = c::NodeFactory<c::UnionLoopRef>::make(access, 7, c::LogicalPlan::Attributes{}, false);
     const auto cte_reference = c::NodeFactory<c::CTERelationRef>::make(access, 7, true, c::LogicalPlan::Attributes{}, false);
     const auto cte_definition = c::NodeFactory<c::CTERelationDef>::make(access, input, 7);
@@ -720,20 +703,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::After); }, "logical node family");
     }
 
-    auto raw_table = catalog_view_metadata;
-    raw_table.identifier = c::TableIdentifier("raw");
-    raw_table.provider = "parquet";
-    const auto raw_create = c::NodeFactory<lemo::execution::datasources::CreateTable>::make(access, raw_table, lemo::sql::SaveMode::Ignore, std::optional<c::LogicalPlan::Ptr>{});
-    const auto raw_ctas = c::NodeFactory<lemo::execution::datasources::CreateTable>::make(access, raw_table, lemo::sql::SaveMode::Overwrite, std::optional<c::LogicalPlan::Ptr>{input});
-    for (const auto &node : {raw_create, raw_ctas}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, node); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "logical node family");
-    }
-    const auto legacy_create_table = c::NodeFactory<command::CreateTableCommand>::make(access, catalog_view_metadata, true);
-    const auto datasource_create_table = c::NodeFactory<command::CreateDataSourceTableCommand>::make(access, catalog_view_metadata, false);
-    const auto legacy_add_columns = c::NodeFactory<command::AlterTableAddColumnsCommand>::make(access, legacy_table_id, std::vector<c::StructField>{});
-    const auto legacy_change_column = c::NodeFactory<command::AlterTableChangeColumnCommand>::make(access, legacy_table_id, "old", c::StructField{"new", d::LogicalType::INTEGER, false, {}, {}});
     const auto resolved_column_name = c::NodeFactory<c::ResolvedFieldName>::make(access, std::vector<std::string>{}, c::StructField{"column", d::LogicalType::INTEGER, false, {}, {}});
     const auto declared_column = c::NodeFactory<c::ColumnDefinition>::make(access, "column", c::AnnotatedType(d::LogicalType::INTEGER));
     const auto declared_table_spec = c::NodeFactory<c::TableSpec>::make(access, c::TableSpecBase::Properties{}, std::optional<std::string>{"native"}, c::TableSpecBase::Properties{},
@@ -753,10 +722,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto drop_columns = c::NodeFactory<c::DropColumns>::make(access, input, std::vector<c::PlanningBorrow<const c::FieldName>>{resolved_column_name}, true);
     const auto rename_column = c::NodeFactory<c::RenameColumn>::make(access, input, resolved_column_name, "new");
     const auto create_sql_function = c::NodeFactory<command::CreateSQLFunctionCommand>::make(access, c::FunctionIdentifier("f"), std::optional<std::string>{}, "", std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, std::optional<bool>{}, std::optional<bool>{}, false, false, false, false);
-    const auto legacy_describe_table = c::NodeFactory<command::DescribeTableCommand>::make(access, legacy_table_id, properties, true, c::LogicalPlan::Attributes{});
-    const auto legacy_describe_query = c::NodeFactory<command::DescribeQueryCommand>::make(access, "SELECT 1", input);
-    const auto legacy_show_create = c::NodeFactory<command::ShowCreateTableCommand>::make(access, legacy_table_id, c::LogicalPlan::Attributes{});
-    const auto legacy_show_create_serde = c::NodeFactory<command::ShowCreateTableAsSerdeCommand>::make(access, legacy_table_id, c::LogicalPlan::Attributes{});
     for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(insert),
             c::LogicalPlan::Ptr(transpose), c::LogicalPlan::Ptr(multiple), c::LogicalPlan::Ptr(comment),
             c::LogicalPlan::Ptr(collation), c::LogicalPlan::Ptr(location), c::LogicalPlan::Ptr(set), c::LogicalPlan::Ptr(unset),
@@ -771,7 +736,7 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
             c::LogicalPlan::Ptr(show_functions), c::LogicalPlan::Ptr(show_create), c::LogicalPlan::Ptr(show_columns), c::LogicalPlan::Ptr(time_travel), c::LogicalPlan::Ptr(describe_function), c::LogicalPlan::Ptr(create_function),
             c::LogicalPlan::Ptr(create_udf), c::LogicalPlan::Ptr(set_variable), c::LogicalPlan::Ptr(catalog_relation),
             c::LogicalPlan::Ptr(temporary_relation), c::LogicalPlan::Ptr(persistent_view), c::LogicalPlan::Ptr(temporary_view), c::LogicalPlan::Ptr(create_view), c::LogicalPlan::Ptr(alter_view),
-            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(legacy_serde), c::LogicalPlan::Ptr(legacy_add_partition), c::LogicalPlan::Ptr(legacy_rename_partition), c::LogicalPlan::Ptr(legacy_drop_partition), c::LogicalPlan::Ptr(legacy_repair), c::LogicalPlan::Ptr(legacy_location), c::LogicalPlan::Ptr(legacy_load_data), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(describe_metadata_json), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(legacy_describe_table), c::LogicalPlan::Ptr(legacy_describe_query), c::LogicalPlan::Ptr(legacy_show_create), c::LogicalPlan::Ptr(legacy_show_create_serde), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(legacy_add_columns), c::LogicalPlan::Ptr(legacy_change_column), c::LogicalPlan::Ptr(legacy_create_table), c::LogicalPlan::Ptr(datasource_create_table), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
+            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
         try {
             rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
             rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");

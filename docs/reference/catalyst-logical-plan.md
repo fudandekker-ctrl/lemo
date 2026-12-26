@@ -159,7 +159,7 @@
 | 139 | `InsertIntoHadoopFsRelationCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
-| 142 | `CreateTempViewUsing` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，schema、provider 及视图作用域参数随命令保留。Session 创建和登记视图仍由命令负责。 本轮静态核对，未编译或运行。 |
+| 142 | `CreateTempViewUsing` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 143 | `InsertIntoDataSourceDirCommand` | ExecutedCommandExec | 范围外。已移除[旧数据源写入命令](#legacy-data-source-writes)。 |
 | 144 | `InsertIntoDir` | 上游目录写入命令 | 仅保留逻辑描述，未提供 Hive 目录写入。 |
 | 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
@@ -194,7 +194,7 @@
 | 174 | `SetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留原键值与活动 Session，配置读写归命令。 本轮静态核对，未编译或运行。 |
 | 175 | `ResetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留可选键和活动 Session，IgnoreCachedData 仍由逻辑命令角色表达。 本轮静态核对，未编译或运行。 |
 | 176 | `ExplainCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留被解释计划和 ExplainMode，SupervisingCommand 仍持有自己的子计划，BasicOperators 不预执行该查询。 本轮静态核对，未编译或运行。 |
-| 177 | `DescribeQueryCommand` | ExecutedCommandExec | DescribeCommandBase 继承 LeafRunnableCommand，交接活动 Session 和原命令；所描述的查询由命令持有。 本轮静态核对，未编译或运行。 |
+| 177 | `DescribeQueryCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 178 | `ClearCacheCommand` | ExecutedCommandExec | LeafRunnableCommand 分派交接清缓存命令和活动 Session，保留 IgnoreCachedData，未在策略中持有或改变缓存。 本轮静态核对，未编译或运行。 |
 | 179 | `ExternalCommandExecutor` | ExecutedCommandExec | LeafRunnableCommand 分派仅交接原命令及活动 Session，provider 的选择与调用仍由命令承担。 本轮静态核对，未编译或运行。 |
 | 180 | `AddJarsCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
@@ -209,7 +209,7 @@
 | 189 | `ShowCurrentNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。读取活动 Session 的 CatalogManager，使用既有标识符格式转义命名空间分段并通过 DuckDB 返回一行 catalog 与 namespace。显式启用目录命令的原生会话已接通准入及结果校验。生产入口仍需提供目录管理器。 本轮静态核对，未编译或运行。 |
 | 190 | `UnsetNamespacePropertiesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令从 ResolvedNamespace 获取原目录及命名空间，按原顺序生成 RemoveProperty 并调用一次 SupportsNamespaces.alter_namespace。缺少属性由目录按幂等删除处理。生产目录能力及原生入口准入仍待接入。 本轮静态核对，未编译或运行。 |
 | 191 | `RefreshResource` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令将原路径交给活动 Session 的 CacheManager.recache_by_path，复用文件系统限定、文件索引刷新和缓存重建。共享缓存策略且提供 CacheManagerHost 时，原生会话已接通命令准入及同会话结果校验。生产入口仍需供应实际缓存宿主。 本轮静态核对，未编译或运行。 |
-| 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述与 ignoreIfExists；这里只核已生成命令的物理分派，V1 表解析和 catalog 写入由命令及其宿主负责。 本轮静态核对，未编译或运行。 |
+| 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 193 | `CreateDataSourceTableAsSelectCommand` | ExecutedCommandExec | 范围外。已移除[旧数据源写入命令](#legacy-data-source-writes)。 |
 | 194 | `CreateHiveTableAsSelectCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 195 | `CreateDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，Session catalog 的数据库名、属性和建库条件随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
@@ -222,32 +222,32 @@
 | 202 | `DropTempViewCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，临时视图标识随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 203 | `AlterTableSetPropertiesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、属性映射和视图选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 204 | `AlterTableUnsetPropertiesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、键集合和 IF EXISTS、视图选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 205 | `AlterTableChangeColumnCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、旧列名和新列定义随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 206 | `AlterTableSerDePropertiesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、SerDe 类和属性及可选分区限定随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 207 | `AlterTableAddPartitionCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、分区描述和 IF NOT EXISTS随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 208 | `AlterTableRenamePartitionCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识及原、新分区描述随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 209 | `AlterTableDropPartitionCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、分区描述和删除标志随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 210 | `RepairTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识以及增加或移除分区的控制标志随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 211 | `AlterTableSetLocationCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、可选分区及新路径随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 205 | `AlterTableChangeColumnCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 206 | `AlterTableSerDePropertiesCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 207 | `AlterTableAddPartitionCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 208 | `AlterTableRenamePartitionCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 209 | `AlterTableDropPartitionCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 210 | `RepairTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 211 | `AlterTableSetLocationCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 212 | `AnalyzeTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识与 noScan 选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 213 | `AnalyzePartitionCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、分区规格与 noScan 选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 214 | `AnalyzeColumnCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、列选择以及全列统计选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 215 | `CreateTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，该旧版命令的表描述和建表条件随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 215 | `CreateTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 216 | `CreateTableLikeCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，源、目标标识和新表存储及属性选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 217 | `AlterTableRenameCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，旧、新标识和视图选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 218 | `AlterTableAddColumnsCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识及新增列定义随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 219 | `LoadDataCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、输入路径、分区及覆盖选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 218 | `AlterTableAddColumnsCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 219 | `LoadDataCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 220 | `TruncateTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识与可选分区随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 221 | `RefreshTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原始表标识随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 222 | `DescribeRelationJsonCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原关系描述子树与命令选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 223 | `DescribeTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、分区规格、扩展选项和输出属性随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 222 | `DescribeRelationJsonCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 223 | `DescribeTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 224 | `DescribeColumnCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、列路径、扩展选项和输出属性随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 225 | `ShowTablesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，库名、名称模式与扩展选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 226 | `ShowTablePropertiesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、可选属性键和输出属性随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 227 | `ShowColumnsCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识及可选数据库限定随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 228 | `ShowPartitionsCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识与可选分区过滤随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 229 | `ShowCreateTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原表标识和命令输出随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
-| 230 | `ShowCreateTableAsSerdeCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原表标识和 SerDe DDL 输出随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 229 | `ShowCreateTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
+| 230 | `ShowCreateTableAsSerdeCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 231 | `AlterViewSchemaBindingCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留视图标识及绑定模式；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 232 | `ShowViewsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留数据库名、pattern 和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 233 | `CreateSQLFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数描述及 IgnoreCachedData 角色；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
@@ -307,7 +307,7 @@
 | 287 | `CreateView` | CreateViewCommand → ExecutedCommandExec | 阻塞。固定 Spark ResolveSessionCatalog 将会话目录目标、列名及注释、排序规则、属性、文本、查询、存在与替换标志以及绑定模式传给 PersistedView 旧命令，并拒绝外部目录。ResolveViewCommands 已实现该转换，保留待 HandleSpecialCommand 检查的查询，显式提供 ViewCommandHost 的 Session 会注册该扩展。有宿主的 Analyzer 接纳限定目录目标，并复用原生查询校验；普通读会话仍拒绝命令。优化器校验定义查询，并核对完成结果与执行命令的 Session 和来源。Planner 沿现有命令路径交给宿主，现有目录已具备[视图元数据位置的条件发布](../design/metadata.md#持久视图元数据发布)，MetadataViewCommandHost 已消费目录 RPC；生产入口仍须供应该宿主和授权映射，临时视图执行也待接入。Iceberg 1.10.0 ViewCatalog 的 loadView/buildView 是独立持久视图目录接口，不能替代会话临时视图和分析上下文。 未编译或运行。 |
 | 288 | `SetViewProperties` | AlterTableSetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性映射及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
 | 289 | `UnsetViewProperties` | AlterTableUnsetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性键、IF EXISTS 及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
-| 290 | `execution.datasources.CreateTable` | V1/Hive 命令 → 对应 PP | 阻塞。固定 Spark 按 provider 及是否有查询生成 V1/Hive 创建命令，本地缺 DataSourceAnalysis/HiveAnalysis 的对应转换。此处为带 SaveMode 的旧版计划。 本轮静态核对，未编译或运行。 |
+| 290 | `execution.datasources.CreateTable` | V1/Hive 命令 → 对应 PP | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 291 | `ResolvedNamespace` | 父命令 → namespace PP | DataSourceV2Strategy 从已解析描述交接 catalog、命名空间段与所需元数据，按父命令和 catalog 能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
 | 292 | `ResolvedTable` | 父命令 → 表操作 PP | DataSourceV2Strategy 从已解析描述交接 catalog、identifier 和 table，按父命令及表能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
 | 293 | `ResolvedIdentifier` | 父命令 → DDL PP | 作为 CreateTable、DropTable 等父命令输入，保留 catalog 和 identifier，DataSourceV2Strategy 据父命令选择具体 PP。 本轮静态核对，未编译或运行。 |
@@ -1822,27 +1822,16 @@ LP 准入拒绝；run 在访问 session 前统一拒绝。目录展示、属性�
 故总缺项数量有相应校正，不把名称误匹配算作完成进度。
 
 
-### Session catalog 分区与加载命令 LP 描述
+<a id="legacy-catalog-commands"></a>
+### 旧版目录命令（范围外）
 
-新增 [七个分区/加载命令](../../modules/query/execution/include/lemo/execution/command/partition_command_descriptions.hpp)：
-AlterTableSerDePropertiesCommand、AlterTableAddPartitionCommand、AlterTableRenamePartitionCommand、
-AlterTableDropPartitionCommand、RepairTableCommand、AlterTableSetLocationCommand、LoadDataCommand。
-逐项实读固定 ddl.scala:479–558/585–658/676–714/924–951 与 tables.scala:320–361；
-相关取证为 PlanResolutionSuite:893–910 的 v1/v2 SET LOCATION 分流（未执行），
-没有把它外推成其余六项完整实例测试。
+下列 Spark 4.0.1 命令在 Lemo 没有生产构造入口，原有可运行命令的 `run` 都在访问会话或目录前抛错。已移除专属逻辑描述、辅助类型及测试夹具。上表保留固定源的节点和分派关系。
 
-Serde 保留源构造期 require：className/properties 至少一个 Option present，
-空 string/空 map 仍算 present；其余目录/分区约束属于禁用的 run，不提前执行。
-AddPartition 持有有序重复 (spec,location Option) 对，Rename 的 old/new 角色分开；
-Drop 保 specs 顺序/重复与 ifExists/purge/retainData 三个独立字段。
-Repair 默认 cmd 为 MSCK REPAIR TABLE，保三个统计键常量与两个 bool 原值；
-Location/Load 保原始路径与 Option spec，不做 URI 资格化或文件读取。
+- **建表与临时视图**　上游 `datasources/ddl.scala` 的 CreateTable 经 DataSourceAnalysis 转换为具体建表命令。CreateTempViewUsing 按 provider 解析数据源并登记视图。Lemo 已移除这两个描述、CreateTableCommand、CreateDataSourceTableCommand 及仅供它们使用的 SaveMode 枚举。V2 CreateTable、CTAS 和带查询的视图命令仍保留。
+- **列、分区与加载**　上游 `command/ddl.scala` 和 `command/tables.scala` 负责增加和修改列、变更 SerDe、增删和重命名分区、修复分区、设置位置及加载数据。`PlanResolutionSuite` 的 SET LOCATION 案例区分 V1 命令与 V2 节点。这里只移除旧命令，保留 V2 逻辑描述及正式表写入路径。
+- **元数据展示**　上游 `tables.scala` 和 `DescribeRelationJsonCommand.scala` 负责描述表或查询、生成 JSON 元数据和 SHOW CREATE 结果。已移除这些命令及专属基类。监督命令的参数下移仍由 `ExplainCommand` 和通用规则测试覆盖，SET 和 RESET 描述保留。
 
-该组验收条件包括七项全字段、默认值/构造检查、owned 值、复制/hash 与三阶段真实
-LP gate 拒绝；实例断言覆盖 None/present empty、大小写/重复、原始路径和 run guard。
-目录服务、分区规范化/创建/删除、数据加载/移动、HDFS 扫描及统计更新不在本次迁移，
-run 在 session 访问前明确拒绝。当前已通过独立静态审查与聚焦实例/准入验证。
-
+通用 RunnableCommand 分派和原生读校验不变。V2 策略仍会构造 ShowViewsCommand、DropTempViewCommand 和 DropTableCommand，保留这三个命令不代表其目录操作已有实现。
 
 ### Sort、Sample、分布与观察节点逐项核对
 
@@ -1876,13 +1865,9 @@ Analyzer 及优化前后的 Optimizer 校验接纳合格的 CollectMetrics，物
 准入验证只覆盖对应的逻辑阶段。
 
 
-### 配置与元数据 JSON 命令描述
+### 配置命令描述
 
-新增 [SetCommand/ResetCommand](../../modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp)
-和 [DescribeRelationJsonCommand](../../modules/query/execution/include/lemo/execution/command/describe_relation_json_command.hpp)。
-实读固定 SetCommand.scala:41–235（含输出分支和 VariableName regex）、
-DescribeRelationJsonCommand.scala:45–60/342–344；相关取证为 SparkSqlParserSuite:57–83 的
-SET/RESET 与 v1 DescribeTableSuite:215–240 的 json_metadata 输出用例（未运行上游 suites）。
+[SetCommand 和 ResetCommand](../../modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp) 对照 Spark 4.0.1 的 `SetCommand.scala:41–235` 及 `SparkSqlParserSuite.scala:57–83`。
 
 SetCommand 的 kv Option(pair(key,Option(value))) 原值保留，只有 Some(-v,None)
 输出四列，其他输出 key/value；所有列 VARCHAR NOT NULL。output 是构造体 body val，
@@ -1890,16 +1875,6 @@ SetCommand 的 kv Option(pair(key,Option(value))) 原值保留，只有 Some(-v,
 全匹配用前缀/非空/无等号的等价字符判定，不新增 regex 引擎；函数只解析固定模式。
 源 runFunc 的配置读取/写入/脱敏/环境查找不迁移，构造不解析 reducer 数字。
 Reset 保 config Option presence、空输出与真实 IgnoreCachedData 角色。
-
-DescribeRelationJsonCommand 继承 UnaryRunnableCommand，child 是其唯一孩子。
-output 是构造字段：默认新建 json_metadata VARCHAR NOT NULL，保 comment 元信息
-JSON metadata of the table；显式空/自定义输出原样保留，表达式替换/clone 保属性身份。
-partitionSpec 与 isExtended 都保原值。源 run 的 JSON 结果组装、目录访问和 lazy
-时间格式化器后续随消费者实现，本次不创建相应服务。
-该组验收条件包括三项全字段/输出/复制/辅助模式合同及真实三阶段准入拒绝；
-测试补模式、Option、两种输出身份、metadata、类型替换和 run guard。
-已通过独立静态审查与聚焦实例/准入验证，不声明 SET/RESET 或 DESCRIBE JSON 可以运行。
-
 
 ### CTE 引用、定义与包装的逐项核对
 
@@ -1950,32 +1925,6 @@ Scala 命名默认参数通过 C++ 五参数（省 properties）/六参数重载
 实例断言覆盖值所有权、默认值/Option、存储格式全部字段、角色/复制/hash 与 run guard；
 两项加入真实 Analyzer/Optimizer Before/After 拒绝列表，已通过独立静态审查与聚焦实例/准入验证，
 目录/缓存删除与表创建均没有执行消费者。
-
-
-### 旧式 DESCRIBE 与 SHOW CREATE 描述
-
-新增 [DescribeTableCommand、DescribeQueryCommand、ShowCreateTableCommand、ShowCreateTableAsSerdeCommand](../../modules/query/execution/include/lemo/execution/command/legacy_describe_commands.hpp)
-及 DescribeCommandBase 的 LP 组成角色，核对既有 SupervisingCommand。
-实读固定 tables.scala:597–634/766–789/1080–1195/1314–1337、Command.scala:71–76、
-parameters.scala:118–143；相关上游取证为 SparkSqlParserSuite:508–512 与
-PlanResolutionSuite:915–935（未运行）。DescribeTable/两个 ShowCreate 的 output 是必传
-Product 字段，参与表达式遍历/相等/hash/类型替换，clone 保持属性身份。
-
-DescribeQuery 的 plan 是隐藏监督字段，ordinary children/innerChildren/expressions 均空；
-其 output 为 DescribeCommandSchema 的 body val，构造/复制时新建、每实例稳定、排除
-Product 相等/hash。simpleString 保原文并按 JVM trim 去末尾 <= U+0020 的字符。
-withCTEDefs 必须显式将隐藏 plan 包成 WithCTE（即使 defs 为空），监督变换只调用一次
-transformer 并 copy 新实例。C++ 通过既有 SupervisingCommandRole/CTEInChildrenMarker
-组成 self-type，实读 parameters.cpp 的实际消费者使用 Role；测试直接调用原
-MoveParameterizedQueriesDown，验证参数宿主确实移入监督计划。
-
-保留 LP-only 执行边界：DescribeCommandBase 的源 protected Row-buffer append/
-describeSchema、ShowCreateTableCommandBase 的 DDL/location/comment/properties/view
-格式化方法属于 run 的结果消费，当前未迁移；后者只保留持有 table 的
-ShowCreateTableCommandBaseRole，不宣称格式化 helper 已完成。四个 run 全部先于
-session/目录访问拒绝，不引入 C++ Row 或另一个结果引擎。
-该组验收条件包括四项构造/输出/监督/CTE/复制/实际参数规则与真实三阶段 gate 拒绝，
-新增对应断言；已通过独立静态审查与聚焦运行，不声明 DESCRIBE/SHOW CREATE 可执行。
 
 
 <a id="legacy-data-source-writes"></a>
@@ -2034,40 +1983,6 @@ ResolvedFieldName 的 path/完整 StructField 按既有 qualification owned，�
 完整 Metadata/type annotations 仍参加 owned 字段相等/hash，未引入类型运算或执行器。
 实例断言覆盖隐藏元数据、未解析拒绝、替换类型守卫、空列表/重复、数组隔离、clone/hash；
 两项实际 Analyzer/Optimizer 三阶段拒绝已通过聚焦与独立审查。无表修改消费者。
-
-
-### 旧式字段 schema 修改描述
-
-新增 [AlterTableAddColumnsCommand/AlterTableChangeColumnCommand](../../modules/query/execution/include/lemo/execution/command/legacy_column_schema_descriptions.hpp)，
-实读固定 tables.scala:230–318、ddl.scala:363–466、ResolveSessionCatalog.scala:53–67；
-相关上游取证为 AlterTableAddColumnsSuiteBase:38–54 及其 V1 宿主、
-PlanResolutionSuite:1507–1538（后者验证 V2 前置 AlterColumns，并非本旧式命令执行；均未运行）。
-保持 LeafRunnableCommand，表标识符 owned；add 的 colsToAdd 是 Seq[StructField]，保顺序/
-重复/空列表；change 的 lookup columnName 与 newColumn.name 是独立字段，构造不提前做
-运行期兼容性或默认表达式分析。StructField/schema 使用既有 NativeQualification，完整 metadata/
-嵌套注解参与相等/hash/复制，不在 LP 中运行默认值、collation/type evolution 或 catalog 修改。
-诊断沿 native 类型名字及 Spark empty metadata JSON 的既有适配；没有 Product expressions。
-run 在任何 session/catalog/provider/default 分析前拒绝。实例/三 gate 拒绝已通过聚焦与独立审查。
-
-
-### 旧式建表与数据源建表命令描述
-
-新增 [CreateTableCommand/CreateDataSourceTableCommand](../../modules/query/execution/include/lemo/execution/command/table_creation_descriptions.hpp)，
-实读固定 tables.scala:167–175、createDataSourceTables.scala:51–128，补充读取
-ReplaceCharWithVarchar.scala:51–59 的元数据 copy 消费；相关上游取证为
-PlanResolutionSuite:278–300 的前置 CreateTableV1 schema/provider 测试（未执行，
-不是这两个命令的执行证据）。两项都是 LeafRunnableCommand，必传 CatalogTable/
-ignoreIfExists，没有 Product expressions/child，空输出。
-
-CatalogTable 沿既有 owner 的 21 字段及 schema NativeQualification 完整 owned，保持 owner/
-时间/统计/忽略属性等原值，不从会话或时钟补值。克隆、相等/hash 保全部 catalog 字段。
-诊断为 native JSON（非 Spark JVM 字节格式/非 wire 协议），含完整顶层 catalog/storage/
-bucket/schema/stat 字段；schema 类型用 native 名称、metadata JSON 按既有空 metadata
-规则，完整 metadata/嵌套注解仍保在声明；histogram double 用最大往返精度的字符串表示，
-避免非有限浮点生成非法 JSON。这是规划诊断，不是值/行传输编解码。
-数据源命令源 run 的 VIEW/provider 断言、目录存在判断、schema/provider 解析与 metastore
-写入均不移入构造器；两个 run 在访问 session/文件/目录前明确拒绝。
-实例/clone/hash/三 gate 拒绝已通过聚焦与独立审查，没有创建表或探测数据源。
 
 
 ### CREATE INDEX 元数据描述
@@ -2171,7 +2086,7 @@ OptionList 保 tuple key 的顺序/重复，显式 children 是 value 表达式�
 已通过 聚焦报告 `runs/test-runner/20261201T151358Z-853cd798/report.json` 和独立快照 68 审查；没有接入 V2 建表/替表消费者、分析阶段或公开 wire 协议。
 
 
-### SQL 函数包装 LP 与数据源 CreateTable
+### SQL 函数包装 LP
 
 逐项实读固定 analysis/SQLFunctionNode.scala:33–67 与 core/plans/logical/SQLFunctionNode.scala:
 32–44；两个包的 SQLFunctionNode 合同相同，分别在清单核对后复用同一
@@ -2192,19 +2107,7 @@ FunctionIdentifier quoting；两个 native 构造重载分别覆盖。本次补�
 本地只验证 wrapper 合同、实际 native constant cleanup 和边界拒绝，不宣称这些 SQL 调用已支持。
 新增 >25 参数/输出诊断、完整声明区分、clone/hash、typed rewrite 及三阶段准入拒绝断言。
 
-另补 [execution.datasources.CreateTable](../../modules/query/execution/include/lemo/execution/datasources/create_table.hpp)，
-对应固定 core/execution/datasources/ddl.scala:43–70，不能与 V2 CreateTable 或 runnable
-CreateTableCommand 混计。保 CatalogTable/SaveMode/optional query 三字段；query 是普通 child，
-output 空且 resolved 恒 false。provider 必须 present（空字符串仍为 present）；无 query
-时仅 ErrorIfExists/Ignore，可带 query 时四种 SaveMode 都保留，未提前施加运行期 schema
-或 provider 检查。locationQualifiedOrAbsent 在 valid URI text 域沿
-[Java 17 URI.isAbsolute](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/net/URI.html#isAbsolute())
-的 scheme 语义，/absolute/path 不等于 absolute URI，opaque urn 仍算 absolute；未引入通用
-URI parser。实读 rules.scala:140–166/658–678 的预处理/位置归一化消费者，均未接入。
-DDLParserSuite.scala:49–79 的 URI 元数据夹具已阅读，未找到该 LP helper 的直接源单测；
-本地断言由上述固定类与 Java URI 合同推导，覆盖 optional child、构造拒绝、复制及位置域。
-
-本组四个清单条目已通过独立快照 71 审查；70 的 formal/admission/module checks 通过，
+SQL 函数包装的历史记录包括独立快照 71 审查；70 的 formal/admission/module checks 通过，
 71 修正 TABLE diagnostic 后 wrapper/documentation 通过。报告分别为
 `runs/test-runner/20261201T152423Z-8e7193e8/report.json` 与
 `runs/test-runner/20261201T152621Z-fff43685/report.json`。实际三个准入 gate 仍拒绝，不扩展 PP/执行。
@@ -2301,21 +2204,16 @@ ReplicateRows→ReplicateRowsExec 路径，不能宣称整个家族无 PP。本�
 `runs/test-runner/20261201T160926Z-55270eff/report.json`。
 
 
-### 旧式建视图 / ALTER VIEW AS / 数据源临时视图
+### 旧式建视图与 ALTER VIEW AS
 
-补 [CreateViewCommand/AlterViewAsCommand](../../modules/query/execution/include/lemo/execution/command/create_view_command.hpp)
-与 [CreateTempViewUsing](../../modules/query/execution/include/lemo/execution/datasources/create_temp_view_using.hpp)。
-实读固定 core/command/views.scala:65–240/254–341 完整两个类，以及 datasources/ddl.scala:
-76–148、SparkSqlParser.scala:395–407、ResolveSessionCatalog.scala:420–433、
-catalyst/analysis/view.scala:90–116 的三个 ViewType；未实现其目录/分析执行/别名生成 helper。
-这些行为只会从已拒绝的 run 进入，不把 helper/SQL 能力记为完成。
+[CreateViewCommand 和 AlterViewAsCommand](../../modules/query/execution/include/lemo/execution/command/create_view_command.hpp) 对照 Spark 4.0.1 的 `core/command/views.scala:65–240、254–341` 及 `catalyst/analysis/view.scala:90–116`。普通原生读会话拒绝这两个命令。显式提供 `ViewCommandHost` 的会话可在分析完成后调用宿主，[MetadataViewCommandHost](../../modules/query/integration/src/metadata_view_command_host.cpp) 支持创建和替换持久视图。视图目标、定义查询的准入条件和生产入口尚缺的目录装配见上表第 239、240、285、287 项。
 
 两个带查询的视图命令同时实现 Source RunnableCommand 与 AnalysisOnlyCommand。
 [RunnableCommandRole](../../modules/query/execution/include/lemo/execution/command/runnable_command.hpp)
 是无状态 C++ self-type 接口，原 RunnableCommand 继承该接口、原 children/metrics/run 合同
 保持；新 [AnalysisOnlyRunnableCommand](../../modules/query/execution/include/lemo/execution/command/analysis_only_runnable_command.hpp)
 只保留一个 AnalysisOnlyCommand GC 根并组合 runnable/CTE 角色，不能多继承两个 Command
-根。接口不存 GC/会话指针；实际执行消费者仍只处理既有形态，新节点在三个准入 gate 拒绝。
+根。该角色接口不存储 GC 或会话指针。
 临时视图 collation 元数据沿 v2Commands.scala:1382–1384 的 CreateTempView 纯角色；
 [ViewType](../../modules/query/catalyst/include/lemo/catalyst/analysis/view_type.hpp)是三个闭合 native enum，
 没有 JVM 对象或新增生命周期权威。
@@ -2329,20 +2227,7 @@ markAsAnalyzed 读取显式传入 AnalysisContext.values().referred_temp_functio
 包装，分析后零 child copy 保 hidden query；CTE override 两态始终包装 saved query，空 defs
 也包装。构造不提前执行列数/临时对象/循环引用/SchemaEvolution 与指定列等 run 校验。
 
-CreateTempViewUsing 保六字段、None 与 Some(empty) schema 区别及原 options；构造仅做源
-present database 拒绝，保 _LEGACY_ERROR_TEMP_1292（无 SQLstate）与 TableIdentifier 的
-逐段 quoted toString，Some(empty database) 也拒绝。不提前拒绝 Hive/空 provider，run 在
-lookup、分析和目录写入之前拒绝。argString 实读 SQLConf.scala:3612–3620/6742–6757、
-Utils.scala:2757–2785 和 config/package.scala:1260–1268：从实际当前 SQLConf 读取 URL
-与 secret 两个模式，依序匹配 key/value 并只替换 value。本地支持固定默认模式和空模式；
-其他 Java regex 显式拒绝，声明值保留，未声称完整 Java 正则或 JVM 诊断字节相同。
-
-源 core DDLParserSuite:533–577 的 global view /注释/collation/字段对照及已读 view-schema
-SQL 资源提供上游取证，未运行 Spark suite。本地补三种 ViewType、十三/五/六字段、两态
-children/innerChildren、context snapshot、重复序列、Origin/tag clone、CTE、Schema/default
-与真实三阶段拒绝断言，同时核旧 runnable 叶的接口/metrics/run 边界；本批三项已通过独立快照 78 审查和四项
-聚焦检查，报告为 `runs/test-runner/20261201T161956Z-9490eb7d/report.json`。
-
+上游 `DDLParserSuite:533–577` 涵盖全局视图、注释、排序规则和字段。带查询的视图命令仍保留两种分析状态、上下文快照、复制和 CTE 断言。历史报告 `runs/test-runner/20261201T161956Z-9490eb7d/report.json` 包含已移除的临时视图命令，不代表当前源码已运行验证。
 
 ### SQL scripting 控制节点的剩余描述
 

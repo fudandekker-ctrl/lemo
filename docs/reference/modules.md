@@ -1332,7 +1332,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 ## 命令执行与完成结果归属
 
-`execution/command/`、`datasources/v2/v2_command_exec`、`command_result`及`command_result_exec`归既有lemo_spark_execution。逻辑CommandResult虽使用catalyst命名空间，其固定Spark来源也位于sql/core；保留在execution桥接，避免plans反向依赖物理SparkPlan。命令逻辑标记及ExecutableDuringAnalysis归plans；SaveMode/CTAS getter沿原SQL配置边界。监督命令用独立typed role消除C++双LogicalPlan基类，原参数监督消费者直接消费该role。
+`execution/command/`、`datasources/v2/v2_command_exec`、`command_result`及`command_result_exec`归既有lemo_spark_execution。逻辑CommandResult虽使用catalyst命名空间，其固定Spark来源也位于sql/core；保留在execution桥接，避免plans反向依赖物理SparkPlan。命令逻辑标记及ExecutableDuringAnalysis归plans。监督命令用独立typed role消除C++双LogicalPlan基类，原参数监督消费者直接消费该role。
 
 `execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`及外部命令文本适配沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
 
@@ -1503,7 +1503,7 @@ Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示�
 
 
 
-`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`partition_command_descriptions.hpp`、`configuration_descriptions.hpp` 、`describe_relation_json_command.hpp` 、`legacy_table_metadata_descriptions.hpp` 、`legacy_describe_commands.hpp` 、`create_sql_function_command.hpp` 、`legacy_column_schema_descriptions.hpp` 与 `table_creation_descriptions.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
+`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp`、`configuration_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
 只组合已有 RunnableCommand/LeafRunnableCommand 与 owned 路径、受管输出属性；
 未增加资源加载、列表/目录/缓存/函数服务或 PP 路由。源 run 仍拒绝，LP-only 字段及准入状态见
 [LogicalPlan owner](catalyst-logical-plan.md#目录控制与清缓存命令-lp-描述)。
@@ -1528,8 +1528,8 @@ GC 元数据表达式及 owned 属性 map，不链接索引执行或 analysis �
 默认值只将现成 native Literal 交给既有 ColumnDefaultValue/ColumnImpl；私有注解 JSON
 复用既有 CatalogV2Util 解析格式，不作为计算中间数据传输。
 
-`execution/datasources/create_table.hpp` 归既有 `lemo_spark_execution` 数据源声明层，
-复用该目标的 CatalogTable 诊断与 SaveMode；没有 plans→execution 依赖。
+[旧版目录命令](catalyst-logical-plan.md#legacy-catalog-commands)及专用 `SaveMode` 枚举已移除。V2 计划、目录元数据和 SQL 配置继续按原模块归属维护。
+
 SQLFunctionNode/SQLTableFunction 的诊断补齐留在既有 analysis 实现归属，
 不新增目录服务、JVM 调用或函数执行依赖。
 
@@ -1547,8 +1547,7 @@ SQLFunctionNode/SQLTableFunction 的诊断补齐留在既有 analysis 实现归�
 
 `analysis/view_type.hpp` 是 `lemo_catalyst_plans` 的纯 enum 元数据；CreateTempView
 collation self-type 沿既有 v2_view_commands.hpp。execution 的
-`command/analysis_only_runnable_command.hpp`、`command/create_view_command.hpp`、
-`datasources/create_temp_view_using.hpp` 归 `lemo_spark_execution`；无状态 RunnableCommandRole
+`command/analysis_only_runnable_command.hpp`、`command/create_view_command.hpp` 归 `lemo_spark_execution`；无状态 RunnableCommandRole
 避免两个 Command/GC 根。读取 AnalysisContext 快照沿既有 execution→optimizer→analysis
 依赖，不加 plans→analysis 实现依赖、模块边或上下文持久捕获。
 

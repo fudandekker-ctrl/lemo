@@ -36,26 +36,18 @@
 #include "lemo/execution/command/external_command_executor.hpp"
 #include "lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
-#include "lemo/execution/datasources/create_temp_view_using.hpp"
 #include "lemo/catalyst/sql_conf_helper.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/catalyst/plans/logical/insert_into_statement.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
-#include "lemo/execution/datasources/create_table.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/create_index.hpp"
-#include "lemo/execution/command/table_creation_descriptions.hpp"
-#include "lemo/execution/command/legacy_column_schema_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_column_identity_commands.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
-#include "lemo/catalyst/analysis/parameters.hpp"
-#include "lemo/execution/command/legacy_describe_commands.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/execution/command/configuration_descriptions.hpp"
-#include "lemo/execution/command/describe_relation_json_command.hpp"
-#include "lemo/execution/command/partition_command_descriptions.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
@@ -2199,50 +2191,6 @@ void table_listing_description_contracts() {
         "explicit empty outputs are not replaced with invented schemas");
 }
 
-void partition_command_description_contracts() {
-    namespace command = lemo::execution::command;
-    using Spec = std::map<std::string, std::string>;
-    using OptionalSpec = std::optional<Spec>;
-    const c::TableIdentifier id("T", std::string{"DB"});
-    const Spec old_spec{{"Case", "A"}, {"case", "b"}}, new_spec{{"", ""}};
-    rejects([&] { make<command::AlterTableSerDePropertiesCommand>(id, std::optional<std::string>{}, OptionalSpec{}, OptionalSpec{}); }, "neither serde class name nor serde properties");
-    const auto serde = make<command::AlterTableSerDePropertiesCommand>(id, std::optional<std::string>{""}, OptionalSpec{}, OptionalSpec{Spec{}});
-    const auto empty_props = make<command::AlterTableSerDePropertiesCommand>(id, std::optional<std::string>{}, OptionalSpec{Spec{}}, OptionalSpec{});
-    check(serde->table_name() == id && serde->serde_class_name().has_value() && serde->serde_class_name()->empty() &&
-        !serde->serde_properties() && serde->part_spec().has_value() && empty_props->serde_properties().has_value(),
-        "serde constructor requires option presence, accepts present-empty class/properties and preserves partition presence");
-    std::vector<std::pair<Spec, std::optional<std::string>>> specs_and_locs{{old_spec, std::nullopt}, {old_spec, ""}, {old_spec, "relative path"}};
-    const auto expected_specs_and_locs = specs_and_locs;
-    const auto add = make<command::AlterTableAddPartitionCommand>(id, specs_and_locs, true);
-    specs_and_locs.clear();
-    const auto rename = make<command::AlterTableRenamePartitionCommand>(id, old_spec, new_spec);
-    const auto drop = make<command::AlterTableDropPartitionCommand>(id, std::vector<Spec>{old_spec, old_spec, Spec{}}, true, true, true);
-    const auto repair = make<command::RepairTableCommand>(id, false, false);
-    const auto custom_repair = make<command::RepairTableCommand>(id, true, true, "custom repair");
-    const auto location = make<command::AlterTableSetLocationCommand>(id, OptionalSpec{Spec{}}, "relative path");
-    const auto load = make<command::LoadDataCommand>(id, "not/read path", true, false, OptionalSpec{old_spec});
-    check(add->table_name() == id && add->if_not_exists() && add->partition_specs_and_locs() == expected_specs_and_locs &&
-        !add->partition_specs_and_locs()[0].second && add->partition_specs_and_locs()[1].second->empty() &&
-        *add->partition_specs_and_locs()[2].second == "relative path", "add partition owns ordered duplicate specs and preserves location option presence");
-    check(rename->old_partition() == old_spec && rename->new_partition() == new_spec &&
-        drop->specs() == std::vector<Spec>({old_spec, old_spec, Spec{}}) && drop->if_exists() && drop->purge() && drop->retain_data(),
-        "rename/drop partition retain spec roles, case-sensitive values, sequence duplicates and independent flags");
-    check(!repair->enable_add_partitions() && !repair->enable_drop_partitions() && repair->cmd() == "MSCK REPAIR TABLE" &&
-        custom_repair->enable_add_partitions() && custom_repair->enable_drop_partitions() && custom_repair->cmd() == "custom repair" &&
-        std::string(command::RepairTableCommand::num_files) == "numFiles" && std::string(command::RepairTableCommand::total_size) == "totalSize" &&
-        std::string(command::RepairTableCommand::ddl_time) == "transient_lastDdlTime", "repair descriptor preserves default command text and source statistic constants");
-    check(location->partition_spec().has_value() && location->partition_spec()->empty() && location->location() == "relative path" &&
-        load->table() == id && load->path() == "not/read path" && load->is_local() && !load->is_overwrite() && *load->partition() == old_spec,
-        "location/load retain original strings and partition values without qualification or filesystem access");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(serde), c::LogicalPlan::Ptr(add), c::LogicalPlan::Ptr(rename),
-            c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(repair), c::LogicalPlan::Ptr(location), c::LogicalPlan::Ptr(load)}) {
-        const auto clone = plan->clone();
-        check(plan->children().empty() && plan->output().empty() && plan->expressions().empty() && plan->resolved() &&
-            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(), "partition command leaves preserve structural values and clone/hash");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled table command consumer");
-    }
-}
-
 void distribution_and_observation_contracts() {
     const auto child = make<c::Range>(0, 10, 1, std::optional<int32_t>{1});
     const auto attr = child->output()[0];
@@ -2314,7 +2262,7 @@ void distribution_and_observation_contracts() {
     }
 }
 
-void configuration_and_json_description_contracts() {
+void configuration_description_contracts() {
     namespace command = lemo::execution::command;
     using KV = command::SetCommand::KeyValue;
     const auto all = make<command::SetCommand>(KV{});
@@ -2351,24 +2299,6 @@ void configuration_and_json_description_contracts() {
         dynamic_cast<const c::IgnoreCachedData *>(reset.operator->()) && reset->fast_equals(*reset->clone()) &&
         !reset->fast_equals(*make<command::ResetCommand>(std::optional<std::string>{})), "RESET retains option presence and actual IgnoreCachedData role");
     rejects([&] { reset->run({}); }, "no enabled configuration consumer");
-    const auto child = make<c::OneRowRelation>();
-    const auto json = make<command::DescribeRelationJsonCommand>(child, command::DescribeRelationJsonCommand::PartitionSpec{{"Case", ""}}, true);
-    const auto another = make<command::DescribeRelationJsonCommand>(child, json->partition_spec(), true);
-    const auto attr = json->output()[0];
-    check(json->child() == child && json->is_extended() && json->partition_spec().at("Case").empty() &&
-        json->output().size() == 1 && attr->name() == "json_metadata" && attr->data_type() == d::LogicalType::VARCHAR && !attr->nullable() &&
-        attr->metadata().get<std::string>("comment") == "JSON metadata of the table" &&
-        attr->expr_id() != another->output()[0]->expr_id() && json->clone()->output() == json->output() &&
-        json->expressions().to_vector() == Exprs{attr}, "DESCRIBE JSON default schema has source comment and Product output identity");
-    const auto empty = make<command::DescribeRelationJsonCommand>(child, command::DescribeRelationJsonCommand::PartitionSpec{}, false, Attrs{});
-    check(empty->output().empty(), "DESCRIBE JSON honors explicit empty output");
-    const auto replacement = make<c::AttributeReference>("custom", d::LogicalType::INTEGER, true);
-    const auto rewritten = cast<const command::DescribeRelationJsonCommand>(json->transform_expressions_down(
-        [&](const c::Expression::Ptr &expr) { return expr == attr ? c::Expression::Ptr(replacement) : expr; }));
-    check(rewritten->output() == Attrs{replacement} && rewritten->partition_spec() == json->partition_spec() &&
-        rewritten->is_extended() && json->fast_equals(*json->clone()) && json->hash_code() == json->clone()->hash_code(),
-        "DESCRIBE JSON typed output rewrite and clone preserve all literal fields");
-    rejects([&] { json->run({}); }, "no enabled metadata JSON consumer");
 }
 
 void cte_description_contracts() {
@@ -2447,60 +2377,6 @@ void legacy_table_metadata_contracts() {
             plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(), "table metadata descriptions retain leaf/clone/hash contracts");
         rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled table metadata consumer");
     }
-}
-
-void legacy_describe_contracts() {
-    namespace command = lemo::execution::command;
-    const c::TableIdentifier id("table", std::string{"DB"});
-    const auto attr = make<c::AttributeReference>("custom", d::LogicalType::INTEGER, true);
-    const auto describe = make<command::DescribeTableCommand>(id, std::map<std::string, std::string>{{"Case", ""}}, true, Attrs{attr});
-    const auto create = make<command::ShowCreateTableCommand>(id, Attrs{attr});
-    const auto serde = make<command::ShowCreateTableAsSerdeCommand>(id, Attrs{attr});
-    check(describe->table() == id && describe->is_extended() && describe->partition_spec().at("Case").empty() &&
-        dynamic_cast<const command::DescribeCommandBase *>(describe.operator->()) &&
-        dynamic_cast<const command::ShowCreateTableCommandBaseRole *>(create.operator->()) &&
-        dynamic_cast<const command::ShowCreateTableCommandBaseRole *>(serde.operator->()), "legacy description nodes retain metadata and composed LP roles");
-    const auto replacement = make<c::AttributeReference>("replacement", d::LogicalType::VARCHAR, false);
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(describe), c::LogicalPlan::Ptr(create), c::LogicalPlan::Ptr(serde)}) {
-        const auto clone = plan->clone();
-        check(plan->children().empty() && plan->output() == Attrs{attr} && clone->output() == Attrs{attr} &&
-            plan->expressions().to_vector() == Exprs{attr} && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
-            "explicit description Product outputs preserve identity and expression traversal on clone");
-        const auto rewritten = plan->transform_expressions_down([&](const c::Expression::Ptr &expr) { return expr == attr ? c::Expression::Ptr(replacement) : expr; });
-        check(rewritten->output() == Attrs{replacement}, "legacy description output rewrites retain Attribute replacements");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled description consumer");
-    }
-    const auto body = make<c::Range>(0, 3, 1, std::optional<int32_t>{1});
-    const auto query = make<command::DescribeQueryCommand>(" SELECT 1 \t", body);
-    const auto clone = cast<const command::DescribeQueryCommand>(query->clone());
-    check(query->children().empty() && query->inner_children().empty() && query->expressions().empty() && query->plan() == body &&
-        query->output().size() == 3 && query->output()[0]->name() == "col_name" && query->output()[1]->name() == "data_type" &&
-        query->output()[2]->name() == "comment" && query->output()[2]->nullable() && !query->output()[0]->nullable() &&
-        clone->plan() == body && clone->output()[0]->expr_id() != query->output()[0]->expr_id() && query->fast_equals(*clone) &&
-        query->hash_code() == clone->hash_code(), "DescribeQuery retains hidden supervised plan and fresh body-val schema on clone");
-    check(query->simple_string() == "DescribeQueryCommand  SELECT 1" &&
-        make<command::DescribeQueryCommand>("\t\n", body)->simple_string() == "DescribeQueryCommand",
-        "DescribeQuery diagnostics preserve interior text and source JVM trim behavior");
-    const auto wrapped = cast<const command::DescribeQueryCommand>(query->with_cte_defs({}));
-    const auto with = cast<const c::WithCTE>(wrapped->plan());
-    check(with && with->plan() == body && with->cte_defs().empty() && wrapped->children().empty() &&
-        wrapped->output()[0]->expr_id() != query->output()[0]->expr_id(), "DescribeQuery explicitly wraps hidden plan for CTEs even with empty definitions");
-    int calls = 0;
-    const auto changed = cast<const command::DescribeQueryCommand>(query->with_transformed_supervised_plan([&](const Ptr &plan) {
-        ++calls; check(plan == body, "supervised transformer receives held plan"); return c::LogicalPlan::Ptr(make<c::OneRowRelation>());
-    }));
-    check(calls == 1 && changed->query_text() == query->query_text() && cast<const c::OneRowRelation>(changed->plan()) &&
-        dynamic_cast<const c::SupervisingCommandRole *>(query.operator->()) && dynamic_cast<const c::CTEInChildrenMarker *>(query.operator->()),
-        "DescribeQuery explicit supervised transformation preserves text and actual role capabilities");
-    const auto parameterized = make<c::NameParameterizedQuery>(query, std::vector<std::string>{"x"}, Exprs{make<c::Literal>(d::Value::INTEGER(1))});
-    const auto moved = cast<const command::DescribeQueryCommand>(make<c::MoveParameterizedQueriesDown>()->apply(parameterized));
-    check(bool(moved), "parameter movement retains the supervising command at root");
-    const auto held_parameterized = cast<const c::NameParameterizedQuery>(moved->plan());
-    check(held_parameterized && held_parameterized->child() == body && held_parameterized->arg_names() == std::vector<std::string>{"x"},
-        "actual parameter movement consumer recognizes DescribeQuery supervising role and moves wrapper into its hidden plan");
-    const auto unresolved = make<c::UnresolvedRelation>(std::vector<std::string>{"missing"});
-    check(make<command::DescribeQueryCommand>("unresolved", unresolved)->resolved(), "hidden DescribeQuery plan is excluded from ordinary leaf resolution");
-    rejects([&] { query->run({}); }, "no enabled description consumer");
 }
 
 void filter_alias_description_contracts() {
@@ -2619,108 +2495,6 @@ void column_identity_description_contracts() {
         check(plan->output().empty() && plan->fast_equals(*plan->clone()) && plan->hash_code() == plan->clone()->hash_code(),
             "column identity command clones preserve expressions and flags");
         rejects([&] { plan->transform_expressions_down([&](const Expr &expr) { return cast<const c::FieldName>(expr) ? Expr(make<c::Literal>(d::Value::INTEGER(1))) : expr; }); }, "requires FieldName");
-    }
-}
-
-void legacy_column_schema_description_contracts() {
-    namespace command = lemo::execution::command;
-    const c::TableIdentifier table("t", std::string{"db"}, std::string{"cat"});
-    const auto metadata = c::MetadataBuilder().put("CURRENT_DEFAULT", std::string("not parsed")).put("comment", std::string("kept")).build();
-    c::StructField field{"col", d::LogicalType::LIST(d::LogicalType::INTEGER), false, metadata,
-        c::TypeAnnotations::collection(d::LogicalType::LIST(d::LogicalType::INTEGER), false)};
-    const auto expected = field;
-    std::vector<c::StructField> fields{field, field};
-    const auto add = make<command::AlterTableAddColumnsCommand>(table, fields);
-    const auto change = make<command::AlterTableChangeColumnCommand>(table, "original.name", field);
-    fields.clear(); field.name = "changed"; field.metadata = {};
-    check(add->table() == table && add->cols_to_add() == std::vector<c::StructField>({expected, expected}) &&
-        change->table_name() == table && change->column_name() == "original.name" && change->new_column() == expected,
-        "legacy column commands own full ordered StructField declarations, nested annotations, metadata and distinct lookup name");
-    check(make<command::AlterTableAddColumnsCommand>(table, std::vector<c::StructField>{})->cols_to_add().empty() &&
-        make<command::AlterTableAddColumnsCommand>(table, std::vector<c::StructField>{{"interval", d::LogicalType::INTERVAL, false, {}, {}}})->resolved(),
-        "legacy add-columns construction imposes no run-only catalog/default/duplicate/interval checks");
-    auto changed = expected; changed.metadata = c::MetadataBuilder().put("comment", std::string("different")).build();
-    check(!add->fast_equals(*make<command::AlterTableAddColumnsCommand>(table, std::vector<c::StructField>{expected, changed})) &&
-        !change->fast_equals(*make<command::AlterTableChangeColumnCommand>(table, "original.name", changed)),
-        "full StructField metadata participates in identity even though TreeNode diagnostic metadata is empty");
-    for (const Ptr &plan : {Ptr(add), Ptr(change)}) {
-        check(plan->children().empty() && plan->expressions().empty() && plan->output().empty() && plan->resolved() &&
-            plan->fast_equals(*plan->clone()) && plan->hash_code() == plan->clone()->hash_code() && plan->to_json().find("nullable") != std::string::npos,
-            "legacy schema commands retain plain leaf resolution, full clone/hash and native type diagnostics");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled schema change consumer");
-    }
-}
-
-void table_creation_description_contracts() {
-    namespace command = lemo::execution::command;
-    auto table = description_metadata(c::TableIdentifier("target", "db", "cat"));
-    table.stats = c::CatalogStatistics{c::BigInt(12345), c::BigInt(100), {{"column", c::CatalogColumnStat{c::BigInt(7), std::string("min"), std::string("max"), c::BigInt(2), 3, 9,
-        c::Histogram{1.5, {{0.0, 4.0, 7}}}, 2}}}};
-    table.storage = {std::string{"relative"}, std::string{"input"}, std::string{"output"}, std::string{"serde"}, true, {{"Case", "Value"}}};
-    table.bucket_spec = c::BucketSpec(3, {"column"}, {"column"}, 100);
-    table.comment = "comment"; table.collation = "UTF8_BINARY"; table.unsupported_features = {"feature"};
-    const auto expected = table;
-    const auto create = make<command::CreateTableCommand>(table, true);
-    const auto datasource = make<command::CreateDataSourceTableCommand>(table, false);
-    table.identifier.table = "changed"; table.schema.fields.clear(); table.stats.reset(); table.storage.properties.clear(); table.ignored_properties.clear();
-    check(create->table() == expected && datasource->table() == expected && create->ignore_if_exists() && !datasource->ignore_if_exists(),
-        "table creation commands own complete catalog declarations and required existence flag");
-    auto changed = expected; changed.ignored_properties["new"] = "value";
-    check(!create->fast_equals(*make<command::CreateTableCommand>(changed, true)) &&
-        !datasource->fast_equals(*make<command::CreateDataSourceTableCommand>(changed, false)) &&
-        !create->fast_equals(*make<command::CreateTableCommand>(expected, false)), "all catalog metadata and flags participate in LP identity");
-    for (const Ptr &plan : {Ptr(create), Ptr(datasource)}) {
-        const auto clone = plan->clone();
-        check(plan->children().empty() && plan->expressions().empty() && plan->output().empty() && plan->resolved() &&
-            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code() && plan->as_code().find("ignoredProperties") != std::string::npos &&
-            plan->to_json().find("12345") != std::string::npos && plan->to_json().find("bucketColumnNames") != std::string::npos,
-            "creation descriptions retain plain leaf/clone/hash and full catalog diagnostic fields");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled table creation consumer");
-    }
-    check(datasource->table().table_type == c::CatalogTableType::VIEW && !datasource->table().provider,
-        "source datasource run-only table-kind/provider assertions are not moved into LP construction");
-}
-
-void data_source_create_table_contracts() {
-    namespace source = lemo::execution::datasources;
-    namespace sql = lemo::sql;
-    auto table = description_metadata();
-    table.provider = "";
-    const auto unresolved = make<c::UnresolvedRelation>(std::vector<std::string>{"unresolved"});
-    for (const auto mode : {sql::SaveMode::Append, sql::SaveMode::Overwrite, sql::SaveMode::ErrorIfExists, sql::SaveMode::Ignore}) {
-        const auto plan = make<source::CreateTable>(table, mode, std::optional<Ptr>{unresolved});
-        check(plan->table_desc() == table && plan->mode() == mode && plan->query().value() == unresolved &&
-            plan->children().size() == 1 && plan->children()[0] == unresolved && plan->output().empty() && plan->expressions().empty() &&
-            plan->inner_children().empty() && !plan->resolved() && !dynamic_cast<const c::Command *>(&*plan),
-            "data-source CreateTable is an always-unresolved plain LP with an ordinary optional child and present-empty provider accepted");
-        const auto replacement = make<c::OneRowRelation>();
-        const auto copied = cast<const source::CreateTable>(plan->with_new_children({replacement}));
-        const auto clone = cast<const source::CreateTable>(plan->clone());
-        check(copied->query().value() == replacement && copied->mode() == mode && copied->table_desc() == table && !copied->resolved() &&
-            clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code(),
-            "optional query rewrite/clone preserves table metadata/mode and never invents resolved state");
-    }
-    for (const auto mode : {sql::SaveMode::ErrorIfExists, sql::SaveMode::Ignore}) {
-        const auto empty = make<source::CreateTable>(table, mode, std::optional<Ptr>{});
-        check(!empty->query() && empty->children().empty() && !empty->resolved(), "no-query creation permits only source no-write modes");
-    }
-    for (const auto mode : {sql::SaveMode::Append, sql::SaveMode::Overwrite})
-        rejects([&] { make<source::CreateTable>(table, mode, std::optional<Ptr>{}); }, "without data insertion");
-    auto missing_provider = table;
-    missing_provider.provider.reset();
-    rejects([&] { make<source::CreateTable>(missing_provider, sql::SaveMode::Ignore, std::optional<Ptr>{}); }, "must have a provider");
-    for (const auto &location : {std::string("relative/path"), std::string("/absolute/path"), std::string("//host/path"), std::string("./x:y")}) {
-        auto with_location = table;
-        with_location.storage.location_uri = location;
-        check(!make<source::CreateTable>(with_location, sql::SaveMode::Ignore, std::optional<Ptr>{})->location_qualified_or_absent(),
-            "URI qualification requires a scheme rather than an absolute path or authority");
-    }
-    for (const auto &location : {std::optional<std::string>{}, std::optional<std::string>{"hdfs://host/path"}, std::optional<std::string>{"file:/path"}, std::optional<std::string>{"urn:example"}}) {
-        auto with_location = table;
-        with_location.storage.location_uri = location;
-        const auto plan = make<source::CreateTable>(with_location, sql::SaveMode::Ignore, std::optional<Ptr>{});
-        check(plan->location_qualified_or_absent() && plan->as_code().find("Ignore") != std::string::npos &&
-            (!location || plan->to_json().find(*location) != std::string::npos), "absent, hierarchical and opaque absolute URI metadata remain qualified and visible");
     }
 }
 
@@ -3206,39 +2980,6 @@ void legacy_analysis_view_contracts() {
     check(dynamic_cast<const command::RunnableCommandRole *>(&*leaf) && leaf->metrics({}).empty(), "existing runnable leaf retains behavior through the shared stateless interface");
     rejects([&] { captured->run({}); }, "no enabled view catalog consumer");
 }
-void create_temp_view_using_contracts() {
-    namespace source = lemo::execution::datasources;
-    const c::TableIdentifier name("view");
-    const c::PlanSchema schema{{c::StructField{"column", d::LogicalType::INTEGER, false, c::MetadataBuilder().put("comment", std::string("schema comment")).build(), {}}}};
-    const std::map<std::string, std::string> options{{"URL", "hidden endpoint"}, {"normal", "URL inside value"}, {"PASSWORD", "hidden credential"}, {"visible", "kept"}};
-    const auto plan = make<source::CreateTempViewUsing>(name, std::optional<c::PlanSchema>{schema}, true, true, "HiVe", options);
-    const auto clone = cast<const source::CreateTempViewUsing>(plan->clone());
-    check(plan->table_ident() == name && plan->user_specified_schema()->fields == schema.fields && plan->replace() && plan->global() && plan->provider() == "HiVe" &&
-        plan->options() == options && plan->children().empty() && plan->expressions().empty() && plan->resolved() && plan->json_fields().size() == 6 &&
-        clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->as_code() == plan->as_code(),
-        "data-source temp view retains six fields and does not perform Hive/provider checks, lookup or schema inference during construction");
-    auto schema_copy = *plan->user_specified_schema(); schema_copy.fields.clear();
-    check(plan->user_specified_schema()->fields.size() == 1, "temp-view schema getter cannot mutate owned qualified metadata");
-    const auto absent = make<source::CreateTempViewUsing>(name, std::optional<c::PlanSchema>{}, false, false, "", std::map<std::string, std::string>{});
-    const auto empty = make<source::CreateTempViewUsing>(name, std::optional<c::PlanSchema>{c::PlanSchema{}}, false, false, "", std::map<std::string, std::string>{});
-    check(!absent->user_specified_schema() && empty->user_specified_schema() && empty->user_specified_schema()->fields.empty() && !absent->fast_equals(*empty),
-        "None schema differs from Some(empty), and empty provider remains a declaration until runtime");
-    const auto display = plan->arg_string(25);
-    check(display.find("hidden endpoint") == std::string::npos && display.find("URL inside value") == std::string::npos && display.find("hidden credential") == std::string::npos &&
-        display.find("kept") != std::string::npos && display.find("*********(redacted)") != std::string::npos && plan->options() == options,
-        "temp-view short diagnostic applies actual SQLConf URL then secret redaction to keys/values without modifying original options");
-    ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", ""}}, [&] {
-        check(plan->arg_string(25).find("kept") == std::string::npos, "explicit empty redaction pattern redacts every value");
-    });
-    ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", "custom"}}, [&] {
-        rejects([&] { plan->arg_string(25); }, "custom Java redaction regex");
-        check(plan->options() == options, "unsupported diagnostic regex does not damage the declaration");
-    });
-    try { make<source::CreateTempViewUsing>(c::TableIdentifier("v`x", ""), std::optional<c::PlanSchema>{}, false, false, "parquet", options); throw std::runtime_error("qualified temp view accepted"); }
-    catch (const c::AnalysisException &error) { check(error.condition == "_LEGACY_ERROR_TEMP_1292" && error.sql_state.empty() && error.parameters.at("tableIdent") == "``.`v``x`", "present-empty database still triggers source structured error with quoted identifier"); }
-    rejects([&] { plan->run({}); }, "no enabled data-source view consumer");
-}
-
 void scripting_control_description_contracts() {
     const auto shared_names = make<c::ScriptingNameSet>();
     const auto triggers = make<c::ExceptionHandlerTriggers>(shared_names, shared_names);
@@ -6573,5 +6314,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();data_source_create_table_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();distribution_and_observation_contracts();configuration_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
