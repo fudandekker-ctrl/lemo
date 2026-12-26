@@ -125,11 +125,25 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 ### 写入封存与回执
 
-选中 Parquet 的验收按 warehouse 区分：HDFS 核对文件大小与稳定身份，读取文件头、尾标记及 footer 元信息，不读取行数据；本地 warehouse 先校验完整文件的大小和 SHA-256，再读取 footer。两者都校验实际 Schema、行数及适用的分区约束。该验收由 TM 执行，Master 只交接完整选中 Attempt 的描述，不转运表数据。
+TM 按仓库类型[验收普通 Parquet 数据文件](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)。本地文件先核对全文件大小与 SHA-256，再读 footer。HDFS 和受限 S3 通过 [Warehouse](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 核对大小，分段读取文件头、尾标记及 footer 元信息，并在读取前后比对对象身份。S3 身份由大小和 ETag 组成，远端此步骤不重算全文件 SHA-256。各路径都核对实际 Schema、行数和适用的分区约束。位置删除文件另需核验内容和引用行，不套用普通数据文件的范围读取结论。
 
 TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `sealed-writes`。日志按完整操作请求定位，先同步文件及父目录，再在原有 SQLite 事务中登记集合的 SHA-256、输出总行数和落选 Attempt。提交前按原请求和 SQLite 摘要恢复集合，日志缺失或不匹配时拒绝发布。旧数据库中的内联封存清单仍可恢复。
 
 表头 CAS 与原回执继续原子发布。重放 Seal 核对原集合摘要，PG 与数据文件合并回执使用已登记的总行数。COW DELETE/UPDATE 仍以原子保存的实际影响行数为准。到达 committed 或 aborted 后，先清理私有校验文件并同步其目录，即使重试时文件已经不可见也要完成同步。随后同步删除操作日志，再将 SQLite 标记为仅存摘要和行数。启动时继续未完成的清理并收缩旧终态清单。Attempt 关闭、晚到通知及 GC 的对象身份由原有持久记录保护。
+
+<a id="managed-write-reconciliation"></a>
+### 提交结果未知时的状态核对
+
+[TM 提交入口](../../modules/catalog/transaction/src/iceberg/service.cpp)优先查原请求的原子回执。已有回执时返回原结果，后续表头变化不影响确认。缺少回执时，只有在服务独占根目录、同表串行且先前执行已退出的条件下，[SqliteStore::reconcile_unpublished](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 才能将未发布的 `committing` 恢复为 `ready`。此时仍须通过原封存集合和目标校验才能继续提交。
+
+| 调用 | 对写入状态的影响 |
+|---|---|
+| LookupWriteReceipt | 按 PG 身份只读查询。返回 `unknown` 不能证明请求不会到达 |
+| WriteStatus | 先查回执，无回执时可执行上述对账。因此查询状态也可能使 `committing` 回到 `ready` |
+| CommitWrite | 先核对回执并对账。没有已提交回执时，只有 `ready` 能继续发布 |
+| AbortWrite / ReclaimWrite | 先对账，再尝试放弃写入并登记清理。已提交的写入拒绝放弃。ReclaimWrite 还会立即尝试回收已确认对象 |
+
+已有回执和已产生新快照是两个不同条件。注册过写入 Attempt 且所有输出均为空的普通追加、零命中的 COW DELETE 或 UPDATE，以及没有新数据且目标分区已空的显式覆盖，可以在不推进表头的情况下保存成功回执。若覆盖范围仍有旧文件，零行输出仍可能清空该范围。操作入口见[PG 写入恢复](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 该顺序沿用固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `SqlCatalog::UpdateTable` 先写 metadata 再 CAS 表头，以及 `Transaction::Commit` 在未知状态下保留候选文件、确认提交后才 finalize 的语义。操作日志是 TM 的恢复材料，标准 Iceberg manifest 继续承载快照的数据文件清单。没有 HDFS 身份绑定的对象继续使用 `ice_objects` 中的大小和 SHA 作为过期及 purge 的删除校验。
 
@@ -159,13 +173,16 @@ TIME identity 分区及已有标准 TIME 字段使用日内有符号微秒值，
 
 追加沿用终端 Task 的局部排序。原时间戳顺序使同一天的值连续，Worker 用固定规格计算分区键，Parquet 保留原时间戳列。TM 核对所有行组的 NULL 计数及有限时间戳上下界。非空文件的最小与最大值必须属于同一天，manifest 记录标准 DATE 分区值。当前支持建表、追加、固定快照读取、显式日期集合覆盖和数据文件重写。行级改写仍限其他已开放布局。静态裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。
 
-### 固定规格的多字段分区（设计）
+<a id="固定规格的多字段分区设计"></a>
+### 固定规格的多字段分区
 
-一个固定 Iceberg v2 规格包含一个有序分区字段列表，字段数以表的源列数量为界。各字段选择不同源列并应用已支持的 identity 或 day 变换。PG 入口例如 `WITH (lemo_partition_spec = 'day(event_ts), identity(region), identity(channel)')`，原单字段入口继续独立解析。建表意图持久保存有序源字段 ID 与变换，Catalog 用原生规格分配并保存分区字段 ID。Master 从固定规格向 Worker 传完整字段列表，单字段与双字段沿用已有 Task 协议格式。三字段及以上使用带字段计数的 Task 格式，派发前校验 Worker 能力。
+[PG 建表入口](../../modules/frontend/postgres/src/pg/ddl.c) 已支持 `lemo_partition_spec`，语法见[分区选型](../guides/tables/internal.md#建表加列与分区选型)。源列不能重复，分区字段数不超过表的源列数。建表意图持久保存有序源字段 ID 与变换，Catalog 用原生规格分配并保存分区字段 ID。
 
-Worker 在现有终端写入内按变换后的完整元组聚集数据，每个文件只包含一个分区元组。排序键按规格顺序使用各字段变换后的值，同一个分区元组在每个写入 Task 内连续。DuckDB 负责局部求值与排序，Parquet 保留原表列。Catalog 从固定规格和 footer 重证每个组件及输出归属。DuckDB 的 Parquet 精确统计选项通过 [0028 补丁](../../patches/duckdb/0028-multiple-exact-partition-statistics.patch) 接受规格中全部需要精确统计的 TEXT、BYTEA、REAL 或 DOUBLE PRECISION 列。扫描分别按源字段投影已有约束，保留原 SQL 谓词，无法投影时保留候选文件。动态文件裁剪沿用单整数 identity 字段的入口。手动和自动重写共用规格 ID 与完整分区元组分组，多字段表的手动重写可传同一元组的文件路径或使用自动预览。
+[目标校验](../../modules/query/integration/src/write/metadata_execution.cpp)要求表只有一个固定规格，且该规格为默认规格。多字段表支持追加和同一分区元组内的文件重写，拒绝显式分区覆盖、COW DELETE／UPDATE 以及单值重写限制。[Master](../../modules/query/integration/src/query_write_preparation.cpp) 把首字段和按序排列的其余字段写入 TableOutput。派发检查[当前 Task 协议](../reference/protocols/task.md)，不按字段数量选择不同协议代次。
 
-Spark 4.0.1 的 [DistributionAndOrderingUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DistributionAndOrderingUtils.scala) 提供写入前排序准备的依据。Iceberg Java 1.10.0 的 [ClusteredDataWriter](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/io/ClusteredDataWriter.java) 用规格和完整分区值接收已聚集的输入，固定 [iceberg-cpp 分区投影](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/expression/projections.cc) 按匹配字段组合推导。验收覆盖同日不同地区、同地区不同日、NULL、纪元前与 UTC 日界线，首字段和后续字段的单独及组合裁剪，以及仅最后一个字段不同的元组在手动和自动合并中的隔离。多规格演进和多字段显式覆盖单独设计。
+[Worker 分区 Writer](../../modules/cluster/worker/src/fragment_execution.cpp) 在终端写入内按变换后的完整元组聚集数据，每个文件只包含一个分区元组。排序键按规格顺序使用各字段变换后的值，同一个分区元组在每个写入 Task 内连续。DuckDB 负责局部求值与排序，Parquet 保留原表列。Catalog 从固定规格和 footer 重证每个组件及输出归属。DuckDB 的 Parquet 精确统计选项通过 [0028 补丁](../../patches/duckdb/0028-multiple-exact-partition-statistics.patch) 接受规格中全部需要精确统计的 TEXT、BYTEA、REAL 或 DOUBLE PRECISION 列。扫描分别按源字段投影已有约束，保留原 SQL 谓词，无法投影时保留候选文件。动态文件裁剪沿用单整数 identity 字段的入口。手动和自动重写共用规格 ID 与完整分区元组分组，多字段表的手动重写可传同一元组的文件路径或使用自动预览。
+
+Spark 4.0.1 的 [DistributionAndOrderingUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DistributionAndOrderingUtils.scala) 提供写入前排序准备的依据。Iceberg Java 1.10.0 的 [ClusteredDataWriter](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/io/ClusteredDataWriter.java) 用规格和完整分区值接收已聚集的输入，固定 [iceberg-cpp 分区投影](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/expression/projections.cc) 按匹配字段组合推导。[分区用例](../../scripts/metadata_partition_sql_cases.py)检查同日不同地区、同地区不同日、NULL、纪元前与 UTC 日界线，首字段和后续字段的单独及组合裁剪。[合并用例](../../scripts/metadata_partition_overwrite_cases.py)检查手动合并和自动预览能否区分仅最后一个字段不同的元组。多规格演进和多字段显式覆盖单独设计。
 
 <a id="显式单分区覆盖"></a>
 ### 显式分区覆盖
@@ -270,7 +287,7 @@ PG 将原映射删除和应用回执一起持久提交，使用 PostgreSQL 17.4 
 
 ### SQL 新增可空列与 PG 映射恢复
 
-SQL `ALTER TABLE` 经 PG Utility 钩子接入受管内表。首期只支持顶层、READ COMMITTED、writable autocommit、单表单列，以及 bigint/integer/boolean/text/date/numeric(p,s) 的 nullable append；不开放默认值、NOT NULL、生成列、域、collation/存储修饰、IF NOT EXISTS、多子命令、继承父子映射、显式事务、子事务或 pipeline。显式 `ALTER FOREIGN TABLE` 保留管理员本地映射维护用途。
+SQL `ALTER TABLE` 经 PG Utility 钩子接入受管内表。只允许在可写 READ COMMITTED 自动提交语句中为一张无分区受管 v2 表增加一个顶层可空列。[PG 入口](../../modules/frontend/postgres/src/pg/ddl.c)校验[建表和加列类型](../guides/tables/internal.md#建表加列与分区选型)，不开放默认值、NOT NULL、生成列、域、collation/存储修饰、IF NOT EXISTS、多子命令、继承父子映射、显式事务、子事务或 pipeline。显式 `ALTER FOREIGN TABLE` 保留管理员本地映射维护用途。
 
 PG 复用 17.4 `PreventInTransactionBlock`、`AlterTableLookupRelation`、原生 ALTER、owner 检查、AccessExclusiveLock 及目录失效。请求只携带 owned 元信息值，不将 SQL 文本或 PG 指针发往 Master。Master 校验 principal、注册来源和内表归属，由入口回调连接独立元信息服务，不新增 DDL 提交权威或计算阶段。
 
@@ -288,7 +305,7 @@ PG 每个配置数据库有持久 origin，每个映射有独立 `mapping_id` UU
 
 ### 内表 SQL CREATE TABLE 与受管来源发现
 
-部署为指定 PG 数据库预建 schema 和受管 Iceberg namespace，在 Master 配置 `--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE`。PG 采用原生命名空间解析和权限检查。由 PG 管理员执行单表、可写 READ COMMITTED 自动提交 CREATE TABLE，目标为永久的标准 Iceberg v2 内表；默认无分区，可用 `WITH (lemo_partition_by = '列名')` 声明一个[支持类型的 identity 分区](#内表单列-identity-分区)，分区规格固定在创建时。列仅支持既有标量类型及可空性。PG 的 foreign table 采用原生 CreateForeignTable，实际调用者承担所有者和 server USAGE 检查，FDW validator 继续限制映射选项。恢复使用已登记且仍匹配的原管理员身份。该路径保留既有 DDL event trigger 门禁。
+部署为指定 PG 数据库预建 schema 和受管 Iceberg namespace，在 Master 配置 `--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE`。PG 采用原生命名空间解析和权限检查。由 PG 管理员执行单表、可写 READ COMMITTED 自动提交 CREATE TABLE，目标为永久的标准 Iceberg v2 内表；默认无分区，也可在创建时固定[单列 identity](#内表单列-identity-分区)、[单列 day](#受管表单列-day-分区) 或[多字段规格](#固定规格的多字段分区)。列仅支持既有标量类型及可空性。PG 的 foreign table 采用原生 CreateForeignTable，实际调用者承担所有者和 server USAGE 检查，FDW validator 继续限制映射选项。恢复使用已登记且仍匹配的原管理员身份。该路径保留既有 DDL event trigger 门禁。
 
 Master 的受管来源解析根据配置将保留标识 `managed:PG_SCHEMA:TABLE` 解析为完整业务表名。描述、固定读、INSERT 与 SQL DDL 使用相同规则，允许同一配置下的受管表按需解析。静态来源仍沿原入口，动态来源不会登记到另一份持久目录。PG 映射保存稳定 table_id，读取及写入继续核验对象身份和固定版本。
 
@@ -301,6 +318,6 @@ PG 在解析原 schema OID 后，用数据库作用域的事务级名称锁协�
 <a id="managed-iceberg-v1-followups"></a>
 ### 受管内表 V1 后续验证与能力边界
 
-- **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native` 选择原生写入。未分区表由 Master 的同一配置选择 Task 81。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `LEMO_METADATA_HDFS_LEASE_CLIENT_PATH` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `LEMO_STORAGE_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
+- **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native` 选择原生写入。未分区表由 [Master](../../modules/query/integration/src/query_write_preparation.cpp) 根据同一配置填写上传登记地址，[Worker](../../modules/cluster/worker/src/table_write.hpp) 据此选择原生写入。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `LEMO_METADATA_HDFS_LEASE_CLIENT_PATH` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `LEMO_STORAGE_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
-- **后续能力（待设计）。** 分区演进、多列、day 以外的分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
+- **后续能力（待设计）。** 分区规格演进、多字段显式覆盖、identity 和 day 以外的分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。

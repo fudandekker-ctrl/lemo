@@ -38,16 +38,19 @@
 
 ## 选中 Attempt 的文件交接
 
-本节及下节的本地暂存、prepare/seal/commit 描述适用于旧格式兼容交接，不作为标准 Iceberg 的表数据路径。标准内表由 Worker 直写存储、Master 仅交接选中描述，具体边界见[受管写入合同](../design/managed-tables.md#内部事务与-catalog)。
+[NetworkCoordinator::finish_table](../../modules/query/runtime/master/src/query/coordinator.cpp) 按选中清单中的 URI 区分两条交接路径。
+
+- 标准受管 Iceberg 写入由 Worker 直接写表存储。Coordinator 核对各文件 URI、摘要数量及摘要值，把完整的 ResultManifest 集合交给 QueryService。即使存在本地 `table-output` 目录，也不能据此推断其中有受管 Parquet 副本。详见[受管写入合同](../design/managed-tables.md#内部事务与-catalog)。
+- 无 URI 的本地兼容路径只接受每个选中 Task 一个文件。Coordinator 将该文件发布到 `table-output`，核对字节数后更新清单中的本地路径。
 
 `NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 
-QueryService 直接消费 `execute_table` 返回的 owned `ResultManifest` 集合，包含选中 Attempt 身份、数据路径、行数和字节数。Coordinator 仅暂存实际 Parquet 数据，不再生成本地 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。取消与内存交接共用终态互斥锁；取消先赢则拒绝交接，交接完成也不代表表快照已提交。
+两条路径都在终态锁内检查取消并交接完整集合。取消先获得裁决时拒绝交接。交接成功后，[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 仍须等待取消检查结束，核实未取消且服务没有停止，才能进入 Publication 并调用写入方。进入 Publication 后不能通过取消声明事务已经回滚。
 
 
 ## 本地表交接清单
 
-当前清单是内存对象，不是目录协议。`finish_table` 在数据文件成功发布后，一次交出完整选中集合；部分目录不构成成功交接，也不能扫描目录认领旧数据。后续提交由 transaction 层按操作身份 prepare/seal/commit，Catalog 持久回执决定提交结果；master 不建立第二套本地提交记录。事务层现有持久日志、文件归属登记、提交未知重试和恢复接口保持。历史数据目录不由本项自动迁移或删除。
+计算侧选中清单属于进程内交接。Coordinator 不生成 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。标准受管路径另由[写入适配器](../../modules/query/integration/src/write/metadata_execution.cpp)在 Master 的操作目录持久保存 `metadata-write.txt` 和 `metadata-selected.txt`。它们记录请求和选中文件描述，不能用作提交成功凭证。提交结果由 [Catalog 原子回执](../design/managed-tables.md#managed-write-reconciliation)确定。恢复不扫描目录认领文件，历史数据目录不自动迁移或删除。
 
 对照 Spark 4.0.1 的 `FileCommitProtocol.commitJob(taskCommits)` 与 `FileFormatWriter.writeAndCommit`，采用计算侧返回内存提交消息、提交器拥有最终提交的交接方式；本项目继续使用原生 transaction/Catalog，不引入 Hadoop committer，也不改变表提交及恢复语义。上游故障测试未运行；本项目验证范围覆盖内存清单、取消与交接裁决、内部 INSERT 和提交确认未知。
 

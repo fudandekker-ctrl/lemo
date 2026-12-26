@@ -29,11 +29,13 @@ Catalog/TM 是独立 C++23 进程 `lemo-metadata`。现有 frontend、master、W
 - `TIME` 精确到微秒。新表中不作为分区键的时间列、后来新增的可空时间列以带标记的 Iceberg `long` 保存微秒数，能区分 `24:00:00` 和 `00:00:00`。用作 identity 分区键的时间列和已有的标准 Iceberg `time` 列只接受 `00:00:00` 至 `23:59:59.999999`，写入 `24:00:00` 会失败。
 - `UUID` 保留标准 16 字节值。
 
-当前仅支持新增顶层可空列，其他 Schema 演进、嵌套类型、MERGE、一般条件覆盖和跨表或多语句业务事务尚未开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。
+当前仅允许无分区受管 Iceberg v2 表新增顶层可空列，其他 Schema 演进、嵌套类型、MERGE、一般条件覆盖和跨表或多语句业务事务尚未开放。PG 支持受限自动提交 INSERT SELECT、显式分区覆盖及下文限定范围内的 COW DELETE 和 COW UPDATE。全表覆盖通过元信息事务 API。
 
 受管 SQL 建表可用 `WITH (lemo_partition_by = '列名')` 对 PG 可声明的任一标量列按原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
 
 按时间戳的日期分区时，使用 `WITH (lemo_partition_by = 'event_ts', lemo_partition_transform = 'day')`。此选项适用于 TIMESTAMP 和 TIMESTAMPTZ，支持追加和查询。TIMESTAMPTZ 的日界线为 UTC 午夜。详见[单列 day 分区设计](../../design/managed-tables.md#受管表单列-day-分区)。
+
+同一固定规格可以包含多个分区字段，例如 `WITH (lemo_partition_spec = 'day(event_ts), identity(region)')`。各字段必须使用不同的源列，不能与 `lemo_partition_by` 或 `lemo_partition_transform` 同时指定。这个例子把同一天的不同地区放在不同分区。多字段表支持追加和同一完整分区内的文件合并，不支持显式分区覆盖或 COW DELETE／UPDATE。详见[多字段分区](../../design/managed-tables.md#固定规格的多字段分区)。
 
 ## 批量 Parquet 初始化
 
@@ -130,23 +132,25 @@ SHOW lemo.session_last_write_operation;
 
 ### PG 写入的持久交接与恢复
 
-入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
+派发写入任务前，Master 先在 `<master-root>/metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求，再按同一 operation/query 调用 TM 的 BeginWrite。本地已有请求文件不能证明 TM 已登记写入。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
 
-Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 验收读取文件头、尾标记和 footer，完整文件 SHA-256 由 Worker 提供。本地 warehouse 验收会重新计算完整文件 SHA-256，再读取 footer。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS 或受限 S3 warehouse。
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 和受限 S3 的普通数据文件按对象身份和 footer 验收，本地仓库还会重新计算完整文件的 SHA-256。各后端的[验收范围](../../design/managed-tables.md#写入封存与回执)不同。本地仓库要求各 Worker 可访问同一文件系统路径。
 
 一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
-任务尚未运行或没有保存选中集合时，恢复命令明确拒绝，不重算 SQL。Seal/Commit 失败后的原集合可沿同身份恢复；已提交回执优先于数据再校验。已登记但未收到关闭证据的文件保守保留，广泛 orphan 扫描仍未开放；不能根据 Query 超时删除或把普通 SELECT 结果租约当成表文件所有权。
+断连或收到 `08007` 后保留原 operation 和恢复目录。使用过显式 PG 操作 ID 时，先[只读查询写入回执](#pg-断连后查询写入回执)。已有提交回执就按该结果处理。查不到登记时，先核实原请求是否仍在途中，避免重复执行 SQL。
 
-提交成功回复丢失时按原请求确认持久回执；再次失败返回 08007 并携带 operation 与恢复目录。明确版本冲突返回 40001。Begin 已确认、且 publication 前失败或取消时，Master 仅在本地执行退出且每个已派发 Worker 的原进程代都确认关闭后，按原 operation 自动放弃。放弃回复未知时有界重试一次。退出或放弃未确认时保留恢复记录，当前 Master 退出后仍可手动处理。进入 publication 后按原身份确认结果。管理员使用以下入口恢复、放弃或回收：
+Begin 已确认、尚未进入 Publication 时，如果执行失败或取消，Master 等待本地执行退出并核实参与执行的 Worker 已关闭查询，再按原 operation 自动放弃。放弃回复未知时有界重试一次。未确认退出或放弃时，保留恢复记录。进入 Publication 后，取消或服务退出都不能证明提交已回滚。提交回复未知时，适配器按原身份重试一次 Commit，仍无法确认时返回 `08007`。明确的提交版本冲突返回 `40001`。
 
-```sh
-./build/test-runner/lemo metadata-resume-job HOST:PORT /absolute/master/metadata-writes/OPERATION
-./build/test-runner/lemo metadata-abort-job HOST:PORT /absolute/master/metadata-writes/OPERATION
-./build/test-runner/lemo metadata-reclaim-job HOST:PORT /absolute/master/metadata-writes/OPERATION
-```
+管理员按目的选择下表中的一条命令，**不要依次执行**。将 `HOST:PORT` 替换为原元信息服务地址，将示例路径替换为 Master 错误消息中的完整恢复目录。
 
-恢复使用原表/请求与同一权威服务；不会重新计算、改变文件集合或迁移到其他 Catalog。已提交身份不能放弃；失败、Unknown、未确认文件及历史版本不因 Query 释放被自动删除。不提供 Master 重启后的自动写入收尾、查询接续或服务 HA。
+| 命令示例 | 前提与影响 |
+|---|---|
+| `./build/test-runner/lemo metadata-resume-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **继续原提交**。必须能读取原请求与完整的 `metadata-selected.txt`。先重放 Begin 并查状态，仅在 `preparing` 时封存清单，再按原身份提交或确认已有回执。缺少清单时拒绝，不重算 SQL |
+| `./build/test-runner/lemo metadata-abort-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **放弃未提交的写入**。要求 TM 已登记该操作。读取原请求，无需选中清单。TM 对账后尝试放弃并登记待回收对象。已提交操作不能放弃 |
+| `./build/test-runner/lemo metadata-reclaim-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **放弃并立即尝试回收**。同样会尝试放弃原写入，随后对已记录大小和摘要的对象检查读取保护、核对内容并尝试删除。即使回收报错，写入也可能已被放弃 |
+
+[恢复入口](../../../modules/query/integration/src/write/metadata_execution.cpp)按原操作目录加锁。不要改写清单、迁移到其他 Catalog 或按目录扫描删除文件。未确认关闭的 Attempt 仍需保留证据，普通 SELECT 的结果租约不授予表文件所有权。Master 重启不会自动接续查询或完成写入。服务端对账与清理规则见[提交状态核对](../../design/managed-tables.md#managed-write-reconciliation)。
 
 ### PG 单表 COW DELETE
 
@@ -162,7 +166,7 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 lemo cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管表名。无分区表可指定同一固定快照内的文件。受管 identity 和 day 布局可指定同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。BIGINT 可继续用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。无分区表可指定同一固定快照内的文件。受管 identity 和 day 布局可指定同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。多字段规格要求全部分区值一致，不能只核对首字段。仅单列 BIGINT identity 可用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 分区表可先预览，再执行固定文件组：
 
@@ -194,7 +198,7 @@ lemo metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 `UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。 UPDATE 读取自己的 `write.update.mode` 和 `write.update.isolation-level`，默认值及冲突规则与上述 COW DELETE 一致。
 
-Worker 对候选文件逐行更新，保留未命中行和原总行数。内部 BOOLEAN 匹配标记在 Parquet 写入前移除，计数只取选中 Attempt，随封存文件记录持久化。TM 在提交时核对输入输出总行数相等，在原子提交中保存实际命中行数。赋相同的值仍计入命中行。没有匹配时保存 `UPDATE 0` 回执，表头保持原版本。写入需要支持 UPDATE 的 PG、Master、TM 和 Task80 Worker。
+Worker 对候选文件逐行更新，保留未命中行和原总行数。内部 BOOLEAN 匹配标记在 Parquet 写入前移除，计数只取选中 Attempt，随封存文件记录持久化。TM 在提交时核对输入输出总行数相等，在原子提交中保存实际命中行数。赋相同的值仍计入命中行。没有匹配时保存 `UPDATE 0` 回执，表头保持原版本。PG、Master、TM 和 Worker 须使用配套构建，派发按[当前 Task 协议](../../reference/protocols/task.md)核对。
 
 ### PG 断连后查询写入回执
 
@@ -212,7 +216,7 @@ RESET lemo.query_write_operation_id;
 SELECT pg_catalog.lemo_write_receipt('f61207ecdff040c8a243d570152d91ee')::jsonb;
 ```
 
-返回的 `state` 为 `committed` 时，`receipt` 包含原操作 ID、表身份、提交的 metadata 位置、写入行数和 catalog revision。行数与 revision 在 JSON 中使用十进制字符串。零行空操作返回原 revision。状态 `preparing`、`ready` 和 `committing` 表示 TM 已登记操作且尚无提交结论，`aborted` 表示 TM 已确认放弃。`unknown` 表示当前身份下查不到登记，原请求仍可能尚未到达 TM，不能据此重发 SQL。查询不会变更事务状态，且不会下载文件或读取当前表头。
+返回的 `state` 为 `committed` 时，`receipt` 包含原操作 ID、表身份、提交的 metadata 位置、行数和 catalog revision。INSERT 返回选中输出的总行数，COW DELETE 返回实际删除数，COW UPDATE 返回命中数。行数与 revision 在 JSON 中使用十进制字符串。未改变表头的操作返回原 revision。零行分区覆盖可能清空旧数据，不能只按输出行数判断表头是否变化。状态 `preparing`、`ready` 和 `committing` 表示 TM 已登记操作且尚无提交结论，`aborted` 表示 TM 已确认放弃。`unknown` 表示当前身份下查不到登记，原请求仍可能尚未到达 TM，不能据此重发 SQL。查询不会变更事务状态，且不会下载文件或读取当前表头。
 
 显式 ID 与 PG 实例系统标识、数据库 OID、有效角色 OID 一起派生为 TM 操作身份。其他获准访问 Master 的有效角色使用同一个客户端 ID 时查询到 `unknown`。未获准的角色会收到授权错误。已登记 ID 不能用于新写入。该入口需要支持此协议的 PG frontend、Master 和 TM；升级已有 frontend 后由 `pg_frontend.py start` 注册函数。普通写入仍可省略 SET，沿用 backend 自生成的操作 ID 和管理员恢复入口。
 
@@ -312,9 +316,9 @@ SELECT user_id, amount FROM business.input WHERE user_id = 1;
 
 对 day 分区表，可用 `WITH lemo_overwrite_partitions AS (VALUES (DATE '2026-11-19'), (NULL))` 配合同一 INSERT SELECT，替换指定日期和 NULL 分区。日期使用显式 DATE，TIMESTAMPTZ 的日期以 UTC 为准。
 
-状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
+普通写入依次经过 `preparing → ready → committing → committed`。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入条件，原子更新表头与回执。后续提交不会掩盖旧操作的回执。无表头变化的成功操作也会保存回执。
 
-SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、同表操作串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
+SQLite COMMIT 出错或网络响应丢失时，保留原请求与候选，先核对回执。服务端在满足独占与串行条件后可将未发布的 `committing` 对账回 `ready`。详见[状态转换和放弃条件](../../design/managed-tables.md#managed-write-reconciliation)。该规则不适用于任意外部远程 Catalog。
 
 文件式 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 无论参数是否完整，均在解析服务地址、读取作业文件或发送 RPC 前明确拒绝。当前受管 SQL 写入由 Master 生成作业记录，使用 `metadata-resume-job`、`metadata-abort-job`、`metadata-reclaim-job` 按原 operation 恢复。旧恢复目录仍按原事务身份核对。
 
@@ -407,7 +411,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
 
 ## 执行端写入的上游依据
 
-核对 Apache Iceberg 1.10.0 的 `SparkWrite.UnpartitionedDataWriter.commit`、`TaskCommit`、`BaseBatchWrite/commitOperation`，以及 `BaseTaskWriter.complete/abort`、`OutputFileFactory`、`TestOutputFileFactory` 和 `TestSparkDataWrite`（含提交结果未知时保留文件）。采用任务关闭后返回 DataFile 描述、协调端汇总并提交快照、操作与任务身份隔离文件名及未知提交不清理的语义。lemo 适配为 C++17 DuckDB writer、Task76 候选描述和独立 C++23 TM；不引入 Spark/JVM 运行时。TM 使用原固定 iceberg-cpp 提交实现，按 Arrow 25.0.0 `file_reader.cc` 的 footer 边界及原生 Parquet API 验收可信 Worker 描述。尚未移植分区 writer、通用 orphan 扫描或上游完整测试集；本仓测试单独证明已支持边界。
+核对 Apache Iceberg 1.10.0 的 `SparkWrite.UnpartitionedDataWriter.commit`、`TaskCommit`、`BaseBatchWrite/commitOperation`，以及 `BaseTaskWriter.complete/abort`、`OutputFileFactory`、`TestOutputFileFactory` 和 `TestSparkDataWrite`（含提交结果未知时保留文件）。采用任务关闭后返回 DataFile 描述、协调端汇总并提交快照、操作与任务身份隔离文件名及未知提交不清理的语义。当时的 Lemo 适配为 C++17 DuckDB writer、Task76 候选描述和独立 C++23 TM；不引入 Spark/JVM 运行时。TM 使用原固定 iceberg-cpp 提交实现，按 Arrow 25.0.0 `file_reader.cc` 的 footer 边界及原生 Parquet API 验收可信 Worker 描述。这组历史核对限于未分区写入。现有[分区 Writer](../../design/managed-tables.md#固定规格的多字段分区)另有适用条件。通用 orphan 扫描仍未开放，未运行完整上游测试集。
 
 
 提交确认只返回已提交版本的表身份、metadata URI、revision、snapshot 和 Schema，不执行 `PlanFiles`，也不返回全表文件清单；同 operation 的回执重放遵守相同边界。固定读取的完整文件规划在 `BeginReadTransaction` 执行。零行分区覆盖在提交前使用限定分区的文件规划，确认是否需要发布清空快照。目标校验的 base 与 head 相同则复用同一份不可变元信息，不重复加载；head 改变时仍加载当前版本并执行 Schema/overwrite 检查，最终发布继续由原生事务和 Catalog CAS 决定。固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `Transaction::Commit/CommitOnce`、`SqlCatalog`、`SnapshotUpdate::Apply` 和 FastAppend/MergeAppend 源码及测试作为依据：原生提交更新并返回 Table，不通过 `DataTableScan::PlanFiles` 构造确认。此处沿用原生机制，修正 lemo 回执适配的多余读取；没有修改上游快照算法或降低完整性校验。
@@ -423,7 +427,7 @@ Seal 成功前，TM 将完整校验得到的原生 DataFile（含字段统计）
 
 ## 新增顶层可空列
 
-仅通过管理 API/CLI 追加一个现有标量类型的 optional 列。先 describe 取得稳定 table ID、metadata URI 和 schema ID；准备一列 Schema 文件（下例 VARCHAR，文件中的占位 ID 不用于分配实际字段 ID）：
+管理 API/CLI 仅对无分区受管 Iceberg v2 表开放，每次追加一个现有标量类型的可空列。使用 PG 时也可通过 [SQL 新增可空列](#sql-新增可空列)并同步目标映射。先 describe 取得稳定 table ID、metadata URI 和 schema ID；准备一列 Schema 文件（下例 VARCHAR，文件中的占位 ID 不用于分配实际字段 ID）：
 
 ```text
 1 1 "note" 3 0 0 1
@@ -447,7 +451,7 @@ SELECT pg_catalog.lemo_ddl_status();  -- 管理员：本地回执和恢复诊断
 SELECT pg_catalog.lemo_recover_ddl(); -- 管理员：主动处理待同步操作
 ```
 
-SQL 入口会更新 Iceberg Schema 并同步目标 PG 映射。只支持 bigint、integer、boolean、text、date、numeric(p,s)（精度最多38），一个 nullable 列，无默认值/其他修饰。要求表所有者权限、writable autocommit 和 READ COMMITTED；继承父子映射、显式事务、pipeline、IF NOT EXISTS 及多子命令拒绝。正常路径保留 PG 原生锁和缓存失效，SELECT * 的预备语句可能因结果类型变化而需要重新准备。
+SQL 入口只适用于无分区受管 Iceberg v2 表，会更新 Iceberg Schema 并同步目标 PG 映射。每次只增加一个可空列，不接受默认值或其他修饰。[PG 类型检查](../../../modules/frontend/postgres/src/pg/ddl.c)与建表共用[标量类型范围](#建表加列与分区选型)，NUMERIC 须显式声明精度且最多 38 位。要求表所有者权限、writable autocommit 和 READ COMMITTED；继承父子映射、显式事务、pipeline、IF NOT EXISTS 及多子命令拒绝。正常路径保留 PG 原生锁和缓存失效，SELECT * 的预备语句可能因结果类型变化而需要重新准备。
 
 初始化部署会创建私有 `lemo_control` 目录、持久 frontend origin 与映射 UUID，并注册一个 PG 后台恢复进程；部署脚本当前配置数据库为 postgres，角色为初始化管理员。现有映射可由管理员执行 `pg_catalog.lemo_ddl_initialize()` 补齐 UUID。模块在部署的 `modules/` 中，后台进程默认通过相对 PG data 目录的 `../modules/lemo_pg.so` 加载；可配置 `lemo.frontend_pg_ddl_library_path`，库名须小于 PG 的96字节上限。升级已有部署须先停止实例、更新并核验部署模块及配置，再注册这些管理函数并执行初始化；不会自动替换运行中的模块。
 
@@ -466,4 +470,4 @@ SQL 出错且提示 08007 时保留消息中的 operation，先查状态/等待�
 
 先用 `metadata-namespace ENDPOINT create local sales OPERATION` 建立受管 namespace，在 PG 中创建对应 schema，并在 Master 配置 `--master-managed-namespace business=local.sales`。随后以已授权的 PG 管理员执行 `CREATE TABLE business.orders (id bigint NOT NULL, amount numeric(38,6))`。无需为每张表追加 `--master-internal-table` 或运行 PG bind。未限定表名由 PG 的 search_path 确定目标 schema。受管名称使用简单的小写 ASCII 字母、数字及下划线。
 
-受管 SQL 建表使用单表、自动提交、可写 READ COMMITTED 和 Iceberg v2，支持 bigint、integer、boolean、text、date、numeric(p,s) 以及列可空性。分区建表的类型和语法见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。CTAS、IF NOT EXISTS、默认值和其他约束尚未开放。远端建表结果未知时保留 08007 消息中的 operation，可用 `pg_catalog.lemo_ddl_status()` 查看恢复诊断。处理冲突后可由后台继续恢复原操作。详见[建表与来源发现设计](../../design/managed-tables.md#内表-sql-create-table-与受管来源发现)。
+受管 SQL 建表使用单表、自动提交、可写 READ COMMITTED 和 Iceberg v2，可声明列的可空性。类型、单列分区与多字段规格见[建表、加列与分区选型](#建表加列与分区选型)和[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。CTAS、IF NOT EXISTS、默认值和其他约束尚未开放。远端建表结果未知时保留 08007 消息中的 operation，可用 `pg_catalog.lemo_ddl_status()` 查看恢复诊断。处理冲突后可由后台继续恢复原操作。详见[建表与来源发现设计](../../design/managed-tables.md#内表-sql-create-table-与受管来源发现)。

@@ -130,13 +130,17 @@ CLI：
 扩展既有 metadata_runtime 检查：v1 编码、v2 描述、无 pin/操作副作用、多 Catalog 重启与重放、历史布局及 bucket 参数、未知变换保真、畸形规格拒绝及描述与执行资格分离。布局测试使用独立元信息 fixture；受管分区读写验证见[内表指南](../guides/tables/internal.md#验证入口与范围)。既有 iceberg_store 覆盖原子提交接缝；最终验证结果记录在开发进展，源码实现不代替运行证据。
 
 
+## 写入状态与操作回执
+
+[TM 的写入处理](../../modules/catalog/transaction/src/iceberg/service.cpp)区分只读查询和事务对账。读取 PG 写入结果用 `LookupWriteReceipt`。管理接口 `WriteStatus` 可在核对原子回执后调整未发布操作的状态。`ReclaimWrite` 包含放弃写入的步骤，不能用于探测提交结果。各调用的前提见[提交状态核对](../design/managed-tables.md#managed-write-reconciliation)。
+
 COW DELETE 的 `MetadataWrite.cow_delete` 携带固定 Schema 中的 BIGINT 字段 ID 和等值常量。外层 Schema ID 为拒绝值，实际 ID 使用独立字段。选中文件必须是固定候选集合的保留行输出。TM 按基准快照重新确定被替换文件，校验并发历史后，通过原生文件覆盖提交。实际删除数与表头发布或零匹配回执同一 SQLite 事务持久化。
 
 COW UPDATE 使用同一文件替换协议，另带 `cow_update` 和每个选中文件的 `matched_rows`。TM 核对匹配计数不超过文件行数、重写前后总行数一致，将实际匹配数与原子提交回执一起保存。
 
 行增量请求的 `row_delta` 带 DELETE／UPDATE／MERGE 命令、固定基准快照和 Schema ID。RPC 将外层旧 Schema ID 置为 -1，使旧服务拒绝新请求。选中清单通过 `position_delete` 区分位置删除文件，记录规范排序且互异的被引用数据文件路径。旧请求与数据文件清单保留原编码。PG 回执作用域标记仍放在持久请求开头。写入分支通过固定快照验证文件路径、行号和分区，并将两类文件分别交给 Iceberg RowDelta。提交明确返回冲突且无原子回执时，沿现有状态机终止写入并登记清理。生产写入入口仍拒绝行增量请求，待读取侧和 Worker 写入接通。
 
-`LookupWriteReceipt` 是受信任 Master 使用的只读 RPC。仅识别由 PG frontend 派生且在 `MetadataWrite.pg_receipt` 中声明的操作；该标记随不可变原请求一起持久化。TM 在一个 SQLite 读取快照中取得登记状态、提交记录和选中文件行数。已提交状态返回原表身份、metadata、revision 和写入行数。未登记返回 `unknown`。此 RPC 不执行 `WriteStatus` 的内部对账，也不规划文件、获取 pin 或启动提交。
+`LookupWriteReceipt` 是受信任 Master 使用的只读 RPC。仅识别由 PG frontend 派生且在 `MetadataWrite.pg_receipt` 中声明的操作；该标记随不可变原请求一起持久化。TM 在一个 SQLite 读取快照中取得登记状态与提交记录。已提交状态返回原表身份、metadata、revision 和行数。行数优先取持久化的删除或更新命中计数，其余取选中集合总行数。未登记返回 `unknown`。此 RPC 不执行 `WriteStatus` 的内部对账，也不规划文件、获取 pin 或启动提交。
 
 `CommitWrite` 沿用 MetadataRead 消息承载已提交版本描述，`transaction_id` 与 `files` 为空；成功提交及原操作回执重放不启动读取事务、不规划全表文件。只有 `BeginReadTransaction` 返回可执行的固定文件集合。两者不得因复用消息载体而复用扫描或 pin 生命周期。
 
@@ -153,6 +157,8 @@ Metadata/Cluster `SchemaControl` 使用同一有界 protobuf 请求，action 仅
 `ice_schema_clients` 与已有 intent 原子登记，只保存不可变请求和派生恢复信封、应用确认。recover 不重执行未提交 SQL：未发布操作串行 abort，已发布操作返回原结果。list 仅返回该 origin 未确认记录，ack 仅允许原生终态；确认投影流程不改变业务提交结果。PG 映射 UUID 和本地回执由 PG 控制目录持久保存，实际行为及边界见[SQL 设计](../design/managed-tables.md#sql-新增可空列与-pg-映射恢复)。
 
 SQL CREATE 的 `create` 字段携带 PG namespace/owner 恢复身份与规范列定义。prepare 持久登记原生建表 intent，commit 复用同一目录发布与回执，recover 串行确认并终止未发布操作或返回原建表结果。配置的目标 namespace 必须已存在。
+
+[SchemaControl](../../modules/catalog/transaction/src/iceberg/service.cpp) 的 `prepare-partition-spec` 使用 `create.partition_fields` 传递有序字段。至少一个字段，最多与表列数相同，不能同时使用 `identity_partition_source` 或 `day_partition_source`。普通 `prepare` 和 `prepare-day` 不接收这个列表。规格和写入限制见[多字段分区](../design/managed-tables.md#固定规格的多字段分区)。
 
 手动文件合并复用 `MetadataWrite` 的 Begin/Seal/Commit，`rewrite_files` 携带固定输入文件路径，无分区表用 `rewrite_schema_id` 携带基准 Schema ID，分区表用 `rewrite_partition` 携带显式值及基准 Schema ID，同时将旧字段置为 -1，使旧服务拒绝该请求。提交按原操作返回回执。
 
