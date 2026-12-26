@@ -54,6 +54,7 @@ protected:
     }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
+    Ptr do_canonicalize() const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;

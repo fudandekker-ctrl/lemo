@@ -185,6 +185,21 @@ void native_materialized_sharing() {
             make<c::Alias>(hash->output()[swap ? 0 : 1], "b")}, hash);
         view->set_logical_link(pair);
         view->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE, true);
+        // Parent exchanges use canonical plans as AQE cache keys before
+        // and after their children have been materialized.
+        auto direct = gather(hash), nested = gather(view);
+        check(direct->same_result(*nested) == !swap,
+            "only a positional shuffle view preserves the enclosing exchange key");
+        check(view->output()[0]->expr_id() != hash->output()[0]->expr_id() &&
+            nested->child() == view, "comparison must preserve the executable occurrence");
+        if (!swap) {
+            auto plain = make<e::ProjectExec>(view->project_list(), hash);
+            check(!direct->same_result(*gather(plain)), "ordinary projects remain part of the key");
+            auto repeated = make<e::ProjectExec>(e::ProjectExec::NamedList{
+                make<c::Alias>(hash->output()[0], "a"), make<c::Alias>(hash->output()[0], "b")}, hash);
+            repeated->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE, true);
+            check(!direct->same_result(*gather(repeated)), "duplicating a column changes the exchange key");
+        }
         auto branches = make<e::UnionExec>(e::SparkPlan::Children{gather(hash), gather(view)});
         bool rejected = false;
         try { reuse->apply(branches); }

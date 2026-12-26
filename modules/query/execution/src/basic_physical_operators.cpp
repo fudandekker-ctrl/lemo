@@ -17,6 +17,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <unordered_map>
@@ -41,6 +43,26 @@ PlanningBorrow<const ProjectExec> ProjectExec::with_project_list_and_child(Named
     return result;
 }
 SparkPlan::Attributes ProjectExec::output() const { Attributes result; for(const auto &project:project_list())result.push_back(project->to_attribute());return result; }
+SparkPlan::Ptr ProjectExec::do_canonicalize() const {
+    // Native readers use a positional Project in place of ReusedExchangeExec.
+    // Keep its output identities for execution, but compare the same underlying
+    // exchange even after AQE has replaced the child with a query stage.
+    if (!get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false))
+        return Base::do_canonicalize();
+    auto access = c::CurrentAccess::get();
+    const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(child()->canonicalized());
+    if (!shuffle || shuffle->shuffle_origin() != exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+            !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()))
+        return Base::do_canonicalize();
+    const auto input = child()->output();
+    const auto projects = project_list();
+    if (projects.size() != input.size()) return Base::do_canonicalize();
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto alias = access.cast<const c::Alias>(projects[i]);
+        if (!alias || !alias->child()->fast_equals(*input[i])) return Base::do_canonicalize();
+    }
+    return shuffle;
+}
 std::string ProjectExec::verbose_string_with_operator_id(int32_t) const {
     // EXPLAIN retains the actual projection expressions, including aliases;
     // output Attributes alone would lose the expression being computed.

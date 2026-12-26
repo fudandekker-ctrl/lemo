@@ -58,8 +58,8 @@ using Shuffle = PlanningBorrow<const exchange::ShuffleExchangeExec>;
 
 SparkPlan::Ptr cte_comparison_tree(PlanningOwnerAccess &access, const SparkPlan::Ptr &canonical) {
     // Canonical parent expressions already address their inputs by ordinal.
-    // Both a nested CTE and a reused join input can add positional aliases
-    // to a later occurrence. Keep the actual exchange in the comparison.
+    // Join input views are already handled by ProjectExec::do_canonicalize.
+    // Nested materialized CTEs additionally require the same definition ID.
     if (const auto project = access.cast<const ProjectExec>(canonical);
             project && project->get_tag_value(ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) {
         const auto logical = project->logical_link();
@@ -68,10 +68,7 @@ SparkPlan::Ptr cte_comparison_tree(PlanningOwnerAccess &access, const SparkPlan:
         const auto id = logical ? logical->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) : std::nullopt;
         const auto producer_id = producer ?
             producer->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) : std::nullopt;
-        const bool join_input = !id && !producer_id && shuffle &&
-            shuffle->shuffle_origin() == exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
-            access.cast<const c::HashPartitioning>(shuffle->output_partitioning());
-        if ((id && producer_id == id) || join_input) {
+        if (id && producer_id == id) {
             const auto projects = project->project_list();
             const auto input = project->child()->output();
             bool positional = projects.size() == input.size();
