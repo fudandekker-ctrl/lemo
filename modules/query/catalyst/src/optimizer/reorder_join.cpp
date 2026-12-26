@@ -16,6 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/reorder_join.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include <algorithm>
 namespace lemo::catalyst {
 namespace {
 std::optional<Expression::Ptr> and_conditions(const Expression::Children &conditions) {
@@ -23,6 +27,93 @@ std::optional<Expression::Ptr> and_conditions(const Expression::Children &condit
     auto result = conditions.front();
     for (size_t i = 1; i < conditions.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, conditions[i]); }();
     return result;
+}
+
+// An equality plus a range predicate on a larger relation can expand the
+// first input before its independent filters have taken effect. Use Spark's
+// selective-dimension criterion to order candidates, not to assert uniqueness.
+void prefer_filtered_inputs(ExtractFiltersAndInnerJoins::Result &original,
+        const StarSchemaDetectionOptions &options, bool (*eligible)(const Expression::Ptr &)) {
+    // After predicate pushdown, ColumnPruning can separate consecutive joins.
+    // Follow CostBasedJoinReorder.extractInnerJoins through attribute-only
+    // Projects on the left spine. Keep the original tree unless we reorder.
+    auto candidate = original;
+    auto &inputs = candidate.inputs;
+    auto &conditions = candidate.conditions;
+    auto access = CurrentAccess::get();
+    while (const auto project = access.cast<const Project>(inputs.front().first)) {
+        const auto join = access.cast<const Join>(project->child());
+        if (!join || !join->condition() || !(join->hint() == JoinHint::NONE) ||
+            !access.cast<const Inner>(join->join_type()) || !access.cast<const Inner>(inputs.front().second)) break;
+        for (const auto &field : project->project_list())
+            if (!access.cast<const AttributeReference>(field)) return;
+        auto prefix = ExtractFiltersAndInnerJoins::flatten_join(join);
+        inputs.erase(inputs.begin());
+        inputs.insert(inputs.begin(), prefix.inputs.begin(), prefix.inputs.end());
+        conditions.insert(conditions.begin(), prefix.conditions.begin(), prefix.conditions.end());
+    }
+    if (inputs.size() <= 2 || !std::all_of(conditions.begin(), conditions.end(), [eligible](const auto &predicate) {
+            return predicate->deterministic() && !predicate->throwable() && eligible(predicate);
+        })) return;
+    const auto left = inputs.front().first->output_set();
+    const auto column = [&](Expression::Ptr expression, bool allow_widening) {
+        if (allow_widening) {
+            if (const auto cast = access.cast<const Cast>(expression)) {
+                const auto binding = cast->native_binding();
+                if (binding && binding->safe_numeric_widening) expression = cast->child();
+            }
+        }
+        return access.cast<const AttributeReference>(expression);
+    };
+    const auto connects = [&](const Expression::Ptr &condition, const AttributeSet &right, bool range) {
+        const auto comparison = access.cast<const BinaryComparison>(condition);
+        if (!comparison) return false;
+        const auto a = column(comparison->left(), range);
+        const auto b = column(comparison->right(), range);
+        return a && b && ((left.contains(*a) && right.contains(*b)) ||
+                          (left.contains(*b) && right.contains(*a)));
+    };
+    const auto right = inputs[1].first->output_set();
+    bool equality = false, range = false;
+    for (const auto &condition : conditions) {
+        if (access.cast<const EqualTo>(condition) && connects(condition, right, false)) equality = true;
+        if ((access.cast<const LessThan>(condition) || access.cast<const GreaterThan>(condition) ||
+             access.cast<const LessThanOrEqual>(condition) || access.cast<const GreaterThanOrEqual>(condition)) &&
+            connects(condition, right, true)) range = true;
+    }
+    if (!equality || !range) return;
+    AttributeSet seen;
+    for (const auto &item : inputs) {
+        if (!access.cast<const Inner>(item.second) ||
+            !access.cast<const LeafNode>(NodeWithOnlyDeterministicProjectAndFilter::unapply(item.first))) return;
+        const auto output = item.first->output_set();
+        if (!seen.intersect(output).empty()) return;
+        seen = seen.united(output);
+    }
+
+    const auto rows = [&](const LogicalPlan::Ptr &plan) {
+        return NodeWithOnlyDeterministicProjectAndFilter::unapply(plan)->stats(options.statistics).row_count;
+    };
+    const auto first = rows(inputs[0].first), second = rows(inputs[1].first);
+    if (!first || !second || *first <= 0 || *second <= *first) return;
+    const auto physical = NodeFactory<PhysicalOperation>::make(access, options.collapse_project);
+    const auto selective = [&](const Expression::Ptr &predicate) {
+        return !access.cast<const IsNotNull>(predicate) && !predicate->references().empty();
+    };
+    const auto pivot = std::stable_partition(inputs.begin() + 1, inputs.end(), [&](const ReorderJoin::Input &item) {
+        const auto output = item.first->output_set();
+        bool connected = false, filtered = false;
+        for (const auto &condition : conditions) {
+            if (access.cast<const EqualTo>(condition) && connects(condition, output, false)) connected = true;
+            if (selective(condition) && condition->references().subset_of(output)) filtered = true;
+        }
+        if (!connected) return false;
+        const auto count = rows(item.first);
+        if (!count || *count >= *first) return false;
+        const auto operation = physical->unapply(item.first);
+        return filtered || (operation && std::any_of(operation->filters.begin(), operation->filters.end(), selective));
+    });
+    if (pivot != inputs.begin() + 1) original = std::move(candidate);
 }
 }
 LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expression::Children conditions) {
@@ -90,10 +181,14 @@ LogicalPlan::Ptr ReorderJoin::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::INNER_LIKE_JOIN);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto extracted = ExtractFiltersAndInnerJoins::unapply(node);
-        if (!extracted || extracted->inputs.size() <= 2 || extracted->conditions.empty()) return {};
+        auto extracted = ExtractFiltersAndInnerJoins::unapply(node);
+        if (!extracted || extracted->inputs.size() < 2 || extracted->conditions.empty()) return {};
+        const auto options = options_value();
+        if (options.star_schema.statistics.cbo_enabled)
+            prefer_filtered_inputs(*extracted, options.star_schema, can_evaluate_within_join);
+        if (extracted->inputs.size() <= 2) return {};
         auto input = extracted->inputs;
-        if (options_value().star_schema_detection && !options_value().star_schema.statistics.cbo_enabled) {
+        if (options.star_schema_detection && !options.star_schema.statistics.cbo_enabled) {
             const auto star = [&] { auto access = CurrentAccess::get(); return NodeFactory<StarSchemaDetection>::make(access, options_value().star_schema); }()->reorder_star_joins(input, extracted->conditions);
             if (!star.empty()) {
                 std::vector<Input> remaining;

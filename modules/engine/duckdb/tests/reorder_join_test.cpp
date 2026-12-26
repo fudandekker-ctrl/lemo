@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/optimizer/reorder_join.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -191,6 +192,54 @@ void star_consumer(Fixture &f) {
         "CBO enabled bypasses heuristic star helper and all of its statistics reads");
     check_predicates(position,{c1,c2,c3,local});
 }
+
+void selective_input_before_range_join(Fixture &f) {
+    auto a = attr("a"), b = attr("b"), x = attr("x"), k = attr("k");
+    auto y = planning_node<c::AttributeReference>("y", d::LogicalType::BIGINT);
+    auto source = [](c::LogicalPlan::Attributes fields, int rows) {
+        return planning_node<Source>(std::move(fields), rows, c::AttributeMap<c::ColumnStat>{});
+    };
+    auto left = source({a, x}, 100), right = source({b, y}, 1000), lookup = source({k}, 10);
+    auto widened = f.compiler.bind_cast(planning_node<c::Cast>(x, d::LogicalType::BIGINT));
+    Expr eq = f.eq(a,b), range = f.compiler.bind_comparison(planning_node<c::LessThan>(widened,y));
+    auto edge = f.eq(x,k), predicate = f.eq(k,planning_node<c::Literal>(d::Value::INTEGER(2)));
+    auto filtered = planning_node<c::Filter>(predicate,lookup);
+    auto inner = planning_node<c::Inner>();
+    auto original = join(join(left,right,inner,both(eq,range)),filtered,inner,edge);
+    auto expected = preserve_output(original,join(join(left,filtered,inner,edge),right,inner,both(eq,range)));
+    c::ReorderJoinOptions options;
+    options.star_schema.statistics.cbo_enabled = true;
+    auto rule = planning_node<c::ReorderJoin>(options);
+    auto result = rule->apply(original);
+    check(result->fast_equals(*expected) && result->same_output(*original),
+        "apply the selective lookup before the larger mixed Join, restoring the original output");
+    check_predicates(result,{eq,range,edge,predicate});
+    check(rule->apply(result)->fast_equals(*result), "selective ordering must reach a fixed point");
+    auto pair = join(left,right,inner,both(eq,range));
+    auto pruned = planning_node<c::Project>(c::Project::ProjectList{x,a},pair);
+    auto chain = join(pruned,filtered,inner,edge);
+    auto pruned_result = rule->apply(chain);
+    check(pruned_result->fast_equals(*preserve_output(chain,join(join(left,filtered,inner,edge),right,inner,both(eq,range)))) &&
+          pruned_result->same_output(*chain), "pruning must not hide the mixed Join or expose dropped fields");
+    check_predicates(pruned_result,{eq,range,edge,predicate});
+    auto renamed = planning_node<c::Project>(c::Project::ProjectList{x,planning_node<c::Alias>(a,"renamed")},pair);
+    auto opaque = join(renamed,filtered,inner,edge);
+    check(rule->apply(opaque)->fast_equals(*opaque), "nontrivial projections remain opaque");
+    auto text = planning_node<c::AttributeReference>("text", d::LogicalType::VARCHAR);
+    auto risky_left = source({a,x,text},100);
+    auto cast = f.compiler.bind_cast(planning_node<c::Cast>(text, d::LogicalType::BIGINT));
+    auto risky = f.compiler.bind_comparison(planning_node<c::LessThan>(cast,y));
+    auto risky_pair = join(risky_left,right,inner,both(eq,both(range,risky)));
+    auto risky_chain = join(planning_node<c::Project>(c::Project::ProjectList{x,a},risky_pair),filtered,inner,edge);
+    check(risky->deterministic() && risky->throwable() && rule->apply(risky_chain)->fast_equals(*risky_chain),
+        "do not hide failing text casts by joining a selective input first");
+    auto plain = join(join(left,right,inner,both(eq,range)),lookup,inner,edge);
+    check(rule->apply(plain)->fast_equals(*plain), "do not advance an unfiltered lookup");
+    auto equality_only = join(join(left,right,inner,eq),filtered,inner,edge);
+    check(rule->apply(equality_only)->fast_equals(*equality_only), "ordinary equi joins keep positional order");
+    check(planning_node<c::ReorderJoin>()->apply(original)->fast_equals(*original),
+        "without statistics the original order is retained");
+}
 }
 
 TEST(CatalystReorderJoin, SourcePlans) {
@@ -216,6 +265,7 @@ TEST(CatalystReorderJoin, StarConsumer) {
     host.invoke([](c::PlanningOwnerAccess &) {
         Fixture f;
         star_consumer(f);
+        selective_input_before_range_join(f);
     });
     host.close();
 }
