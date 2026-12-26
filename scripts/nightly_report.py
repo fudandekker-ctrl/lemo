@@ -1,4 +1,5 @@
 """Fixed full-TPCDS preview and explicit, immutable history publication."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
@@ -115,6 +116,71 @@ def preview(directory, config):
     return report
 
 
+def sql_time_window(report):
+    """Cover all timed attempts in this run, including warmup and failed queries."""
+    engines = ('lemo',) if report.get('spark_reused') else ('lemo', 'spark')
+    first, last = math.inf, -math.inf
+    for row in report['queries']:
+        for engine in engines:
+            samples = row[engine].get('samples')
+            if not samples:
+                return None
+            for sample in samples:
+                start = sample.get('begin_epoch' if engine == 'lemo' else 'begin_ms')
+                seconds = sample.get('seconds')
+                if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0
+                           for v in (start, seconds)):
+                    return None
+                if engine == 'spark':
+                    start /= 1000
+                first = min(first, start)
+                last = max(last, start + seconds)
+    if first > last:
+        return None
+    zone = timezone(timedelta(hours=8))
+    try:
+        start_time, end_time = (datetime.fromtimestamp(t, zone).strftime('%Y-%m-%d %H:%M:%S')
+                                for t in (first, last))
+    except (OverflowError, OSError, ValueError):
+        return None
+    minutes, seconds = divmod(round(last - first), 60)
+    hours, minutes = divmod(minutes, 60)
+    return start_time, end_time, f'{hours:02d}:{minutes:02d}:{seconds:02d}'
+
+
+def render_run_info(report):
+    metadata = report['metadata']
+    build = metadata.get('build_configuration') or {}
+    resources = metadata.get('resources') or {}
+    workers = resources.get('worker_cpus')
+    allocation = resources.get('allocation')
+    mode = 'Lemo 单轮 · 复用 Spark' if report.get('spark_reused') else '双引擎 · R0–R3'
+    fields = [
+        ('编译方式', build.get('build_type') or '未记录'),
+        ('优化等级', (build['optimization'] or '默认') if 'optimization' in build else '未记录'),
+        ('测试模式', mode),
+        ('资源模式', ('独占' if allocation['exclusive'] else '共享') if allocation else '未记录'),
+    ]
+    window = sql_time_window(report)
+    start, end, elapsed = window or ('未记录',) * 3
+    worker_info = f'{len(workers)} 个' if workers else '未记录'
+    if workers and resources.get('worker_memory'):
+        worker_info += f" × {resources['worker_memory']}"
+    fields.extend([('测试开始', start), ('测试结束', end), ('测试耗时', elapsed),
+                   ('Lemo Worker', worker_info)])
+    entries = ''.join(f'<div><dt>{key}</dt><dd>{html.escape(str(value))}</dd></div>'
+                      for key, value in fields)
+    note = ('本次仅计 Lemo 单轮，排除历史 Spark。' if report.get('spark_reused')
+            else '含两引擎的 R0 预热及 R1–R3 正式轮。')
+    if not window:
+        note = '本次 SQL 计时记录不完整。'
+        if metadata.get('time'):
+            note += '环境记录时间（原始值）为 ' + html.escape(str(metadata['time'])) + '。'
+    return ('<section class="run-info"><h2>基本信息</h2><dl>' + entries + '</dl>'
+            '<p>北京时间（UTC+8） · 耗时从首条 SQL 开始到末条 SQL 结束，包含轮次间隔。'
+            + note + '</p></section>')
+
+
 def render(report):
     esc = lambda value: html.escape(str(value))
     reference_only = report.get('historical_reference_only', False)
@@ -162,7 +228,32 @@ def render(report):
     sampling_note = report.get('sampling_note', '排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。执行失败按 SQL 计数，R1–R3 任一轮失败即计入；失败和 oracle 相同列均按 lemo / Spark 顺序显示；— 表示未直接校验。oracle 不一致单列，不计入执行失败；缺少比较证据为未验证。65/91/99 是相互包含的固定集合，不可相加，也不表示通过数。')
     layout = report.get('lemo_layout_comparison')
     layout_html = render_lemo_layout(layout, table, seconds) if layout else ''
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>'+esc(sampling_note)+'</p></section>'+layout_html+'<section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · lemo vs Spark SQL</h2>'+performance+'</section></html>'
+    return (
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Nightly 报告</title><style>'
+        'body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;'
+        'color:#203044;font:14px/1.7 system-ui;overflow-wrap:anywhere}'
+        'section{background:white;padding:24px;margin:20px 0;border-radius:10px;overflow-x:auto}'
+        'h2{font-size:19px;margin:0 0 14px}table{width:100%;border-collapse:collapse}'
+        'td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}'
+        'pre{white-space:pre-wrap}summary{cursor:pointer}'
+        '.run-info dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));'
+        'gap:16px 24px;margin:0}.run-info dt{font-size:13px;color:#53677d}'
+        '.run-info dd{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0 0}'
+        '.run-info p{border-top:1px solid #e3e9ef;padding-top:12px;margin:18px 0 0;color:#53677d}'
+        '@media(max-width:960px){.run-info dl{grid-template-columns:repeat(2,minmax(0,1fr))}}'
+        '@media(max-width:720px){body{margin:0 auto;padding:12px}section{padding:16px}'
+        'h1{font-size:20px}.run-info dl{gap:12px}.run-info dd{font-size:14px}'
+        'table{min-width:650px}td,th{padding:8px}}'
+        '@media(max-width:359px){.run-info dl{grid-template-columns:1fr}}'
+        '</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1>'
+        f'<p>状态：{esc(report["status"])} · 版本：{esc(report["main_commit"])}</p>'
+        + render_run_info(report)
+        + '<section><h2>结论摘要</h2>' + summary + totals + '<p>' + esc(sampling_note) + '</p></section>'
+        + layout_html + '<section><details><summary>基本信息与测试过程</summary>' + info + '</details></section>'
+        '<section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>' + functionality + '</details></section>'
+        '<section><h2>性能回归 · lemo vs Spark SQL</h2>' + performance + '</section></html>')
 
 
 def render_lemo_layout(layout, table, seconds):
@@ -198,7 +289,6 @@ HISTORY_STYLE = '*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:
 
 
 def history_time_key(item):
-    from datetime import datetime
     ident, report = item
     raw = str(report.get('record_time', report['metadata'].get('time', '')))
     try:
@@ -212,7 +302,6 @@ def history_time_key(item):
 
 def render_history(records):
     """Present immutable observations; group trends only by comparable configuration."""
-    from datetime import datetime, timezone, timedelta
     esc = lambda value: html.escape(str(value), quote=True)
     def timestamp(report):
         raw = str(report.get('record_time', report['metadata'].get('time', '未提供')))

@@ -827,7 +827,11 @@ trace 只运行 Lemo 查询引擎，默认随后执行同文件 DuckDB oracle。
 
 ### Nightly 报告固定格式与计数口径
 
-完整 Nightly 的 `nightly.html` 先列出两引擎各自的成功、失败数及 Lemo 与 oracle 相同数，再按 65/91/99 三组 SQL 汇总。内置清单见 [cohorts.json](../../scripts/nightly/cohorts.json)，三组相互包含，不能相加。基本信息、测试过程和逐条功能明细默认折叠。
+完整 Nightly 和 Lemo 单轮的 `nightly.html` 在页首显示编译方式、优化等级、测试模式、资源模式、Worker 数量与每个 Worker 的内存配置，以及本次 SQL 测试的开始、结束和耗时。编译信息取自本次基础包，未覆盖优化等级时显示“默认”。缺少记录的字段显示“未记录”。详细配置、测试过程和逐条功能明细默认折叠。
+
+起止时间按北京时间（UTC+8）显示。测试耗时为最早一条 SQL 开始到最后一条 SQL 结束的时间跨度，包含失败尝试和轮次间隔，不含部署、后续 oracle 校验与清理。完整测试计入双引擎 R0–R3，单轮只计本次 Lemo R0。时间戳不完整时，环境记录时间仅供参考，不用于推算测试时间。
+
+结论摘要列出两引擎各自的成功、失败数及 Lemo 与 oracle 相同数，再按 65/91/99 三组 SQL 汇总。内置清单见 [cohorts.json](../../scripts/nightly/cohorts.json)，三组相互包含，不能相加。
 
 **执行与耗时**
 

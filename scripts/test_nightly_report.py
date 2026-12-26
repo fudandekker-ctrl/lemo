@@ -250,6 +250,37 @@ class NightlyReport(unittest.TestCase):
             self.assertEqual(len(json.loads((archive/'history.json').read_text())),1)
             self.assertTrue((archive/'index.html').exists())
 
+    def test_report_header_uses_build_and_actual_sql_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory, config = self.fixture(Path(temp))
+            config['nightly']['build_configuration'] = dict(build_type='Debug', optimization='O0')
+            config['nightly']['resources'].update(worker_cpus=['0,1', '2,3'], worker_memory='8g')
+            raw = json.loads((directory / 'comparison.json').read_text())
+            items = raw['groups']['tpcds_sf10']
+            for item in items:
+                for sample in item['lemo']:
+                    sample['begin_epoch'] = 1704067201
+                for sample in item['spark']:
+                    sample['begin_ms'] = 1704067202000
+            # Include warmup, idle time, and a failed final Spark attempt.
+            items[0]['lemo'][0]['begin_epoch'] = 1704067200
+            items[-1]['spark'][-1]['begin_ms'] = 1704070860000
+            write(directory / 'comparison.json', raw)
+            preview(directory, config)
+            header = (directory / 'nightly.html').read_text().split('结论摘要')[0]
+            for value in ('Debug', 'O0', '2 个 × 8g', '双引擎', 'UTC+8',
+                          '2024-01-01 08:00:00', '2024-01-01 09:01:02', '01:01:02'):
+                self.assertIn(value, header)
+
+    def test_report_header_does_not_infer_missing_timing_or_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory, config = self.fixture(Path(temp))
+            preview(directory, config)
+            header = (directory / 'nightly.html').read_text().split('结论摘要')[0]
+            for key in ('编译方式', '优化等级', '测试开始', '测试结束', '测试耗时'):
+                self.assertIn(f'<dt>{key}</dt><dd>未记录</dd>', header)
+            self.assertIn('环境记录时间', header)
+
     def test_history_single_record_preserves_evidence_and_links(self):
         from nightly_report import render_history
         with tempfile.TemporaryDirectory() as temp:
@@ -1785,20 +1816,23 @@ class AllocationReporting(unittest.TestCase):
             for value in [config,previous]:
                 value['nightly']['environment'].update(host='fixture',images={'lemo':'fixed'})
             config.update(mode='lemo-single-round',rounds=[0],source_sha256='fixture-source')
+            config['nightly']['build_configuration'] = dict(build_type='Release', optimization=None)
             write(baseline/'nightly-config.json',previous)
             write(current/'nightly-config.json',config)
             for directory in [baseline,current]:
                 write(directory/'source-manifest.json',{'scripts/tpcds/query-manifest.json':'fixed'})
             items=[]
             for q in range(1,100):
-                items.append(dict(query=q,lemo=dict(status='succeeded',seconds=1),check=dict(status='compared',comparison_ok=True)))
+                items.append(dict(query=q,lemo=dict(status='succeeded',seconds=1,begin_epoch=1704067200+q),
+                                  check=dict(status='compared',comparison_ok=True)))
                 for directory in [current/'results',current/'oracle',baseline/'spark-results']:
                     directory.mkdir(exist_ok=True)
                 write(current/'oracle'/('q%d.json'%q),dict(status='succeeded',rows=[[str(q)]],types=['BIGINT'],ordered=False))
                 write(current/'results'/('q%d-r0-actual.json'%q),[[str(q)]])
                 for r in [1,2,3]:
                     prefix='q%d-r%d'%(q,r)
-                    write(baseline/'spark-results'/(prefix+'-timing.json'),dict(query=q,round=r,status='succeeded',seconds=2))
+                    write(baseline/'spark-results'/(prefix+'-timing.json'),
+                          dict(query=q,round=r,status='succeeded',seconds=2,begin_ms=1600000000000))
                     write(baseline/'spark-results'/(prefix+'-actual.json'),[[str(q)]])
                     write(baseline/'spark-results'/(prefix+'-schema.json'),dict(fields=[dict(name='x',type='long')]))
             write(current/'lemo-single-round.json',dict(status='complete',main_commit=config['main_commit'],queries=items))
@@ -1807,6 +1841,13 @@ class AllocationReporting(unittest.TestCase):
                 write(baseline/'spark-results'/f'q1-r{r}-schema.json', dict(fields=[dict(name='x', type='double')]))
             write(baseline/'spark-results/q1-r2-actual.json', [['1.0000000000000002']])
             row = preview_lemo_once(current, baseline)['queries'][0]
+            page = (current / 'nightly.html').read_text()
+            header = page.split('结论摘要')[0]
+            for value in ('Release', '默认', '复用 Spark', '共享', '2024-01-01 08:00:01',
+                          '2024-01-01 08:01:40', '00:01:39'):
+                self.assertIn(value, header)
+            self.assertEqual(page, (current / 'lemo-single-round.html').read_text())
+            self.assertEqual(page, (current / 'report.html').read_text())
             self.assertTrue(row['checks'] and row['spark_oracle_checks'])
             comparisons = row['spark_comparisons']
             self.assertEqual([c['round'] for c in comparisons], [1, 2, 3])
