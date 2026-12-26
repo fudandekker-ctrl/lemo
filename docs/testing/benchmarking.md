@@ -12,7 +12,15 @@ RPC 追踪源码核对：2026-11-03。本文说明当前查询、Worker 和 AQE 
 
 区分服务启动、首次查询与预热执行。未清 page cache 的首次执行不叫冷盘；保留多轮原始样本并说明执行顺序、缓存与背景负载。CPU、DuckDB buffer 预算、JVM heap、容器上限和进程 RSS 含义不同，不能混为相同资源配额。
 
-测试环境准备和测试运行必须通过 `scripts/run_tests.py`；`--list` 只核对源码选择，不是实际注册或测试通过。当前统一入口没有通用性能 suite，不能凭旧实验脚本制造一个已支持的性能入口；需要自动运行新的基准场景时，先在统一入口补齐相应准备、隔离和选择路径。
+本地测试由 `scripts/run_tests.py` 统一准备和执行。远端打包测试遵循[三阶段流程](runner.md#nightly-测试与显式归档)。`--list` 只预览源码选择，不能证明实际注册或测试通过。当前统一入口没有通用性能 suite，新增自动化基准场景需在对应入口补齐准备、隔离和选择路径。
+
+## Nightly 性能对比
+
+先核对部署目录的 `nightly-config.json`。`main_commit` 取自安装时当前 checkout 的 HEAD，`source_sha256` 来自所用基础包的源码快照。复用包或有本地改动时，应结合包的 `source-manifest.json` 和构建配置确认实际制品。对照时还要核对数据、SQL 清单、Worker 布局、资源分配和轮次。
+
+完整 Nightly 的 `Lemo / Spark` 是耗时比。例如 1.25× 表示 Lemo 用时比 Spark 多 25%。集合比值用两边的合计秒数相除，不能对逐条比值取平均。合计包含失败尝试，先按[报告口径](runner.md#nightly-报告固定格式与计数口径)检查失败及比较状态。
+
+逐条性能表要求双方正式轮全部成功且双引擎比较一致，才会从“仅尝试耗时”变为“可比”或“共享环境参考”。该判断没有检查两边的 oracle 结果，仍需单独核对。共享环境耗时只供参考。需要独占对照时，在安装阶段申请 `--nightly-exclusive`，并检查实际资源分配与背景负载。历史 Spark 单轮对照和开启采样的 trace 应分别说明采样条件，不据此推断同期性能变化。
 
 ## DuckDB 初始化的独立计量
 
@@ -230,7 +238,7 @@ Writer 的 `store_append_ns` / `store_seal_ns` 补足受管 sink 调用范围；
 
 ### Shuffle Parquet 单项对照
 
-仅选定 SQL trace 可配合诊断库使用 `--trace-shuffle-parquet baseline|no-bloom|no-dictionary|no-statistics`。实验只改变 Hash/Range Shuffle 输出，普通运行、最终结果和表写入保持默认；对照使用同一制品、资源和数据，并申请 `--nightly-exclusive`。第二份固定源码补丁 `0002-shuffle-parquet-options.patch` 提供独立统计选项，默认开启；不扩展序列化 COPY 合同。
+仅选定 SQL trace 可配合诊断库使用 `--trace-shuffle-parquet baseline|no-bloom|no-dictionary|no-statistics`。实验只改变 Hash/Range Shuffle 输出，普通运行、最终结果和表写入保持默认；对照使用同一制品、资源和数据，并在安装时申请 `--nightly-exclusive`。构建和安装都要指定 `--duckdb-parquet-diagnostics`，具体步骤见[对照流程](runner.md#跨-stage-多跳过滤对照)。第二份固定源码补丁 `0002-shuffle-parquet-options.patch` 提供独立统计选项，默认开启；不扩展序列化 COPY 合同。
 
 `no-bloom` 使用原生 `write_bloom_filter=false`；`no-dictionary` 使用原生 `dictionary_size_limit=0`，改变编码并可能增加传输量，不能把字典当作可直接丢弃的读提示。`no-statistics` 停止 StandardColumnWriter 的可选统计收集并省略列统计页脚；特殊列 Writer 的内部统计仍保留。所有组保留行数、Schema、NULL 层级、编码描述和完整性校验，保留原生编码选择所需的 Analyze。
 
