@@ -6,8 +6,13 @@
 #include "lemo/duckdb/binding_environment.hpp"
 
 namespace lemo::binding_detail {
-inline udf::Dialect udf_dialect(duckdb::Connection &connection) {
-    return binding_dialect(connection);
+// Runtime candidates always see the complete settings, including when a
+// family currently shares its provider across all setting combinations.
+inline udf::Facts udf_facts(const BoundDialectPolicy &policy, udf::Domain domain = udf::Domain::Standard) {
+    return {policy.profile.id, domain, policy.ieee, policy.error_on_zero};
+}
+inline udf::Facts udf_facts(duckdb::Connection &connection, udf::Domain domain = udf::Domain::Standard) {
+    return udf_facts(binding_policy(connection), domain);
 }
 
 // Observe the approved local definition using its frozen facts. A display

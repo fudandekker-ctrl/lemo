@@ -47,12 +47,11 @@ constexpr udf::PhysicalUdf<Kind, FixedScalar> string_physical[] = {
 };
 static_assert(udf::complete(string_logical, string_physical));
 
-const FixedScalar &provider(Kind kind, udf::Dialect dialect, const d::LogicalType &type) {
-    auto domain = udf::Domain::Standard;
+const FixedScalar &provider(Kind kind, udf::Facts facts, const d::LogicalType &type) {
     if ((kind == Kind::Length || kind == Kind::BitLength) && type.id() == d::LogicalTypeId::BLOB)
-        domain = udf::Domain::Binary;
-    if (kind == Kind::OctetLength && type.id() == d::LogicalTypeId::VARCHAR) domain = udf::Domain::Text;
-    return udf::select(udf::lookup(string_logical, kind), 1, {dialect, domain}, string_physical);
+        facts.domain = udf::Domain::Binary;
+    if (kind == Kind::OctetLength && type.id() == d::LogicalTypeId::VARCHAR) facts.domain = udf::Domain::Text;
+    return udf::select(udf::lookup(string_logical, kind), 1, facts, string_physical);
 }
 class Definition final:public c::NativeStringUnaryDefinition{
     using Fields = c::PlanningFields<c::StringUnaryKind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string, bool, bool, std::string>;
@@ -72,7 +71,7 @@ class Definition final:public c::NativeStringUnaryDefinition{
     }
 public:
     NativeScalarSelection selection() const {
-        const auto &selected = provider(kind(), stored_snapshot().sql_dialect, stored_arguments()[0].native_type);
+        const auto &selected = provider(kind(), {stored_snapshot().sql_dialect}, stored_arguments()[0].native_type);
         return selected.selection(udf::lookup(string_logical, kind()).name);
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringUnaryDefinition(access), fields_(std::move(args.fields)) {}
@@ -89,7 +88,7 @@ public:
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^std::hash<std::string>{}(stored_collation())^(static_cast<size_t>(stored_kind())<<3);}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
         if(default_collation(connection)!=stored_collation())throw std::invalid_argument("StringUnary default collation environment changed");
-        const auto &selected = provider(kind(), udf_dialect(connection), stored_arguments()[0].native_type);
+        const auto &selected = provider(kind(), udf_facts(connection), stored_arguments()[0].native_type);
         return restore_fixed_scalar(connection, selected, stored_arguments(), stored_snapshot(),
             !stored_nullable(), stored_null_intolerant());
     }
@@ -112,7 +111,7 @@ execution::PlanningBorrow<const Node> bind_node(d::Connection &connection,const 
     if(!expression || !expression->children_resolved())throw std::invalid_argument("StringUnary requires resolved children");
     const auto check=c::ExpectsInputTypes::check_input_data_types(c::Expression::Children(expression->children().begin(), expression->children().end()),expression->input_types());if(check.is_failure())throw std::invalid_argument(check.message);
     std::vector<c::AnnotatedType> arguments{{expression->child()->data_type(),expression->child()->type_annotations()}};
-    auto native = provider(expression->kind(), udf_dialect(connection), arguments[0].native_type).bind_slots(connection, arguments);
+    auto native = provider(expression->kind(), udf_facts(connection), arguments[0].native_type).bind_slots(connection, arguments);
     return expression->with_native_definition(c::NodeFactory<Definition>::make(access, expression->kind(),arguments,snapshot_native_expression(connection,*native),default_collation(connection),!direct_slots(*native, arguments.size()),native->PropagatesNullValues()));
 }
 template<class Node>

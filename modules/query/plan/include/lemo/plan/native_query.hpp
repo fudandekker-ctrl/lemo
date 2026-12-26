@@ -135,7 +135,7 @@ enum class NativeQueryDialect : uint8_t {
     Spark401RtrimV1 = uint8_t(SqlDialect::SparkRtrim)
 };
 inline const DialectProfile &query_dialect_profile(NativeQueryDialect dialect) {
-    return dialect_profile(static_cast<SqlDialect>(dialect));
+    return resolve_dialect_policy(static_cast<SqlDialect>(dialect)).profile;
 }
 struct NativeQuery {
     std::optional<LogicalPlan> relational;
@@ -147,13 +147,10 @@ struct NativeQuery {
     // An explicit Spark arithmetic request, never a general SQLConf override.
     std::optional<bool> spark_ansi;
 
-    DivisionPolicy division_policy() const {
-        const auto &profile = query_dialect_profile(dialect);
-        if (!spark_ansi) return profile.default_division();
-        if (!profile.supports_spark_ansi())
-            throw std::invalid_argument("Spark arithmetic policy requires Spark dialect");
-        return *spark_ansi ? DivisionPolicy::Error : DivisionPolicy::Null;
+    DialectPolicy resolve_policy() const {
+        return resolve_dialect_policy(static_cast<SqlDialect>(dialect), spark_ansi);
     }
+    DivisionPolicy division_policy() const { return resolve_policy().division; }
 };
 // Detect row-dependent controls without evaluating them.
 bool native_generator_has_row_arguments(const NativeQueryGenerator &);

@@ -35,8 +35,8 @@ constexpr udf::PhysicalUdf<Kind, FixedScalar> predicate_physical[] = {
 };
 static_assert(udf::complete(predicate_logical, predicate_physical));
 
-const FixedScalar &provider(Kind kind, udf::Dialect dialect) {
-    return udf::select(udf::lookup(predicate_logical, kind), 2, {dialect}, predicate_physical);
+const FixedScalar &provider(Kind kind, udf::Facts facts) {
+    return udf::select(udf::lookup(predicate_logical, kind), 2, facts, predicate_physical);
 }
 class Definition final:public c::NativeStringPredicateDefinition{
     using Fields = c::PlanningFields<c::StringPredicateKind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string, bool, bool, std::string>;
@@ -50,12 +50,12 @@ class Definition final:public c::NativeStringPredicateDefinition{
         auto value_4 = std::move(collation);
         auto value_5 = nullable;
         auto value_6 = null_intolerant;
-        auto value_7 = std::string(provider(kind, value_3.get().sql_dialect).name);
+        auto value_7 = std::string(provider(kind, {value_3.get().sql_dialect}).name);
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
 public:
     NativeScalarSelection selection() const {
-        return provider(kind(), stored_snapshot().sql_dialect).selection(udf::lookup(predicate_logical, kind()).name);
+        return provider(kind(), {stored_snapshot().sql_dialect}).selection(udf::lookup(predicate_logical, kind()).name);
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringPredicateDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeStringPredicateDefinition::Trace(v); fields_.Trace(v); }
@@ -71,7 +71,7 @@ public:
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^std::hash<std::string>{}(stored_collation())^(static_cast<size_t>(stored_kind())<<3);}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
         if(default_collation(connection)!=stored_collation())throw std::invalid_argument("StringPredicate default collation environment changed");
-        const auto &selected = provider(kind(), udf_dialect(connection));
+        const auto &selected = provider(kind(), udf_facts(connection));
         return restore_fixed_scalar(connection, selected, stored_arguments(), stored_snapshot(),
             !stored_nullable(), stored_null_intolerant());
     }
@@ -93,7 +93,7 @@ execution::PlanningBorrow<const c::StringPredicate> bind_native_string_predicate
     if(!expression || !expression->children_resolved())throw std::invalid_argument("StringPredicate requires resolved children");
     const auto types=c::ExpectsInputTypes::check_input_data_types(c::Expression::Children(expression->children().begin(), expression->children().end()),expression->input_types());if(types.is_failure())throw std::invalid_argument(types.message);
     std::vector<c::AnnotatedType> arguments;for(const auto &child:expression->children())arguments.push_back({child->data_type(),child->type_annotations()});
-    auto native = provider(expression->kind(), udf_dialect(connection)).bind_slots(connection, arguments);
+    auto native = provider(expression->kind(), udf_facts(connection)).bind_slots(connection, arguments);
     return expression->with_native_definition(c::NodeFactory<Definition>::make(access, expression->kind(),arguments,snapshot_native_expression(connection,*native),default_collation(connection),!direct_slots(*native, arguments.size()),native->PropagatesNullValues()));
 }
 d::unique_ptr<d::Expression> restore_native_string_predicate(d::Connection &connection,const c::StringPredicate &expression){

@@ -195,6 +195,39 @@ TEST_F(EngineContract, InvalidDialectEnvelopeCannotChangeTheTargetSession) {
     EXPECT_THROW(freeze_native_binding_environment(connection), std::invalid_argument);
 }
 
+TEST_F(EngineContract, BoundPolicyUsesSessionFactsAndFencesFrozenArithmeticDrift) {
+    sql("SET SESSION dialect_compatibility_mode='SPARK'");
+    sql("SET SESSION ieee_floating_point_ops=false");
+    sql("SET SESSION error_on_division_by_zero=false");
+    const auto inherited = binding_policy(connection);
+    EXPECT_EQ(inherited.profile.id, SqlDialect::Default);
+    EXPECT_FALSE(inherited.ieee);
+    EXPECT_FALSE(inherited.error_on_zero);
+    EXPECT_FALSE(inherited.spark_legacy_division());
+
+    d::Connection origin(database), worker(database);
+    configure_binding_dialect(origin, SqlDialect::SparkRtrim, DivisionPolicy::Null);
+    ASSERT_FALSE(origin.Query("SET SESSION ieee_floating_point_ops=true")->HasError());
+    freeze_native_binding_environment(origin);
+    const auto environment = capture_native_binding_environment(origin);
+    adopt_native_binding_environment(worker, environment);
+    const auto restored = binding_policy(*worker.context);
+    EXPECT_EQ(restored.profile.id, SqlDialect::SparkRtrim);
+    EXPECT_EQ(restored.profile.comparison.hash, ComparisonKeyPolicy::RtrimSpace);
+    EXPECT_TRUE(restored.ieee);
+    EXPECT_FALSE(restored.error_on_zero);
+    EXPECT_TRUE(restored.spark_legacy_division());
+    ASSERT_FALSE(worker.Query("SET SESSION ieee_floating_point_ops=false")->HasError());
+    EXPECT_THROW(binding_policy(worker), std::invalid_argument);
+    ASSERT_FALSE(worker.Query("SET SESSION ieee_floating_point_ops=true")->HasError());
+    ASSERT_FALSE(worker.Query("SET SESSION error_on_division_by_zero=true")->HasError());
+    EXPECT_THROW(binding_policy(worker), std::invalid_argument);
+    EXPECT_THROW(native_dialect_transforms_key(*worker.context, d::LogicalType::VARCHAR,
+        ComparisonKeyUse::Equality), std::invalid_argument);
+    EXPECT_TRUE(binding_policy(origin).spark_legacy_division());
+    EXPECT_EQ(capture_native_binding_environment(origin), environment);
+}
+
 TEST_F(EngineContract, ComparisonPoliciesRequireCompatibleDomains) {
     using Key = ComparisonKeyPolicy;
     using Nulls = NullOrderPolicy;
@@ -451,6 +484,7 @@ TEST_F(EngineContract, InstallingBooleanSettingsHonorsRegisteredTextCasts) {
         EXPECT_NE(std::string_view(error.what()).find("registered setting cast invoked"), std::string_view::npos);
     }
     EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_THROW(binding_policy(target), std::invalid_argument);
     EXPECT_EQ(capture_native_binding_environment(connection), env);
 }
 TEST_F(EngineContract, InstallingBooleanSettingsRespectsConfigurationLock) {
@@ -467,6 +501,7 @@ TEST_F(EngineContract, InstallingBooleanSettingsRespectsConfigurationLock) {
         EXPECT_NE(message.find("configuration has been locked"), std::string_view::npos);
     }
     EXPECT_THROW(check_native_binding_environment(target), std::invalid_argument);
+    EXPECT_THROW(binding_policy(target), std::invalid_argument);
     EXPECT_EQ(capture_native_binding_environment(connection), env);
 }
 TEST_F(EngineContract, BindingDefaultsFollowSessionAndGlobalResets) {

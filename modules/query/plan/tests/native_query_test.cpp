@@ -66,6 +66,41 @@ TEST(NativeQueryDialectContract, SharedAnalysisAndExecutionMarkerPreservesUnmark
     EXPECT_THROW(encode_native_composition(query), std::invalid_argument);
 }
 
+TEST(NativeQueryDialectContract, ResolveOverridesWithoutChangingProfileOrLosingSource) {
+    NativeQuery query;
+    EXPECT_EQ(query.resolve_policy().source, DivisionSource::Session);
+    EXPECT_EQ(query.resolve_policy().division, DivisionPolicy::Native);
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    EXPECT_EQ(query.resolve_policy().source, DivisionSource::Dialect);
+    EXPECT_EQ(query.resolve_policy().division, DivisionPolicy::Error);
+    EXPECT_EQ(query.resolve_policy().profile.text_length, TextLengthPolicy::CharLength);
+    for (auto dialect : {NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+        query.dialect = dialect;
+        query.spark_ansi.reset();
+        const auto defaults = query.resolve_policy();
+        EXPECT_EQ(defaults.source, DivisionSource::Dialect);
+        EXPECT_EQ(defaults.division, DivisionPolicy::Error);
+        const auto key = dialect == NativeQueryDialect::Spark401V1 ?
+            ComparisonKeyPolicy::NativeCollation : ComparisonKeyPolicy::RtrimSpace;
+        for (bool ansi : {false, true}) {
+            query.spark_ansi = ansi;
+            const auto policy = query.resolve_policy();
+            EXPECT_EQ(policy.source, DivisionSource::SparkAnsi);
+            EXPECT_EQ(policy.division, ansi ? DivisionPolicy::Error : DivisionPolicy::Null);
+            EXPECT_EQ(policy.profile.id, defaults.profile.id);
+            EXPECT_EQ(policy.profile.comparison.equality, key);
+            EXPECT_EQ(policy.profile.single_pair, SinglePairCorrelation::Null);
+        }
+    }
+    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1}) {
+        query.dialect = dialect;
+        for (bool ansi : {false, true}) {
+            query.spark_ansi = ansi;
+            EXPECT_THROW(query.resolve_policy(), std::invalid_argument);
+        }
+    }
+}
+
 TEST(NativeQueryDialectContract, SparkArithmeticHasOneVersionAndOneOwner) {
     auto query = test::layered_project_set_query_fixture(false, LogicalType{LogicalTypeId::Integer});
     query.dialect = NativeQueryDialect::Spark401V1;
@@ -77,7 +112,7 @@ TEST(NativeQueryDialectContract, SparkArithmeticHasOneVersionAndOneOwner) {
         EXPECT_NE(wire, original);
         const auto decoded = decode_native_query(wire);
         EXPECT_EQ(decoded.spark_ansi, query.spark_ansi);
-        EXPECT_EQ(decoded.division_policy(), ansi ? DivisionPolicy::Error : DivisionPolicy::Null);
+        EXPECT_EQ(decoded.resolve_policy().division, ansi ? DivisionPolicy::Error : DivisionPolicy::Null);
         EXPECT_EQ(encode_native_query(decoded), wire);
         query.native_analysis_only = true;
         EXPECT_EQ(decode_native_analysis(encode_native_analysis({query})).query.spark_ansi, query.spark_ansi);
@@ -111,7 +146,7 @@ TEST(NativeQueryDialectContract, RtrimUsesAnIndependentVersionedSparkProfile) {
     EXPECT_NE(standard, wire);
     const auto decoded = decode_native_query(wire);
     EXPECT_EQ(decoded.dialect, NativeQueryDialect::Spark401RtrimV1);
-    EXPECT_EQ(decoded.division_policy(), DivisionPolicy::Null);
+    EXPECT_EQ(decoded.resolve_policy().division, DivisionPolicy::Null);
     EXPECT_EQ(encode_native_query(decoded), wire);
     query.native_analysis_only = true;
     EXPECT_EQ(decode_native_analysis(encode_native_analysis({query})).query.dialect, decoded.dialect);

@@ -336,7 +336,7 @@ d::unique_ptr<d::Expression> bind_native_cast(d::Connection &connection,
 }
 bool native_dialect_transforms_key(d::ClientContext &context, const d::LogicalType &type, ComparisonKeyUse use) {
     return type.id() == d::LogicalTypeId::VARCHAR && d::StringType::GetCollation(type).empty() &&
-        dialect_profile(binding_dialect(context)).comparison.key(use) == ComparisonKeyPolicy::RtrimSpace;
+        binding_policy(context).profile.comparison.key(use) == ComparisonKeyPolicy::RtrimSpace;
 }
 namespace {
 // Spark 4.0.1 UTF8String::trimRight skips only U+0020. The unary DuckDB

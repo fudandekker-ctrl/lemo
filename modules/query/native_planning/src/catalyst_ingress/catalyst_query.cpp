@@ -131,10 +131,11 @@ execution::PlanningBorrow<const NativeQueryTable> native_scan_source(c::Table::P
 }
 namespace {
 void check_query_dialect(d::Connection &connection, const NativeQuery &query) {
-    require(query_dialect_profile(query.dialect).id == binding_dialect(connection),
+    const auto policy = query.resolve_policy();
+    require(policy.profile.id == binding_dialect(connection),
         "Catalyst query dialect does not match the binding connection");
     // A plan without function snapshots still has to honor the session mapping.
-    check_native_binding_environment(connection, query.division_policy());
+    check_native_binding_environment(connection, policy.division);
 }
 }
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,

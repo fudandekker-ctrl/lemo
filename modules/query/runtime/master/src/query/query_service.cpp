@@ -1318,18 +1318,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
                 if(compiled.lifecycle)compiled.lifecycle->finish(false);
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-                const auto &profile = query_dialect_profile(plan.dialect);
-                const auto marker = profile.marker;
+                const auto policy = plan.resolve_policy();
+                const auto marker = policy.profile.marker;
                 description += "udf_policy dialect=";
                 description += marker.empty() ? "default" : marker;
-                description += plan.spark_ansi ? " source=spark.sql.ansi.enabled" :
-                    marker.empty() ? " source=session" : " source=dialect";
-                switch (plan.division_policy()) {
+                switch (policy.source) {
+                case DivisionSource::Session: description += " source=session"; break;
+                case DivisionSource::Dialect: description += " source=dialect"; break;
+                case DivisionSource::SparkAnsi: description += " source=spark.sql.ansi.enabled"; break;
+                }
+                switch (policy.division) {
                 case DivisionPolicy::Native: description += " division=native\n"; break;
                 case DivisionPolicy::Null: description += " division=null\n"; break;
                 case DivisionPolicy::Error: description += " division=error\n"; break;
                 }
-                describe_comparison_policy(description, profile.comparison);
+                describe_comparison_policy(description, policy.profile.comparison);
                 description += compiled.udf_bindings;
                 description += describe_plan(*inspected);
             } catch (const RangeSamplingRequired &pending) {

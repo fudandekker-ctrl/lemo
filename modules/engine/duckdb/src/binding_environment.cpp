@@ -5,6 +5,7 @@
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/main/settings.hpp>
 #include <duckdb/execution/operator/helper/physical_set.hpp>
 #include <array>
 #include <optional>
@@ -250,6 +251,23 @@ SqlDialect binding_dialect(d::ClientContext &context) {
     if (!state) return SqlDialect::Default;
     require(!state->frozen || state->ready, "frozen connection changed or installation failed");
     return state->dialect;
+}
+BoundDialectPolicy binding_policy(d::Connection &connection) {
+    return binding_policy(*connection.context);
+}
+BoundDialectPolicy binding_policy(d::ClientContext &context) {
+    const auto state = context.registered_state->Get<EnvironmentState>(state_key);
+    // Read the same typed inputs as DuckDB's arithmetic bind callbacks. Do not
+    // infer a request override from an effective value (or from backend mode).
+    const bool ieee = d::Settings::Get<d::IeeeFloatingPointOpsSetting>(context);
+    const bool error = d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(context);
+    if (state && state->frozen) {
+        static_assert(std::string_view(setting_names[5]) == "ieee_floating_point_ops");
+        static_assert(std::string_view(setting_names[7]) == "error_on_division_by_zero");
+        require(state->ready && (*state->frozen)[5] == (ieee ? "true" : "false") &&
+            (*state->frozen)[7] == (error ? "true" : "false"), "frozen connection changed or installation failed");
+    }
+    return {dialect_profile(state ? state->dialect : SqlDialect::Default), ieee, error};
 }
 std::string capture_native_binding_environment(d::Connection &connection) {
     const auto settings = read_settings(*connection.context);

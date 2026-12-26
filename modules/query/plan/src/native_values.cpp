@@ -289,7 +289,7 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     return visit(generator.start,0) || visit(generator.end,0) || visit(generator.step,0);
 }
 void validate_native_composition(const NativeQuery &p) {
-    (void)p.division_policy();
+    (void)p.resolve_policy();
     require(bool(p.relational),"native composition envelope");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require(p.relational->relations.size()<=128,"native global source dimensions");
@@ -640,7 +640,7 @@ void validate_native_composition(const NativeQuery &p) {
 }
 std::string encode_native_composition(const NativeQuery &p) {
     validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION\n";
-    const auto &profile = query_dialect_profile(p.dialect);
+    const auto &profile = p.resolve_policy().profile;
     if (!profile.marker.empty()) out << "dialect " << profile.marker << '\n';
     if (p.spark_ansi) out << "spark_arithmetic_v1 " << *p.spark_ansi << '\n';
     out<<"relations "<<p.relational->relations.size()<<'\n';

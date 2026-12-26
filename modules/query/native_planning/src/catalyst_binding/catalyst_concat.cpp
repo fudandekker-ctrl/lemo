@@ -27,7 +27,7 @@ constexpr udf::PhysicalUdf<ConcatOp, ConcatFactory> concat_providers[] = {
 };
 static_assert(udf::complete(concat_ops, concat_providers));
 ConcatFactory concat_factory(d::Connection &connection, ConcatOp kind, size_t arity) {
-    return udf::select(udf::lookup(concat_ops, kind), arity, {binding_detail::udf_dialect(connection)}, concat_providers);
+    return udf::select(udf::lookup(concat_ops, kind), arity, binding_detail::udf_facts(connection), concat_providers);
 }
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
     const auto factory = concat_factory(connection, kind, arguments.size());

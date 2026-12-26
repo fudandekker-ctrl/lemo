@@ -7,7 +7,6 @@
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
-#include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -16,11 +15,6 @@
 namespace lemo {
 namespace c = catalyst; namespace d = duckdb;
 namespace {
-bool ieee_mode(d::Connection &connection) {
-    bool result = false;
-    connection.context->RunFunctionInTransaction([&] { result = d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context); });
-    return result;
-}
 constexpr udf::LogicalUdf<c::UnaryMathKind> unary_math_logical[] = {
     {c::UnaryMathKind::Acos, "ACOS", 1, 1},
     {c::UnaryMathKind::Asin, "ASIN", 1, 1},
@@ -88,7 +82,7 @@ d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryMa
     d::vector<d::unique_ptr<d::Expression>> arguments;
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
     const auto native = udf::select(udf::lookup(unary_math_logical, kind), 1,
-        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, unary_math_physical);
+        binding_detail::udf_facts(connection), unary_math_physical);
     if (kind == c::UnaryMathKind::Sec || kind == c::UnaryMathKind::Csc) {
         auto denominator = bind_native_scalar(connection, "main", native, std::move(arguments));
         d::vector<d::unique_ptr<d::Expression>> division;
@@ -143,7 +137,7 @@ constexpr udf::PhysicalUdf<c::BinaryMathKind, const char *> binary_math_physical
 static_assert(udf::complete(binary_math_logical, binary_math_physical));
 d::unique_ptr<d::Expression> bind_leaf_template(d::Connection &connection, c::LeafMathKind kind) {
     const auto native = udf::select(udf::lookup(leaf_logical, kind), 0,
-        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, leaf_physical);
+        binding_detail::udf_facts(connection), leaf_physical);
     d::vector<d::unique_ptr<d::Expression>> arguments;
     if (kind == c::LeafMathKind::EulerNumber)
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::DOUBLE(1)));
@@ -153,7 +147,7 @@ d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::
     const std::vector<c::AnnotatedType> &arguments, bool natural) {
     const auto domain = natural ? udf::Domain::NaturalLog : udf::Domain::Standard;
     const auto native = udf::select(udf::lookup(binary_math_logical, kind), arguments.size(),
-        {binding_detail::udf_dialect(connection), domain}, binary_math_physical);
+        binding_detail::udf_facts(connection, domain), binary_math_physical);
     d::vector<d::unique_ptr<d::Expression>> children;
     for (size_t i = natural ? 1 : 0; i < arguments.size(); ++i)
         children.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type, i));
@@ -216,7 +210,7 @@ public:
             static_cast<size_t>(stored_ieee()) ^ (static_cast<size_t>(stored_natural()) << 1) ^ (static_cast<size_t>(stored_nullable()) << 2);
     }
     d::unique_ptr<d::Expression> restore(d::Connection &connection, d::unique_ptr<d::Expression> fresh) const {
-        if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("math IEEE binding environment changed");
+        if (binding_policy(connection).ieee != stored_ieee()) throw std::invalid_argument("math IEEE binding environment changed");
         if (math_may_introduce_null(*fresh) != stored_nullable() || !binding_detail::same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *fresh)))
             throw std::invalid_argument("native math binding environment changed");
         auto restored = restore_native_expression(connection, stored_snapshot());
@@ -244,7 +238,7 @@ static_assert(udf::complete(factorial_ops, factorial_providers));
 d::unique_ptr<d::Expression> bind_factorial_template(d::Connection &connection, const c::AnnotatedType &argument) {
     d::vector<d::unique_ptr<d::Expression>> children;
     children.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
-    const auto native = udf::select(factorial_ops[0], children.size(), {binding_detail::udf_dialect(connection)},
+    const auto native = udf::select(factorial_ops[0], children.size(), binding_detail::udf_facts(connection),
         factorial_providers);
     return bind_native_scalar(connection, "main", native, std::move(children));
 }
@@ -262,7 +256,7 @@ d::unique_ptr<d::Expression> bind_round_template(d::Connection &connection,c::Ro
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(scale));
     auto result=bind_native_scalar(connection,"main",udf::select(udf::lookup(round_logical, kind), 2,
-        {binding_detail::udf_dialect(connection), udf::Domain::FrozenPrecision}, round_physical),std::move(arguments));
+        binding_detail::udf_facts(connection, udf::Domain::FrozenPrecision), round_physical),std::move(arguments));
     // Spark RoundBase evaluates its cached scale before the value child. A
     // typed native NULL contains no reference to the unused value expression.
     if (scale.IsNull()) return d::make_uniq<d::BoundConstantExpression>(d::Value(result->GetReturnType()));
@@ -345,7 +339,7 @@ d::unique_ptr<d::Expression> bind_encoding_template(d::Connection &connection,c:
     d::vector<d::unique_ptr<d::Expression>> arguments;
     arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type,0));
     return bind_native_scalar(connection,"main",udf::select(udf::lookup(encoding_logical, kind), 1,
-        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, encoding_physical),std::move(arguments));
+        binding_detail::udf_facts(connection), encoding_physical),std::move(arguments));
 }
 bool encoding_may_introduce_null(const d::Expression &expression) {
     // Only the fixed encoding kernel directly over its input slot has the
@@ -504,7 +498,7 @@ public:
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ std::hash<bool>{}(stored_ieee()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("Native unary math IEEE binding environment changed; rebind the expression");
+        if (binding_policy(connection).ieee != stored_ieee()) throw std::invalid_argument("Native unary math IEEE binding environment changed; rebind the expression");
         auto current = bind_template(connection, stored_kind(), stored_argument());
         if (current->PropagatesNullValues() != stored_null_intolerant() || !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native unary math binding environment changed; rebind the expression");
@@ -531,7 +525,7 @@ execution::PlanningBorrow<const c::UnaryMathExpression> bind_native_unary_math(d
     if (!expression->input_types()[0].accepts_type(expression->child()->data_type())) throw std::invalid_argument("unary math requires prepared numeric input family");
     const c::AnnotatedType argument{expression->child()->data_type(), expression->child()->type_annotations()};
     auto native = bind_template(connection, expression->kind(), argument);
-    auto definition = c::NodeFactory<Definition>::make(access, expression->kind(), argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues(), ieee_mode(connection));
+    auto definition = c::NodeFactory<Definition>::make(access, expression->kind(), argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues(), binding_policy(connection).ieee);
     return expression->with_native_definition(std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_unary_math(d::Connection &connection, const c::UnaryMathExpression &expression) {
@@ -545,7 +539,7 @@ execution::PlanningBorrow<const c::LeafMathExpression> bind_native_leaf_math(d::
     if (!expression) throw std::invalid_argument("leaf math requires expression");
     auto native = bind_leaf_template(connection, expression->kind());
     return expression->with_native_definition(c::NodeFactory<LeafDefinition>::make(access, expression->kind(),
-        std::vector<c::AnnotatedType>{}, snapshot_native_expression(connection, *native), ieee_mode(connection), math_may_introduce_null(*native)));
+        std::vector<c::AnnotatedType>{}, snapshot_native_expression(connection, *native), binding_policy(connection).ieee, math_may_introduce_null(*native)));
 }
 d::unique_ptr<d::Expression> restore_native_leaf_math(d::Connection &connection, const c::LeafMathExpression &expression) {
     const auto *definition = expression.binding_matches_input() ? dynamic_cast<const LeafDefinition *>(expression.function().operator->()) : nullptr;
@@ -573,7 +567,7 @@ execution::PlanningBorrow<const c::BinaryMathExpression> bind_native_binary_math
     }
     auto native = bind_binary_template(connection, prepared->kind(), arguments, prepared->natural_log());
     return prepared->with_native_definition(c::NodeFactory<BinaryDefinition>::make(access, prepared->kind(), arguments,
-        snapshot_native_expression(connection, *native), ieee_mode(connection), math_may_introduce_null(*native), prepared->natural_log()));
+        snapshot_native_expression(connection, *native), binding_policy(connection).ieee, math_may_introduce_null(*native), prepared->natural_log()));
 }
 d::unique_ptr<d::Expression> restore_native_binary_math(d::Connection &connection, const c::BinaryMathExpression &expression) {
     const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().operator->()) : nullptr;

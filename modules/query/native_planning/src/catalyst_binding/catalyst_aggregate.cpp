@@ -304,8 +304,8 @@ constexpr udf::PhysicalUdf<Statistic, const char *> stats_physical[] = {
     {Statistic::Kurtosis, "kurtosis_pop_nan", {udf::Domain::NativeOnUndefined}},
 };
 static_assert(udf::complete(stats_logical, stats_physical));
-const char *statistic_provider(Statistic kind, size_t arity, udf::Dialect dialect, udf::Domain domain) {
-    return udf::select(udf::lookup(stats_logical, kind), arity, {dialect, domain}, stats_physical);
+const char *statistic_provider(Statistic kind, size_t arity, udf::Facts facts) {
+    return udf::select(udf::lookup(stats_logical, kind), arity, facts, stats_physical);
 }
 class Definition final : public c::NativeAggregateDefinition {
     using Fields = c::PlanningFields<std::string, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, bool, cppgc::Member<const c::Literal>, c::QualifiedNative<NativeAggregateProperties>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<NativeExpressionSnapshot>, NativeCountRole, bool, std::optional<c::QualifiedNative<d::LogicalType>>, bool, bool, std::optional<Statistic>, udf::Domain>;
@@ -452,7 +452,7 @@ public:
     d::unique_ptr<d::BoundAggregateExpression> restore(d::Connection &connection, bool state) const {
         const auto &kind = fields_.get<13>();
         if (kind && name() != statistic_provider(*kind, argument_types().size(),
-                binding_detail::udf_dialect(connection), fields_.get<14>()))
+                binding_detail::udf_facts(connection, fields_.get<14>())))
             throw std::invalid_argument("Native aggregate binding environment changed; rebind aggregate");
         auto rebound = raw_sum_type() ? bind_sum_template(connection, argument_types(), raw_sum_type()) :
             bind_template(connection, fields_.get<0>(), fields_.get<1>().get(), last_ignore_nulls());
@@ -923,7 +923,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_statistic(d::Connection
         bool discover_default = false) {
     const auto domain = !null_on_undefined ? udf::Domain::Standard :
         *null_on_undefined ? udf::Domain::NullOnUndefined : udf::Domain::NativeOnUndefined;
-    const auto name = statistic_provider(kind, children.size(), binding_detail::udf_dialect(connection), domain);
+    const auto name = statistic_provider(kind, children.size(), binding_detail::udf_facts(connection, domain));
     return bind_function(connection, std::move(children), name, ResultPolicy::BoundType,
         discover_default, false, false, kind, domain);
 }

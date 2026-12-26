@@ -33,7 +33,7 @@ static_assert(udf::complete(extrema, providers));
 template<Extremum op, class Expression>
 std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connection &connection, const Expression &expression) {
     const auto &provider = udf::select(udf::lookup(extrema, op), expression.children().size(),
-        {binding_detail::udf_dialect(connection)}, providers);
+        binding_detail::udf_facts(connection), providers);
     const std::string label = provider.name;
     if (expression.children().size() < 2 || !expression.children_resolved())
         throw std::invalid_argument(label+" requires at least two resolved prepared operands");
@@ -110,7 +110,7 @@ std::optional<NativeScalarSelection> binding_detail::extremum_selection(d::Conne
     const auto *greatest = dynamic_cast<const c::Greatest *>(&expression);
     if (!least && !greatest) return {};
     const auto &logical = udf::lookup(extrema, least ? Extremum::Least : Extremum::Greatest);
-    const auto &selected = udf::select(logical, expression.children().size(), {udf_dialect(connection)}, providers);
+    const auto &selected = udf::select(logical, expression.children().size(), udf_facts(connection), providers);
     return NativeScalarSelection{logical.name, std::string("main.") + selected.name, NativeScalarKernel::Catalog};
 }
 } // namespace lemo

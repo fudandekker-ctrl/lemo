@@ -7,7 +7,6 @@
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/main/client_context.hpp>
-#include <duckdb/main/settings.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
@@ -37,7 +36,7 @@ d::unique_ptr<d::Expression> bind_template(d::Connection &connection, c::UnaryAr
     if (literal) slots.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
     else slots.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
     return bind_native_scalar(connection, "main", udf::select(udf::lookup(unary_logical, kind), 1,
-        {binding_detail::udf_dialect(connection), udf::Domain::Standard}, unary_physical), std::move(slots));
+        binding_detail::udf_facts(connection), unary_physical), std::move(slots));
 }
 class Definition final : public c::NativeUnaryArithmeticDefinition {
     using Fields = c::PlanningFields<c::UnaryArithmeticKind, c::QualifiedNative<c::AnnotatedType>,
@@ -165,17 +164,16 @@ constexpr udf::PhysicalUdf<BinaryOp, BinaryProvider> binary_providers[] = {
     {BinaryOp::BitwiseXor, {"xor", nullptr}},
 };
 static_assert(udf::complete(binary_ops, binary_providers));
-void require_integral_division_mode(d::Connection &connection) {
+void require_integral_division_mode(const BoundDialectPolicy &policy) {
     // Spark DIV admits the checked NULL callback when ANSI is disabled.
-    if (!dialect_profile(binding_detail::udf_dialect(connection)).supports_spark_ansi() &&
-            !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context))
+    if (!policy.profile.supports_spark_ansi() && !policy.error_on_zero)
         throw std::invalid_argument("native IntegralDivide requires error_on_division_by_zero=true");
 }
 // DuckDB 2.0.0 arithmetic.cpp: BindDivisionByZero, BindBinaryFloatingPoint
 // and DecimalModuloResolveTypes. Inspect the selected overload BEFORE type
 // resolution: a DECIMAL fallback to DOUBLE still uses checked zero handling.
 // NONE and SPARK share these callbacks. Dialect remains in the snapshot.
-NativeScalarKernel numeric_kernel(d::Connection &connection, c::BinaryArithmeticKind kind,
+NativeScalarKernel numeric_kernel(const BoundDialectPolicy &policy, c::BinaryArithmeticKind kind,
         const d::ScalarFunction &prototype) {
     using K = NativeScalarKernel;
     using Op = c::BinaryArithmeticKind;
@@ -211,9 +209,7 @@ NativeScalarKernel numeric_kernel(d::Connection &connection, c::BinaryArithmetic
         else if (type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE) domain = D::Floating;
         else if (type.IsIntegral()) domain = D::Integral;
         else return K::Template; // INTERVAL division is outside the numeric domain.
-        return udf::select(op, 2, {binding_detail::udf_dialect(connection), domain,
-            d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
-            d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)}, kernels);
+        return udf::select(op, 2, binding_detail::udf_facts(policy, domain), kernels);
     }
     return K::Template;
 }
@@ -234,9 +230,10 @@ binding_detail::ResolvedScalar resolve_binary(d::Connection &connection, c::Bina
         const std::string &scalar_name = {}) {
     binding_detail::ResolvedScalar result{nullptr, NativeScalarKernel::Template};
     connection.context->RunFunctionInTransaction([&] {
+        const auto policy = binding_policy(connection);
         const auto &provider = udf::select(udf::lookup(binary_ops, kind), arguments.size(),
-            {binding_detail::udf_dialect(connection)}, binary_providers);
-        if (kind == BinaryOp::IntegralDivide && use == BinaryUse::Operator) require_integral_division_mode(connection);
+            binding_detail::udf_facts(policy), binary_providers);
+        if (kind == BinaryOp::IntegralDivide && use == BinaryUse::Operator) require_integral_division_mode(policy);
         auto functions = provider.functions ? provider.functions() :
             d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
                 d::QualifiedName("system", "main", d::Identifier(provider.name))).functions;
@@ -261,7 +258,7 @@ binding_detail::ResolvedScalar resolve_binary(d::Connection &connection, c::Bina
             error.Throw();
         }
         auto prototype = *functions.GetFunctionByOffset(index.GetIndex());
-        result.kernel = numeric_kernel(connection, kind, prototype);
+        result.kernel = numeric_kernel(policy, kind, prototype);
         if (use == BinaryUse::Scalar) {
             // Preserve scalar catalog lookup, including aliases and implicit
             // casts. A matching spelling alone cannot certify a built-in.
@@ -404,10 +401,10 @@ public:
     }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         // Reject an unsupported mode before restoring any argument snapshots.
-        if (stored_kind() == c::BinaryArithmeticKind::IntegralDivide) require_integral_division_mode(connection);
-        if((stored_kind()==c::BinaryArithmeticKind::Remainder || stored_kind()==c::BinaryArithmeticKind::Divide) &&
-                (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context)!=fields_.get<10>() ||
-                 d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)!=fields_.get<11>()))
+        const auto policy = binding_policy(connection);
+        if (stored_kind() == c::BinaryArithmeticKind::IntegralDivide) require_integral_division_mode(policy);
+        if ((stored_kind() == c::BinaryArithmeticKind::Remainder || stored_kind() == c::BinaryArithmeticKind::Divide) &&
+                (policy.ieee != fields_.get<10>() || policy.error_on_zero != fields_.get<11>()))
             throw std::invalid_argument(stored_kind()==c::BinaryArithmeticKind::Divide ?
                 "Divide native settings changed; rebinding required" : "Remainder native settings changed; rebinding required");
         d::vector<d::unique_ptr<d::Expression>> probes;
@@ -479,9 +476,7 @@ std::optional<std::vector<c::AnnotatedType>> native_binary_arithmetic_input_type
         c::AnnotatedType(function.GetChildren()[1]->GetReturnType())};
 }
 c::EvalMode native_division_mode(d::Connection &connection) {
-    return dialect_profile(binding_detail::udf_dialect(connection)).supports_spark_ansi() &&
-        !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)
-        ? c::EvalMode::Legacy : c::EvalMode::Ansi;
+    return binding_policy(connection).spark_legacy_division() ? c::EvalMode::Legacy : c::EvalMode::Ansi;
 }
 c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
     const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
@@ -560,10 +555,12 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
         arguments.emplace_back(children[i]->data_type(), children[i]->type_annotations());
     }
     normalize_binary(*native, arguments);
+    const auto policy = binding_policy(connection);
+    const bool division = expression->kind() == c::BinaryArithmeticKind::Remainder ||
+        expression->kind() == c::BinaryArithmeticKind::Divide;
     auto definition = c::NodeFactory<BinaryDefinition>::make(access, expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
         snapshot_native_expression(connection, *native), native->PropagatesNullValues(), expression->eval_mode(),
-        (expression->kind()==c::BinaryArithmeticKind::Remainder || expression->kind()==c::BinaryArithmeticKind::Divide) && d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
-        (expression->kind()==c::BinaryArithmeticKind::Remainder || expression->kind()==c::BinaryArithmeticKind::Divide) && d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context), selected.kernel);
+        division && policy.ieee, division && policy.error_on_zero, selected.kernel);
     auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }

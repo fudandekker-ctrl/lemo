@@ -687,13 +687,22 @@ def arithmetic_policy(binary, root, settings):
 def explain_arithmetic_policy(binary, root, settings):
     key = 'spark.sql.ansi.enabled'
     sql = 'EXPLAIN SELECT user_id / 2, user_id % 2 FROM slice_source'
-    result = run_metadata_sql(binary, settings, f"SET {key}=false; {sql}; SET {key}=true; {sql}; RESET {key}; {sql}")
+    trim = 'lemo.sql.rtrim.enabled'
+    result = run_metadata_sql(binary, settings,
+        f"SET {key}=false; {sql}; SET {trim}=true; {sql}; SET {key}=true; {sql}; "
+        f"RESET {trim}; {sql}; RESET {key}; {sql}")
     assert result.returncode == 0, (result.stdout, result.stderr)
-    plans = result.stdout.split('planning_path native\n')
-    assert len(plans) == 4, result.stdout
-    for text, source, mode, suffix in zip(plans[1:], [key, key, 'dialect'], ['null', 'error', 'error'],
-                                          ['Null', 'Error', 'Error']):
-        assert f'udf_policy dialect=spark_4_0_1_v1 source={source} division={mode}' in text, text
+    plans = result.stdout.split('planning_path native\n')[1:]
+    expected = [(False, key, 'null'), (True, key, 'null'), (True, key, 'error'),
+                (False, key, 'error'), (False, 'dialect', 'error')]
+    assert len(plans) == len(expected), result.stdout
+    for text, (trimmed, source, mode) in zip(plans, expected):
+        dialect = 'spark_4_0_1_rtrim_v1' if trimmed else 'spark_4_0_1_v1'
+        comparison = 'rtrim_space' if trimmed else 'native_collation'
+        suffix = mode.capitalize()
+        assert f'udf_policy dialect={dialect} source={source} division={mode}' in text, text
+        assert (f'comparison_policy plain_varchar equality={comparison} ordering={comparison} '
+                f'hash={comparison} default_null_order=low') in text, text
         assert f'udf logical=DIVIDE physical=main./ kernel=GuardedFloating{suffix} inputs=DOUBLE,DOUBLE' in text, text
         assert f'udf logical=REMAINDER physical=main.% kernel=Integral{suffix}' in text, text
 

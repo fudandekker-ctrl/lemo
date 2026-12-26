@@ -11,6 +11,18 @@ void configure_binding_dialect(duckdb::Connection &, SqlDialect, DivisionPolicy 
 SqlDialect binding_dialect(duckdb::Connection &);
 SqlDialect binding_dialect(duckdb::ClientContext &);
 
+// Effective inputs for native binding and restoration. The registered profile
+// is static. The settings belong to this connection, never to a process cache.
+struct BoundDialectPolicy {
+    const DialectProfile &profile;
+    bool ieee;
+    bool error_on_zero;
+
+    bool spark_legacy_division() const { return profile.supports_spark_ansi() && !error_on_zero; }
+};
+BoundDialectPolicy binding_policy(duckdb::ClientContext &);
+BoundDialectPolicy binding_policy(duckdb::Connection &);
+
 // Versioned compiler metadata, never row data. The caller exclusively owns an
 // idle connection (or its active native transaction). No global SET is used.
 std::string capture_native_binding_environment(duckdb::Connection &);

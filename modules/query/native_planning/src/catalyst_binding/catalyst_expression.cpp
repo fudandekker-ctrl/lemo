@@ -97,8 +97,8 @@ constexpr udf::PhysicalUdf<LocalOp, LocalProvider> local_providers[] = {
 };
 static_assert(udf::complete(local_ops, local_providers));
 const LocalProvider &local_provider(d::Connection &connection, LocalOp op, bool chunked = false) {
-    return udf::select(udf::lookup(local_ops, op), 1, {binding_detail::udf_dialect(connection),
-        chunked ? udf::Domain::Chunked : udf::Domain::Standard}, local_providers);
+    return udf::select(udf::lookup(local_ops, op), 1,
+        binding_detail::udf_facts(connection, chunked ? udf::Domain::Chunked : udf::Domain::Standard), local_providers);
 }
 
 enum class SetOp { FindInSet };
@@ -113,7 +113,7 @@ constexpr udf::PhysicalUdf<SetOp, SetProvider> set_providers[] = {
 };
 static_assert(udf::complete(set_ops, set_providers));
 const SetProvider &set_provider(d::Connection &connection, size_t arity) {
-    return udf::select(set_ops[0], arity, {binding_detail::udf_dialect(connection)}, set_providers);
+    return udf::select(set_ops[0], arity, binding_detail::udf_facts(connection), set_providers);
 }
 
 d::ExpressionType comparison_operation(const c::BinaryComparison &expression) {

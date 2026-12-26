@@ -206,7 +206,7 @@ duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection
             (source->GetReturnType()!=duckdb::LogicalType::DATE && source->GetReturnType()!=duckdb::LogicalType::TIMESTAMP &&
                 source->GetReturnType()!=duckdb::LogicalType::TIME && source->GetReturnType()!=duckdb::LogicalType::INTERVAL) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
         throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP, TIME or INTERVAL source");
-    const auto native = udf::select(extract_ops[0], 2, {binding_detail::udf_dialect(connection)}, extract_providers);
+    const auto native = udf::select(extract_ops[0], 2, binding_detail::udf_facts(connection), extract_providers);
     duckdb::unique_ptr<duckdb::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
@@ -269,17 +269,18 @@ constexpr udf::PhysicalUdf<TruncOp, NativeScalarKernel> trunc_providers[] = {
     {TruncOp::Trunc, NativeScalarKernel::FrozenPrecision, {udf::Domain::FrozenPrecision}},
 };
 static_assert(udf::complete(trunc_ops, trunc_providers));
-NativeScalarKernel trunc_kernel(udf::Dialect dialect, size_t arity, bool frozen) {
+NativeScalarKernel trunc_kernel(udf::Facts facts, size_t arity, bool frozen) {
     const auto domain = frozen ? udf::Domain::FrozenPrecision :
         arity == 2 ? udf::Domain::RuntimePrecision : udf::Domain::Standard;
-    return udf::select(trunc_ops[0], arity, {dialect, domain}, trunc_providers);
+    facts.domain = domain;
+    return udf::select(trunc_ops[0], arity, facts, trunc_providers);
 }
 duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connection,
         const std::vector<catalyst::AnnotatedType> &types,const duckdb::Value *precision) {
     if(types.empty() || types.size()>2 || !types[0].native_type.IsNumeric() ||
             (types.size()==2 && types[1].native_type!=duckdb::LogicalType::INTEGER))
         throw std::invalid_argument("TRUNC requires numeric input and optional INTEGER precision");
-    const auto kernel = trunc_kernel(binding_detail::udf_dialect(connection), types.size(), precision != nullptr);
+    const auto kernel = trunc_kernel(binding_detail::udf_facts(connection), types.size(), precision != nullptr);
     if(types.size()==2 && types[0].native_type.id()==duckdb::LogicalTypeId::DECIMAL && kernel != NativeScalarKernel::FrozenPrecision)
         throw std::invalid_argument("TRUNC DECIMAL requires frozen precision");
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
@@ -595,10 +596,7 @@ constexpr Domain scalar_arity_domain(Id id, size_t arity) {
 }
 const ScalarProvider &select_scalar_provider(duckdb::Connection &connection, const udf::LogicalUdf<Id> &logical,
         size_t arity, Domain domain) {
-    const udf::Facts facts{binding_detail::udf_dialect(connection), domain,
-        duckdb::Settings::Get<duckdb::IeeeFloatingPointOpsSetting>(*connection.context),
-        duckdb::Settings::Get<duckdb::ErrorOnDivisionByZeroSetting>(*connection.context)};
-    return udf::select(logical, arity, facts, physical_udfs);
+    return udf::select(logical, arity, binding_detail::udf_facts(connection, domain), physical_udfs);
 }
 constexpr bool valid_argument_maps() {
     for (const auto &candidate : physical_udfs) {
@@ -812,7 +810,7 @@ class TruncDefinition final : public catalyst::NativeScalarFunction {
     }
 public:
     NativeScalarKernel kernel() const {
-        return trunc_kernel(snapshot().sql_dialect,
+        return trunc_kernel({snapshot().sql_dialect},
             fields_.get<0>().get().size(), bool(precision()));
     }
     TruncDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}

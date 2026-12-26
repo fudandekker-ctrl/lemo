@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -109,7 +110,8 @@ constexpr bool valid_dialect_profiles() {
             (profile.backend == DialectBackend::Inherit) != unmarked ||
             (unmarked && profile.arithmetic != DialectArithmetic::Inherit) ||
             profile.backend > DialectBackend::Spark || profile.arithmetic > DialectArithmetic::SparkAnsi ||
-            profile.both_trim > BothTrimPolicy::AsciiSpace || !profile.comparison.valid() ||
+            profile.text_length > TextLengthPolicy::CharLength || profile.both_trim > BothTrimPolicy::AsciiSpace ||
+            profile.single_pair > SinglePairCorrelation::Null || !profile.comparison.valid() ||
             (spark && profile.comparison.null_order == NullOrderPolicy::FromPlan) ||
             profile.supports_spark_ansi() != spark) return false;
         for (char ch : profile.marker)
@@ -124,6 +126,26 @@ static_assert(valid_dialect_profiles());
 constexpr const DialectProfile &dialect_profile(SqlDialect id) {
     if (id >= SqlDialect::Count) throw std::invalid_argument("unsupported native query dialect");
     return dialect_profiles[static_cast<unsigned>(id)];
+}
+
+// The source describes the request. Workers only need the effective settings
+// and the versioned profile, so provenance never enters the execution layout.
+enum class DivisionSource { Session, Dialect, SparkAnsi };
+struct DialectPolicy {
+    const DialectProfile &profile;
+    DivisionPolicy division;
+    DivisionSource source;
+};
+
+constexpr DialectPolicy resolve_dialect_policy(SqlDialect id, std::optional<bool> spark_ansi = {}) {
+    const auto &profile = dialect_profile(id);
+    if (spark_ansi.has_value()) {
+        if (!profile.supports_spark_ansi())
+            throw std::invalid_argument("Spark arithmetic policy requires Spark dialect");
+        return {profile, *spark_ansi ? DivisionPolicy::Error : DivisionPolicy::Null, DivisionSource::SparkAnsi};
+    }
+    const auto division = profile.default_division();
+    return {profile, division, division == DivisionPolicy::Native ? DivisionSource::Session : DivisionSource::Dialect};
 }
 
 // Absence of a marker is handled by each wire reader before calling this.

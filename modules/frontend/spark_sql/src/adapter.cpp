@@ -3107,7 +3107,8 @@ private:
             if (!nulls_first && !keyword("LAST")) fail("expected FIRST or LAST after NULLS");
         } else {
             const auto dialect = spark_dialect(options_.rtrim_enabled.value_or(false));
-            nulls_first = query_dialect_profile(dialect).comparison.default_nulls_first(descending);
+            const auto policy = resolve_dialect_policy(static_cast<SqlDialect>(dialect), options_.ansi_enabled);
+            nulls_first = policy.profile.comparison.default_nulls_first(descending);
         }
         return {descending, nulls_first};
     }

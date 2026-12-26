@@ -29,8 +29,8 @@ constexpr udf::PhysicalUdf<Kind, FixedScalar> case_conversion_physical[] = {
 };
 static_assert(udf::complete(case_conversion_logical, case_conversion_physical));
 
-const FixedScalar &provider(Kind kind, udf::Dialect dialect) {
-    return udf::select(udf::lookup(case_conversion_logical, kind), 1, {dialect}, case_conversion_physical);
+const FixedScalar &provider(Kind kind, udf::Facts facts) {
+    return udf::select(udf::lookup(case_conversion_logical, kind), 1, facts, case_conversion_physical);
 }
 class Definition final:public c::NativeCaseConversionDefinition{
     using Fields = c::PlanningFields<c::CaseConversionKind, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, bool, std::string>;
@@ -43,12 +43,12 @@ class Definition final:public c::NativeCaseConversionDefinition{
         auto value_3 = c::qualify_native(std::move(snapshot));
         auto value_4 = fixed;
         auto value_5 = null_intolerant;
-        auto value_6 = std::string(provider(kind, value_3.get().sql_dialect).name);
+        auto value_6 = std::string(provider(kind, {value_3.get().sql_dialect}).name);
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6)))};
     }
 public:
     NativeScalarSelection selection() const {
-        return provider(kind(), stored_snapshot().sql_dialect).selection(udf::lookup(case_conversion_logical, kind()).name);
+        return provider(kind(), {stored_snapshot().sql_dialect}).selection(udf::lookup(case_conversion_logical, kind()).name);
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeCaseConversionDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeCaseConversionDefinition::Trace(v); fields_.Trace(v); }
@@ -68,7 +68,7 @@ public:
     }
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind());}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
-        return restore_fixed_scalar(connection, provider(kind(), udf_dialect(connection)), {stored_argument()},
+        return restore_fixed_scalar(connection, provider(kind(), udf_facts(connection)), {stored_argument()},
             stored_snapshot(), stored_fixed(), stored_null_intolerant());
     }
 private:
@@ -88,7 +88,7 @@ execution::PlanningBorrow<const c::CaseConversionExpression> bind_native_case_co
     if(!child||!child->resolved()||child->data_type().id()!=d::LogicalTypeId::VARCHAR)throw std::invalid_argument("Case conversion binding requires a resolved VARCHAR child");
     if(kind!=c::CaseConversionKind::Upper&&kind!=c::CaseConversionKind::Lower)throw std::invalid_argument("invalid case conversion kind");
     c::AnnotatedType argument{child->data_type(),child->type_annotations()};
-    auto native = provider(kind, udf_dialect(connection)).bind_slots(connection, {argument});
+    auto native = provider(kind, udf_facts(connection)).bind_slots(connection, {argument});
     auto definition=c::NodeFactory<Definition>::make(access, kind,argument,snapshot_native_expression(connection,*native),direct_slots(*native, 1),native->PropagatesNullValues());
     if(kind==c::CaseConversionKind::Upper)return c::NodeFactory<c::Upper>::make(access, child,definition);
     return c::NodeFactory<c::Lower>::make(access, child,definition);

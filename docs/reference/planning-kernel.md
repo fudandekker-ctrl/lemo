@@ -43,7 +43,7 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 1. 身份和标记决定查询及冻结环境的版本，后端模式只用于设置和校验连接。两个读取入口共用 `marked_dialect_profile`，仅缺少标记的旧格式使用 Default。新增标记仍需单独评审协议、前端及旧端拒绝行为。既有版本的含义不能就地改变。
 2. 优先选择已有策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
-3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 按冻结的连接身份取得 `profile`，通过 `profile.comparison.key(use)` 为相等、排序或 Hash 选择键。显式 collation 优先。Spark 前端仅在省略 NULLS 时调用 `profile.comparison.default_nulls_first(descending)`，执行端使用已绑定顺序。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
+3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 通过 `binding_policy` 取得连接对应的 `profile`，通过 `profile.comparison.key(use)` 为相等、排序或 Hash 选择键。显式 collation 优先。Spark 前端仅在省略 NULLS 时调用 `profile.comparison.default_nulls_first(descending)`，执行端使用已绑定顺序。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
 4. 用 `native_query_contract`、`engine_contract` 检查标记、配置和恢复拒绝，用 `spark_command_exec`、`catalyst_query_ingress` 检查候选覆盖与实际绑定，再核对相关前端、键路由和 Worker 重试。测试按实际影响扩展。
 
 PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB 2.0.0 的 `length` 别名，提供独立的目录入口选择，计算内核仍共享。PG 17.4 的 `exec_parse_message`、`exec_bind_message` 和 `prepare.sql` 为分析与绑定分离的参考。这里保持 PG 已确定的类型和权限，不承诺 PostgreSQL 计算语义等价。
@@ -141,7 +141,11 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 **除法和取余的策略选择**
 
-`NativeQuery::division_policy()` 先验证方言，再用显式 Spark 算术选项覆盖默认策略。未标记查询继承原生配置。PG 和 Spark 默认报错，Spark 关闭 ANSI 时返回 NULL。分析、分区值绑定和读取规划在各自的连接上设置 `error_on_division_by_zero`。Worker 从冻结的实际设置恢复，执行时不读取 CLI 的当前配置。保留 `ieee_floating_point_ops`，避免连带改变 POW、LOG 等函数。
+[查询策略入口](../../modules/query/plan/include/lemo/plan/native_query.hpp) `NativeQuery::resolve_policy()` 调用 `resolve_dialect_policy`，一次返回注册的方言定义、除零策略和来源。分析、规划准入和 EXPLAIN 使用相同的解析规则。仅允许已声明支持的显式选项覆盖默认值。显式开启 ANSI 与 Spark 默认值的行为相同，EXPLAIN 仍能区分配置来源。未标记查询继承原生配置。PG 和 Spark 默认报错，Spark 关闭 ANSI 时返回 NULL。分析、分区值绑定和读取规划在各自的连接上设置 `error_on_division_by_zero`。Worker 从冻结的实际设置恢复，执行时不读取 CLI 的当前配置。保留 `ieee_floating_point_ops`，避免连带改变 POW、LOG 等函数。
+
+[连接策略入口](../../modules/engine/duckdb/src/binding_environment.cpp) `binding_policy` 读取已登记的身份和 DuckDB 算术回调实际消费的 IEEE、除零开关。未冻结的原生连接可使用当前会话设置。冻结后，安装失败或这两个设置与快照不符会在选择前拒绝。完整的环境检查仍由准入和恢复路径负责。后端 SPARK 模式不授予 Spark 查询身份。恢复时只需要有效设置和版本化身份，不能从它们反推显式配置来源。
+
+[函数选择入口](../../modules/query/native_planning/src/catalyst_binding/udf_context.hpp) `udf_facts` 将连接策略与函数族给出的参数域组合。运行时用这组事实调用 `udf::select`，不能给新候选手填默认设置。仅依赖方言和参数域的展示代码可以从已绑定的快照读取身份。引入配置相关候选时，展示和恢复也必须保留对应选择依据。DuckDB 2.0.0 的 `FunctionBinder::BindFunction` 继续负责重载，`arithmetic.cpp` 中的 `BindDivisionByZero`、`BindBinaryFloatingPoint` 决定实际回调。设置组合依据为 `test_division_by_zero.test` 和 `ieee_floating_points.test`。
 
 整数、DECIMAL 及非 IEEE 重载沿用原生检查。若 SQL 的浮点除法或取余匹配 IEEE 重载，未标记查询继续直接使用原生入口。Spark 和 PG 的二元表达式根据已冻结策略选择 `GuardedFloatingError` 或 `GuardedFloatingNull`。复用 DuckDB 的 invoke 和 CASE，先算除数，NULL 或非 ANSI 零值可跳过被除数，严格模式先检查被除数是否为 NULL。严格模式仅在零分支对已求值的参数调用 DuckDB 2.0.0 `arithmetic.cpp` 中走 `BindDivisionByZero` 的浮点 `//` 重载，保留原生报错并避免易变的 `error()` 阻止 `VALUES` 常量折叠。非零分支执行已验证的原生函数。直接原生函数接口仍按 DuckDB 设置绑定。Spark 4.0.1 的 `arithmetic.scala::DivModLike`、`SQLConf.ANSI_ENABLED` 和 `ArithmeticExpressionSuite` 为行为依据。PG 17.4 对照 `float.h::float8_div`、`float8.sql`，这里只接入常规零除数行为，未覆盖 NaN 例外和溢出规则。
 
