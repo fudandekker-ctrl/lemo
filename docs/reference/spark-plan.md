@@ -253,7 +253,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 039 | 待讨论 | SubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:818 | BaseSubqueryExec, UnaryExecNode | **源码已接，逐输入域验收。** **普通标量限定链已接，未运行**；显式Spark读入口沿[B01/B04](catalyst-rules.md#optimizer-basic-sql-closure)装PlanSubqueries、实际SubqueryExec/CollectLimit(2)、准备Job与原生完成结果；0/1/>1基数合同保持。通用/广播key provider、DPP及复用包装不据此放开，Worker整链结果与失败证据待授权验证。；实际 native preparation 收集原生结果，限定标量保留最多两行作基数检查；普通 RDD execute 继续拒绝。 OPERATOR-SubqueryExec |
 | 040 | 方案成型 | ReusedSubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:901 | BaseSubqueryExec, LeafExecNode | **源码已接，逐输入域验收。** 永久复用包装、canonical/属性身份映射和委托、ReuseExchangeAndSubquery 实际规则消费者存在；最新限定复用规则测试通过。 确认缺口：普通具体 Subquery/Broadcast-key 收集和默认完整 AQE 不能由包装节点或规则通过推定接通。 待核：真实多消费者数据执行、缓存共享生命周期与失败取消尚未逐项核实。；复用节点继续委托原子查询完成结果；固定源读取仅启用[受限标量复用](#reuse-exchange-and-subquery)。 OPERATOR-ReusedSubqueryExec |
 | 041 | 方案成型 | InMemoryTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:53 | InMemoryTableScanLike | **缓存运行宿主待接。** **源码节点与策略已接，生产缓存runtime未供给**；保实际relation/builder、属性映射、统计、原生编码/裁剪/扫描角色及全部剩余行谓词；持久化与跨query输入仍缺。见[缓存生命周期](#sql-cache-lifecycle)。本包未编译/测试/新增测试/review。；缓存节点已选出，持久化及跨查询/cache RDD 实际运行宿主仍是下一处阻塞。 OPERATOR-InMemoryTableScanExec |
-| 042 | 方案成型 | ExecutedCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64 | LeafExecNode | **源码已接，逐输入域验收。** **源码主链已接，未编译/未运行**；BasicOperators 将实现 RunnableCommandRole 的逻辑命令交给 ExecutedCommandExec，包括已分析的 CreateViewCommand 和 AlterViewAsCommand；未分析的分析型命令由工厂拒绝。真实run成功及Schema校验后才发布普通lazy结果，失败可重试；QueryExecution.commandExecuted另按LazyTry缓存失败。具体生产命令provider仍须装配，见[命令执行与结果](#sql-command-execution)。；RDD 入口先取已绑定后端，再执行有副作用的命令；直接收集仍可使用原 Session。新增断言未运行。 OPERATOR-ExecutedCommandExec |
+| 042 | 方案成型 | ExecutedCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64 | LeafExecNode | **源码已接，逐输入域验收。** **源码主链已接，未编译/未运行**；BasicOperators 将实现 RunnableCommandRole 的逻辑命令交给 ExecutedCommandExec，包括已分析的 CreateViewCommand 和 AlterViewAsCommand；未分析的分析型命令由工厂拒绝。真实run成功及Schema校验后才发布普通lazy结果，失败可重试；QueryExecution.commandExecuted 按阶段状态缓存普通失败。具体生产命令provider仍须装配，见[命令执行与结果](#sql-command-execution)。；RDD 入口先取已绑定后端，再执行有副作用的命令；直接收集仍可使用原 Session。新增断言未运行。 OPERATOR-ExecutedCommandExec |
 | 043 | 范围外 | DataWritingCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:110 | UnaryExecNode | [旧写命令及专用分派已移除](#data-writing-command-source-contract)。OPERATOR-DataWritingCommandExec 待同步。 |
 | 044 | 待讨论 | CreateVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/CreateVariableExec.scala:33 | LeafV2CommandExec, ExpressionsEvaluator | 已移除[变量命令专用节点](#create-variable-definition)。OPERATOR-CreateVariableExec 的看板说明待同步。 |
 | 045 | 待讨论 | DropVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/DropVariableExec.scala:32 | LeafV2CommandExec, DataTypeErrorsBase | 已移除[变量命令专用节点](#drop-variable-definition)。OPERATOR-DropVariableExec 的看板说明待同步。 |
@@ -455,7 +455,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | SparkPlan.LOGICAL_PLAN_TAG/LOGICAL_PLAN_INHERITED_TAG | 同名 TreeNodeTag<LogicalPlan> | 直接标签优先；继承传播遇到具有直接链接的后代即停止整个后代子树；普通 clone 保留标签但重新分配物理 id 和执行缓存 |
 | outputPartitioning/requiredChildDistribution/requiredChildOrdering | 已有永久 Partitioning/Distribution/SortOrder | 默认 UnknownPartitioning(0)，每孩子 UnspecifiedDistribution 与空排序；保留源默认未知宽度，不把它改成单 task |
 | prepare/prepareSubqueries/waitForSubqueries/executeQuery | 原节点持有准备锁、prepared 和 runningSubqueries | 每次先 children.prepare，再在可重入锁内检查 prepared、准备子查询、doPrepare，成功后才置位；wait 在同一锁内按出现序 updateResult，全部成功才清空；准备/等待失败不进入执行缓存 |
-| execute/executeColumnar/executeBroadcast | 三个独立 LazyTry；execute_broadcast_value 为原生泛型擦除桥 | prepare → wait → canonicalized 拒绝 → 缓存 doExecute；普通失败缓存，分配失败沿已迁入 LazyTry 合同可重试；广播使用 std::any 表达源码的泛型擦除及消费端类型检查 |
+| execute/executeColumnar/executeBroadcast | [行、列式和广播的独立阶段状态](catalyst-trees.md#planning-stage-state) | prepare → wait → 拒绝 canonicalized 计划 → 读取或初始化执行结果。广播路径缓存 NativeBroadcastPayload，execute_broadcast_value 对外提供 std::any |
 | cleanupResources | 递归清理 | 默认递归普通 children。SparkPlan 不再提供专用 executeWrite 入口。 |
 | LeafExecNode/UnaryExecNode/BinaryExecNode | 实际零/单/双子树族 | Leaf 的 producedAttributes=outputSet；格式化解释分别打印 Output/Input/Left output/Right output；Unary companion 按任意 SparkPlan 的孩子数匹配，不要求继承 UnaryExecNode |
 | basicPhysicalOperators.scala：BaseSubqueryExec | 实际抽象节点 | name/child 及 child 的 output、partitioning、ordering 委托；具体 SubqueryExec future、格式化子查询排除与收集尚待移植 |
@@ -482,7 +482,7 @@ SQLExecution 的 Session/配置作用域、SQLMetric 与命令完成结果当前
 
 固定 `execution/exchange/Exchange.scala` 已核读全文；[exchange.hpp](../../modules/query/execution/include/lemo/execution/exchange/exchange.hpp)及[实现](../../modules/query/execution/src/exchange/exchange.cpp)按原分层实现 Exchange 与 ReusedExchangeExec，归 lemo_spark_execution。Exchange 是真实 UnaryExecNode，output 委托普通 child，节点 pattern 固定 EXCHANGE，解释包含 plan_id；具体 Shuffle/Broadcast 子类仍未迁入。
 
-ReusedExchangeExec 是真实 LeafExecNode：原始 Exchange 保存为构造字段而非普通 tree child，不递归复制或遍历它。output 保留调用方自己的属性；supportsColumnar 委托原 Exchange，canonicalized 直接返回原 Exchange 的 canonicalized。execute/executeColumnar/executeBroadcast 委托原 Exchange 的对应正式入口，继续使用原准备/等待/拒绝 canonicalized/独立 LazyTry 缓存；没有新增数据副本、单 task 执行器或物化边界。SparkPlan 增加 execute_broadcast_value 作为已有 std::any 广播擦除值的受控委托入口，强类型 execute_broadcast<T> 仍检查消费类型，不引入新的广播数据格式。
+ReusedExchangeExec 是真实 LeafExecNode：原始 Exchange 保存为构造字段而非普通 tree child，不递归复制或遍历它。output 保留调用方自己的属性；supportsColumnar 委托原 Exchange，canonicalized 直接返回原 Exchange 的 canonicalized。execute/executeColumnar/executeBroadcast 委托原 Exchange 的对应正式入口，继续使用原准备/等待/拒绝 canonicalized/独立执行缓存；没有新增数据副本、单 task 执行器或物化边界。SparkPlan 增加 execute_broadcast_value 作为已有 std::any 广播擦除值的受控委托入口，强类型 execute_broadcast<T> 仍检查消费类型，不引入新的广播数据格式。
 
 updateAttr 的惰性 AttributeMap 按原 Exchange.output 与新 output 的位置 zip 构造，保持源码短序列截断及重复 ExprId 后项覆盖；映射按 ExprId 命中时替换完整 Attribute，未命中的引用保留。若 outputPartitioning 是 Expression，递归改写其中属性并保持 Partitioning 类型；非 Expression（包括 Unknown/Single/Broadcast 描述）直接委托。outputOrdering 对每个 SortOrder 进行相同改写，保留方向、NULL 顺序及 sameOrderExpressions。Hash/Range/混合集合的属性映射只改变表达式引用，不改变分区数、分区值、实际 hash 算法或已有布局身份。复制时更新 output 表达式字段、保留同一 Exchange 引用，按永久 TreeNode 规则获得新物理 id/生命周期；code/JSON/explain 仅描述计划字段，不承担 Task wire。
 
@@ -1057,18 +1057,18 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | 194–212 / optimizedPlan | commandExecuted在optimization计时之前完成；phase内调用optimizer.execute_and_track(with_cached_data.clone, tracker)，对结果set_analyzed，避免后续重复分析 |
 | 216–229 / sparkPlan | 先完成optimizedPlan再计planning；对优化LP副本构造ReturnAnswer，调用真实SparkPlanner并取首个候选，不另写策略选择器；保留源protected planner动态覆盖点 |
 | 231–250 / executedPlan | 先确认优化完成，再按会话提供的准备选项选择物理准备路径。准备成功后才通知 ready。仅取得 sparkPlan 不能证明已完成准备 |
-| 252–254 / lazyToRdd | 本批先executedPlan.execute、再读取typed session SQLConf，构造正式SQLExecutionRDD；源码参数顺序在C++显式顺序求值。成功/普通失败由独立LazyTry缓存；不直接返回父RDD绕过配置包装 |
+| 252–254 / lazyToRdd | [to_rdd](../../modules/query/execution/src/query_execution.cpp) 在执行准备完成后，先执行父计划，再读取会话 SQLConf，构造 [SQLPlanningRDD](../../modules/query/execution/include/lemo/execution/sql_execution_rdd.hpp)。独立缓存结果和普通失败 |
 | 569–580 / prepareForExecution | 原foldLeft及逐规则/Preparations日志；返回物理树仍归后续SparkPlan/Task执行，不插入算子间导入、导出或物化 |
-| 73–76 / isLazyAnalysis | 普通lazy初始化，仅查主查询普通树和表达式中的LazyExpression，不进入表达式子查询；与阶段LazyTry区分 |
+| 73–76 / isLazyAnalysis | 普通lazy初始化，仅查主查询普通树和表达式中的LazyExpression，不进入表达式子查询；与阶段缓存区分 |
 | 68,500–517 / 身份及模式 | 原子query id、CommandExecutionMode及ShuffleCleanupMode三值描述；cleanup目前仅保留元信息，没有据此声明执行后文件删除或节点迁移能力 |
 
 [原生读会话](../../modules/query/integration/src/native_read_session.cpp)通过 `native_batch_preparation_options` 提供准备参数。[QueryExecution::executed_plan](../../modules/query/execution/src/query_execution.cpp) 有这些参数时，克隆候选并交给 `prepare_native_session_plan`。当动态分区裁剪开启、Exchange 复用关闭且不限定只复用广播时，先规划独立裁剪过滤。随后执行 `PlanSubqueries` 和原生批处理准备。启用 AQE 时再调用 `AdaptiveSparkPlanExec::prepare_initial_physical_plan`。
 
 无原生准备参数的分支调用无参 `preparations()`，基类实现抛出 `UnsupportedQueryExecutionPath`。另一个带 Session 参数的静态重载组装物理规则，两者的调用条件不同。原生读路径的接入不能外推到任意 Session 或完整 Spark 执行后端。
 
-各阶段使用已有LazyTry分别缓存成功结果和普通失败；多次getter不重做该阶段或重复副作用。assert_analyzed仍按每次调用向会话的analysis-error事件接口交付当前QueryExecution身份及AnalysisException，区别于只初始化一次的analysis_failed通知。分析、优化、候选与准备之间使用正式TreeNode.clone，保留输出身份/分析状态并隔离阶段后写入的tag。计时仍归QueryPlanningTracker，不额外创建另一份阶段状态表。
+各阶段分别使用 [PlanningStageState](catalyst-trees.md#planning-stage-state) 缓存成功结果和普通失败。读取已完成的阶段不会重复初始化。assert_analyzed仍按每次调用向会话的analysis-error事件接口交付当前QueryExecution身份及AnalysisException，区别于只初始化一次的analysis_failed通知。分析、优化、候选与准备之间使用正式TreeNode.clone，保留输出身份/分析状态并隔离阶段后写入的tag。计时仍归QueryPlanningTracker，不额外创建另一份阶段状态表。
 
-`QueryExecutionSession`是固定源码SparkSession/SessionState/SharedState协作者的PG查询上下文适配面：提供typed Analyzer/Optimizer/SparkPlanner/SQLConf、原normalization扩展、active scope、cache owner交接、batch支持检查和analysis-error事件。`activate_query()`在真实`activate()`范围外安装/恢复generic active Session，`execute_plan()`与`spark_context()`对应源同包协作者；这些接口不证明NativeReadSession已安装完整生产命令运行时。它没有替换整阶段的通用回调列表；默认缓存路径消费真实共享manager，空registry为实际miss，checker不默认假成功。阶段顺序、clone位置、LazyTry和ready时点均只归QueryExecution；真正PG session、目录/绑定配置及缓存生产provider仍待入口组合层装配，缓存源码职责与缺口归[唯一说明](#sql-cache-lifecycle)。C++既有异常身份直接传播；不伪造JVM NullPointer/Assertion/MatchError分类、可修改调用栈或监听器执行环境，具体原生内部错误分类与事件交付另列待办。
+`QueryExecutionSession`是固定源码SparkSession/SessionState/SharedState协作者的PG查询上下文适配面：提供typed Analyzer/Optimizer/SparkPlanner/SQLConf、原normalization扩展、active scope、cache owner交接、batch支持检查和analysis-error事件。`activate_query()`在真实`activate()`范围外安装/恢复generic active Session，`execute_plan()`与`spark_context()`对应源同包协作者；这些接口不证明NativeReadSession已安装完整生产命令运行时。它没有替换整阶段的通用回调列表；默认缓存路径消费真实共享manager，空registry为实际miss，checker不默认假成功。阶段顺序、复制位置、阶段状态和 ready 时点由 QueryExecution 管理。目录配置见[各入口的目录状态](catalyst-catalog.md#各入口使用的目录状态)，缓存职责与缺口见[唯一说明](#sql-cache-lifecycle)。普通阶段错误通过 PlanningFailure 交付。不伪造JVM NullPointer/Assertion/MatchError分类、可修改调用栈或监听器执行环境，具体原生内部错误分类与事件交付另列待办。
 
 本次源码与测试依据：实际核读上述QueryExecution范围、SessionState.scala:71–139，以及QueryExecutionSuite的SPARK-28346阶段tag隔离、execution日志、SPARK-35378 eager命令、SPARK-44145两类ready案例与其tracker callback。补读LazyTry.scala及Utils.scala:1376–1405确认普通失败的Try缓存；不宣称JVM caller stacktrace已移植。QueryExecutionSuite未据此证明normalize/cache顺序、完整preparations名单或失败初始化次数；这些边界由本地聚焦断言补充，而非冒称上游已有对应测试。
 
@@ -1082,7 +1082,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | execution/runtime / SQLExecutionRDD与cleanup | [SQLExecutionRDD配置捕获与iterator scope](#sql-execution-rdd)已由QueryExecution.to_rdd实际构造并有native Task夹具；SQLExecution ID/root/registry、配置传播与native事件源码已接；生产listener绑定、Session tags/artifacts及非默认Shuffle cleanup仍缺，见[SQLExecution范围](#sql-command-execution)。原生RDD/Task与真实Session/默认preparations的完整组合仍缺。没有直接返回父RDD，也没有由包装器接管Shuffle清理或提交权威 |
 | integration / 会话与默认内核 | PG/native查询快照、batch checker及analysis-error事件仍需核完整装配，默认Analyzer/Optimizer也未闭合。共享cache manager与typed options已写入，生产CacheRuntime及Session/catalog/action hosts仍缺，见[缓存生命周期](#sql-cache-lifecycle)。提供这些真实所有者并验证完整链后才能切换生产，不能以fixture为入口 |
 | execution / 非阻塞覆盖细节 | observed metrics、explain/redaction/debug输出、JVM专属错误诊断映射尚未移植。分别按原模块补齐并验证；当前未声明支持，不以它们全部完成作为下一主干结构推进的前提 |
-| util / 原生取消分类 | QueryExecution分析层不把Cancelled通知为普通analysis_failed；已有通用LazyTry仍会缓存Cancelled，原生取消与Scala NonFatal/Task取消的对应及重试条件尚未完整核实。后续按固定取消源机制统一验证，不以当前普通失败测试宣称取消/恢复合同完成 |
+| util / 原生取消分类 | [QueryExecution::analyzed](../../modules/query/execution/src/query_execution.cpp) 对 Cancelled 和 std::bad_alloc 直接抛出，不调用普通 analysis_failed 通知。阶段状态保留未初始化。Scala NonFatal 与完整 Task 取消、恢复的对应关系仍须单独验证 |
 
 
 <a id="sql-command-execution"></a>
@@ -1094,7 +1094,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 |---|---|
 | `SQLExecution.scala` 全文；`SQLConf.scala` 的 interruptOnCancel 声明 | [SQLExecution](../../modules/query/execution/src/sql_execution.cpp) 保留独立原子 execution ID、嵌套 root ID、执行到 QE 的登记期、withNew/withExecutionId、spark 前缀 SQLConf 传播及成功/失败事件。ID 不借用 QE.id；registry 是 planning owner 的 managed host service，以 Member/Trace 持有查询，不在 native global map 保存 Borrow/Root。generic active Session 为同步词法作用域。 |
 | `QueryExecution.scala` 的 `commandExecuted/eagerlyExecuteCommands`；`CommandResult.scala` / `CommandResultExec.scala` | [QE](../../modules/query/execution/src/query_execution.cpp) 保留 ALL/NON_ROOT/SKIP 与单命令/全命令 Union 分类，ready 位于内部 QE 创建之前；真实 SQLExecution scope 内收集后才构造[CommandResult](../../modules/query/execution/include/lemo/execution/command_result.hpp)，持有原 output、command LP/PP 和完成结果。BasicOperators 选择[CommandResultExec](../../modules/query/execution/src/command_result_exec.cpp)，不把副作用改成普通关系计算重放。 |
-| `command/commands.scala`、`datasources/v2/V2CommandExec.scala` | RunnableCommand/Leaf/Unary、[ExecutedCommandExec](../../modules/query/execution/src/command/executed_command_exec.cpp)、[V2CommandExec](../../modules/query/execution/src/datasources/v2/v2_command_exec.cpp) 保留 run、普通 lazy 成功缓存、真实 Session/child、输出 Schema 校验与 collect/iterator/take/tail。失败不发布普通 lazy 结果，可再次执行；外围 QE 阶段另由 LazyTry 缓存普通失败，二者不能合并成一个缓存政策。 |
+| `command/commands.scala`、`datasources/v2/V2CommandExec.scala` | RunnableCommand/Leaf/Unary、[ExecutedCommandExec](../../modules/query/execution/src/command/executed_command_exec.cpp)、[V2CommandExec](../../modules/query/execution/src/datasources/v2/v2_command_exec.cpp) 保留 run、普通 lazy 成功缓存、真实 Session/child、输出 Schema 校验与 collect/iterator/take/tail。失败不发布普通 lazy 结果，可再次执行；外围 QueryExecution 阶段由 PlanningStageState 缓存普通失败，二者不能合并成一个缓存政策。 |
 | `commands.scala` 的 Explain | Explain 保留 supervising leaf 与 executePlan(SKIP)，输出经原生 VARCHAR collection，解释格式由 typed formatter 适配。[外部命令插件](catalyst-logical-plan.md#removed-external-command)已移除。 |
 | `metric/SQLMetrics.scala` | [SQLMetric/SQLMetrics](../../modules/query/execution/src/metric/sql_metrics.cpp) 保留原累加器注册身份、初值/reset/add/merge、average 定点缩放与 native driver accumulator 事件；managed metric map 只接受经专属factory封装的 native metric。 |
 | `SparkPlan.scala` 的 executeCollect/Iterator/Take/Tail；`RDD.scala` 的 parallel collection 消费角色 | [CollectedPlanResult](../../modules/query/execution/include/lemo/execution/collected_plan_result.hpp) 统一原计划/子查询完成结果，持有既有 LocalRelationData；[native adapter](../../modules/query/integration/include/lemo/cli/native_plan_result.hpp) 组合原 DuckDB collection，不新增行/值 serde。SparkPlan 入口委托 typed backend；CommandResult 与各 command 可直接消费自身已完成结果。 [completed_result.cpp](../../modules/query/spark_task/src/completed_result.cpp) 提供不可变 native snapshot 的真实切片RDD，native core不持有规划图，managed view持有PP；原生计算及内存仍归 DuckDB。 |
@@ -1683,7 +1683,7 @@ QueryExecution.to_rdd已成为正式消费者：先executed_plan()->execute，�
 
 - sql_execution_rdd使用真实DuckDBExecutor/NativeTaskIterator和完整原生range/sort Task计划，对照5000行的多个原生批次，保留两分区描述、partitioner捕获和原iterator指针；验证创建时配置快照、tracked空/非空ID与root-only、scope及时退出、外层恢复、取得异常身份和实际Task取消出口。测试中的SQL解析只构造Task夹具，不是PG adapter或全局规划入口。
 - invalid捕获配置下的tracked路径不触发executorConf；untracked懒初始化失败不取得parent，源test-only unregister后可重试；8线程仅以parent明确抛错的metadata probe核对单次发布/线程scope恢复，不声称并行DuckDB数据执行或生产并发调度。
-- QueryExecution测试沿原允许的自定义Analyzer/Optimizer/Strategy/preparations夹具，确认to_rdd实际返回该wrapper、父RDD身份、execute→conf顺序、创建时快照及独立LazyTry成功/普通失败缓存。其parent只做metadata观察并明确拒绝计算，数据计算证据来自前一真实native Task夹具；不能把两者写成生产SQL端到端。
+- QueryExecution测试沿原允许的自定义Analyzer/Optimizer/Strategy/preparations夹具，确认to_rdd实际返回该wrapper、父RDD身份、execute→conf顺序、创建时快照及独立阶段的成功和普通失败缓存。其parent只做metadata观察并明确拒绝计算，数据计算证据来自前一真实native Task夹具；不能把两者写成生产SQL端到端。
 
 非阻塞元数据待办仍归[RDD owner](rdd-core.md)：该新RDD继承的formatted_class_name桥尚未安装，RDDInfo.from_rdd在无显式name时会沿现有入口拒绝；实际资源profile/Context宿主也未由测试上下文补成生产安装。Stage登记前须按原消费者补齐，不以本批分区/配置测试推导这些元数据出口已闭合。
 
@@ -1697,9 +1697,9 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 
 ### 真实 Scan / Narrow native RDD
 
-[纯execution backend角色](../../modules/query/execution/include/lemo/execution/spark_plan_rdd_backend.hpp)由最终prepared clone显式绑定同一query owner；绑定在独立mutex下全树校验后发布，空/冲突/已开始执行拒绝，不复用prepare/subquery锁。Scan、Project、Filter的原do_execute创建真实[NativeDataSourceRDD/NativeNarrowRDD](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)；保留原SparkPlan prepare/wait/canonicalized/LazyTry时序。Narrow是真OneToOneDependency，RDD分区index连续，原非连续split ID留在payload，不强转ID或重新split。
+[纯execution backend角色](../../modules/query/execution/include/lemo/execution/spark_plan_rdd_backend.hpp)由最终prepared clone显式绑定同一query owner；绑定在独立mutex下全树校验后发布，空/冲突/已开始执行拒绝，不复用prepare/subquery锁。Scan、Project、Filter的原do_execute创建真实[NativeDataSourceRDD/NativeNarrowRDD](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)；保留原SparkPlan prepare/wait/canonicalized/执行缓存时序。Narrow是真OneToOneDependency，RDD分区index连续，原非连续split ID留在payload，不强转ID或重新split。
 
-每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。原Scan/Filter/Project region的compute校验同一源partition/TaskContext，经同Task Binder编译到原fragment/finalize/restore；后继Single/Hash Shuffle作为显式metadata输入边界，区域在此停止，不跨Exchange复制其父计算。不运行父C++逐算子iterator，不以普通算子间物化替代计算。规划期 NativeRDDPlanningServices 只提供真实Context和独占compile session；NativeRDDTaskServices派生能力额外提供executor/input lease。每次compute在编译前要求实际Task执行能力，再取得独占executor交原NativeTaskIterator；本地RDD.compute的生产TaskServices尚未安装；显式read入口经共用helper编译EP交原Worker执行，不需要Master提供本地执行回调，也不把RDD变成另一调度器。
+每个RDD只持detached physical clone，避免原 SparkPlan 的执行缓存与其RDD互持。原Scan/Filter/Project region的compute校验同一源partition/TaskContext，经同Task Binder编译到原fragment/finalize/restore；后继Single/Hash Shuffle作为显式metadata输入边界，区域在此停止，不跨Exchange复制其父计算。不运行父C++逐算子iterator，不以普通算子间物化替代计算。规划期 NativeRDDPlanningServices 只提供真实Context和独占compile session；NativeRDDTaskServices派生能力额外提供executor/input lease。每次compute在编译前要求实际Task执行能力，再取得独占executor交原NativeTaskIterator；本地RDD.compute的生产TaskServices尚未安装；显式read入口经共用helper编译EP交原Worker执行，不需要Master提供本地执行回调，也不把RDD变成另一调度器。
 
 选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。显式生产read入口已接；LocalTableScan 的接入归 [RDD owner](rdd-core.md#native-local-table-rdd)，OneRow 归[独立合同](#one-row-native-input)；限定固定source RDD到EP已由下节承接；本批没有旧PP策略再规划。
 
@@ -1707,9 +1707,9 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 
 ### QueryExecution 的限定 native profile
 
-原 QueryExecutionSession 增加 typed optional native 准备选项及真实 RDD backend；缺省为空保留通用路径。QueryExecution 在原 planning active scope 内以独立 LazyTry 一次捕获二者，构造器不读配置；native executed_plan 先沿实际Session调用PlanSubqueries，再调用不可替换的安全六规则准备入口；递归子查询也消费同一native profile，保留原 clone、tracker、失败缓存与 ready 时序，不用自定义 preparations 覆盖阶段。
+[QueryExecution::native_batch_profile](../../modules/query/execution/src/query_execution.cpp) 首次读取时获取会话的原生准备选项，仅在选项存在时获取 RDD 后端。两者作为同一份配置保存在独立阶段状态中。物理准备和 AQE 初始计划的执行顺序见 [QueryExecution 阶段交接](#query-execution)。
 
-to_rdd 先取得 executed_plan，再进入真实 session active scope，核实 Scan/Filter/Project、Single/限定 AttributeReference Hash Shuffle 与普通Inner ShuffledHashJoin组成的显式域、绑定冻结 backend，调用原 SparkPlan.execute，最后读取真实 SQLConf 包装 SQLExecutionRDD。父执行与 conf 的原求值次序保持；没有另设规划阶段。LocalTableScan 等未接 RDD 仍明确拒绝；OneRow 的实际 singleton strategy 和组合边界见[单行输入](#one-row-native-input)。通用 QueryExecution 路径与自定义测试角色不因此升级生产能力。
+`to_rdd` 取得已准备的计划后，在原生路径激活会话，调用 `require_native_rdd_plan` 核对计划，再绑定该配置中的后端。父计划执行和 SQLConf 包装顺序与通用路径一致。算子的实际支持范围分别见[本地集合分片](rdd-core.md#native-local-table-rdd)、[单行输入](#one-row-native-input)及[原生 Join](#native-shuffled-join)。
 
 [真实 native QueryExecution 测试](../../modules/query/execution/tests/query_execution_native_test.cpp)没有覆盖阶段方法：使用原 Analyzer/native 服务、原 Optimizer/native 服务、真实七策略 Planner 与必要准备，得到真实 SQLExecutionRDD→Narrow→Source 并计算三分片、NULL/重复输出；catalog/零注册 cache 与 Context 为明确夹具，未接 PG/调度。五项聚焦同时覆盖原 QueryExecution、native RDD、固定 Scan 合同及模块边界。首次准备仅夹具头文件缺失、未进入断言，已在本批修正；未据此扩大产品能力或重复无关回归。后续实际Session/Context/request bootstrap、RDD→EP与限定Worker链已接，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)；其它必要算子/宽依赖、取消恢复与AQE仍待闭合。
 

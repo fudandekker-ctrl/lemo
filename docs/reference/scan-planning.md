@@ -13,9 +13,11 @@
 
 只读不可变文件的元信息。先比较清单与本地文件大小，再核对 DuckDB 页脚大小、已有逐文件行数或单文件总行数，以及字段 ID、顺序、名称、类型和连续行组覆盖。已知行数冲突、不可读、预算不足或单行组文件保留整文件；原 Worker 读取和报错规则不变。取消会中止采集。只附加切分所需的文件行数、行组边界和 [N11 统计](optimizer-statistics.md#ndv-slice)，不更新整表统计、不重新选快照、不写入缓存。trace 中 `managed_row_groups` 按规划记录尝试、成功附加、失败的文件数和列块扣费，实际任务数查看 `source_partitions`。
 
-生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 先将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，再保持该文件原切片数、按累计压缩字节的均分位置选择最近合法行组边界；仅在最大切片减小，或最大值不变而最小值增大时采用新边界。新最大值不超过原最大值，单个超目标行组仍不可分；累计字节溢出、无改善或容量超限保持原切法/既有回退。不跨文件合并行范围，不改变扫描并行度参考或资源配额。随后 `pack_source_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿现有 SourceSplitProvider、RDD、Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
+[NativeFixedBatch::plan_input_partitions](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp) 取得固定读取域，调用[读查询的分片策略](../../modules/query/integration/src/native_read_planning.cpp)，校验覆盖后生成输入分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，[parquet_source_domain_partitions](../../modules/query/plan/src/physical_rdd.cpp) 先将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，再保持该文件原切片数、按累计压缩字节的均分位置选择最近合法行组边界；仅在最大切片减小，或最大值不变而最小值增大时采用新边界。新最大值不超过原最大值，单个超目标行组仍不可分；累计字节溢出、无改善或容量超限保持原切法/既有回退。不跨文件合并行范围，不改变扫描并行度参考或资源配额。随后 `pack_source_domain_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿原生 Scan、RDD 和 Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
 
-`NativePlanningOptions.source_row_group_splitting=false` 独立关闭行组拆分；`source_small_file_packing=false` 独立关闭整文件打包。两项都关闭时使用 `fixed_source_partitions` 的每 occurrence 整文件方案；`source_partition_bytes` 为正字节目标，默认128MiB。单个 row group 不可分，即使超过目标也完整读取。没有足够元信息、零行文件、真实列名与辅助 `file_row_number` 冲突时保留整文件。单来源切分超过 10000 个分区时退回整文件。组合计划仍有独立容量限制，例如 Cartesian 两侧分区数乘积超限会[直接拒绝](../../modules/query/spark_task/src/native_rdd.cpp)，不会自动关闭两项策略重编。缺失元信息不伪造行数；已提供但错误的元信息不能静默回退。这些选项由 [Master 参数](configuration.md#master-查询规划)传给查询准备，PG 会话没有单独覆盖。开启查询跟踪后，`source_partitions` 分别记录固定范围数、合并前和合并后的分区数，以及是否强制单分区。
+`NativePlanningOptions.source_row_group_splitting=false` 独立关闭行组拆分；`source_small_file_packing=false` 独立关闭整文件打包。两项都关闭时使用 `fixed_source_domain_partitions` 的每 occurrence 整文件方案；`source_partition_bytes` 为正字节目标，默认128MiB。单个 row group 不可分，即使超过目标也完整读取。没有足够元信息、零行文件、真实列名与辅助 `file_row_number` 冲突时保留整文件。单来源切分超过 10000 个分区时退回整文件。组合计划仍有独立容量限制，例如 Cartesian 两侧分区数乘积超限会[直接拒绝](../../modules/query/spark_task/src/native_rdd.cpp)，不会自动关闭两项策略重编。缺失元信息不伪造行数；已提供但错误的元信息不能静默回退。这些选项由 [Master 参数](configuration.md#master-查询规划)传给查询准备，PG 会话没有单独覆盖。开启查询跟踪后，`source_partitions` 分别记录固定范围数、合并前和合并后的分区数，以及是否强制单分区。
+
+若设置 `single_source_partition`，分片策略先按整文件生成切片，再合并到一个分区并校验覆盖，直接返回，跳过行组切分和打包。此时 `before_packing` 和 `scan_partitions` 都记为 1。空来源保留一个没有切片的分区。[原生读规划测试](../../modules/query/integration/tests/native_read_planning_test.cpp)分别检查单分区、行组切分和整文件打包的组合。
 
 整文件打包以 `source_file_open_cost_bytes`（默认4MiB，可为0）计入每次打开的规划成本。 用可打包的已知大小整文件之 `(file_bytes + open_cost)` 总量除以现有查询分区数，取得叶子并行度参考；有效打包目标为 `min(source_partition_bytes, max(open_cost, bytes_per_partition, 1))`。这是Spark maxSplitBytes的兼容适配，不另建Worker资源账本，不保证恰好生成该数量Task。未知大小/已有范围不参与该总量，累加溢出时保留显式最大目标而不编造总量。行组拆分继续使用自己的显式最大目标，不在本次引入统一资源择优。与固定Spark一样，装入前比较当前已计成本加下一文件大小，装入后再计该文件打开成本，所以最后一次打开成本允许使组略超目标；文件本身不可任意截断。累加用饱和与溢出标记防止绕回。重复URI按独立occurrence保留；未知大小、超目标完整文件以及已有显式/行组范围均保持独立，不与其他文件混装。大小已知但行数未知仍可按整文件打包；行范围拆分仍须可信行数。输入和输出都按原SourceSlice覆盖校验，不能漏读、重复消费或混入其他来源。
 
@@ -103,18 +105,20 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 [旧 Catalog 的本地 Iceberg 扫描](../../modules/query/table_access/src/scan.cpp)在逻辑和物理 Schema 一致时，对通过列名、类型、顺序和字段 ID 校验的文件，复用当前可取消的 DuckDB 执行器读取列元信息。非空文件额外查询一次 `parquet_metadata`，沿用[格式层](../../modules/storage/formats/src/parquet.cpp)的列块解析与整份固定输入共 10,000 项的预算，最多支持 256 列。超预算不采用部分行组的列事实，保留文件行数和存储字节。空文件跳过列采集。含对象 URI 的输入、受管快照路径和逻辑类型映射路径不走这项新增采集。
 
+[原生读规划跟踪](optimizer-statistics.md#fixed-scan-statistics)区分来源解析和 Catalyst 固定扫描报告。以下 `source_range_decision` 来自 DuckDB 来源注册，不能代替前两项事件。
+
 列事实随 `TableDefinition.file_statistics` 进入[来源注册](../../modules/query/native_planning/src/query/query_sources.cpp)，按文件身份、字段 ID 和类型核对。跟踪开启时，`source_range_decision` 的 `fixed_files`、`files_with_exact_range`、`files_with_null_count` 和 `files_with_distinct_count` 分别报告固定文件数及三种事实的覆盖文件数。`usable` 仍表示全来源范围能否供原生规划使用。文件统计不会自动成为全表统计或裁剪后行组的精确值，也不跨文件累加 NDV。后续估算进度见 [D01 台账](adaptive-decisions.md#exchange-estimation)。
 
 重复路径保留袋重数，同一文件的页脚复用；全来源 NDV 不能累加各文件/行组 NDV。保留来源固定时必要的文件、Schema、行数和大小核验，以及合法已有统计。核对这些信息不是内容摘要或事务快照，本地文件仍须遵守不可变约定。空/全 NULL 的可证明事实可由元信息推导，不能用缺项伪造零值。
 
-支持的整数和有限 DATE 范围可来自页脚；DATE 以 epoch 天数表示，含无限日期、不支持类型或缺失/非法端点时保持未知。列统计按字段身份与类型校验；不改变公共 BoundPlan/Task 编码。执行过程中自然产生的实际输出统计仍沿既有输出验收取得，不为规划另跑业务数据扫描。估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
+支持的整数和有限 DATE 范围可来自页脚；DATE 以 epoch 天数表示，含无限日期、不支持类型或缺失/非法端点时保持未知。列统计按字段身份与类型校验；不改变NativeQuery 或 Task 的编码。执行过程中自然产生的实际输出统计仍沿既有输出验收取得，不为规划另跑业务数据扫描。估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
 
 <a id="duplicate-fixed-source-resolution"></a>
 ## 同名来源的固定读取准备
 
-生产 `cluster.cpp::fixed_sources` 在权限检查后调用 `resolve_native_sources`。同一次调用中，同名来源已经取得的 Schema 与可选快照均与当前 occurrence 声明精确相等时，复用该固定定义，不再次调用 resolver。快照比较包含存在性、table_id、catalog_revision、metadata_uri 和 snapshot_id；不跨请求缓存，也不把不同注册名视为同一来源。
+[cluster.cpp](../../modules/application/src/cluster.cpp) 构造 FixedQuerySources。[查询准备](../../modules/query/integration/src/query_preparation.cpp)检查权限并确定裁剪条件后，调用 [resolve_native_sources](../../modules/query/integration/src/sql_execution.cpp)。同一次调用中，同名来源已经取得的 Schema 与可选快照均与当前 occurrence 声明精确相等时，复用该固定定义，不再次调用 resolver。快照比较包含存在性、table_id、catalog_revision、metadata_uri 和 snapshot_id；不跨请求缓存，也不把不同注册名视为同一来源。
 
-复用只减少来源准备：各别名的 relation ID、输入与 Join 仍保留，`bind_sources` 对每个 occurrence 分别注册原生来源并核对 Schema/snapshot。签名不匹配时保持原解析路径和原绑定拒绝，不按表名覆盖首份固定定义或放宽过期签名校验。每个 occurrence 之前、实际解析之后及整体返回前继续检查取消；已在途同步调用仍按原超时完成。本机制不解决[读取事务自动结束](../design/managed-tables.md#自动释放的目标与尚未闭合处)。
+复用只减少来源准备：各别名的 relation ID、输入与 Join 仍保留，[固定 Scan 工厂](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)在查找可复用的 ScanBuilder 之前，先通过 [require_fixed_native_source](../../modules/query/native_planning/src/fixed_source/fixed_source.cpp) 核对每次引用的 Schema 和快照。只有允许共享且没有提供分区值映射时才建立这份构造器缓存。[分析路径](../../modules/query/native_planning/src/query/analysis.cpp)的 `bind_sources` 则逐次注册 DuckDB 来源。签名不匹配时保持原解析路径和原绑定拒绝，不按表名覆盖首份固定定义或放宽过期签名校验。每个 occurrence 之前、实际解析之后及整体返回前继续检查取消；已在途同步调用仍按原超时完成。本机制不解决[读取事务自动结束](../design/managed-tables.md#自动释放的目标与尚未闭合处)。
 
 实际核对 Spark **4.0.1** [`RelationResolution.resolveRelation`](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RelationResolution.scala) 的单次分析 relationCache、表名与时间版本键以及 `MultiInstanceRelation.newInstance`，并读取 `Analyzer.scala::AnalysisContext` 和 `DataSourceV2SQLSuite` 的 SPARK-41154 时间版本缓存反例。采用单请求准备复用、版本区分及关系引用身份独立的边界；差异是本项目继续使用按注册名保存的一份固定来源和原有冲突拒绝，不增加 Spark 跨版本关系能力或 JVM 缓存。失败与取消仍沿原规划调用链，未运行上游套件。
 

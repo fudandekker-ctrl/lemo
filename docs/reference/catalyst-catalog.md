@@ -23,7 +23,11 @@ CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目
 - CatalogAndIdentifier：单部名称永远先作对象名，使用当前catalog/namespace；多部名称的已注册首部优先作catalog，否则把完整多部名留在当前catalog中拆namespace/name。global_temp首部大小写不敏感地优先指向v2 session catalog，即使存在同名外部插件；保留该首部作为namespace的一部分。CatalogAndNamespace不套用global_temp对象特例。
 - Identifier拥有各名称分量，不重新解析其中的点或反引号。目录/session保留名比较当前只支持ASCII，非ASCII显式抛UnsupportedMetadataOperation；不能据Identifier可保存/显示Unicode推导完整Unicode目录查找等价。
 
-这些状态目前只在组件中使用，**尚未接入PG会话或生产SQL入口**。PG/session适配后必须保持既有会话状态权威与配置交接，不允许CatalogManager和PG各自独立更新互相不知情的会话状态。默认/临时命名空间的Spark机制与PG目录语义的具体映射仍须在接线批次核对，不以本批测试夹具充当生产适配。
+### 各入口使用的目录状态
+
+- [已绑定来源的读规划](../../modules/query/integration/src/native_read_planning.cpp)使用 BoundCatalogManager 时，目录查询、当前命名空间读写和目录切换会明确报错。输入表已由前端及[固定来源准备](scan-planning.md#duplicate-fixed-source-resolution)确定。不能把 CatalogManager 的默认命名空间规则当成 PG 的 search_path。
+- [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 按本次调用的 SessionOptions 管理命名空间。USE 先校验再修改，SHOW CURRENT NAMESPACE 读取同一状态。SHOW FUNCTIONS 在校验命名空间后按模式列出系统函数，该 CLI 的 USER 范围返回空结果。
+- [NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 可在开启 `catalog_commands` 且提供对应目录服务时处理 [V2 SHOW FUNCTIONS](spark-plan.md#show-functions-definition)。解析后的目录必须实现 FunctionCatalog，按名称查得的插件还必须是同一对象。[ShowFunctionsScopesAndCatalogResults](../../modules/query/execution/tests/native_read_session_test.cpp) 核对作用域、结果和外来插件拒绝。该会话用例不证明默认读入口已安装完整 V2 目录。
 
 ## 验证边界与现有待办
 
@@ -32,7 +36,7 @@ CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | 原生关系/临时View/time-travel lookup / analysis resolver与目录适配 | RelationResolution名称展开、永久batch表加载/cache及RelationId/provider已有下节合同；生产目录、临时View展开和timestamp绑定仍缺，未支持不能转成None走扩展或旧全局planner |
-| PG/session/native目录适配与完整SessionCatalog / frontend适配、analysis | namespace保持抽象接缝，scalar函数metadata与view引用限制已按下节接入；尚未绑定生产会话、表/view/temp对象或完整函数解析。分别对照源职责与PG/DuckDB权威，验证配置/权限与View恢复，不能由fixture通过推导真实目录可用 |
+| PG/session/native目录适配与完整SessionCatalog / frontend适配、analysis | namespace保持抽象接缝，scalar函数metadata与view引用限制已按下节接入；[各入口](#各入口使用的目录状态)已有受限的目录和函数命令，仍须分别核实 PG 会话、表、视图、临时对象和完整函数解析。分别对照源职责与PG/DuckDB权威，验证配置/权限与View恢复，不能由fixture通过推导真实目录可用 |
 | 非builtin V2 session catalog/CatalogExtension / catalog接口 | TableCatalog与FunctionCatalog永久接口已有组件实现；CatalogExtension及生产session目录尚未接通，非builtin模式仍拒绝；须保留initialize后setDelegateCatalog、lazy cache与异常边界，再启用；不强行装入缺少能力的插件 |
 | SQL 变量解析与定位 / catalog、analysis | 保留会话变量状态、局部变量上下文和 system/session 名称定位。变量命令及脚本控制流已移除。 |
 | AsTableIdentifier、NamespaceChange及具体DDL / catalog描述 | TableIdentifier值定义已存在，长期转换方法签名已保留或typed前置声明；legacy locator/变更节点未定义，实现和对应验证归本owner，不在当前查找骨架中填临时字典或空成功 |

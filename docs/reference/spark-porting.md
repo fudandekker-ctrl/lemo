@@ -220,7 +220,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 **对应测试入口：** [PlannerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)、[QueryExecutionSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/QueryExecutionSuite.scala)。
 
 
-已核对当前 physical_plan.hpp、rdd.hpp 与固定 SparkPlan.scala 的结构接缝：现有 PreparedPhysicalPlan 是整图准备证明，PhysicalRDDGraph/PartitionedPhysicalPlan 从整图派生固定分区、依赖和读域；它们不是 Spark 每节点 doExecute 返回的 RDD 计算对象。源码 SparkPlan 的 executeQuery → prepare（先子节点、再受锁保护的 prepareSubqueries/doPrepare）→ waitForSubqueries → 三个独立 LazyTry 缓存已接入新物理树；[RDD 元数据主类与检查点状态](rdd-core.md)已接入，数据执行未接通。不能把整图 lowering 作为每个普通算子的执行调用，否则可能重复整图编译或制造本地边界；也不引入 UnsafeRow/字节行结果执行器来填补接口。上述仅是现有结构对应和剩余接缝，永久执行返回类型与原生整 Task 交接未据此宣布闭合。
+已核对当前 physical_plan.hpp、rdd.hpp 与固定 SparkPlan.scala 的结构接缝：现有 PreparedPhysicalPlan 是整图准备证明，PhysicalRDDGraph/PartitionedPhysicalPlan 从整图派生固定分区、依赖和读域；它们不是 Spark 每节点 doExecute 返回的 RDD 计算对象。源码 SparkPlan 的 executeQuery → prepare（先子节点、再受锁保护的 prepareSubqueries/doPrepare）→ waitForSubqueries → [行、列式及广播的独立执行缓存](catalyst-trees.md#planning-stage-state)已接入物理树；[RDD 元数据与检查点状态](rdd-core.md)及[原生查询到 Stage 的交接](rdd-core.md#native-rdd-stage-handoff)已有各自的实现和验证范围。不能把整图 lowering 作为每个普通算子的执行调用，否则可能重复整图编译或制造本地边界；也不引入 UnsafeRow/字节行结果执行器来填补接口。上述仅是现有结构对应和剩余接缝，永久执行返回类型与原生整 Task 交接未据此宣布闭合。
 
 <a id="physical-operators"></a>
 ### 物理算子合同（physical-operators）

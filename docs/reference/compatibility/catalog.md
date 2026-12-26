@@ -6,7 +6,7 @@
 
 ## 当前接口
 
-`modules/catalog/metastore/include/lemo/catalog/catalog.hpp` 与 `modules/catalog/metastore/src/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见[扫描适配](../scan-planning.md)。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
+`modules/catalog/metastore/include/lemo/catalog/catalog.hpp` 与 `modules/catalog/metastore/src/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入[独立 gRPC 服务与 C++ 客户端](#独立服务与客户端)，SQL CLI 已通过扫描适配器接入，参见[扫描适配](../scan-planning.md)。[catalog-serve](../../../modules/application/src/main.cpp) 将数据库参数转为绝对路径后交给 [CatalogStore](../../../modules/catalog/metastore/src/catalog.cpp)。直接构造 Store 时必须传入绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
 
 - `commit(request)`：`expected_revision=0` 创建表；后续提交必须匹配当前表身份和修订号。返回新版本快照。
 - `load(name)`：在一个读事务内取得当前元信息 URI 和对应 Schema。

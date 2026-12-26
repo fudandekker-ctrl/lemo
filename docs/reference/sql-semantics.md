@@ -105,9 +105,11 @@ LOWER/UPPER 使用固定 DuckDB 的 Unicode 大小写转换，前端仍检查已
 <a id="cte-materialized-sql"></a>
 ## CTE 与复用
 
-默认不可变多引用非递归 SELECT CTE 安全内联；显式 MATERIALIZED 使用 BoundPlan v5 查询内共享根。词法作用域、独立引用字段、完整生产者求值域及未引用定义不执行的规则保留。递归、易变、修改型和一般 STABLE/UDF 不由该入口开放。
+PG 通过 NativeQuery 保留词法定义和各次引用，引用方有独立的字段身份。普通非递归 SELECT CTE 的引用次数本身不要求物化。[InlineCTE](../../modules/query/catalyst/src/optimizer/inline_cte.cpp) 可内联单引用或确定性的非递归定义。内联前还可能[合并同一普通 CTE 上的分组聚合分支](spark-plan.md#merge-cte-aggregates)。未引用的定义不生成执行任务。
 
-共享根经 Dataset/RDD 形成单生产者中立物化 Stage，各消费者独立布局。已有 Hash/Broadcast Exchange 仅在生产计算、分发契约和位置字段映射可证明一致时保守复用，不代表任意子图自动物化、一般子查询结果复用或成本选择完成。机制见[Exchange 说明](../work-items/exchange-semantic-reuse.md)。
+显式 MATERIALIZED 和含易变函数的定义保留物化约束，后者即使写了 NOT MATERIALIZED 也一样。这项约束不放宽函数本身的准入条件。递归定义的导出与执行限制见 [SQL 基础转换](sql-foundations.md#函数内联与尚未实现的扩展)，修改型 CTE 不在本查询路径内。
+
+[非递归 CTE 的物化](planning-kernel.md#bound-materialized-cte-lp)按词法定义 ID 共享生产者。关闭可选 Exchange 复用不会解除这项共享要求。普通 CTE 内联后，各引用可以独立过滤和裁列，只有仍满足[生产计划、输出身份和分发布局条件](spark-plan.md#reuse-exchange-and-subquery)的 Exchange 才能复用。早期机制与验证范围见[Exchange 记录](../work-items/exchange-semantic-reuse.md)。
 
 <a id="empty"></a>
 <a id="empty-relation-v35"></a>
@@ -132,7 +134,7 @@ Range 排序按完整排序元组建立分区和桶内顺序，结果按桶序�
 <a id="udf-contract-next"></a>
 ## 尚未开放的扩展契约
 
-受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般SQL函数、原生和Python UDF尚未开放。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准；原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。
+受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般 SQL 函数、通用原生 UDF 加载和 Python UDF 尚未开放。[原生标量执行](spark-plan.md#native-scalar-eval)另有受限的计算路径。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准；原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。
 
 ## 排序与切片的绑定依据
 

@@ -3870,11 +3870,11 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 | 装配位置 | ReadOptimizer 的行为 |
 |---|---|
-| Finish Analysis 之前 | pre_optimization_batches 依次准备窗口帧常量、Round 精度，再尝试合并计数分支。 |
+| Finish Analysis 之前 | pre_optimization_batches 依次准备窗口帧常量、Round 精度，再依次尝试合并计数分支和[普通 CTE 的分组聚合分支](spark-plan.md#merge-cte-aggregates)。 |
 | 父类批次 | default_batches 调用 SparkOptimizer 的实现，保留 [Catalyst 默认序列](#optimizer-framework)及执行层扩展。 |
 | 父类批次之后 | 再准备窗口帧常量和窗口键，确保可选改写结束后仍有所需的值槽位。 |
 
-窗口帧常量、Round 精度和窗口键加入不可排除清单。计数分支合并可单独关闭。调用方无需统一排除旧夹具中的七条规则。选项名称和默认值见[查询参数](query-parameters.md#optimizer-controls)。
+窗口帧常量、Round 精度和窗口键加入不可排除清单。计数分支合并和普通 CTE 聚合分支合并可分别关闭。调用方无需统一排除旧夹具中的七条规则。选项名称和默认值见[查询参数](query-parameters.md#optimizer-controls)。
 
 [查询配置](../../modules/query/integration/src/native_read_planning.cpp)在既有 `spark.sql.optimizer.excludedRules` 上追加全限定名。关闭 `JoinOrder` 同时排除 Operator Optimization 中的 `ReorderJoin` 和后续 Join Reorder 批次中的 `CostBasedJoinReorder`。只关闭 CBO 或成本重排时，后者直接返回输入，前者仍可按自身条件改写。不能仅凭最终 Join 顺序判断哪个规则执行过。
 

@@ -56,7 +56,15 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 ### 默认选择与后续性能策略
 
-默认按语义和状态能力选择部分聚合。资格不满足时，完整聚合后备须通过[单任务准入检查](../design/planning/compilation.md#stage-生成前的单任务检查)。显式设置 `--query-state-aggregates-enabled off` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
+默认按语义和状态能力选择部分聚合。资格不满足时，完整聚合后备须通过[单任务准入检查](../design/planning/compilation.md#stage-生成前的单任务检查)。关闭状态聚合后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
+
+[读规划配置](../../modules/query/integration/src/native_read_planning.cpp)将 `--query-state-aggregates-enabled` 传给 [Aggregation 策略](../../modules/query/execution/src/spark_strategies.cpp)。判断关闭开关后的计划形状时，需要区分三种输入。
+
+- 无 DISTINCT 且有聚合调用时，[AggUtils](../../modules/query/execution/src/aggregate/agg_utils.cpp) 在关闭状态聚合后构造 Complete。普通分组仍要求相同分组键的数据聚齐，全局聚合要求 AllTuples。
+- 只有分组键、没有聚合调用时，关闭开关仍保留局部分组和最终归并。[AggUtils 测试](../../modules/query/execution/tests/agg_utils_test.cpp)对照了这两种情况及全局 Complete 的分布要求。
+- 单个 DISTINCT 参数集合走独立的分阶段规划。若仍有多个不同的 DISTINCT 参数集合，策略要求先完成 RewriteDistinctAggregates。不能从开关值推断所有聚合都变成一次 Complete。
+
+[普通 CTE 的分支合并](spark-plan.md#merge-cte-aggregates)由独立的 `merge-cte-aggregates` 规则控制，先于物理聚合选型。
 
 当前不以分组基数、输入行数、压缩率、状态宽度或成本模型抑制合法部分聚合。高基数分组可能几乎不减少行数，即使 Shuffle 字节减少，状态编码/解码、局部 Hash 和合并仍可能产生更大成本，默认开启不承诺每条 SQL 都加速。后续设计运行时低压缩率退避、内存压力下的策略切换，以及基于基数、状态宽度和传输成本的 CBO；需明确采样、切换时机及已经输出状态的合并合同，当前均未实现，也不修改 DuckDB 既有内存治理或 spill。
 

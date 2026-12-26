@@ -5,7 +5,7 @@
 ## 1. 目标和边界
 
 业务查询默认从 analyze/rewrite 后、业务 `standard_planner` 前交接 owned Query，
-统一进入固定 DuckDB Binder/Planner；PG 的 PlannedStmt 只承载权限、Describe 和 Portal 元数据。
+经 NativeQuery 进入 master 的 C++ Spark 规划链。PG 的 PlannedStmt 承载权限、Describe、缓存和 Portal 元数据。
 业务准备和缓存失效后的重新规划使用同一原生入口；非业务系统查询保留 PG planner。入口选择不因能力拒绝或执行错误自动改变。
 
 ### 原生 Query 入口
@@ -134,13 +134,13 @@ PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或�
 
 ### 3.1 PG 描述到 C++ 关系语义
 
-adapter 保留绑定身份、作用域、表达式、聚合/FILTER、窗口、集合、切片与显式兼容求值边界；PG 负责原权限与缓存依赖。普通类型绑定、去关联和关系优化交 master 内固定 DuckDB Binder/Planner/Optimizer，必要降低不受可选优化开关控制。
+adapter 保留绑定身份、作用域、表达式、聚合/FILTER、窗口、集合、切片与显式兼容求值边界；PG 负责原权限与缓存依赖。master 在 Catalyst 中分析和优化关系计划，按适用条件改写相关子查询。DuckDB 提供计算语义绑定和 Task 内计算。必要降低不受可选优化开关控制。
 
 跨 ABI 和服务只交接 owned 值。PG 接受 SQL、adapter 可以表示以及后端可以执行是不同能力门槛，均须明确校验；不能由其中一层支持推断整条链路支持。函数别名及隐式转换的适配不得改变用户显式 CAST、NULL/重复语义、捕获层级和错误边界。
 
 ### 3.2 自有计划到物理执行与 AQE
 
-NativeQuery 是前端交接描述，不是第二套逻辑优化图。master 将其绑定为 DuckDB LogicalPlan，再构建显式 PhysicalPlan，准备分布与排序合同，具体化 RDD 并展开 Stage/Task。字段、来源及逻辑区域的关联必须跨层保留，frontend 不决定分区、Worker 或有效输出。细节统一见[规划内核集成](planning.md)、[数据分层](data-description.md)和[物理计划](physical-plan.md)。
+NativeQuery 是前端交接描述，不是第二套逻辑优化图。master 从 NativeQuery 构造 Catalyst 逻辑计划，经优化后选择 SparkPlan，准备分布与排序合同，具体化 RDD 并展开 Stage/Task。字段、来源及逻辑区域的关联必须跨层保留，frontend 不决定分区、Worker 或有效输出。细节统一见[规划内核集成](planning.md)、[数据分层](data-description.md)和[物理计划](physical-plan.md)。
 
 AQE 在 master 使用当前有效物化结果修订未执行部分，保持固定来源、字段、完整计算域与选中输出权威。Worker 的局部优化不改变全局分布；frontend 不重提 SQL 实现自适应。更广重规划属于待明确目标，须先闭合物化关联、激活及失败边界，见[master 设计](master.md#adaptive-plan-evolution)。
 

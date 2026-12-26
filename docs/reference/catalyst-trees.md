@@ -69,7 +69,7 @@ Origin 仍在原构造作用域捕获；clone、canonical、规则及 native par
 <a id="lazy-try"></a>
 ## 物理执行前置：LazyTry
 
-[LazyTry](../../modules/query/catalyst/include/lemo/catalyst/util/lazy_try.hpp) 是固定 Spark 的 `core/src/main/scala/org/apache/spark/util/LazyTry.scala` 的 C++17 适配，归 lemo_catalyst，无引擎或角色依赖。已核读同提交 `LazyTrySuite.scala` 全文、`Utils.doTryWithCallerStacktrace/getTryWithCallerStacktrace` 与 `SparkPlan.scala` 的 executeRDD/executeBroadcastBcast/executeColumnarRDD 调用；并核对 Spark 默认 Scala 2.13.16 的 [Try.apply](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/Try.scala) 与 [NonFatal](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/control/NonFatal.scala) 的捕获集合。它已由永久[SparkPlan执行缓存](spark-plan.md)及QueryExecution阶段缓存内部消费，不是普通规划属性的缓存替代；既有统计/唯一键等失败后重试合同保持原样。默认生产链与完整Task/Stage组合仍未验证，不以内部消费者证明模块集成闭合。
+[LazyTry](../../modules/query/catalyst/include/lemo/catalyst/util/lazy_try.hpp) 是固定 Spark 的 `core/src/main/scala/org/apache/spark/util/LazyTry.scala` 的 C++17 适配，归 lemo_catalyst，无引擎或角色依赖。已核读同提交 `LazyTrySuite.scala` 全文、`Utils.doTryWithCallerStacktrace/getTryWithCallerStacktrace` 与 `SparkPlan.scala` 的 executeRDD/executeBroadcastBcast/executeColumnarRDD 调用；并核对 Spark 默认 Scala 2.13.16 的 [Try.apply](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/Try.scala) 与 [NonFatal](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/util/control/NonFatal.scala) 的捕获集合。下文先说明这个通用 C++ 包装器。规划图中用于查询阶段和物理执行的缓存见[阶段状态](#planning-stage-state)，统计和唯一键仍按各自的失败重试合同处理。
 
 首次 get 才调用初始化器。每个 wrapper 有独立的 once_flag，初始化成功或捕获应用异常后完成发布；所有后续访问返回同一存储对象的 const 引用或重抛同一 exception_ptr，不重跑失败计算。并发首次读取只执行一次初始化；锁不放到容器/计划对象。wrapper 不能复制或移动，调用者须保证其寿命覆盖 get 和返回引用的使用，销毁时释放缓存对象及异常。支持 move-only 结果与 void 完成标记；没有额外的重试、失效或跨实例缓存接口。Task 跨实例恢复仍是调度层按固定定义重执行，不复用 wrapper 内存。
 
@@ -77,6 +77,14 @@ Origin 仍在原构造作用域捕获；clone、canonical、规则及 native par
 
 [本地测试](../../modules/query/catalyst/tests/lazy_try_test.cpp) 通过 catalyst_lazy_try 注册，覆盖上游的延迟/只初始化一次、重复重抛、不同 lazy 字段不锁住容器；并补充八线程同时首次读成功/失败、原异常身份及 payload、嵌套缓存、allocation failure 重试、void/独占句柄与销毁释放。Scala lazy val 的反例和 JVM 调用栈测试仅核读，没有在 C++ 中冒充复现。具体物理树、prepare/子查询生命周期、execute 与 RDD/Task 交接继续在[物理核心清单](spark-porting.md#physical-core)推进；本测试不证明这些执行机制已经接入。
 
+<a id="planning-stage-state"></a>
+### 查询阶段与物理执行的缓存
+
+[QueryExecution](../../modules/query/execution/include/lemo/execution/query_execution.hpp) 通过 [PlanningStageState](../../modules/query/catalyst/include/lemo/catalyst/analysis/planning_stage_state.hpp) 分别缓存[查询规划各阶段](spark-plan.md#query-execution)的结果，包括分析、命令、规范化、缓存替换、优化、物理候选、执行准备和 RDD 等阶段。初始化函数仅在 `get` 调用期间借用。成功结果通过规划堆 Member 保留，读取时返回当前帧的借用。普通错误保存为 PlanningFailure，再次读取时重抛。
+
+[SparkPlan](../../modules/query/execution/src/spark_plan.cpp) 的行和列式执行各有独立的 PlanningStageState。广播使用 [PlanningBroadcastStage](../../modules/query/execution/include/lemo/execution/native_broadcast_payload.hpp) 保存经过资格检查的原生载荷。两类阶段缓存遇到 `lemo::Cancelled` 或 `std::bad_alloc` 都直接抛出，保留未初始化状态。再次访问时可以重新初始化，这不触发调度层的自动重试。
+
+[物理计划测试](../../modules/query/execution/tests/spark_plan_test.cpp)分别断言执行普通失败会缓存、内存分配失败可再次初始化，以及准备失败时尚未进入执行缓存。取消分支按源码说明，完整任务取消和恢复须另行验证。
 
 <a id="planning-deferred"></a>
 ## 规划域闭合捕获、候选与延迟值
