@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import duckdb
 from pyiceberg.table import StaticTable
 
-from nightly_compare import assemble_lemo_once, compare, normalize
+from nightly_compare import assemble_lemo_once, compare, historical_match, normalize
 from nightly_report import render as render_nightly
 from tpcds_baseline import literal
 
@@ -155,12 +155,14 @@ def finalize_nightly(root, experiment, report, layout):
         q = item['query']
         ref = read(oracle / f'q{q}.json')
         actual = read(results / f'q{q}-r0-actual.json')
-        samples, matches, spark_oracle, comparison_errors = [], [], [], []
+        samples, comparisons, comparison_errors = [], [], []
         for r in (1, 2, 3):
             path = baseline / 'spark-results' / f'q{q}-r{r}-timing.json'
             sample = read(path)
             assert sample['query'] == q and sample['round'] == r
             samples.append(sample)
+            comparison = {'round': r, 'lemo_spark': None, 'spark_oracle': None}
+            comparisons.append(comparison)
             if sample['status'] != 'succeeded' or ref['status'] != 'succeeded':
                 continue
             previous = read(baseline / 'spark-results' / f'q{q}-r{r}-actual.json')
@@ -168,17 +170,18 @@ def finalize_nightly(root, experiment, report, layout):
             try:
                 previous = normalize(previous, types, True)
                 ordered, keys = ref.get('ordered', True), ref.get('order_keys')
-                spark_oracle.append(compare(previous, normalize(ref['rows'], types, True),
-                                            ordered, keys)['comparison_ok'])
+                comparison['spark_oracle'] = compare(previous, normalize(ref['rows'], types, True),
+                                                     ordered, keys, types)
                 if item['lemo']['status'] == 'succeeded':
-                    matches.append(compare(normalize(actual, types, True), previous,
-                                           ordered, keys)['comparison_ok'])
+                    comparison['lemo_spark'] = compare(normalize(actual, types, True), previous,
+                                                       ordered, keys, types)
             except (ValueError, ArithmeticError) as error:
                 comparison_errors.append(str(error))
         item['historical_spark'] = {'samples': samples, 'mean_seconds': statistics.mean(
             s['seconds'] for s in samples) if all(s['status'] == 'succeeded' for s in samples) else None,
-            'all_samples_match': all(matches) if len(matches) == 3 else None,
-            'oracle_matches': all(spark_oracle) if len(spark_oracle) == 3 else None,
+            'spark_comparisons': comparisons,
+            'all_samples_match': historical_match(comparisons, 'lemo_spark'),
+            'oracle_matches': historical_match(comparisons, 'spark_oracle'),
             'comparison_errors': comparison_errors}
     report.update(layout=layout, dataset_manifest_sha256=experiment['manifest_pin'],
                   spark_baseline=str(baseline), spark_time=history['nightly']['time'],

@@ -9,19 +9,21 @@ from decimal import Decimal
 import getpass
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
 import re
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
 import duckdb
+from nightly.order_keys import order_keys
+from nightly_compare import compare, normalize
 from test_pg_custom_scan import Client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,10 +62,15 @@ def oracle(database, sql_path, output):
         threads = db.execute("SELECT current_setting('threads')").fetchone()[0]
         begin = time.perf_counter()
         result = db.execute(sql)
+        names = [c[0] for c in result.description]
         types = [str(c[1]) for c in result.description]
         rows = [[cell(v) for v in row] for row in result.fetchall()]
         seconds = time.perf_counter() - begin
+        ast = json.loads(db.execute('SELECT json_serialize_sql(?)', [sql]).fetchone()[0])
+        node = ast['statements'][0]['node']
+        orders = [o for m in node.get('modifiers', []) if m['type'] == 'ORDER_MODIFIER' for o in m.get('orders', [])]
     output.write_text(json.dumps({'types': types, 'rows': rows, 'query_seconds': seconds,
+                                 'ordered': bool(orders), 'order_keys': order_keys(node, names, orders),
                                  'source': 'same-file-parquet', 'threads': threads}, ensure_ascii=False) + '\n')
 
 
@@ -457,45 +464,32 @@ def main():
                         row['oracle_query_seconds'] = reference_result.get('query_seconds')
                         row['oracle_source'] = reference_result.get('source')
                         expected = reference_result['rows']
-                        # Compare DOUBLE values, not PG/DuckDB text spellings
-                        # (e.g. '20' vs '20.0'). No numeric tolerance is used.
-                        import struct
-                        offset=2;oids=[]
-                        for _ in range(struct.unpack_from('!H',description)[0]):
-                            offset=description.index(b'\0',offset)+1
-                            oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
-                        row['result_type_oids']=oids
-                        floating=[t=='DOUBLE' for t in reference_result['types']]
-                        if len(oids) != len(floating):
-                            raise RuntimeError(f'PG returned {len(oids)} columns, DuckDB expected {len(floating)}')
-                        if any(f and oid!=701 for f,oid in zip(floating,oids)):
+                        offset = 2
+                        oids = []
+                        for _ in range(struct.unpack_from('!H', description)[0]):
+                            offset = description.index(b'\0', offset) + 1
+                            oids.append(struct.unpack_from('!I', description, offset + 6)[0])
+                            offset += 18
+                        row['result_type_oids'] = oids
+                        types = reference_result['types']
+                        if len(oids) != len(types):
+                            raise RuntimeError(f'PG returned {len(oids)} columns, DuckDB expected {len(types)}')
+                        if any(t == 'DOUBLE' and oid != 701 for t, oid in zip(types, oids)):
                             raise RuntimeError('DOUBLE oracle column returned a different PG type')
-                        def values(rows):
-                            converted=[]
-                            for values_row in rows:
-                                if len(values_row) != len(floating):
-                                    raise RuntimeError(f'row has {len(values_row)} values, expected {len(floating)}')
-                                result=[]
-                                for value,is_double in zip(values_row,floating):
-                                    if value is not None and is_double:
-                                        value=float(value)
-                                        if math.isnan(value):value=('double_nan',)
-                                    result.append(value)
-                                converted.append(tuple(result))
-                            return converted
-                        row['comparison_profile']='typed_double_exact' if any(floating) else 'exact_text'
-                        row['raw_text_equal']=actual==expected
-                        actual_values,expected_values=values(actual),values(expected)
-                        with duckdb.connect() as syntax_db:
-                            ast = json.loads(syntax_db.execute('SELECT json_serialize_sql(?)', [sql]).fetchone()[0])
-                        ordered = any(m['type'] == 'ORDER_MODIFIER' and m.get('orders')
-                                      for m in ast['statements'][0]['node'].get('modifiers', []))
-                        if ordered:
-                            row['comparison'] = 'ordered_equal' if actual_values == expected_values else 'order_or_value_mismatch'
-                        else:
-                            row['comparison'] = 'bag_equal' if Counter(actual_values) == Counter(expected_values) else 'mismatch'
+                        # Keep the local baseline's exact text comparison for all non-DOUBLE columns.
+                        kinds = ['DOUBLE' if t == 'DOUBLE' else 'VARCHAR' for t in types]
+                        ordered = reference_result['ordered']
+                        check = compare(normalize(actual, kinds, True), normalize(expected, kinds, True),
+                                        ordered, reference_result['order_keys'], types)
+                        row.update(check)
+                        row['comparison_profile'] = 'typed_double_ulp' if 'DOUBLE' in types else 'exact_text'
+                        row['raw_text_equal'] = actual == expected
+                        equal = 'ordered_equal' if ordered else 'bag_equal'
+                        mismatch = 'order_or_value_mismatch' if ordered else 'mismatch'
+                        row['strict_comparison'] = equal if check['strict_comparison_ok'] else mismatch
+                        row['comparison'] = equal if check['comparison_ok'] else mismatch
                         (output / f'q{number:02}-actual.json').write_text(json.dumps(actual, ensure_ascii=False) + '\n')
-                    except (subprocess.TimeoutExpired, RuntimeError) as error:
+                    except (subprocess.TimeoutExpired, RuntimeError, ValueError, struct.error) as error:
                         row['comparison'] = 'oracle_failed'; row['oracle_error'] = str(error)
             row['seconds'] = time.monotonic() - begin
             report['queries'].append(row); save()

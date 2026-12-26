@@ -549,7 +549,15 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 在同一份数据、同一构建上固定 AQE、CBO 和连接重排为 `on`，设置 `LEMO_TPCDS_REQUIRE_MATCH=1`。准备证据在 `observation/report.json` 的 `ndv_warmup` 与 `coordinator-warmup.log`。追踪轮用 `request_id` 关联实际执行的 `cbo_join_reorder`，单独核对 EXPLAIN。另用关闭追踪的平衡顺序比较 `request_seconds`。它从 PG 客户端发出 SQL 计至读完响应，不含投影预热、参考查询、单独编译、EXPLAIN 和结果比对。该对照包含统计读取及计划复用策略变化，不隔离系统页缓存。
 
-默认模式仅检查观测是否完成。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，全部所选 SQL 完成观测后逐条要求编译、执行和 DuckDB 参考查询成功，先核对返回列数（包括空结果）及每行宽度。有顶层 ORDER BY 时按序比较，其余按保留重复次数的行袋比较。任一失败、缺失或不一致均使测试失败，仍保留逐条报告。例如用 `LEMO_TPCDS_QUERY_IDS=24,70` 分别配合 `LEMO_TPCDS_AQE=on` 和 `off` 检查 Range 采样后的 Stage 复用及广播边界下的嵌套 Join。
+默认模式仅检查观测是否完成。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，全部所选 SQL 完成观测后逐条要求编译、执行和 DuckDB 参考查询成功，先核对返回列数（包括空结果）及每行宽度。结果按下述共用规则比较。任一失败、缺失或不一致均使测试失败，仍保留逐条报告。例如用 `LEMO_TPCDS_QUERY_IDS=24,70` 分别配合 `LEMO_TPCDS_AQE=on` 和 `off` 检查 Range 采样后的 Stage 复用及广播边界下的嵌套 Join。
+
+<a id="tpcds-result-comparison"></a>
+**TPC-DS 结果比较**
+
+本地和 nightly 的 `strict_comparison_ok` 记录按原规则比较归一化值的结果。有顶层 `ORDER BY` 时逐行比较，其余按整行及其出现次数比较。`comparison_ok` 还考虑以下两种情况。Lemo 与 DuckDB 参考结果对照时仍校验列数和 `DOUBLE` 列的 PG 类型（OID 701）。
+
+- 只有所有排序键都能唯一定位到输出列时，才允许键值完全相同的行互换位置。每组内整行必须一一匹配，不能遗漏或增加重复行。仅因并列换序通过时记录 `tie_order_equivalent`。排序键无法定位时保持严格逐行比较。
+- 仅声明为 `DOUBLE` 的列允许同号、非零、有限的值相差至多 4 个双精度表示间隔（ULP）。用到容差时记录 `double_tolerance_used`。容差不能合并或拆分并列组，也不能颠倒不同排序键的先后。其他类型和 NULL 沿用原比较规则。
 
 本地 oracle 读取本次同一份 Parquet，以独立内存连接执行并消费结果；`oracle_query_seconds` 包含 SQL 解析、绑定、优化、执行和 Python 结果转换，不含连接、视图准备及子进程启动。原始 oracle JSON 记录线程数与来源。
 
@@ -561,7 +569,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `--case tpcds-cardinality-audit` 通过相同入口只读核算固定数据中 Q64/Q72 热点 LP 的中间基数及等值绑定后再检查不等条件的关系前缀基数；大关系以频数乘积求和代替写出展开行，记录所用 SQL 和精确计数。它不改变生产查询，也不证明分布式查询完整执行正确。
 
-入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
+未启用 `LEMO_TPCDS_REQUIRE_MATCH=1` 时，入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
 
 原生规划优化专项夹具显式启用 `LEMO_QUERY_TRACE_ENABLED`，将诊断根配置为本次夹具目录，结束后恢复原环境；读取 AQE 诊断前检查文件存在，不把缺少诊断当作规则未触发。计算键专项检查安全表达式物化为隐藏 Join 键及公开输出不扩列，并保留 NULL、重复行和完整结果袋对照，不再要求已退役的完整 Single Join 形状。
 
@@ -710,6 +718,8 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 ```
 
 测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或测试配置时，先释放旧部署，再用第二阶段生成新环境。
+
+nightly 的结果判定沿用[本地 TPC-DS 结果比较规则](#tpcds-result-comparison)。复用历史 Spark 时，单轮预览的每条查询及受管分区单轮报告的 `historical_spark` 对象均在 `spark_comparisons` 中按 R1–R3 保留 Lemo 对 Spark、Spark 对 DuckDB 的比较明细。未比较的项记为 `null`。
 
 完整 nightly 对比[成本连接重排](../guides/deployment/cluster.md#cbo-controls)时，用同一基础包分别安装两次。第一轮在上述 `install_deploy.py` 命令上追加 `--nightly-cbo-join-reorder off`，执行并结束该部署后，第二轮安装时改用 `--nightly-cbo-join-reorder on`。每轮照常用 `run_tests.py --nightly --nightly-deployment` 消费对应部署。两组均显式开启 Master 的 CBO 和 AQE，重排选择记录在 `nightly-config.json` 的 `cbo_join_reorder`、报告流程和独立系列中。未指定此参数时沿用生产默认值和原报告系列。跨版本比较时须核对各自的 Master 默认值。该参数仅用于完整 nightly 的安装阶段。
 

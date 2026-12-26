@@ -383,7 +383,7 @@ def retain(root, directory):
 
 def preview_lemo_once(directory, baseline):
     """Use the shared presentation with actual single-round and reused Spark evidence."""
-    from nightly_compare import compare, normalize
+    from nightly_compare import compare, historical_match, normalize
     directory, baseline = Path(directory).resolve(), Path(baseline).resolve()
     config = read(directory/'nightly-config.json')
     single = read(directory/'lemo-single-round.json')
@@ -442,7 +442,7 @@ def preview_lemo_once(directory, baseline):
         q = item['query']
         ref = {'status': 'skipped'} if skipped else read(directory/'oracle'/('q%d.json' % q))
         actual = None if skipped else read(directory/'results'/('q%d-r0-actual.json' % q))
-        samples, checks, oracle_checks = [], [], []
+        samples, comparisons = [], []
         for round_id in (1, 2, 3):
             prefix = 'q%d-r%d' % (q, round_id)
             sample = reuse(Path('spark-results')/(prefix+'-timing.json'))
@@ -457,19 +457,19 @@ def preview_lemo_once(directory, baseline):
                 if item['lemo']['status'] == 'succeeded' and ref['status'] == 'succeeded':
                     types = [v['type'] for v in schema['fields']]
                     paired = compare(normalize(actual, types), normalize(spark_actual, types),
-                        ref.get('ordered', True), ref.get('order_keys'))['comparison_ok']
+                        ref.get('ordered', True), ref.get('order_keys'), types)
                 if ref['status'] == 'succeeded':
                     oracle_check = compare(normalize(spark_actual, ref['types'], True),
                         normalize(ref['rows'], ref['types'], True), ref.get('ordered', True),
-                        ref.get('order_keys'))['comparison_ok']
-            checks.append(paired)
-            oracle_checks.append(oracle_check)
-        aggregate = lambda values: all(values) if all(v is not None for v in values) else None
+                        ref.get('order_keys'), ref['types'])
+            comparisons.append({'round': round_id, 'lemo_spark': paired, 'spark_oracle': oracle_check})
         rows.append({'query': q,
             'lemo': {'success': item['lemo']['status'] == 'succeeded', 'seconds': item['lemo']['seconds'], 'samples': [item['lemo']]},
             'spark': {'success': all(v['status'] == 'succeeded' for v in samples), 'seconds': statistics.mean(v['seconds'] for v in samples), 'samples': samples},
-            'checks': aggregate(checks), 'oracle_checks': item['check']['comparison_ok'] if not skipped and item['check']['status'] == 'compared' else None,
-            'spark_oracle_checks': aggregate(oracle_checks)})
+            'spark_comparisons': comparisons,
+            'checks': historical_match(comparisons, 'lemo_spark'),
+            'oracle_checks': item['check']['comparison_ok'] if not skipped and item['check']['status'] == 'compared' else None,
+            'spark_oracle_checks': historical_match(comparisons, 'spark_oracle')})
     provenance = {'directory': str(baseline), 'time': previous['nightly']['time'],
                   'main_commit': previous['main_commit'], 'rounds': [1, 2, 3], 'files': files}
     if environment_differences:

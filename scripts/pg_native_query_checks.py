@@ -6,6 +6,8 @@ import json
 import math
 import shlex
 
+from result_matching import match_rows
+
 # These are oracle column types, never inferred from the observed text.
 _INTEGER_TYPES = {'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT',
                   'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT'}
@@ -84,42 +86,14 @@ def assert_native_numeric_bag(observed, reference, column_types):
         assert len(actual) == len(expected), ('numeric oracle multiplicity', actual, expected)
         if Counter(actual) == Counter(expected):
             continue
-        # isclose is not transitive: neither sorted zip, greedy matching nor
-        # cancelling equal rows first preserves the existence of a bag match.
-        # Find an augmenting path for each row; iterative BFS avoids a Python
-        # recursion-depth limit. This helper is for small oracle fixtures.
-        matched = [None] * len(expected)
-        paired = [None] * len(actual)
-        for origin in range(len(actual)):
-            queue, seen_left, parent = [origin], {origin}, {}
-            endpoint = None
-            for current in queue:
-                for target, candidate in enumerate(expected):
-                    if target in parent:
-                        continue
-                    if not all(actual[current][index] == candidate[index] or
-                               (actual[current][index] not in (None, 'nan') and
-                                candidate[index] not in (None, 'nan') and
-                                math.isclose(actual[current][index], candidate[index],
-                                             rel_tol=_FLOAT_REL_TOL, abs_tol=_FLOAT_ABS_TOL))
-                               for index in floating):
-                        continue
-                    parent[target] = current
-                    previous = matched[target]
-                    if previous is None:
-                        endpoint = target
-                        break
-                    if previous not in seen_left:
-                        seen_left.add(previous)
-                        queue.append(previous)
-                if endpoint is not None:
-                    break
-            assert endpoint is not None, ('floating numeric bags differ', actual, expected)
-            while endpoint is not None:
-                current = parent[endpoint]
-                previous = paired[current]
-                matched[endpoint], paired[current] = current, endpoint
-                endpoint = previous
+
+        def compatible(a, b):
+            return all(a[i] == b[i] or
+                       (a[i] not in (None, 'nan') and b[i] not in (None, 'nan') and
+                        math.isclose(a[i], b[i], rel_tol=_FLOAT_REL_TOL, abs_tol=_FLOAT_ABS_TOL))
+                       for i in floating)
+
+        assert match_rows(actual, expected, compatible), ('floating numeric bags differ', actual, expected)
 
 
 def assert_native_explain(physical):

@@ -421,7 +421,95 @@ class NightlyReport(unittest.TestCase):
         self.assertTrue(compare(a,b,True,[0])['comparison_ok'])
         self.assertFalse(compare(a,b[:-1],False,None)['comparison_ok'])
         self.assertFalse(compare(a,b,True,None)['comparison_ok'])
+        self.assertTrue(compare([], [], True, [0])['comparison_ok'])
+        self.assertFalse(compare(a, [], True, [0])['comparison_ok'])
+        with self.assertRaises(ValueError):
+            compare([], [], True, [1], ['BIGINT'])
         self.assertNotEqual(normalize([['0.1']],['DOUBLE'],True),normalize([['0.10000000000000002']],['DOUBLE'],True))
+
+    def test_order_keys_require_complete_unambiguous_output_positions(self):
+        from nightly.order_keys import order_keys
+        def column(*names):
+            return {'type': 'COLUMN_REF', 'column_names': names}
+
+        node = {'select_list': [column('t', 'brand'), column('hour'), column('minute')]}
+        def resolve(*terms):
+            return order_keys(node, ['id', 'hour', 'minute'], [{'expression': term} for term in terms])
+
+        self.assertEqual(resolve(column('brand'), column('hour')), [0, 1])
+        self.assertEqual(resolve(column('id'), column('t', 'brand')), [0, 0])
+        self.assertEqual(resolve({'type': 'VALUE_CONSTANT', 'value': {'value': 3}}), [2])
+        self.assertIsNone(resolve(column('id'), column('unseen')))
+        self.assertIsNone(resolve(column('t', 'hour')))
+        self.assertIsNone(resolve({'type': 'FUNCTION'}))
+        node['select_list'][1] = column('other', 'brand')
+        self.assertIsNone(resolve(column('brand')))
+
+    def test_double_roundoff_keeps_strict_evidence_and_exact_keys(self):
+        import math
+        from nightly_compare import compare, normalize
+        types = ['BIGINT', 'VARCHAR', 'DOUBLE']
+        def check(left, right, keys=(0,)):
+            return compare(normalize(left, types, True), normalize(right, types, True), True, keys, types)
+
+        one = 1.0
+        near = one + 4 * math.ulp(one)
+        outside = math.nextafter(near, math.inf)
+        ref = [[1, 'a', one], [1, 'b', one], [2, 'c', one]]
+        tied = check([ref[1], ref[0], ref[2]], ref)
+        self.assertTrue(tied['comparison_ok'] and tied['tie_order_equivalent'])
+        self.assertFalse(tied['strict_comparison_ok'] or tied['double_tolerance_used'])
+        actual = [ref[1], [1, 'a', near], ref[2]]
+        accepted = check(actual, ref)
+        self.assertTrue(accepted['comparison_ok'] and accepted['double_tolerance_used'])
+        self.assertFalse(accepted['strict_comparison_ok'] or accepted['row_bag_equal'])
+        self.assertFalse(check(actual, ref, None)['comparison_ok'])
+        self.assertFalse(check(actual, ref, (0, 1))['comparison_ok'])
+        self.assertFalse(check(actual[::-1], ref)['comparison_ok'])
+        self.assertFalse(check([ref[0], ref[0], ref[2]], ref)['comparison_ok'])
+        for value in [outside, None, math.inf, -math.inf, math.nan, -one, 0.0]:
+            self.assertFalse(check([[1, 'a', value]], ref[:1])['comparison_ok'])
+        # Each position is within tolerance, but the two distinct ORDER BY
+        # values have been reversed, or collapsed into one tie.
+        for pair in [(near, one), (near, near)]:
+            self.assertFalse(check([[1, 'a', pair[0]], [1, 'b', pair[1]]],
+                                   [[1, 'a', one], [1, 'b', near]], (2,))['comparison_ok'])
+
+    def test_double_bag_matching_handles_reassignment_and_exact_types(self):
+        import math
+        from nightly_compare import compare, normalize
+        u = math.ulp(1.0)
+        a, b = [(1.0 + 4*u,), (1.0,)], [(1.0 + 4*u,), (1.0 + 8*u,)]
+        self.assertTrue(compare(a, b, False, None, ['DOUBLE'])['comparison_ok'])
+        self.assertFalse(compare(a, b, False, None, ['FLOAT'])['comparison_ok'])
+        self.assertFalse(compare(a, [b[1], b[1]], False, None, ['DOUBLE'])['comparison_ok'])
+        for kind, x, y in [('BIGINT', '9007199254740992', '9007199254740993'),
+                           ('DECIMAL(30,20)', '1.00000000000000000001', '1.00000000000000000002'),
+                           ('VARCHAR', '1', '1.0')]:
+            types = [kind, 'DOUBLE']
+            left = normalize([[x, 1.0]], types, True)
+            right = normalize([[y, 1.0+u]], types, True)
+            self.assertFalse(compare(left, right, False, None, types)['comparison_ok'])
+
+    def test_single_round_double_check_still_requires_pg_double(self):
+        import struct
+        from nightly_compare import assemble_lemo_once
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            for folder in ('oracle', 'results'):
+                (directory / folder).mkdir()
+            write(directory/'oracle/q1.json', {'status': 'succeeded', 'types': ['DOUBLE'],
+                  'rows': [['1.4844936280146734']], 'ordered': True, 'order_keys': [0]})
+            write(directory/'results/q1-r0-timing.json', {'status': 'succeeded'})
+            write(directory/'results/q1-r0-actual.json', [['1.4844936280146732']])
+            config = {'queries': [1], 'main_commit': 'fixture', 'source_sha256': 'fixture'}
+            for oid in (701, 20):
+                description = struct.pack('!H', 1) + b'x\0' + struct.pack('!IhIhih', 0, 0, oid, 8, -1, 0)
+                (directory/'results/q1-r0-description.hex').write_text(description.hex())
+                result = assemble_lemo_once(directory, config, render_preview=False)
+                check = result['queries'][0]['check']
+                self.assertFalse(check['strict_comparison_ok'])
+                self.assertEqual(check['comparison_ok'], oid == 701)
 
     def test_temporary_auth_is_not_in_command_arguments(self):
         from unittest.mock import patch
@@ -1564,7 +1652,18 @@ class AllocationReporting(unittest.TestCase):
                     write(baseline/'spark-results'/(prefix+'-actual.json'),[[str(q)]])
                     write(baseline/'spark-results'/(prefix+'-schema.json'),dict(fields=[dict(name='x',type='long')]))
             write(current/'lemo-single-round.json',dict(status='complete',main_commit=config['main_commit'],queries=items))
-            preview_lemo_once(current,baseline)
+            write(current/'oracle/q1.json', dict(status='succeeded', rows=[['1']], types=['DOUBLE'], ordered=False))
+            for r in [1, 2, 3]:
+                write(baseline/'spark-results'/f'q1-r{r}-schema.json', dict(fields=[dict(name='x', type='double')]))
+            write(baseline/'spark-results/q1-r2-actual.json', [['1.0000000000000002']])
+            row = preview_lemo_once(current, baseline)['queries'][0]
+            self.assertTrue(row['checks'] and row['spark_oracle_checks'])
+            comparisons = row['spark_comparisons']
+            self.assertEqual([c['round'] for c in comparisons], [1, 2, 3])
+            for field in ('lemo_spark', 'spark_oracle'):
+                self.assertEqual([c[field]['strict_comparison_ok'] for c in comparisons], [True, False, True])
+                self.assertEqual([c[field]['double_tolerance_used'] for c in comparisons], [False, True, False])
+            write(baseline/'spark-results/q1-r2-actual.json', [['1']])
             self.assertTrue((current/'nightly.html').is_file())
             self.assertTrue((current/'spark-reuse/manifest.json').is_file())
             config['skip_oracle'] = True

@@ -1,10 +1,15 @@
-"""Exact typed result checks for nightly; no tolerances or truncation."""
+"""TPC-DS result comparison. Preserve strict evidence alongside SQL equivalence."""
 from collections import Counter
 from decimal import Decimal
+from itertools import groupby, zip_longest
 import json
 import math
 from pathlib import Path
 import struct
+
+from result_matching import match_rows
+
+DOUBLE_ULPS = 4
 
 
 def normalize(rows, types, oracle=False):
@@ -24,13 +29,98 @@ def normalize(rows, types, oracle=False):
     return [tuple(cell(v,t) for v,t in zip(row,types)) for row in rows]
 
 
-def compare(actual, expected, ordered, keys):
+def _near_double(a, b):
+    if a == b:
+        return True
+    if a is None or b is None or a == ('NaN',) or b == ('NaN',):
+        return False
+    x, y = float(a), float(b)
+    if not (math.isfinite(x) and math.isfinite(y)) or not x or not y or (x < 0) != (y < 0):
+        return False
+    # Within one sign the binary64 bit patterns are monotone, including
+    # across powers of two. No absolute epsilon around zero.
+    def bits(value):
+        return struct.unpack('>Q', struct.pack('>d', value))[0]
+    return abs(bits(x) - bits(y)) <= DOUBLE_ULPS
+
+
+def _same_bag(actual, expected, doubles):
+    def groups(rows):
+        result = {}
+        for row in rows:
+            key = tuple(value for i, value in enumerate(row) if i not in doubles)
+            result.setdefault(key, []).append(row)
+        return result
+
+    def compatible(a, b):
+        return all(_near_double(a[i], b[i]) for i in doubles)
+
+    left, right = groups(actual), groups(expected)
+    return left.keys() == right.keys() and all(
+        Counter(rows) == Counter(right[key]) or match_rows(rows, right[key], compatible)
+        for key, rows in left.items())
+
+
+def _ordered_match(actual, expected, keys, doubles):
+    # Only exact ties may exchange positions. Never use approximate equality
+    # to form a tie group or to accept a reversal of adjacent DOUBLE keys.
+    def key(row):
+        return tuple(row[i] for i in keys)
+
+    previous = None
+    for left, right in zip_longest(groupby(actual, key), groupby(expected, key)):
+        if left is None or right is None:
+            return False
+        a, b = left[0], right[0]
+        if previous:
+            old_a, old_b = previous
+            for j, column in enumerate(keys):
+                if old_a[j] == a[j] and old_b[j] == b[j]:
+                    continue
+                if (old_a[j] == a[j]) != (old_b[j] == b[j]):
+                    return False
+                if column in doubles and all(isinstance(x, (float, Decimal)) for x in
+                                             (old_a[j], a[j], old_b[j], b[j])):
+                    if (old_a[j] < a[j]) != (old_b[j] < b[j]):
+                        return False
+                break
+        previous = a, b
+        if not _same_bag(left[1], right[1], doubles):
+            return False
+    return True
+
+
+def compare(actual, expected, ordered, keys, types=()):
+    """Compare normalized rows. Without a declared type no tolerance applies."""
+    # Legacy callers may supply positions without a schema. Two empty
+    # results have no row from which to infer an upper bound.
+    rows = expected or actual
+    width = len(types) if types else len(rows[0]) if rows else None
+    if keys and any(type(i) is not int or i < 0 or (width is not None and i >= width) for i in keys):
+        raise ValueError('invalid output position for ORDER BY')
     bag = Counter(actual) == Counter(expected)
     sequence = actual == expected
-    ties = bool(keys) and bag and ([tuple(row[i] for i in keys) for row in actual] == [tuple(row[i] for i in keys) for row in expected])
-    return {'comparison_ok': bag and (not ordered or sequence or ties), 'row_bag_equal': bag,
-            'sequence_equal': sequence, 'tie_order_equivalent': bool(ties and not sequence),
+    strict = sequence if ordered else bag
+    ties = ordered and not strict and bag and bool(keys) and all(
+        all(a[i] == b[i] for i in keys) for a, b in zip(actual, expected))
+    doubles = {i for i, t in enumerate(types) if t.upper() == 'DOUBLE'}
+    tolerated = False
+    if not bag and doubles and len(actual) == len(expected):
+        if not ordered:
+            tolerated = _same_bag(actual, expected, doubles)
+        elif keys:
+            tolerated = _ordered_match(actual, expected, keys, doubles)
+    return {'comparison_ok': strict or ties or tolerated, 'strict_comparison_ok': strict,
+            'row_bag_equal': bag, 'sequence_equal': sequence, 'tie_order_equivalent': ties,
+            'double_tolerance_used': tolerated, 'double_ulp_limit': DOUBLE_ULPS if doubles else None,
             'ordered': ordered, 'order_keys': keys}
+
+
+def historical_match(comparisons, field):
+    """Missing comparisons keep the three-round historical verdict unknown."""
+    if len(comparisons) != 3 or any(result[field] is None for result in comparisons):
+        return None
+    return all(result[field]['comparison_ok'] for result in comparisons)
 
 
 def assemble(directory, config):
@@ -57,7 +147,7 @@ def assemble(directory, config):
                     else:
                         types=ref['types'];expected=ref['rows']
                     try:
-                        check.update(compare(normalize(actual,types,field!='checks'),normalize(expected,types,field!='checks'),ordered,keys))
+                        check.update(compare(normalize(actual,types,field!='checks'),normalize(expected,types,field!='checks'),ordered,keys,types))
                         check['status']='compared'
                         if field=='oracle_checks':
                             # Require the PG Describe evidence; a DOUBLE must remain DOUBLE.
@@ -97,7 +187,7 @@ def assemble_lemo_once(directory, config, *, render_preview=True):
                     types = reference['types']
                     check.update(compare(normalize(actual, types, True),
                         normalize(reference['rows'], types, True),
-                        reference.get('ordered', True), reference.get('order_keys')))
+                        reference.get('ordered', True), reference.get('order_keys'), types))
                     payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
                     offset, oids = 2, []
                     for _ in range(struct.unpack_from('!H', payload)[0]):

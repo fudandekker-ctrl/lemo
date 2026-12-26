@@ -1,17 +1,31 @@
-def order_keys(node,names,orders):
- keys=[];selected=node.get('select_list',[])
- for order in orders:
-  expression=order['expression'];indices=[]
-  if expression.get('type')=='COLUMN_REF':
-   columns=[v.casefold() for v in expression['column_names']]
-   if len(columns)>1:
-    indices=[i for i,s in enumerate(selected) if s.get('type')=='COLUMN_REF' and [v.casefold() for v in s['column_names']]==columns]
-   else:
-    indices=[i for i,n in enumerate(names) if n.casefold()==columns[-1]]
-   if not indices:
-    indices=[i for i,s in enumerate(selected) if s.get('type')=='COLUMN_REF' and s['column_names'][-1].casefold()==columns[-1] and (len(columns)==1 or len(s['column_names'])==1)]
-  elif expression.get('type')=='VALUE_CONSTANT':
-   value=expression.get('value',{}).get('value');indices=[value-1] if isinstance(value,int) and 1<=value<=len(names) else []
-  if len(indices)!=1:return None
-  keys.append(indices[0])
- return keys
+"""Resolve only top-level ORDER BY keys with unambiguous result positions."""
+
+
+def order_keys(node, names, orders):
+    keys = []
+    selected = node.get('select_list', [])
+    aligned = len(selected) == len(names) and not any(s.get('type') == 'STAR' for s in selected)
+    for order in orders:
+        expression = order['expression']
+        indices = set()
+        if expression.get('type') == 'COLUMN_REF':
+            columns = [v.casefold() for v in expression['column_names']]
+            if len(columns) == 1:
+                indices.update(i for i, name in enumerate(names) if name.casefold() == columns[0])
+            if aligned:
+                # An aliased direct column can still be ordered by its source
+                # name. Never guess the table of a qualified hidden key.
+                for i, item in enumerate(selected):
+                    if item.get('type') != 'COLUMN_REF':
+                        continue
+                    source = [v.casefold() for v in item['column_names']]
+                    if source == columns or (len(columns) == 1 and source[-1] == columns[0]):
+                        indices.add(i)
+        elif expression.get('type') == 'VALUE_CONSTANT':
+            value = expression.get('value', {}).get('value')
+            if type(value) is int and 1 <= value <= len(names):
+                indices.add(value - 1)
+        if len(indices) != 1:
+            return None
+        keys.append(indices.pop())
+    return keys
