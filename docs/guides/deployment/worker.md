@@ -8,31 +8,47 @@
 
 设计以[Worker 资源策略与配置](../../design/worker.md#51-资源管理的范围与状态归属)为准。当前仅支持 `shared`：一个常驻 DuckDB 实例，Task 使用独立连接，共享实例线程、内存和 spill 总预算；连接临时对象与取消相互隔离，不提供 OS CPU/RSS 硬隔离。单实例 Task 固定份额尚未实现。
 
-启动配置为 `LEMO_WORKER_RESOURCE_MODE=shared`、`LEMO_WORKER_SLOTS=1..64` 和 布尔开关 `LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED`（`1/0`、`true/false` 或 `on/off`）；默认 2 槽位、分段调度关闭。槽位控制接纳数量，不拆分实例预算。旧 `fixed` 多实例模式已退役，启动和配置更新均明确拒绝。不提供 fixed 配置的转换路径。
+[启动资源配置](../../reference/configuration.md#worker-资源)默认使用 2 个槽位，分段调度关闭。槽位控制接纳数量，不拆分实例预算。旧 `fixed` 多实例模式已退役，启动和在线更新均不接受。
 
-查询配置：
+先查询当前生效的 `revision`、`effective_config` 和更新状态。以下命令在仓库根目录执行，地址换成目标 Worker 的监听地址。
 
 ```sh
 ./build/test-runner/lemo worker-resources 127.0.0.1:19091
 ```
 
-更新使用完整目标配置、当前生效 revision 和唯一请求 ID；参数依次为 endpoint、revision、request ID、mode、slots、threads、memory bytes、spill bytes（shared 可用 default）、分段调度 0/1。例如从 revision 1 更新共享实例配置，再在 revision 2 关闭分段调度：
+更新提交的是**完整目标配置**。要保留的值也须填写，尤其是 spill 上限。`default` 表示使用 DuckDB 默认限制，`0` 禁止 DuckDB 临时盘溢写。参数顺序见[配置参考](../../reference/configuration.md#worker-资源)。
+
+假定当前 `revision=1`，目标是 shared 模式、2 个槽位、4 个线程、512000000 字节实例内存、1000000000 字节 spill 并开启分段调度。提交后再次查询当前状态。
 
 ```sh
 ./build/test-runner/lemo worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
 ./build/test-runner/lemo worker-resources 127.0.0.1:19091
-./build/test-runner/lemo worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
 ```
 
-后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `LEMO_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `LEMO_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
+[状态响应](../../../modules/cluster/protocol/src/worker_resources.cpp)的格式为 `LEMO_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`。两份配置都按 `LEMO_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial` 编码。要区分默认 spill 和显式 0，先看 `has_spill`。
+
+| 状态 | 如何处理 |
+|---|---|
+| `applying` / `draining` | 已接纳，尚未完成。轮询无更新参数的 `worker-resources`，暂不提交其他更新。 |
+| `applied` | 核对请求 ID、生效版本和配置。托管 Worker 再核对 `confirmed_revision` 是否追上 `revision`。 |
+| `failed` | 查看错误，按当前生效配置和版本决定是否发起新请求。不能把目标版本当成已生效版本。 |
+| `unavailable` | 停止接纳新任务。不能仅凭 `effective_config` 判断实例仍可用，需排查实例回滚或持久化失败。 |
+
+若以上请求已成功且当前版本仍为 2，才可用以下新请求关闭分段调度。
+
+```sh
+./build/test-runner/lemo worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
+```
 
 - 内存、spill 和分段调度参数等不改变实际实例线程数的在线更新报告 applying，不等待业务任务全部结束；管理 SET 可能阻塞，期间状态查询和心跳继续服务。共享模式修改影响实例已有连接，不是仅对新 Task 生效。成功后的实际线程数经过核对；内存降低失败恢复配置值与实际 Buffer Pool 上限，spill 低于已用空间会拒绝。spill SET/RESET 失败后强制恢复旧值，核对 DuckDB 配置记录。使用显式上限且实际 swap 限额可读时，还会比对两者；恢复未确认时后续回滚仍强制重试，不能因缓存额度相等跳过。
 - 实际实例线程数变化报告 draining，停止新接纳。托管 Worker 还须等对应的心跳上报被 Master 接受。已接纳任务排空后才在同一实例上执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
 - 多参数 SET 不构成原子事务；失败时尝试恢复实例设置。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
-- 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求的幂等回执保留在 `resource-request-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
+- [资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在 Worker 根目录保存 `resources.state` 和每个请求的 `resource-request-<id>.state`。回复丢失时，用原请求 ID、原预期版本和相同目标重放。换版本或改目标都会冲突。历史回执不会随后续心跳刷新，当前状态另行查询。
 
-排查配置更新时，先用 `lemo worker-resources ENDPOINT` 查看最新状态。若托管 Worker 已显示 `applied`，但 `confirmed_revision` 落后于 `revision`，继续核对注册关系与心跳。重放历史请求只能取回该请求的回执。集群端如何判定 `updating`、停止新预留并保留已有占用，见[成员与资源围栏](../../reference/protocols/cluster.md#注册与资源围栏)。内部 gRPC 使用匹配构建，历史 inventory 的本地文本兼容性不能证明混合版本可滚动部署。
+重启时，若没有保存的状态或状态中的请求 ID 为空，Worker 从环境读取实例预算。已有管理请求时，`applying` 和 `draining` 按保存的目标配置和目标版本创建实例，其他状态使用保存的生效配置。实例成功初始化后，旧 `unavailable` 转为 `failed`。只修改 `worker.conf` 中的线程、槽位或引擎内存不能覆盖已保存的管理配置。
+
+排查配置更新时，先用 `lemo worker-resources ENDPOINT` 查看最新状态。若托管 Worker 已显示 `applied`，但 `confirmed_revision` 落后于 `revision`，继续核对注册关系与心跳。集群端如何判定 `updating`、停止新预留并保留已有占用，见[成员与资源围栏](../../reference/protocols/cluster.md#注册与资源围栏)。内部 gRPC 使用匹配构建，历史 inventory 的本地文本兼容性不能证明混合版本可滚动部署。
 
 [执行线程](../../../modules/cluster/worker/src/server.cpp)在打开任务连接后尝试写入 `resources.txt`。其中 `resource_revision` 是接纳时的版本，`threads`、`memory_bytes` 和可选的 `max_temp_bytes` 是记录时的实例设置。两个时点之间可能发生在线更新，排查时应对照持久化的配置回执。诊断写入失败只记日志，缺少文件不能证明任务未执行。资源变更不改变 Task 的工作定义或重试身份。
 
@@ -70,7 +86,7 @@ WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理�
 
 ## 资源与隔离
 
-Worker 的 `LEMO_WORKER_ENGINE_THREADS` 默认 4，范围 `1..INT32_MAX`；`LEMO_WORKER_ENGINE_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。shared 配置是整个 DuckDB 实例的线程/内存预算，槽位共享。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
+从环境初始化时，Worker 的 `LEMO_WORKER_ENGINE_THREADS` 默认 4，范围 `1..INT32_MAX`；`LEMO_WORKER_ENGINE_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。shared 配置是整个 DuckDB 实例的线程/内存预算，槽位共享。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
 
 可选 `LEMO_WORKER_ENGINE_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止 DuckDB 使用临时盘溢写。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。即便设为 0，[受管 Shuffle 输出](#shuffle-storage-policy)仍可按自身磁盘额度迁移已编码的页。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
 
@@ -80,7 +96,7 @@ Worker 的 `LEMO_WORKER_ENGINE_THREADS` 默认 4，范围 `1..INT32_MAX`；`LEMO
 
 任务连接创建后登记到 Worker 的 Attempt，再记录资源快照和执行任务语句，取消可从第一条语句起定位到连接。配置在实例创建/更新时核验，不逐 Task 比较配置相等，避免与在线 SET 竞争。永久停止标记跨语句保留，执行适配在清单生成和目录发布前再次检查；最终对外成功状态仍由 WorkerServer 与取消共用同一把状态锁裁定。文件目录改名本身不代表已对 master 宣告成功。执行失败时，在本次调用的语句/结果句柄及自有连接、桥接资源释放后，清理本次创建的 `output.tmp`；已有临时目录、成功输出及共享 spill 不归该清理器删除。取消的整个 Attempt 文件仍由服务在连接退出后清理。
 
-httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改扩展路径或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
+httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改端点或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
 
 HDFS 读取默认通过 libhdfspp 原生协议，构建须包含固定 SDK，运行须提供 RPC 端点；显式 `LEMO_STORAGE_HDFS_READ_BACKEND=webhdfs` 保留兼容后端。两者均通过原生文件系统会话接入，不再加载本机 HTTP 转接服务，也不为 HDFS 设置 `http_retries=0`。混合 S3 输入仍初始化 httpfs；S3 默认重试和表发布的独立 PUT/回执逻辑保留。
 
@@ -96,7 +112,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 测试覆盖共享数据库/独立连接、同名临时对象并发、真实任务输出隔离、取消一个任务而另一个继续、断开连接清除临时对象、OOM 后同实例复用、实际排序 spill 与实例退出清理、真实服务进程的资源设置和忙碌退出。完整回归同时保留网络重试、表读写与恢复检查，具体结果以 E02 验证记录为准。
 
-默认两个槽位与既有集群账本保留，资源策略与动态配置见上节；不增加连接池、每任务 OS 内存隔离、优化器、AQE 或独立 Shuffle 服务。没有测量吞吐提升、峰值 RSS 或物理多机容量。
+默认两个槽位与既有集群账本保留，资源策略与动态配置见[在线管理](#资源策略与在线管理)；不增加连接池、每任务 OS 内存隔离、优化器、AQE 或独立 Shuffle 服务。没有测量吞吐提升、峰值 RSS 或物理多机容量。
 
 ## 每次 Attempt 的只读计时
 
@@ -125,13 +141,13 @@ RSS 达到上限的 90% 或采样失败会暂停新任务，回落至 80% 及以
 
 从启动环境移除 `LEMO_WORKER_SHUFFLE_BUFFERING_MODE` 和 `LEMO_SHUFFLE_BUFFERING`。Worker 会拒绝这两个名称。常规 Writer 的多桶 Shuffle 始终使用 DuckDB 受管批次，每批追加后释放固定页，按实例内存和临时磁盘预算溢写。达到批次目标或写入结束时编码 Parquet 行组。Single、单桶及表输出沿原路径。Direct/Consolidated 决定文件输出路径的物理布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
 
-Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
+Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。Attempt 诊断写入 `logs/worker.log`，清理积压等事件还需查看进程日志，见[运行日志参考](../../reference/runtime-observability.md#排查入口)。
 
 Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
 
 `LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
 
-远端 Shuffle 小块默认可批量获取，设置 `LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED=0` 独立退回原单块下载；仅接受 0/1，需在 Worker 启动前设置。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)。
+远端 Shuffle 小块默认可批量获取，设置 `LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED=0` 独立退回原单块下载。在 Worker 启动前设置，取值遵循[环境布尔规则](../../reference/configuration.md#当前生效与优先关系)。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)。
 
 ### 暂存额度等待与清理失败排查
 

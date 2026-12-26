@@ -68,8 +68,8 @@
 
 ## 当前生效与优先关系
 
-1. `start_role.py` 读取自身实例文件，将角色字段转换为 CLI/环境，再 exec；Master/Worker 可附加 `options` 和 `environment`。重复或未知字段会被校验，不能假设存在通用配置文件覆盖链。
-2. C++ `get_environment` 仅读取规范名称；发现已退役的 LEMO 环境设置即拒绝，包括新旧名称同时存在且值相同的情况。规范布尔接受 true/false、on/off、1/0。查询 trace 的 C 观察 helper 在非法或退役设置下关闭观察，不抛出跨 C/PG 边界异常；它不代替进程配置校验。
+1. [start_role.py](../../modules/application/runtime/start_role.py) 校验角色实例字段，把字段转换为命令行和环境设置。启动进程时，实例生成的环境值覆盖同名继承值。Master 和 Worker 可附加 `options` 与 `environment`，不能重复填写角色字段已生成的选项或环境变量。
+2. [环境读取接口](../../modules/foundation/common/include/lemo/common/environment_lookup.h)拒绝已退役的 Lemo 设置，即使新旧值相同。登记的布尔设置接受小写 `true/false`、`on/off` 和 `1/0`。显式空字符串不是合法布尔值。C++ `get_environment` 在读取非法值时抛错。[查询跟踪](../../modules/foundation/common/src/query_trace.cpp)优先使用线程内的显式决定，回到进程默认值时遇到配置错误则关闭跟踪。
 3. Worker 首次资源配置取环境；已有在线资源管理记录时按持久化状态恢复，不能用“环境变量优先”覆盖已确认在线设置。见[Worker 资源管理](../guides/deployment/worker.md#资源策略与在线管理)。其余启动配置变更按各自消费者重新启动生效。
 4. PG GUC 的权限、会话/事务和启动级设置沿 PostgreSQL 原生机制。参数快照影响后续相应操作，不修改正在执行的 Portal。只读状态由系统更新。
 5. Master 规划/调度选项是启动配置，作用于此进程随后接收的查询；当前没有为下表全部项提供在线修改或会话覆盖。
@@ -164,7 +164,7 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 | `--task-timeout-ms` | `task_execution_timeout_ms` | 60000；0..3600000；0 关闭固定期限 | Task 执行期限。远端结果[首次保留与每次读取](query-parameters.md#scheduler-check)的 RPC 期限固定为 60000 ms，不随此值变化 |
 | `--admission-timeout-ms` | `task_admission_timeout_ms` | 60000；0..3600000；0 关闭固定期限 | Task 容量等待期限 |
 | `--member-lease-ms` | `master_worker_lease_ms` | 60000；500..3600000 | Worker 成员有效期 |
-| `--consumer-lease-ms` | `query_result_consumer_lease_ms` | 30000；至少 2000 | 查询结果消费者租约 |
+| `--consumer-lease-ms` | `query_result_consumer_lease_ms` | 30000；2000..3600000 | 查询结果消费者租约 |
 | `--task-definition-reuse` | `task_definition_reuse_enabled` | on/off；默认 on | 计算定义复用，缺能力仍走原路径 |
 | `--task-result-metadata` | `task_result_metadata_enabled` | on/off；默认 on | 成功元信息一次性交接 |
 | `--broadcast-metadata-reuse` | `task_broadcast_metadata_reuse_enabled` | on/off；默认 on | Broadcast 输入元信息复用，依赖定义复用/节点能力 |
@@ -233,17 +233,17 @@ lemo worker-resources ENDPOINT
 lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES PROCESS_PARTIAL
 ```
 
-更新必须使用完整目标配置、当前 revision 和唯一 request ID；`SPILL_BYTES` 可为 `default`。幂等、排空、确认及重启恢复见[Worker 操作说明](../guides/deployment/worker.md#资源策略与在线管理)。
+更新须提交完整目标配置和当前生效的 `REVISION`。[`REQUEST_ID`](../../modules/cluster/worker/src/resource_configuration.cpp) 为 1..80 字节，使用[字母、数字或连字符](../../modules/foundation/common/include/lemo/common/wire_text.hpp)。新请求使用新 ID。重试须保持原 ID、预期版本和目标配置不变。`SPILL_BYTES` 可为 `default`，显式 0 禁用引擎 spill。返回状态、排空、确认和重启恢复见[Worker 操作说明](../guides/deployment/worker.md#资源策略与在线管理)。
 
 ## Worker Shuffle 与缓存
 
 启动前设置环境变量。Worker 在初始化时读取配置，批量拉取在首次创建读取执行器时固定。启用进程跟踪时，`shuffle_policy` 记录文件布局、本地借用、输入和广播预算，`shuffle_output_policy` 记录受管输出及其有效额度，`shuffle_fetch_policy` 记录批量拉取开关。实际写入的批次模式见 `shuffle_writer_timing.buffered`。来源：[server.cpp](../../modules/cluster/worker/src/server.cpp)、[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[定义缓存](../../modules/cluster/worker/src/task_definition_cache.hpp)。
 
-| 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
+| 旧名称（已退役）或无旧名的现行设置 | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `LEMO_SHUFFLE_STORAGE` | `worker_shuffle_storage_mode` | direct / consolidated；默认 direct | 文件输出路径的多桶物理布局。受管输出默认开启，设输出内存为 0 后可对比布局 |
-| `LEMO_SHUFFLE_LOCAL_READ` | `worker_shuffle_local_read_enabled` | 1；0/1 | 同 Worker 本地借用，关闭后通过传输层读取 |
-| `LEMO_SHUFFLE_BATCH_FETCH` | `worker_shuffle_batch_fetch_enabled` | 1；0/1 | 合格的相邻小块成对拉取，关闭后单块请求 |
+| `LEMO_SHUFFLE_LOCAL_READ` | `worker_shuffle_local_read_enabled` | 默认开启，布尔 | 同 Worker 本地借用，关闭后通过传输层读取 |
+| `LEMO_SHUFFLE_BATCH_FETCH` | `worker_shuffle_batch_fetch_enabled` | 默认开启，布尔 | 合格的相邻小块成对拉取，关闭后单块请求 |
 | `LEMO_SHUFFLE_MEMORY_BYTES` | `worker_shuffle_input_memory_bytes` | 268435456；0..INT64_MAX | 远端输入内存层上限；0 关闭内存层 |
 | `LEMO_SHUFFLE_STAGING_BYTES` | `worker_shuffle_input_staging_bytes` | 8589934592；1..INT64_MAX | 输入磁盘暂存预算 |
 | `LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES` | `worker_shuffle_output_memory_bytes` | 536870912；0..INT64_MAX | 已编码输出页的独立存储额度。0 关闭受管输出并使用文件路径 |
@@ -255,6 +255,9 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `LEMO_BROADCAST_METADATA_QUERY_BYTES` | `worker_broadcast_metadata_cache_per_query_bytes` | 33554432；0..17179869184 | 单 Query Broadcast 元信息额度 |
 | `LEMO_REPLAY_SHARED_BYTES` | `worker_replay_cache_bytes` | 67108864；0..17179869184 | 重放定义缓存总额 |
 | `LEMO_REPLAY_QUERY_BYTES` | `worker_replay_cache_per_query_bytes` | 33554432；0..17179869184 | 单 Query 重放定义额度 |
+| `LEMO_WORKER_DISK_CACHE_BYTES`（无旧名） | `worker_disk_cache_bytes` | 1073741824，0..INT64_MAX | Worker 启动时读取的 DISK_ONLY 表缓存总预留额度。0 拒绝新登记，不改变 Shuffle 或引擎 spill 预算 |
+
+[表缓存控制器](../../modules/cluster/worker/src/disk_cache_control.cpp)按登记请求的字节数预留容量。每个 Worker 最多同时保留 64 项登记，每项 1..4096 个分区。该预算不通过 `worker-resources` 调整。
 
 ## Master、RPC 与诊断环境设置
 
@@ -268,7 +271,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `LEMO_RESULT_RETENTION_MS` | `query_result_archive_retention_ms` | 28800000；100..604800000 | HDFS 成功结果归档期限；适用的结果交付方式见[结果存储合同](../design/master.md#result-storage-modes) |
 | `LEMO_RPC_CHANNEL_CACHE_CAPACITY` | `rpc_channel_cache_capacity` | 128；1..131072 | 未被对端持有者固定的临时 channel 缓存容量；持有和在途引用见[通信契约](protocols/transport.md#客户端生命周期与超时) |
 | `LEMO_PG_RPC_TIMEOUT_MS` | `frontend_pg_rpc_timeout_ms` | 500；1..3600000；空值同默认 | PG–Master RPC 期限 |
-| `LEMO_QUERY_TRACE` | `query_trace_enabled` | 未设置关闭；精确值 1 开启 | 查询/RPC 诊断，不改变执行/重试权威 |
+| `LEMO_QUERY_TRACE` | `query_trace_enabled` | 默认关闭，布尔 | 查询/RPC 诊断，不改变执行/重试权威 |
 | `LEMO_AQE_TELEMETRY_DIR` | `master_result_diagnostics_directory` | 未设置 | 远端结果诊断输出目录（当前写 result-remote.txt） |
 | `LEMO_GRPC_PYTHON` | `rpc_python_module_directory` | 按环境定位；发行启动器设置 generated | Python 生成协议模块路径，集成项 |
 | `LEMO_HUDI_BRIDGE` | `storage_hudi_bridge_path` | 构建提供的路径 | Hudi bridge 入口，集成项 |
@@ -301,15 +304,17 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 高级/诊断设置。warehouse 与既有目录绑定，不可通过改环境变量静默迁移已有表。来源：[warehouse.cpp](../../modules/catalog/transaction/src/iceberg/warehouse.cpp)、[service.cpp](../../modules/catalog/transaction/src/iceberg/service.cpp)、[validated_files.cpp](../../modules/catalog/transaction/src/iceberg/validated_files.cpp)。
 
-| 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
+| 旧名称（已退役）或无旧名的现行设置 | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `LEMO_METADATA_WAREHOUSE` | `metadata_warehouse_uri` | 新根默认服务 ROOT；已有根读取 warehouse.txt | warehouse 位置；已有目录与配置须一致 |
+| `LEMO_METADATA_ICEBERG_REST_ENDPOINT`（无旧名） | `metadata_iceberg_rest_endpoint` | 使用 `iceberg-rest` 时必填 | [REST 服务根地址](../guides/tables/external-catalog.md#rest-与固定发布)，由 metastore 追加 `/v1` |
+| `LEMO_METADATA_ICEBERG_REST_TOKEN_FILE`（无旧名） | `metadata_iceberg_rest_token_file` | 可选文件路径 | [REST 读取器](../../modules/catalog/metastore/src/iceberg/rest_reader.hpp)使用首行作为 Bearer token，要求非空且不超过 16384 字节 |
 | `LEMO_METADATA_HDFS_LEASE_CLIENT` | `metadata_hdfs_lease_client_path` | 未设置 | 维护用 Hadoop hdfs 可执行文件绝对路径；需 RPC 地址 |
-| `LEMO_METADATA_IO_REUSE` | `metadata_io_reuse_enabled` | 未设置开启；精确 0 关闭 | 操作内元信息读取复用 |
-| `LEMO_METADATA_VALIDATION_REUSE` | `metadata_validation_reuse_enabled` | 远端场景未设置开启；精确 0 关闭 | 固定文件验证结果复用 |
-| `LEMO_METADATA_PARALLEL_VALIDATION` | `metadata_parallel_validation_enabled` | 多文件未设置开启；精确 0 关闭 | 多文件并行验证 |
+| `LEMO_METADATA_IO_REUSE` | `metadata_io_reuse_enabled` | 未设置开启，布尔 | 操作内元信息读取复用 |
+| `LEMO_METADATA_VALIDATION_REUSE` | `metadata_validation_reuse_enabled` | 远端场景未设置开启，布尔 | 固定文件验证结果复用 |
+| `LEMO_METADATA_PARALLEL_VALIDATION` | `metadata_parallel_validation_enabled` | 多文件未设置开启，布尔 | 多文件并行验证 |
 | `LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT` | `metadata_manifest_rewrite_min_count` | 100；0 或至少 2 | manifest 整理候选阈值；0 停止新候选触发，不撤销已有维护状态 |
-| `LEMO_METADATA_IO_TRACE` | `metadata_io_trace_enabled` | 未设置关闭；任何已设置值均开启（含 0/空字符串） | 元信息 IO 诊断；迁移为布尔必须显式适配 |
+| `LEMO_METADATA_IO_TRACE` | `metadata_io_trace_enabled` | 默认关闭，布尔 | [元信息 I/O 诊断](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)。`false`、`off` 和 `0` 均关闭，空字符串无效 |
 
 ## Shuffle 实验设置
 
@@ -348,7 +353,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 
 ## frontend 管理
 
-`lemo frontend pg` 调用 [pg_frontend.py](../../modules/frontend/postgres/runtime/pg_frontend.py)。ROOT 是必填位置参数。init 创建部署配置；后续 start/status/stop/bind 读取该部署，修改初始化选项不自动更新已有 PG 数据目录。
+`lemo frontend pg` 调用 [pg_frontend.py](../../modules/frontend/postgres/runtime/pg_frontend.py)。ROOT 是必填位置参数。init 创建部署配置；后续 start/bootstrap/status/stop/bind 读取该部署，修改初始化选项不自动更新已有 PG 数据目录。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -367,7 +372,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--relation` | `frontend_pg_binding_relation` | bind 必填 | Foreign Table 名 |
 | `--source` | `frontend_pg_binding_source` | bind 必填 | Master 来源名 |
 
-`start/bootstrap/stop/status/bind` 均注册 `--password-file`，实际是否读取由命令操作决定。PG/libpq 自带的 `PGPASSFILE`、`.pgpass` 等认证方式保持原语义；`statement_timeout`、`port`、`listen_addresses` 等 PG 原生参数由 PostgreSQL 管理，不重命名为 Lemo 参数。
+`start/bootstrap/stop/status/bind` 均注册 `--frontend-pg-password-file`，实际是否读取由命令操作决定。PG/libpq 自带的 `PGPASSFILE`、`.pgpass` 等认证方式保持原语义；`statement_timeout`、`port`、`listen_addresses` 等 PG 原生参数由 PostgreSQL 管理，不重命名为 Lemo 参数。
 
 ## Console
 
@@ -382,21 +387,25 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--port` | `console_port` | 18765 | HTTP 端口 |
 | `--ready-file` | `console_ready_file` | 未设置 | 就绪标记路径 |
 | `--workspace-root` | `console_workspace_directory` | runs/console | 自有会话工作区 |
-| `--result-retention-seconds` | `console_result_retention_ms` | 当前 3600 秒；有限正数 | 终态结果文件保留；目标等价 3600000 ms |
-| `--cleanup-interval-seconds` | `console_cleanup_interval_ms` | 当前 30 秒；有限正数 | 后台清理间隔；目标等价 30000 ms |
+| `--result-retention-seconds` | `console_result_retention_ms` | 3600000，有限正数，毫秒 | 控制台终态结果文件保留时长 |
+| `--cleanup-interval-seconds` | `console_cleanup_interval_ms` | 30000，有限正数，毫秒 | 控制台后台清理间隔 |
 
 ## 实例文件与部署描述
 
 四份 `.conf` 均为 JSON；下表右侧是部署器生成的规范字段，左侧为已退役拼写；启动器只接受右侧字段。文件路径和角色本身也是作用域的一部分，查询状态/启动快照不能作为可写配置。
 
-| 文件 | 当前字段 → 目标语义名 |
+| 文件 | 旧字段 → 当前字段 |
 |---|---|
 | master.conf | `listen → master_listen_endpoint`；`advertise_host → master_advertise_host`；`state_directory → master_state_directory`；`frontend_roles → master_frontend_roles`；`metadata → master_metadata_endpoint`；`managed_namespaces → master_managed_namespaces` |
 | worker.conf | `master → worker_master_endpoint`；`listen → worker_listen_endpoint`；`advertise_host → worker_advertise_host`；`state_directory → worker_state_directory`；`slots → worker_slots`；`threads → worker_engine_threads`；`memory_bytes → worker_engine_memory_bytes` |
 | metadata.conf | `listen → metadata_listen_endpoint`；`state_directory → metadata_state_directory` |
 | console.conf | `master → console_master_endpoint`；`metadata → console_metadata_endpoint`；`frontend_directory → console_frontend_directory`；`port → console_port`；`workspace_directory → console_workspace_directory`；`deployment_info → console_deployment_info_file`；`result_retention_seconds → console_result_retention_ms`；`cleanup_interval_seconds → console_cleanup_interval_ms` |
 
-Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 启动器接受仓库 URI、HDFS/S3 存储环境及 region 设置；不接受任意环境或选项覆盖。Console 不支持此类覆盖容器。`start_role.py --instance-dir` 默认当前目录，读取 `conf/<role>.conf`；这是启动器路径选项，保留原名。`master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
+Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS 与仓库字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
+
+`start_role.py --instance-dir` 默认使用当前目录。单角色启动读取 `conf/<role>.conf`，写入 `<role>.startup.json`。快照只包含角色字段，不含 `options` 和 `environment`。使用 `common` 时，同一实例目录下须同时提供 `conf/master.conf` 和 `conf/metadata.conf`，两者的元信息端点必须一致。
+
+`master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 
 整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`managed_namespaces`、`storage_environment`（部署描述 version 2，旧 `tables` 文件注册已移除），以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
 
@@ -415,7 +424,7 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 ## 维护与核对
 
-新增或修改参数时，同一改动更新当前名称、目标/别名状态、用途、类型、单位、默认值、合法范围/特殊值、实际入口、生效范围/时点、权限和兼容冲突行为。类型由表中的枚举/范围及语义确定：目录/URI/身份是字符串，预算和次数是十进制整数，Console 秒制当前允许有限正数；不得据后缀推断当前解析器支持单位字符串。
+新增或修改参数时，同一改动更新当前名称、目标/别名状态、用途、类型、单位、默认值、合法范围/特殊值、实际入口、生效范围/时点、权限和兼容冲突行为。类型由表中的枚举/范围及语义确定：目录/URI/身份是字符串，预算和次数是十进制整数，Console 保留时长和清理间隔使用有限正数毫秒；不得据后缀推断当前解析器支持单位字符串。
 
 当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../modules/application/src/cluster.cpp)，实例字段在 [start_role.py](../../modules/application/runtime/start_role.py)，PG 在 [resident.c](../../modules/frontend/postgres/src/pg/resident.c)/[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)，环境兼容在 [environment.hpp](../../modules/foundation/common/include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../modules/application/runtime/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../modules/application/runtime/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。
 
