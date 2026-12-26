@@ -357,7 +357,8 @@ void Operations<Rpc>::bind_attempt_upload_inode(const std::string &root, const s
     request.set_worker(worker);
     request.set_path(path);
     request.set_file_id(file_id);
-    (void)exchange<wire::Empty>(rpc_,endpoint_,request,&wire::Metadata::Stub::BindAttemptUploadInode,3000);
+    (void)exchange<wire::Empty>(rpc_,endpoint_,request,&wire::Metadata::Stub::BindAttemptUploadInode,
+                                write_registration_timeout_ms(root, 3000));
 }
 template<class Rpc>
 void Operations<Rpc>::register_attempt_uploads(const std::string &root,const std::string &worker,
@@ -370,7 +371,8 @@ void Operations<Rpc>::register_attempt_uploads(const std::string &root,const std
             throw MetadataError(MetadataErrorCode::Validation, "upload intent does not carry a position delete role");
         *request.add_files() = protobuf::to_wire(file);
     }
-    (void)exchange<wire::Empty>(rpc_,endpoint_,request,&wire::Metadata::Stub::RegisterAttemptUploads,3000);
+    (void)exchange<wire::Empty>(rpc_,endpoint_,request,&wire::Metadata::Stub::RegisterAttemptUploads,
+                                write_registration_timeout_ms(root, 3000));
 }
 template<class Rpc>
 void Operations<Rpc>::record_partition_attempt(const MetadataWrite &write, const MetadataFile &root,

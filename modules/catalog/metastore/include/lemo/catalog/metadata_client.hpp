@@ -4,6 +4,14 @@
 #include "lemo/transport/endpoint.hpp"
 #include <utility>
 namespace lemo {
+namespace metadata_client_detail {
+// HDFS registration may wait for the metastore's 5 s SQLite busy handler
+// and for the inode check. Keep the shorter control deadline for other stores.
+inline int write_registration_timeout_ms(const std::string &root, int rpc_ms) {
+    constexpr int hdfs_ms = 10000;
+    return rpc_ms < hdfs_ms && root.rfind("hdfs://", 0) == 0 ? hdfs_ms : rpc_ms;
+}
+}
 class MetadataClient {
   public:
     MetadataViewSnapshot load_view(const MetadataTable &);

@@ -250,6 +250,21 @@ TEST_F(MetadataClientUnit, PartitionAttemptDerivesClosedFromSelectedFilesAndVali
     expect_validation([&] { client.record_partition_attempt(write, file, "worker", "previous", {invalid}, 237, {}); });
     EXPECT_EQ(rpc.calls, 2);
 }
+TEST_F(MetadataClientUnit, HdfsUploadRegistrationAllowsMetastoreWaitWithoutShorteningLongerDeadlines) {
+    using metadata_client_detail::write_registration_timeout_ms;
+    const std::string root = "hdfs://cluster/table/data/attempt.parquet";
+    EXPECT_EQ(write_registration_timeout_ms(root, 500), 10000);
+    EXPECT_EQ(write_registration_timeout_ms(root, 15000), 15000);
+    EXPECT_EQ(write_registration_timeout_ms("s3://bucket/file", 500), 500);
+    EXPECT_EQ(write_registration_timeout_ms("/local/file", 3000), 3000);
+    file.path = root;
+    rpc.timeout = 10000;
+    rpc.expected_method = "RegisterAttemptUploads";
+    client.register_attempt_uploads(root, "worker", {file});
+    rpc.expected_method = "BindAttemptUploadInode";
+    client.bind_attempt_upload_inode(root, "worker", root, 4294967301ULL);
+    EXPECT_EQ(rpc.calls, 2);
+}
 TEST_F(MetadataClientUnit, UploadIdentityAndIntentUseShortBudgetAndRejectDeleteRole) {
     rpc.expected_method = "BindAttemptUploadInode"; rpc.timeout = 3000;
     rpc.inspect = [](const auto &message) {

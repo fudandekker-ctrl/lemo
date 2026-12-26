@@ -218,6 +218,8 @@ SELECT pg_catalog.lemo_write_receipt('f61207ecdff040c8a243d570152d91ee')::jsonb;
 
 ### HDFS 内表 warehouse
 
+受管 HDFS 表的写入登记 RPC 使用至少 10 秒的客户端时限。Master 派发前登记和关闭确认保留调用方更长的时限，Worker 登记上传意图及绑定 inode 使用 10 秒。这给元数据库的 5 秒等锁窗口及远端身份核对留出时间。超时后仍按原有流程处理结果未知的请求，不推断登记失败，也不改变 Task 重试次数、查询期限或提交规则。
+
 对全新、独占的服务 ROOT 配置：
 
 ```sh

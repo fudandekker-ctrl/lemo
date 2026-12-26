@@ -269,6 +269,7 @@ PreparedClusterWrite make_cluster_metadata_write(
             const auto write = make_write(id.query_id);
             MetadataFile file{id.query_id,id.stage_id,id.task_id,id.attempt_id,
                 table_candidate_uri(*task.table_output,id),0,0,{}};
+            timeout_ms = metadata_client_detail::write_registration_timeout_ms(file.path, timeout_ms);
             const auto identity = [](const SchedulingWorker &value) {
                 std::ostringstream encoded;
                 encoded << std::quoted(value.endpoint.str()) << ' '
