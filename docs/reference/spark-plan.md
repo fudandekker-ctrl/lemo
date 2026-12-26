@@ -1327,6 +1327,15 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 参考 Spark 4.0.1 的 [MergeScalarSubqueries.tryMergePlans](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/MergeScalarSubqueries.scala#L262) 和[不同过滤条件与聚合过滤测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/MergeScalarSubqueriesSuite.scala#L261)。上游的标量子查询规则要求映射后过滤条件相同。这里借用先映射列再比较的约束，另外利用无分组计数恰好输出一行的性质处理 FROM 分支，未扩大标量子查询复用域。
 
+<a id="merge-cte-aggregates"></a>
+**普通 CTE 的分组聚合分支**
+
+[MergeCTEAggregates](../../modules/query/integration/src/merge_cte_aggregates.cpp) 在原生读的 InlineCTE 之前检查同一词法定义上的位置 UNION ALL。普通 CTE 只允许固定读取、内连接、投影、过滤，表达式须确定且不可抛错。各分支都要有非空分组键并输出所有分组键。输出位置可以对应不同的直接列或常量，聚合位置要求底层绑定一致、参数为直接列、结果与输入顺序无关。排除 DISTINCT、聚合内 FILTER、隐藏分组键、显式物化、递归和相关输入。无法合并整个 UNION 时，仍可独立优化其子树。
+
+列按定义中的位置对齐。各分支都有过滤条件时，将其析取下推至共同输入。Expand 为每个分支生成独立的标识、键、参数及原过滤结果，过滤后按分支标识和键聚合。重复分支和真实 NULL 键互不混淆。有无过滤条件的分支可以共存。复用现有的 Expand、Partial 和 Final，普通内联和 Exchange 复用仍按各自规则执行。关闭 `merge-cte-aggregates` 只排除本规则。
+
+参考 Spark 4.0.1 的 [ResolveGroupingAnalytics](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala#L630-L706) 和 [CTE 谓词合并](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushdownPredicatesAndPruneColumnsForCTEDef.scala)。识别 UNION ALL 分支是本地适配。对于 [DuckDB 2.0.0 AVG](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/aggregate/algebraic/avg.cpp#L262-L300)，仅允许由有符号 32 或 64 位整数存储的 INTEGER、BIGINT 和 DECIMAL。其 HUGEINT 和能覆盖 UINT64 计数范围内的所有部分和，最终才转为 DOUBLE。见[PG 作用域用例](../../scripts/pg_native_query_scopes.py)。
+
 <a id="fixed-broadcast-reuse"></a>
 **固定输入广播复用试验**
 

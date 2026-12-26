@@ -39,7 +39,7 @@
 <a id="logical"></a>
 ## 1. 逻辑优化器
 
-O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 O04–O09 已退役。保留的六项与另行加入的 [merge-count-branches](spark-plan.md#merge-count-branches) 均默认开启。见[规则解析与映射](../../modules/query/native_fragment/src/optimizer.cpp)、[规划实例默认处理](../../modules/query/native_fragment/src/runtime.cpp)、[Catalyst 批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)与[Spark 规则组装](../../modules/query/execution/src/spark_optimizer.cpp)。规划实例的 DuckDB 设置不能证明 Worker 或 Catalyst 同名规则改变。
+O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 O04–O09 已退役。保留的六项及 [merge-count-branches](spark-plan.md#merge-count-branches)、[merge-cte-aggregates](spark-plan.md#merge-cte-aggregates) 均默认开启。见[规则解析与映射](../../modules/query/native_fragment/src/optimizer.cpp)、[规划实例默认处理](../../modules/query/native_fragment/src/runtime.cpp)、[Catalyst 批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)与[Spark 规则组装](../../modules/query/execution/src/spark_optimizer.cpp)。规划实例的 DuckDB 设置不能证明 Worker 或 Catalyst 同名规则改变。
 
 | 编号 | 参数或规则 | 当前依据 | 评价 | 判断与验收要点 |
 |---|---|---|---|---|

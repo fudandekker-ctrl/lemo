@@ -682,6 +682,11 @@ macro(lemo_register_integration_tests_part_088)
       closed_cte_description closed_cte_permissions
       correlated_count_subquery nullable_in_markers repeated_cte_membership empty_cte_membership closed_set_and_outer_binding relation_alias_binding nonrecursive_with recursive_cte_boundaries
       composition_and_ordering distributed_sets_and_union materialized_shared_scope fallible_shared_cte_demand pruned_shared_cte_expression
+      grouped_cte_overlap grouped_cte_duplicate grouped_cte_unfiltered
+      grouped_cte_integral_avg grouped_cte_float_avg grouped_cte_empty
+      grouped_cte_materialized grouped_cte_hidden_key grouped_cte_different_function
+      grouped_cte_different_source grouped_cte_distinct grouped_cte_filtered_call
+      grouped_cte_fallible grouped_cte_global
       prepared_scope_and_permissions
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scopes)
     set_tests_properties(pg_native_query_scopes PROPERTIES TIMEOUT 180)

@@ -21,6 +21,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
 #include "merge_count_branches.hpp"
+#include "merge_cte_aggregates.hpp"
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/cli/native_command_string_result.hpp"
 #include "native_read_planner_backend.hpp"
@@ -588,7 +589,8 @@ public:
             {c::NodeFactory<PrepareWindowFrameConstants>::make(access, fields_.get<0>().get())}},
             {"Native Round scales", once,
             {c::NodeFactory<PrepareRoundScales>::make(access, fields_.get<0>().get())}},
-            {"Merge native count branches", once, {c::NodeFactory<MergeCountBranches>::make(access)}}};
+            {"Merge native count branches", once, {c::NodeFactory<MergeCountBranches>::make(access)}},
+            {"Merge native CTE aggregates", once, {c::NodeFactory<MergeCTEAggregates>::make(access)}}};
     }
     std::vector<Batch> default_batches() const override {
         auto result = SparkOptimizer::default_batches();

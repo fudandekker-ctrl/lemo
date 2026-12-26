@@ -168,6 +168,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
   | `unused-columns` | on | 排除 Catalyst `ColumnPruning`，保留必要输出绑定 |
   | `join-order` | on | 排除 `ReorderJoin` 与 `CostBasedJoinReorder`，不强制物理构建侧或开启 CBO |
   | `merge-count-branches` | on | 保留独立的无分组 COUNT 分支，见[合并条件](../../reference/spark-plan.md#merge-count-branches) |
+  | `merge-cte-aggregates` | on | 保留独立的 CTE 分组聚合分支，见[合并条件](../../reference/spark-plan.md#merge-cte-aggregates) |
   | `window-group-limit` | on | 排除 `InferWindowGroupLimit`，保留完整 Window 求值 |
   | `distributed-topn` | on | Spark Planner 跳过 `TakeOrderedAndProjectExec`，走排序及分页路径 |
   | `runtime-filter` | on | 关闭合格跨阶段扫描的广播键域行过滤，动态分区裁剪与 Catalyst Bloom 过滤独立 |

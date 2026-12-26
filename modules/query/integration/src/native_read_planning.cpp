@@ -32,6 +32,7 @@
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "merge_count_branches.hpp"
+#include "merge_cte_aggregates.hpp"
 #include "native_disk_cache_runtime.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -1590,6 +1591,10 @@ NativeReadQueryPreparation prepare_native_read_query(
     if (options.optimizer.disabled(Rule::MergeCountBranches)) {
         if (!excluded.empty()) excluded += ',';
         excluded += MergeCountBranches::name;
+    }
+    if (options.optimizer.disabled(Rule::MergeCTEAggregates)) {
+        if (!excluded.empty()) excluded += ',';
+        excluded += MergeCTEAggregates::name;
     }
     if (!excluded.empty()) conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
     log_planning_decision("planning", "cbo_policy", [&](LogRecord &record) {

@@ -2,6 +2,7 @@
 import re
 from collections import Counter
 from decimal import Decimal
+from functools import partial
 import duckdb
 from plan_description import input_summaries, stage_sections, task_count
 
@@ -260,6 +261,54 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
             else:
                 distributed_explain(body)
 
+    def grouped_cte_cases():
+        # Reordered source columns, overlapping filters and a repeated arm.
+        # Compare bags, including NULL keys and duplicate groups.
+        source = 'WITH x AS (SELECT user_id AS k,amount AS v FROM business.native_values) '
+        first = 'SELECT k,min(v),count(*) FROM x WHERE v>=10 GROUP BY k'
+        second = 'SELECT v,min(k),count(*) FROM x WHERE k<=2 GROUP BY v'
+        plain = 'SELECT k,min(v),count(*) FROM x GROUP BY k'
+        average = 'SELECT k,avg(v) FROM x GROUP BY k'
+        distinct = 'SELECT k,count(DISTINCT v) FROM x GROUP BY k'
+        filtered = 'SELECT k,count(*) FILTER (WHERE v>10) FROM x GROUP BY k'
+        fallible = 'SELECT k,min(v) FROM x WHERE 100/(v+100)>0 GROUP BY k'
+        return [
+            ('overlap', source, [first, second, first], True),
+            ('duplicate', source, [plain, plain], True),
+            ('unfiltered', source, [plain, second], True),
+            ('integral_avg', source, [average, 'SELECT v,avg(k) FROM x GROUP BY v'], True),
+            ('float_avg', source.replace('amount AS v', 'CAST(amount AS DOUBLE PRECISION) AS v'),
+             [average, average], False),
+            ('empty', source.replace('native_values', 'native_empty'), [plain, second], True),
+            ('materialized', source.replace('x AS (', 'x AS MATERIALIZED ('), [first, second], False),
+            ('hidden_key', source, [first, second + ',k'], False),
+            ('different_function', source, [first, second.replace('min(k)', 'max(k)')], False),
+            ('different_source', source.rstrip() + ', y AS (SELECT amount AS v,user_id AS k FROM business.orders) ',
+             [first, second.replace('FROM x', 'FROM y')], False),
+            ('distinct', source, [distinct, distinct], False),
+            ('filtered_call', source, [filtered, filtered], False),
+            ('fallible', source, [fallible, fallible], False),
+            ('global', source, [first, 'SELECT NULL,min(v),count(*) FROM x WHERE k>999'], False),
+        ]
+
+    def check_grouped_cte(name, prefix, arms, shared):
+        statement = prefix + ' UNION ALL '.join(arms)
+        expected = numeric_bag(native_expected(statement).elements())
+        actual = numeric_bag(query(statement))
+        assert actual == expected, (name, actual, expected)
+        if name in ('overlap', 'duplicate'):
+            assert max(actual.values()) >= 2, actual
+        if name == 'duplicate':
+            assert any(row[0] is None for row in actual), actual
+            assert all(count == 2 for count in actual.values()), actual
+        if name == 'empty':
+            assert not actual, actual
+        plan = distributed_explain(statement)
+        (root / f'cte-grouped-{name}.plan').write_text(plan)
+        expanded = bool(re.search(r'(?m)^(?:format 82 scope |region_fragment node \d+ format 82$)', plan))
+        assert expanded == shared, (name, plan)
+        print(f'PASS grouped CTE {name}, {sum(actual.values())} rows, expand={expanded}', flush=True)
+
     def check_distributed_sets_and_union():
         distributed_sets=[
             ('SELECT DISTINCT user_id FROM business.native_values',True),
@@ -341,6 +390,7 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         'recursive_cte_boundaries': check_recursive_cte_boundaries,
         'composition_and_ordering': check_composition_and_ordering,
         'distributed_sets_and_union': check_distributed_sets_and_union,
+        **{'grouped_cte_' + args[0]: partial(check_grouped_cte, *args) for args in grouped_cte_cases()},
         'materialized_shared_scope': check_materialized_shared_scope,
         'fallible_shared_cte_demand': check_fallible_shared_cte_demand,
         'pruned_shared_cte_expression': check_pruned_shared_cte_expression,

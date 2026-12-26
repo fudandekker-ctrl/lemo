@@ -566,7 +566,8 @@ void optimizer_rule_configuration() {
     const std::vector<std::pair<std::string, std::string>> rules{
         {"filter-pushdown", "PushDownPredicates"}, {"unused-columns", "ColumnPruning"},
         {"join-order", "ReorderJoin"}, {"join-order", "CostBasedJoinReorder"},
-        {"window-group-limit", "InferWindowGroupLimit"}, {"merge-count-branches", "lemo.native.MergeCountBranches"}};
+        {"window-group-limit", "InferWindowGroupLimit"}, {"merge-count-branches", "lemo.native.MergeCountBranches"},
+        {"merge-cte-aggregates", "lemo.native.MergeCTEAggregates"}};
     for (bool cbo : {false, true}) for (bool reorder : {false, true}) {
         NativePlanningOptions options;
         options.optimizer.cbo_enabled = cbo;
@@ -575,7 +576,7 @@ void optimizer_rule_configuration() {
         check(conf->cbo_enabled() == cbo && conf->join_reorder_enabled() == reorder,
             "Master CBO settings must reach the query independently");
     }
-    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "merge-count-branches", "all", "none"}) {
+    for (const std::string disabled : {"filter-pushdown", "unused-columns", "join-order", "window-group-limit", "merge-count-branches", "merge-cte-aggregates", "all", "none"}) {
         NativePlanningOptions options;
         options.optimizer.cbo_enabled = true;
         options.optimizer.cbo_join_reorder_enabled = true;
@@ -599,7 +600,7 @@ void optimizer_rule_configuration() {
             const auto calls = tracker->rules();
             const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
             for (const auto &[name, rule] : rules) {
-                const auto full_name = name == "merge-count-branches" ? rule : prefix + rule;
+                const auto full_name = rule.rfind("lemo.native.", 0) == 0 ? rule : prefix + rule;
                 if (bool(calls.count(full_name)) != (disabled != name && disabled != "all"))
                     throw std::runtime_error("unexpected optimizer invocation for " + rule + " with disabled=" + disabled);
             }
@@ -716,10 +717,10 @@ void default_batch_assembly() {
         auto optimizer=session->optimizer();
         const auto batches=optimizer->default_batches();
         // Fixed Optimizer.scala:173-275 and SparkOptimizer.scala:52-100,
-        // plus the read adapter's native preparation and optional count merge at
+        // plus the read adapter's native preparation and optional branch merges at
         // the start and end of the source optimizer sequence.
         const std::vector<std::string> expected{
-            "Native Window frame constants","Native Round scales","Merge native count branches",
+            "Native Window frame constants","Native Round scales","Merge native count branches","Merge native CTE aggregates",
             "Finish Analysis","Rewrite With expression","Eliminate Distinct","Inline CTE","Union",
             "LocalRelation early","Pullup Correlated Expressions","Subquery","Replace Operators","Aggregate",
             "Operator Optimization before Inferring Filters","Infer Filters","Operator Optimization after Inferring Filters",
