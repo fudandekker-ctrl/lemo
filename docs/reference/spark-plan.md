@@ -1056,11 +1056,15 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | 173–190 / normalized与withCachedData | normalization按原扩展规则顺序fold并记tracker调用及PlanChangeLogger；cache前执行assert_analyzed/assert_supported。原生会话的缓存登记表为空、没有归一化规则且normalized与已校验的analyzed是同一节点时，保留阶段clone并省略空查找；优化器仍校验自己的输入。其余情况在active session scope中将normalized.clone交给应用planning heap共享的CacheManager。登记/替换与剩余边界见[缓存生命周期](#sql-cache-lifecycle) |
 | 194–212 / optimizedPlan | commandExecuted在optimization计时之前完成；phase内调用optimizer.execute_and_track(with_cached_data.clone, tracker)，对结果set_analyzed，避免后续重复分析 |
 | 216–229 / sparkPlan | 先完成optimizedPlan再计planning；对优化LP副本构造ReturnAnswer，调用真实SparkPlanner并取首个候选，不另写策略选择器；保留源protected planner动态覆盖点 |
-| 231–250 / executedPlan | 先assert_optimized，planning内依源参数顺序求preparations，再clone候选并顺序应用物理规则。成功后才ready；失败保留原异常，不发布ready。普通sparkPlan完成本身不代表可执行 |
+| 231–250 / executedPlan | 先确认优化完成，再按会话提供的准备选项选择物理准备路径。准备成功后才通知 ready。仅取得 sparkPlan 不能证明已完成准备 |
 | 252–254 / lazyToRdd | 本批先executedPlan.execute、再读取typed session SQLConf，构造正式SQLExecutionRDD；源码参数顺序在C++显式顺序求值。成功/普通失败由独立LazyTry缓存；不直接返回父RDD绕过配置包装 |
 | 569–580 / prepareForExecution | 原foldLeft及逐规则/Preparations日志；返回物理树仍归后续SparkPlan/Task执行，不插入算子间导入、导出或物化 |
 | 73–76 / isLazyAnalysis | 普通lazy初始化，仅查主查询普通树和表达式中的LazyExpression，不进入表达式子查询；与阶段LazyTry区分 |
 | 68,500–517 / 身份及模式 | 原子query id、CommandExecutionMode及ShuffleCleanupMode三值描述；cleanup目前仅保留元信息，没有据此声明执行后文件删除或节点迁移能力 |
+
+[原生读会话](../../modules/query/integration/src/native_read_session.cpp)通过 `native_batch_preparation_options` 提供准备参数。[QueryExecution::executed_plan](../../modules/query/execution/src/query_execution.cpp) 有这些参数时，克隆候选并交给 `prepare_native_session_plan`。当动态分区裁剪开启、Exchange 复用关闭且不限定只复用广播时，先规划独立裁剪过滤。随后执行 `PlanSubqueries` 和原生批处理准备。启用 AQE 时再调用 `AdaptiveSparkPlanExec::prepare_initial_physical_plan`。
+
+无原生准备参数的分支调用无参 `preparations()`，基类实现抛出 `UnsupportedQueryExecutionPath`。另一个带 Session 参数的静态重载组装物理规则，两者的调用条件不同。原生读路径的接入不能外推到任意 Session 或完整 Spark 执行后端。
 
 各阶段使用已有LazyTry分别缓存成功结果和普通失败；多次getter不重做该阶段或重复副作用。assert_analyzed仍按每次调用向会话的analysis-error事件接口交付当前QueryExecution身份及AnalysisException，区别于只初始化一次的analysis_failed通知。分析、优化、候选与准备之间使用正式TreeNode.clone，保留输出身份/分析状态并隔离阶段后写入的tag。计时仍归QueryPlanningTracker，不额外创建另一份阶段状态表。
 

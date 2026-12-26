@@ -356,7 +356,7 @@ C++构建适配：InlineCTE虽然保留源optimizer目录/Rule身份，但被Che
 
 未内联定义的原最终降低已由[ReplaceCTERefWithRepartition](#replace-cte-ref-with-repartition)接入；这不等于完整CTE数据执行。
 
-剩余主干边界仍为CheckAnalysis剩余能力域及默认Analyzer、[CTE substitution](#cte-substitution)已按当前节点域移植，[ResolveWithCTE解析](#resolve-with-cte)已有，完整默认Analyzer及目录生产接线仍待完成、Hybrid与QueryExecution组合；不能由该准备规则证明PG SQL接受或完整CTE执行。DeduplicateRelations未定义节点分支及后端函数细节沿各owner待办，不阻塞当前规则结构。完整命令节点/真实Rand的源组合案例等未覆盖项，待其永久节点或DuckDB能力接入时补对应验证，不以fixture冒充执行证明。
+[CTE substitution](#cte-substitution) 已覆盖当前节点域。[Analyzer](../../modules/query/catalyst/src/analysis/analyzer.cpp) 在 Resolution 批次的类型转换规则之后装入 [ResolveWithCTE](#resolve-with-cte)。读会话的[分析入口](#analyzer-hybrid-entry)、[默认批次](#analyzer-default-batches)及 CheckAnalysis 各有适用范围。单条准备规则的验证不能证明 PG SQL 接受、目录解析或完整 CTE 执行。DeduplicateRelations未定义节点分支及后端函数细节沿各owner待办，不阻塞当前规则结构。完整命令节点/真实Rand的源组合案例等未覆盖项，待其永久节点或DuckDB能力接入时补对应验证，不以fixture冒充执行证明。
 
 <a id="resolution-validator"></a>
 ## 单次解析的身份管理与后序校验
@@ -3874,7 +3874,11 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 | 父类批次 | default_batches 调用 SparkOptimizer 的实现，保留 [Catalyst 默认序列](#optimizer-framework)及执行层扩展。 |
 | 父类批次之后 | 再准备窗口帧常量和窗口键，确保可选改写结束后仍有所需的值槽位。 |
 
-窗口帧常量、Round 精度和窗口键加入不可排除清单。计数分支合并可单独关闭。禁用 JoinOrder 同时排除 ReorderJoin 和 CostBasedJoinReorder，其余选项见[查询参数](query-parameters.md#optimizer-controls)。调用方无需统一排除旧夹具中的七条规则。
+窗口帧常量、Round 精度和窗口键加入不可排除清单。计数分支合并可单独关闭。调用方无需统一排除旧夹具中的七条规则。选项名称和默认值见[查询参数](query-parameters.md#optimizer-controls)。
+
+[查询配置](../../modules/query/integration/src/native_read_planning.cpp)在既有 `spark.sql.optimizer.excludedRules` 上追加全限定名。关闭 `JoinOrder` 同时排除 Operator Optimization 中的 `ReorderJoin` 和后续 Join Reorder 批次中的 `CostBasedJoinReorder`。只关闭 CBO 或成本重排时，后者直接返回输入，前者仍可按自身条件改写。不能仅凭最终 Join 顺序判断哪个规则执行过。
+
+[默认批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)在清理临时 CTE 信息、Pre CBO、早期下推和更新 CTE 统计之后进入 Join Reorder。搜索依赖[当前逻辑输入的统计](optimizer-statistics.md#实际消费者)。具体准入和搜索算法见[成本重排](#cost-based-join-reorder)。
 
 [default_batch_assembly](../../modules/query/integration/tests/native_read_planning_test.cpp) 逐项断言非空批次顺序、四组 FixedPoint(1)、两轮规则名一致且包含 OptimizeRand，以及 RewritePredicateSubquery 的保护。同一夹具还断言该会话未安装运行时 Bloom 过滤后端。这里核对的是源码断言，具体 SQL 的执行范围见[能力矩阵](../development/capabilities.md)。
 

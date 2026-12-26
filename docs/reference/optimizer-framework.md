@@ -52,11 +52,15 @@
 
 ## Spark 规划的优化与执行交接
 
-关系优化由 Catalyst Optimizer 与 SparkOptimizer 执行，物理策略由 SparkPlanner 选择。必要分布与排序准备在 QueryExecution 的 preparations 阶段完成，随后进入 RDD、Stage 和 Task 编译。类型、函数及任务片段的计算资格由 DuckDB 绑定与原生片段校验负责。
+[读查询入口](../../modules/query/integration/src/native_read_planning.cpp)在常规编译时创建 `NativeReadSession`，通过 `execute_plan` 交给 [QueryExecution](spark-plan.md#query-execution)。命中可复用结果计划且绑定成功时可以提前返回，不能从一次查询成功推断所有规则都已运行。
+
+1. **初始逻辑优化**由会话的 [ReadOptimizer](catalyst-rules.md#native-read-optimizer) 执行。它复用 `SparkOptimizer` 和 Catalyst 的默认批次，并在前后加入原生准备规则。批次内的排除与必要规则保护由 `Optimizer::batches` 处理。
+2. **物理规划和准备**由 SparkPlanner 选择候选。原生读会话提供 `NativeBatchPreparationOptions`，`QueryExecution::executed_plan` 在物理计划副本上准备子查询、分布和顺序等要求。后续 RDD、Stage、Task 编译仍须通过原生片段和 DuckDB 计算资格校验。
+3. **自适应优化**有独立的[准入与规则配置](spark-aqe.md#aqe-策略与执行入口)。初始规则的排除名单不自动传给 AQE。启用 AQE 也不能证明某个候选已被安装。
 
 <a id="初始自动广播的选择合同"></a>
 
-生产初始广播配置由 `prepare_native_read_query` 写入查询独立的 `spark.sql.autoBroadcastJoinThreshold`，`NativeReadSession` 将其捕获到 Planner 的 JoinSelectionOptions。`--query-auto-broadcast-enabled off` 使用负阈值关闭自动候选；开启时采用 `--query-broadcast-threshold-bytes` 的原整数值，零只接纳已知零大小，负值关闭自动候选。计划正确性校验、显式 hint 和其他合法策略仍按 Planner 合同处理。初始配置写入前冻结已有运行时阈值到 `spark.sql.adaptive.autoBroadcastJoinThreshold`，保持初始策略与 AQE 策略独立；AQE 总开关及子规则开关仍由原控制路径处理。源码见[查询配置写入](../../modules/query/integration/src/native_read_planning.cpp#L905)和[会话读取配置](../../modules/query/integration/src/native_read_session.cpp#L554)。
+生产初始广播配置由 `prepare_native_read_query` 写入查询独立的 `spark.sql.autoBroadcastJoinThreshold`，`NativeReadSession` 将其捕获到 Planner 的 JoinSelectionOptions。`--query-auto-broadcast-enabled off` 使用负阈值关闭自动候选；开启时采用 `--query-broadcast-threshold-bytes` 的值（`INT64_MIN` 归一为 -1），零只接纳已知零大小，负值关闭自动候选。计划正确性校验、显式 hint 和其他合法策略仍按 Planner 合同处理。初始配置写入前冻结已有运行时阈值到 `spark.sql.adaptive.autoBroadcastJoinThreshold`，保持初始策略与 AQE 策略独立；AQE 总开关及子规则开关仍由原控制路径处理。源码见[查询配置写入](../../modules/query/integration/src/native_read_planning.cpp)和[会话读取配置](../../modules/query/integration/src/native_read_session.cpp)。
 
 依据固定 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [JoinSelectionHelper.canBroadcastBySize](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala#L335)、[SQLConf 的 adaptive 阈值](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala#L883) 和 [JoinSelectionHelperSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/JoinSelectionHelperSuite.scala#L137)：按非负估计大小与初始/运行时阈值比较。Spark 未配置 adaptive 阈值时回落到初始值；Lemo 为保持现有 CLI 的初始/AQE 独立合同，显式保存修改初始值之前的 runtime fallback。`native_read_planning` 增加生产配置入口到真实 NativeReadSession/Planner 快照的默认、开关、负/零/自定义阈值及跨查询隔离断言；本次未编译、未运行这些断言或上游测试，也不据此声明完整 PG/Worker 广播选择已验收。
 

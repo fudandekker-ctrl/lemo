@@ -19,7 +19,7 @@
 | Broadcast 计算键 | checked 算术保留在 DuckDB Join 内，不能提前投影成为路由键；NULL、重复、空输入及错误语义保持 | 使用既有完整谓词和复制输入合同描述此计算域；双侧构建、NULL/重复/空输入及 checked 溢出已通过双 Worker 聚焦验证 |
 | 混合图自适应推进 | 上游物化、运行统计、读取合并、连接转换、Range 采样及最终 Result 在现有 owner 间连续交接 | 沿原 ASPE 规则、成本与 Stage 创建顺序接入普通全局 Range Sort 的混合 Single/Hash/Broadcast 图；聚合后 Range 已通过 AQE 开启、AQE 关闭、仅关闭合并三种模式的完整结果与顺序校验；Window、有限 Limit 与执行子查询暂不接入此准备路径 |
 
-`PlanningJobExecutor::run_exchanges` 和 `NativeJobCompilation::Action::ExchangePreparation` 是内部执行合同，不新增 Worker wire 协议。调用链见[准备 action 接口](../../modules/query/api/execution/include/lemo/query/compiled_query.hpp#L129)、[计划端调用](../../modules/query/integration/src/native_read_planning.cpp#L1149)和[DAG 执行](../../modules/query/runtime/master/src/query/dag_scheduler.cpp#L525)。准备回执仅观察原物化与版本，不成为第二份选中输出或有效性权威；继续执行及 FetchFailed 修复仍由 SQL 执行域、DAG 和 OutputTracker 负责。元信息读取包装沿用已经固定的来源版本。
+`PlanningJobExecutor::run_exchanges` 和 `NativeJobCompilation::Action::ExchangePreparation` 属于[内部准备接口](../../modules/query/api/execution/include/lemo/query/compiled_query.hpp)，沿用 Worker 协议。[规划端](../../modules/query/integration/src/native_read_planning.cpp)提交编译结果和目标 Exchange，经过[元信息读取包装](../../modules/query/integration/src/read/metadata_read_scope.cpp)时沿用固定来源版本。[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp)承接准备作业，[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)调用 [DAGScheduler::run_exchanges](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)。回执只描述原物化与版本。继续执行及 FetchFailed 修复仍由 SQL 执行域、DAG 和 OutputTracker 负责。
 
 准备编译使用常量 INTEGER 投影作为不执行的 Result 后缀，实际只提交 Exchange 生产域；聚合状态继续使用原 Shuffle 内部传输合同，公开 Result 的状态载体拒绝校验不豁免。普通 Result、编码往返及 snapshot 重放均不得将内部状态暴露为结果。Range 准备恢复使用原 ASPE 的 `with_new_children` 行为保留未变化 Exchange 的身份，避免丢失待接纳见证。
 
@@ -1922,7 +1922,11 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 <a id="aqe-strategy-consumer-matrix"></a>
 ### AQE 策略与执行入口
 
-以下范围以当前源码和各章节列出的夹具为依据。已接入的路径仍需在相应制品上运行验收。
+判断 AQE 是否生效时，先区分准备阶段准入、规则执行、候选安装三件事。
+
+- [读规划入口](../../modules/query/integration/src/native_read_planning.cpp)在尚无控制器时记录 `source_preparation_aqe_admission`。`configured`、`has_job_executor` 和 `aqe_enabled` 同时满足后，还要检查具体物理计划与缓存运行时才能得到 `eligible`。这条记录只说明准备阶段的资格。后续独立的 source Hash 路径另查读写模式、控制器、固定终端计划和 Hash 入口条件。表写入编译要求静态执行策略。
+- [AQEOptimizer](../../modules/query/execution/src/adaptive/aqe_optimizer.cpp)使用会话提供的 SQLConf。它依次组装空关系传播、动态 Join 选择、消除 Limit、单行计划优化及用户运行时扩展。动态 Join 选择执行一次，其余批次按构造时捕获的迭代上限求固定点。`spark.sql.adaptive.optimizer.excludedRules` 单独按规则名排除，并移除因排除而变空的批次。原本为空的扩展批次仍保留。
+- 规则产出候选后，还须校验读域、输出属性和物化代次，并核对安装回执。有效输出与恢复权威见[自适应修订合同](../design/planning/adaptive.md)。下表列出源码和具名夹具覆盖的入口，运行结论按各自制品和用例限定。
 
 | 策略 | 已接入的执行入口 | 剩余边界 |
 |---|---|---|

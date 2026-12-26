@@ -62,12 +62,19 @@
 
 | 消费层 | 当前使用的信息 | 边界 |
 |---|---|---|
+| Catalyst 逻辑计划与 CBO | [扫描报告](#catalyst-v2-source-statistics)中的可选行数、逻辑大小和列统计 | 依当前输出的 ExprId 绑定。列统计可用性和是否进入 Join 搜索分别判断 |
 | DuckDB 规划代理 | rows_known=true 的来源总行数及可靠类型化列范围 | 行数仅为 estimated cardinality；列范围供原生优化器证明谓词/空 Join，不提供 NULL 性、分布或最大行数证明 |
 | 分布式 PhysicalPlan | 独立已知的 rows、stored bytes，以及匹配字段的 average_width | 按下节规则生成可选规模估计；不是 Hash 内存或网络流量保证 |
 | 自动广播 | 合法侧的可选规模 bytes | 未知侧不参与，关闭自动规则或没有合格候选时保持保守方案 |
 | AQE | 已验收、选中且代际有效的 Attempt 输出 rows/bytes | 不提供 Shuffle 列统计，不改变输出选择权威 |
 
-来源的 NDV、NULL、常见值等仍按来源合同保存和校验；当前原生桥接未将它们整体注册为 DuckDB 列统计，也未实现以这些指标为输入的通用关系选择率传播。直方图、联合 NDV 和相关性尚未实现。可合并的 HLL 仅用于 [N10](#ndv-packed) 受管分组观测。不能从统计字段存在推断 Filter 选择率、Join 中间 NDV、聚合组数或 CPU/I/O 成本已可估算。
+**成本估算与执行证明**
+
+- [FilterEstimation](../../modules/query/catalyst/src/plans/logical/stats_estimation/filter_estimation.cpp) 对支持的谓词使用 NULL 数、NDV、范围或直方图等信息。[JoinEstimation](../../modules/query/catalyst/src/plans/logical/stats_estimation/join_estimation.cpp) 对满足条件的连接键使用 NDV 或直方图估算。具体估算值依赖表达式和统计完整性。
+- [AggregateEstimation](../../modules/query/catalyst/src/plans/logical/stats_estimation/aggregate_estimation.cpp) 要求子计划行数已知。分组表达式须为有 NDV 和 NULL 计数的属性。每列按 NDV 加可能的一个 NULL 组计算，乘积以输入行数为上限。无分组键时估为一行。该乘积不能作为多列联合 NDV 的观测值。
+- [成本 Join 重排](catalyst-rules.md#cost-based-join-reorder)在检查输入数、阈值和条件后，按顺序读取各输入的行数。已知零行通过行数检查，缺失行数则停止本次搜索。仅有默认大小时，行数仍未知。
+
+这些估计服务于 Catalyst。原生桥接没有把所有指标注册为 DuckDB 列统计，固定来源也不从常见值频率生成直方图。受管分组观测的 HLL 见 [N10](#ndv-packed)。逻辑估计不能作为裁剪证明、实际内存占用或 CPU、I/O 耗时。
 
 <a id="ndv"></a>
 ## 列不同值数（NDV）专项
@@ -493,7 +500,11 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 [ScanStatistics](../../modules/query/catalyst/include/lemo/catalyst/connector/read/statistics.hpp)现在承接固定源 Statistics/ColumnStatistics/Histogram/HistogramBin 的完整可选报告字段：rows、计划 bytes、NDV、typed min/max、NULL count、avg/max length 和等高 histogram。NamedReference 以不可变 fieldNames 路径值快照交接，保留单个带点字段名与多段嵌套路径的区别；不持有 provider/LP 图，不解析显示名称，也不复制 JVM Object 值转换。端点为真实 DuckDB Value，并经既有 native 值资格取得 owned 快照；未知指标仍为空，不以零替代。
 
-[DataSourceV2Relation::transform_v2_stats](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp)是 raw relation fallback 与 [ScanRelation](../../modules/query/catalyst/src/plans/logical/data_source_scan_relation.cpp)的同一转换。报告的 rows/bytes 独立覆盖各自默认值，列指标逐项保留并转成原 ColumnStat/AttributeMap；原生类型/collation/附件、负计数或长度及非法 histogram 边界明确校验，损坏报告不吞成“无统计”。ScanRelation 沿固定源 computeStats 不读取 scan.read_schema，也不在统计路径校验 output/scan 布局；报告按当前 output 名称精确匹配并挂到当前 ExprId，显示名称不同就不移接该列统计。输出/schema 执行资格核验仍在 native read 与 BatchScan 边界；只有原子根字段路径被绑定，嵌套字段路径和不在实际输出中的列不擅自摊平或继承。raw relation 的非 testing 路径沿 source SupportsRead→new_scan_builder→build→可选 reporter，缺 reporter 返回 source size-only 默认；testing 仍在下推前访问时报 internal error。无 builder/Scan 或 provider 真实异常直接失败，不调用旧关系 Planner 或执行 query rows。
+[DataSourceRelationBase::compute_stats](../../modules/query/catalyst/src/plans/logical/data_source_relation.cpp) 在下推前访问原始关系时，测试模式报内部错误。普通模式经 `SupportsRead` 创建 ScanBuilder 并构造 Scan。缺失必要接口、构造失败或提供者抛错时直接失败。[DataSourceScanRelation::compute_stats](../../modules/query/catalyst/src/plans/logical/data_source_scan_relation.cpp) 则使用已有的 Scan。
+
+两条路径都通过 `SupportsReportStatistics` 获取报告。缺少该接口时只使用配置的默认大小，行数未知。收到报告时，`DataSourceRelation::transform_scan_stats` 分别处理行数与大小，缺失大小沿用默认值，已知零值保留。两处调用都未传入可选的 `read_schema`，因此按当前输出名称精确匹配单段列路径，并将统计绑定到当前 ExprId。显示名不匹配、嵌套路径或不在输出中的列不会自动继承。
+
+转换时校验已匹配列的计数、长度、端点类型和直方图边界。非法报告会报错。输出与读取布局的执行资格仍由原生读取和 BatchScan 边界检查。
 
 [NativeFixedScan](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)只从本查询不可变固定来源袋读取已有事实，以 schema 字段 ID 和完整 `LogicalType` 对应 ColumnStatistics。现有可用证据的 NDV/NULL count 在 Long 域及已知 rows 内独立上报；矛盾 NDV 不裁成虚假精确数。整数/DATE 范围复用 `statistics_has_exact_range` 的原证据门槛，生成同原生类型的端点；VARCHAR/BLOB 已知非负有限的平均 payload bytes 向上取整交 Long avgLen，不把它当 maxLen。缺失/非法/溢出或类型不合格的单项保持未知。未使用数据页扫描、MCV 合成 histogram 或 NDV 袋相加；maxLen/histogram/更广端点的 native producer 仍待相应真实事实。原 stored bytes 继续不写入 Catalyst sizeInBytes。
 
