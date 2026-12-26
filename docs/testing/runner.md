@@ -86,7 +86,7 @@ native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快�
 
 Python 准备使用 CPython 3.12（默认优先选择已安装的 `python3.12`，可显式 `--venv-python`），从 `downloads/python/` 以 `--no-index --require-hashes` 和固定 requirements 安装，禁止索引查询及版本检查。当前材料覆盖 macOS ARM64、Linux x86_64；其他平台或 Python ABI 需先将对应版本及摘要的材料加入清单。原生 HDFS writer 从固定 Git bundle 导入原始 commit 后，Cargo 在离线模式下消费完整锁定 vendor 源码，不访问 crates.io 或 GitHub。
 
-`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 只使用宿主机的一份固定材料目录：站点 `downloads_dir` 默认 `remote_parent/lemo-downloads`，也可用 `--nightly --downloads-dir /remote/materials` 覆盖（此时参数是远端宿主路径，不是本机路径）。首次由操作端将已展开 LFS 的 `downloads/` 内容放齐到该目录，材料更新时补齐归档并更新清单；nightly 不自动重传材料。源码快照只保留下载清单、Python requirements 和说明，排除归档/wheels/crates；准备前先核对远端清单与当前项目一致，再以只读 `/downloads` 挂载，容器内经同一个 `--downloads-dir /downloads` 读取。缺目录或清单不匹配直接停止，已有材料继续逐个验证固定摘要。大文件上传时限仍保留按大小计算及 300 秒下限，但不再以延长时限替代材料复用。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
+`python3 scripts/run_tests.py --tests repository_downloads --list` 后执行同一选择，可核验全量归档和缺失/损坏/LFS 指针拒绝行为；`--tests repository_downloads_python` 经 runner 在自己的隔离 Python 环境验证本地 wheel 安装。不运行引擎或 SQL。远端 nightly 只使用宿主机的一份固定材料目录：站点 `downloads_dir` 默认 `remote_parent/lemo-downloads`，也可用 `--nightly --downloads-dir /remote/materials` 覆盖（此时参数是远端宿主路径，不是本机路径）。首次可显式执行 `python3 scripts/build_package.py --initialize-downloads`，仅允许默认共享路径不存在且使用本仓库展开的材料。入口在本地和远端分别校验清单文件，独立暂存后无覆盖发布，并在打包目录记录 `downloads-initialized.json`。已有目录或冲突时停止。材料更新时补齐归档并更新清单；nightly 不自动重传材料。源码快照只保留下载清单、Python requirements 和说明，排除归档/wheels/crates；准备前先核对远端清单与当前项目一致，再以只读 `/downloads` 挂载，容器内经同一个 `--downloads-dir /downloads` 读取。缺目录或清单不匹配直接停止，已有材料继续逐个验证固定摘要。大文件通过正式 Remote 以至多 16 MiB 的块传输，每块确认目标偏移与长度，共享原有的按大小计算的总时限（默认最低 300 秒），但不再以延长时限替代材料复用。更新依赖时同时修改原 pin、归档及清单，不将安装目录、对象文件、凭据或测试数据加入此目录。
 
 ## 选择范围与模式
 
@@ -693,7 +693,11 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 | 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
 | 执行测试：`python3 scripts/run_tests.py` | `--nightly`、`--tpcds-lemo-once` 或 `--tpcds-trace Q...`，以及 `--nightly-deployment <部署目录>` | 消费该部署，执行已选择的测试、oracle 和比较，生成 `nightly.html` 及原始记录，清理本次实例。失败直接报错，不隐式编译或重新部署 |
 
-nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `prepare_dev.py --with-metadata`。安装阶段的 control 容器仍使用原 CPU/内存预算，由正式 `start_role.py common` 监督两个独立的 metastore/Master 进程；一个退出即停止另一个，正常停止先退出 Master 再退出 metastore。这是 common 的进程部署，不是 standalone 同进程模式。安装客户端在宣布 `lemo.ready` 前通过 metastore CREATE 和标准文件导入初始化固定数据；测试阶段不再初始化。数据量、SQL、轮次和 Worker 预算保持。远端 Linux 打包/部署尚未运行验收。
+nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `prepare_dev.py --with-metadata`。安装阶段的 control 容器仍使用原 CPU/内存预算，由正式 `start_role.py common` 监督两个独立的 metastore/Master 进程；一个退出即停止另一个，正常停止先退出 Master 再退出 metastore。这是 common 的进程部署，不是 standalone 同进程模式。安装客户端在宣布 `lemo.ready` 前挂载[只读 Iceberg 目录](../guides/tables/external-catalog.md)，用 PG 映射 `external_tpcds`、创建 `business` 内表，逐表执行 `INSERT INTO business."表名" SELECT * FROM external_tpcds."表名"`，检查写入行数与提交后行数。失败或未知结果终止该次部署。测试阶段不再初始化，数据量、SQL、轮次和 Worker 预算保持。
+
+默认站点沿用现有 HA 名称 `cspark-hdfs3` 和 Spark 安装目录，PG 17.4 源包从站点共享材料目录的 `postgresql/` 读取。站点使用 `hdfs_dataset.prefix` 下的 `iceberg/` 作为一次性发布的固定仓库。安装阶段先检查站点已有的固定数据，在服务启动前准备该目录。首次缺少目录时，控制端通过已有 Remote 传输固定 Parquet 副本，复用 runner 的 CPython 3.12 与离线 PyIceberg/PyArrow 环境运行 `scripts/nightly/publish_iceberg.py`。每批校验原始输入摘要和写回值，每表提交一个快照，核对文件集合和总行数，在独立临时目录上传并核对归档 SHA-256 后以 HDFS rename 发布。首次准备需要控制端容纳源副本、输出和归档，站点需有创建固定目录的权限。发布后目录由站点长期保留，部署清理不删除它。后续直接验证 publication.json 的来源、仓库位置和所列文件 SHA-256，缺失或冲突即失败。版本变动需发布到新的数据集前缀。Spark 和 oracle 继续使用原 Parquet，Lemo 用新系列标记记录初始化方式。
+
+自备站点可提前用同一发布工具准备。参数依次为固定 Parquet 根目录、尚不存在的本地输出目录和最终可见的仓库 URI。在非 HDFS 的本地模式下将输出挂到 `/work/dataset/iceberg`，发布 URI 用 `file:///work/dataset/iceberg`。对象存储 trace 使用 `object_source.prefix` 下的 `iceberg/`，S3 使用固定索引，须由站点预发布。该专项无默认 HDFS 的发布文件逐一摘要检查。
 
 `--nightly-site <站点文件>` 在编译和部署时选择环境；未指定时读取 `LEMO_NIGHTLY_SITE` 或默认站点。第三阶段使用部署记录中的站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
 
@@ -721,7 +725,7 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 HDFS 站点可用 `hdfs_writer_root` 指向远端完整的只读写入器安装目录，打包入口透传 `--hdfs-writer-root` 并沿用来源校验。默认使用 WebHDFS 导入受管表。可选的 `hdfs_dataset.table_write_backend` 仅接受 `native`，启用原生 HDFS 表写入，保留既有 WebHDFS 端点校验和原生读取配置。
 
-安装阶段等待 `lemo.ready` 包含托管表导入和 PG 外表注册。站点的 `lemo_ready_timeout_seconds` 默认为 180 秒，设为 0 时仅取消这段等待的总时限。客户端报错、容器退出或 OOM 仍会终止安装，单次导入、Spark 就绪和 SQL 执行的超时不变。
+安装阶段等待 `lemo.ready` 包含 PG 外表注册、受管表建表与 SQL 写入及行数核对。站点的 `lemo_ready_timeout_seconds` 默认为 180 秒，设为 0 时仅取消这段等待的总时限。客户端报错、容器退出或 OOM 仍会终止安装，Spark 就绪和各条 SQL 执行的超时不变。
 
 完整 nightly 的单条 SQL 等待由站点 `nightly_query_timeout_seconds` 在安装时固定，默认 300 秒，支持 1–3540 秒。该值统一用于 PG 语句、Task 执行与准入、Spark 作业组取消和 DuckDB 中断。PG 客户端与 RPC 额外保留 60 秒，整轮等待按 SQL 数量和单条预算留出余量。预算超过 300 秒时，计时外的 Worker 空闲等待也使用该预算，否则仍为 60 秒。非默认值单列报告系列。单轮和 trace 不使用该覆盖。
 

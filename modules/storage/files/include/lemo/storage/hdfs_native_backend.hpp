@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/storage/hdfs.hpp"
+#include <vector>
 
 namespace lemo {
 namespace hdfs_detail {
@@ -23,6 +24,7 @@ public:
 };
 class HdfsNativeBackend : public HdfsReadBackend {
 public:
+    virtual std::vector<std::string> directories(const std::string &uri) = 0;
     virtual bool closed(const std::string &uri) = 0;
     virtual void remove(const std::string &uri) = 0;
 };

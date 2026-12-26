@@ -975,7 +975,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const bool table_operation = reading || writing || verb=="create" || describing;
         std::unique_lock<std::shared_timed_mutex> catalog_write(catalog_changes, std::defer_lock);
         std::shared_lock<std::shared_timed_mutex> catalog_read(catalog_changes, std::defer_lock);
-        if (verb=="manage" || verb=="catalog-attach" || verb=="catalog-detach")
+        if (verb == "catalog-attach") {
+            identifier(call.operation);
+            identifier(call.name);
+            router->attach(call.operation, call.name, call.connector, call.root, [&] { catalog_write.lock(); });
+            return {};
+        }
+        if (verb=="manage" || verb=="catalog-detach")
             catalog_write.lock();
         else
             acquire(catalog_read, trace.catalog);
@@ -1046,11 +1052,25 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require((namespace_action && action!="namespace-drop") || call.properties.empty(),"unexpected management properties");
             router->manage(call.operation,action,call.name,call.ns,call.properties);return response;
         }
-        if(verb=="catalog-attach") {identifier(call.operation);identifier(call.name);router->attach(call.operation,call.name,call.connector,call.root);return response;}
         if(verb=="catalog-detach") {identifier(call.operation);identifier(call.name);router->detach(call.operation,call.name);return response;}
         if(verb=="catalog-refresh") {identifier(call.name);router->refresh(call.name);return response;}
         table_identifier(target);
-        if(router->external(target.catalog))throw MetadataError(MetadataErrorCode::Unsupported,"external catalog is metadata-only; execution and writes unsupported");
+        if (router->external(target.catalog)) {
+            if (verb != "begin-read")
+                throw MetadataError(MetadataErrorCode::Unsupported,
+                    "external catalog is metadata-only for management and writes; only fixed scans are supported");
+            require(call.transaction_id.size() <= 16384 && call.transaction_id.find('\0') == std::string::npos,
+                    "invalid external scan identity");
+            auto source = router->prepare_description(target, {});
+            table_write.unlock();
+            catalog_read.unlock();
+            // No SqliteStore acquisition or release. The external system owns retention.
+            response.read = router->plan_read(std::move(source), call.expected_id, call.revision,
+                                              call.transaction_id, check);
+            return response;
+        }
+        if (verb == "begin-read" && is_external_table_id(call.expected_id))
+            throw MetadataError(MetadataErrorCode::Conflict, "external mount replaced by internal catalog");
         if (verb == "create") {
             response.read=create_table(call.table,call.operation,call.schema,false);
             return response;

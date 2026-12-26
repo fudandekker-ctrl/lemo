@@ -519,9 +519,20 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
             result.snapshot=SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
         }
         require(bool(scope),"missing execution read scope");
-        auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id,check_cancelled).table_id,
-                                      equality,snapshot_only,check_cancelled);
+        auto bound = snapshot;
+        std::string expected_id;
+        if (!bound) {
+            const auto head = client.describe_table(id, check_cancelled);
+            expected_id = head.table_id;
+            if (head.ownership == "external")
+                bound = SourceSnapshot{head.table_id, head.revision, head.metadata, head.snapshot};
+        }
+        auto read = scope->acquire(id, bound ? bound->catalog_revision : 0,
+                                   bound ? bound->table_id : expected_id, equality, snapshot_only, check_cancelled);
         const SourceSnapshot fixed{read.table_id,read.revision,read.metadata,read.snapshot};
+        if (bound) require(bound->table_id == fixed.table_id && bound->catalog_revision == fixed.catalog_revision &&
+                           bound->metadata_uri == fixed.metadata_uri && bound->snapshot_id == fixed.snapshot_id,
+                           "fixed read differs from bound source snapshot");
         if (!read.pinned_iceberg_uuid.empty()) {
             StartupTrace timing("master","query.managed_manifest");
             require(snapshot_only && read.files.empty(),"unexpected snapshot-only metadata reply");

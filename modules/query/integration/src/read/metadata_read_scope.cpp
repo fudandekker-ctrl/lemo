@@ -153,6 +153,27 @@ public:
                          std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
                          const CancellationContext &cancelled) override {
         cancelled();
+        // The service validates the full mount-scoped identity. No managed
+        // acquisition, release or recovery intent is needed for external files.
+        if (is_external_table_id(expected_id)) {
+            std::string address;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                require(state.desired == -1 && requested_end < 0, "read scope already closing");
+                address = state.endpoint;
+            }
+            const auto request = token();
+            auto read = MetadataClient(Endpoint::parse(address)).begin_read_transaction(
+                table, request, revision, expected_id, {}, false, cancelled);
+            require(read.transaction_id == request && read.table_id == expected_id &&
+                    read.revision == revision && read.table.catalog == table.catalog &&
+                    read.table.ns == table.ns && read.table.name == table.name &&
+                    read.pinned_iceberg_uuid.empty(), "external scan differs from requested identity/version");
+            std::lock_guard<std::mutex> guard(mutex);
+            require(state.desired == -1 && requested_end < 0, "read scope already closing");
+            acquired.push_back({table, {read.table_id, read.revision, read.metadata, read.snapshot}, read.schema});
+            return read;
+        }
         std::string id,endpoint,scope_id;
         {std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1,"read scope already closing");
             if (lemo_query_trace_enabled()) capture_log([&] { scope_id = state.id; });

@@ -18,6 +18,11 @@ struct MetadataIntegerEquality { uint32_t field_id; int64_t value; };
 struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
+// External identities are scoped by the mount's 16-byte hex ID. This
+// distinguishes stateless reads, but never substitutes for a full ID match.
+inline bool is_external_table_id(const std::string &id) {
+    return id.size() > 33 && id[32] == ':' && id.find_first_not_of("0123456789abcdef") == 32;
+}
 using MetadataProperties = std::map<std::string, std::string>;
 enum class IcebergRowWriteCommand { Delete = 1, Update = 2, Merge = 3 };
 enum class IcebergRowWriteMode { CopyOnWrite, MergeOnRead };

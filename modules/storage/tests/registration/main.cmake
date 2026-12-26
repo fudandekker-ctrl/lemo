@@ -36,6 +36,21 @@ macro(lemo_register_storage_tests_part_087)
     add_test(NAME pg_iceberg_tpcds_partition COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_tpcds_partition --scenario partitioned_tpcds_compaction -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --tpcds-partition)
     set_tests_properties(pg_iceberg_tpcds_partition PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
     add_test(NAME pg_iceberg_schema_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_schema_recovery --scenario schema_recovery -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --schema-recovery-only)
+    add_test(NAME pg_external_iceberg COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_external_iceberg --scenario external_sql_append
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_external_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" local "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_external_iceberg PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    add_test(NAME pg_external_iceberg_hdfs COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_external_iceberg_hdfs --scenario external_sql_append_hdfs
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_external_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" hdfs "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_external_iceberg_hdfs PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    add_test(NAME pg_external_iceberg_hdfs_real COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_external_iceberg_hdfs_real --scenario external_sql_append_hdfs_real
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_external_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" hdfs-real "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_external_iceberg_hdfs_real PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+    add_test(NAME pg_external_iceberg_s3 COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_external_iceberg_s3 --scenario external_sql_append_s3
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_external_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" s3 "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_external_iceberg_s3 PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    add_test(NAME pg_external_iceberg_rest COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_external_iceberg_rest --scenario external_sql_append_rest
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_external_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" rest "${LEMO_DUCKDB_EXTENSIONS}")
+    set_tests_properties(pg_external_iceberg_rest PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     add_test(NAME pg_iceberg_create_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_create_recovery --scenario create_recovery -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --create-recovery-only)
     set_tests_properties(pg_iceberg_create_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     set_tests_properties(pg_iceberg_schema_recovery PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)

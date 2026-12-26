@@ -176,6 +176,9 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
 std::string WebHdfsReader::status_json(const std::string &uri, std::string *not_found_body) const {
     return measured_get(url(uri, "GETFILESTATUS"), 1048576, false, not_found_body);
 }
+std::string WebHdfsReader::listing_json(const std::string &uri) const {
+    return measured_get(url(uri, "LISTSTATUS"), 8 * 1024 * 1024, false);
+}
 std::string WebHdfsReader::located_blocks_json(const std::string &uri) const {
     return measured_get(url(uri,"GET_BLOCK_LOCATIONS")+"&offset=0&length=1",1048576,false);
 }

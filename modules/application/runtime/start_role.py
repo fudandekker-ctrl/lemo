@@ -57,7 +57,8 @@ def launch_spec(role, config, release=RELEASE):
             raise ValueError('invalid metadata storage environment')
         validate_environment(storage)
         for key, value in storage.items():
-            if key not in ('LEMO_METADATA_WAREHOUSE_URI','AWS_REGION') and not key.startswith(('LEMO_STORAGE_HDFS_','LEMO_STORAGE_S3_')):
+            if key not in ('LEMO_METADATA_WAREHOUSE_URI', 'LEMO_METADATA_ICEBERG_REST_ENDPOINT',
+                           'LEMO_METADATA_ICEBERG_REST_TOKEN_FILE', 'AWS_REGION') and not key.startswith(('LEMO_STORAGE_HDFS_','LEMO_STORAGE_S3_')):
                 raise ValueError('invalid metadata storage environment key ' + repr(key))
             env[key] = str(value)
     else:

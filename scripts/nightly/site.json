@@ -5,14 +5,14 @@
   "dataset": "/mnt/disk1/codex-tpcds99-sf10-20261028/dataset",
   "dataset_manifest_sha256": "4aa323d574f8d53125b494d6ba7ee29cd07dea3dd2013b4e0aaab03bd346f156",
   "hdfs_dataset": {
-    "prefix": "hdfs://lemo-hdfs3/benchmarks/tpcds/sf10-20261028-4aa323d5/",
-    "hadoop": "/mnt/disk2/lemo-hdfs-three-node-20261106/backends/hadoop-3.4.2",
-    "conf": "/mnt/disk2/lemo-hdfs-three-node-20261106/hdfs/conf"
+    "prefix": "hdfs://cspark-hdfs3/benchmarks/tpcds/sf10-20261028-4aa323d5/",
+    "hadoop": "/mnt/disk2/cspark-hdfs-three-node-20261106/backends/hadoop-3.4.2",
+    "conf": "/mnt/disk2/cspark-hdfs-three-node-20261106/hdfs/conf"
   },
   "dependencies": "/mnt/disk1/lemo-native-dependencies-20261103/3a494315f5b386d9a51f0e38",
   "hdfspp_archive_cache": "/mnt/disk1/lemo-hdfspp-source-archives-20261110",
   "grpc_archives": "/mnt/disk1/codex-tpcds-framework-overhead-20261103/src/.deps/grpc-downloads",
-  "spark": "/mnt/disk1/codex-lemo-comparison-20261028/spark",
+  "spark": "/mnt/disk1/codex-cspark-comparison-20261028/spark",
   "java": "/usr/lib/jvm/java-1.8.0-openjdk-1.8.0.181-7.b13.el7.x86_64",
   "java_sha256": "afa56facdd3e85cf9bc4990bc87086e464716155395304ec290650daa5037c4e",
   "oracle_python": "/mnt/disk1/codex-tpcds-status-updates-20261029/python-deps",
@@ -54,7 +54,7 @@
   "deadline_seconds": 144000,
   "auth_file": "~/.config/lemo/nightly-auth.json",
   "spark_jars_sha256": "5a50ed8a9669cbcc93cca4b5d116efd379c8d9d51fa54e5198f83877d4da4f44",
-  "pg_archive": "/mnt/disk1/lemo-bench-main-00ab90cb-20261104/postgresql-17.4.tar.bz2",
+  "pg_archive": "/mnt/disk1/lemo-downloads/postgresql/postgresql-17.4.tar.bz2",
   "java_tzdb": "/usr/share/javazi-1.8/tzdb.dat",
   "java_tzdb_sha256": "37f65482d939012ff32391166df1b42d2eb7cf6330fc55946c8cc8a2806785b1",
   "host_memory_reserve": "16g",

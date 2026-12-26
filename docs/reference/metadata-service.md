@@ -88,7 +88,9 @@ BeginReadTransaction 请求新增 expected_table_id；生产执行从固定来�
 
 ## 描述与能力
 
-Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提供者类别为 internal，底层类型仍是 `sqlite-iceberg`；新增外部提供者类别为 external，类型分别是 `iceberg-hadoop-local` / `hudi-cow-local`。旧 managed 标志只表达已有写入管理归属，不代表挂接了第三方连接器。
+外部 Iceberg 的 BeginReadTransaction 使用已绑定的挂载 ID 与来源 UUID 组合、正 revision 和请求 ID。服务复制挂载后在锁外读取精确版本并返回文件清单，调用方同时核对完整元信息 URI 和原生 snapshot。此响应不创建持久读取，不能对它调用内表完成接口。外部扫描没有持久保护期，文件保留由来源负责。受管表原有的获取、结束和恢复语义保持。
+
+Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提供者类别为 internal，底层类型仍是 `sqlite-iceberg`；新增外部提供者类别为 external，类型见[外部目录](../guides/tables/external-catalog.md)。旧 managed 标志只表达已有写入管理归属，不代表挂接了第三方连接器。
 
 表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
 

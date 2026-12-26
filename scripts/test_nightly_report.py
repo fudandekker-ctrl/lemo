@@ -1,5 +1,6 @@
 """Isolated workflow fixtures; never connect to remote hosts or execute SQL."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -26,20 +27,21 @@ class NightlyReport(unittest.TestCase):
             for size in (1, 1200 * 1024 * 1024):
                 with archive.open('wb') as stream:
                     stream.truncate(size)
-                with patch('nightly_remote.subprocess.run') as run:
+                sent = []
+                def receive(command, **kwargs):
+                    self.assertTrue(kwargs['check'])
+                    sent.append((len(kwargs['input']), kwargs['timeout']))
+                with patch('nightly_remote.subprocess.run', new=receive):
                     remote.upload(archive, '/remote/source.tar.gz')
-                kwargs = run.call_args.kwargs
-                self.assertTrue(kwargs['check'])
-                self.assertTrue(kwargs['stdin'].closed)
-                if size == 1:
-                    self.assertEqual(kwargs['timeout'], 300)
-                else:
-                    self.assertGreaterEqual(kwargs['timeout'], 1200)
+                self.assertEqual(sum(n for n, _ in sent), size)
+                self.assertLessEqual(max(n for n, _ in sent), 16 * 1024 * 1024)
+                self.assertEqual(sent[0][1], 300 if size == 1 else 1260)
+                self.assertTrue(all(a[1] >= b[1] > 0 for a, b in zip(sent, sent[1:])))
             with patch('nightly_remote.subprocess.run',
                        side_effect=subprocess.TimeoutExpired('fixture', 1260)) as run:
                 with self.assertRaises(subprocess.TimeoutExpired):
                     remote.upload(archive, '/remote/source.tar.gz')
-            self.assertTrue(run.call_args.kwargs['stdin'].closed)
+            run.assert_called_once()
 
     def test_compiler_cache_mount_is_shared_without_worktree_paths(self):
         from nightly_remote import compiler_cache_settings
@@ -95,8 +97,33 @@ class NightlyReport(unittest.TestCase):
 
 
 
-    def test_nightly_passes_cache_locations_to_the_shared_preparation_entry(self):
+    def test_missing_build_inputs_fail_together_before_source_upload(self):
+        import subprocess
         from unittest.mock import Mock
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'downloads').mkdir()
+            (root / 'downloads/manifest.json').write_text('{}')
+            deployment = object.__new__(Deployment)
+            deployment.site = {k: str(root / k) for k in ('spark', 'java', 'java_tzdb', 'pg_archive')}
+            deployment.site['downloads_dir'] = str(root / 'downloads')
+            deployment.base = str(root / 'run')
+            deployment.remote = Mock()
+            def verify(command, **kwargs):
+                result = subprocess.run(command, capture_output=True, text=True, **kwargs)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('manifest.json: OK', result.stdout)
+                for suffix in ('pg_archive', 'java_tzdb', 'java/bin/java', 'spark/jars'):
+                    self.assertIn(str(root / suffix), result.stderr)
+                raise RuntimeError('missing inputs')
+            deployment.remote.run.side_effect = verify
+            with self.assertRaisesRegex(RuntimeError, 'missing inputs'):
+                deployment.prepare(root, {}, 4, {})
+            deployment.remote.upload.assert_not_called()
+
+    def test_nightly_passes_cache_locations_to_the_shared_preparation_entry(self):
+        from unittest.mock import Mock, patch
         from nightly_remote import Deployment
         for explicit in (False, True):
             with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as temp:
@@ -123,7 +150,8 @@ class NightlyReport(unittest.TestCase):
                 deployment.launch = Mock(return_value='build')
                 deployment.docker = Mock(return_value='')
                 deployment.build_step = Mock(side_effect=RuntimeError('shared preflight rejected inputs'))
-                with self.assertRaisesRegex(RuntimeError, 'shared preflight rejected inputs'):
+                deployment.site['spark_jars_sha256'] = '5' * 64
+                with self.assertRaisesRegex(RuntimeError, 'shared preflight rejected inputs'), patch('nightly_remote.verify_spark'):
                     deployment.prepare(Path(temp), {'source_sha256': 'fixture'}, 4, {})
                 deployment.build_step.assert_called_once()
                 command = deployment.build_step.call_args.args[1]
@@ -149,7 +177,7 @@ class NightlyReport(unittest.TestCase):
                 self.assertTrue(any('scala.tools.nsc.Main' in call.args for call in deployment.docker.call_args_list))
 
     def test_nightly_preflight_and_build_receive_the_same_preparation_arguments(self):
-        from unittest.mock import Mock
+        from unittest.mock import Mock, patch
         from nightly_remote import Deployment
         with tempfile.TemporaryDirectory() as temp:
             deployment = object.__new__(Deployment)
@@ -169,7 +197,8 @@ class NightlyReport(unittest.TestCase):
             deployment.docker = Mock(side_effect=lambda *args, **kwargs:
                 json.dumps({'dependency_preflight': plan}) if 'cat' in args else '')
             deployment.build_step = Mock(side_effect=RuntimeError('stop before native build'))
-            with self.assertRaisesRegex(RuntimeError, 'stop before native build'):
+            deployment.site['spark_jars_sha256'] = '5' * 64
+            with self.assertRaisesRegex(RuntimeError, 'stop before native build'), patch('nightly_remote.verify_spark'):
                 deployment.prepare(Path(temp), {'source_sha256': 'fixture'}, 4, {})
             deployment.build_step.assert_called_once()
             build = deployment.build_step.call_args
@@ -497,7 +526,9 @@ class NightlyReport(unittest.TestCase):
         from nightly_remote import site_config, ROOT
         config=site_config()
         self.assertEqual(config['host'],'172.18.128.194')
-        self.assertTrue(config['hdfs_dataset']['prefix'].startswith('hdfs://lemo-hdfs3/'))
+        self.assertTrue(config['hdfs_dataset']['prefix'].startswith('hdfs://cspark-hdfs3/'))
+        self.assertEqual(config['pg_archive'], '/mnt/disk1/lemo-downloads/postgresql/postgresql-17.4.tar.bz2')
+        self.assertEqual(config['spark'], '/mnt/disk1/codex-cspark-comparison-20261028/spark')
         self.assertNotIn('password',config)
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())['query_sha256']
         self.assertEqual(len(pin),99)
@@ -642,6 +673,8 @@ class NightlyReport(unittest.TestCase):
                         self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], timeout)
                         self.assertEqual(args[args.index('--master-metadata-endpoint')+1],'192.0.2.10:33193')
                         self.assertEqual(args[args.index('--master-managed-namespace')+1],'business=local.nightly')
+                        self.assertEqual(args[args.index('--master-catalog-table') + 1],
+                                         'external_orders=external.tpcds.orders')
                         self.assertNotIn('--master-shared-table',args)
                         self.assertNotIn('--master-object-table',args)
                         if has_extensions:
@@ -657,6 +690,81 @@ class NightlyReport(unittest.TestCase):
                     self.assertEqual(metadata_env['LEMO_METADATA_WAREHOUSE_URI'],
                         'hdfs://fixture/lemo/nightly/fixture-run/warehouse')
 
+    def test_first_iceberg_publication_verifies_transfer_and_cleans_only_private_staging(self):
+        from unittest.mock import Mock, patch
+        from nightly_remote import publish_hdfs_dataset
+        prefix = 'hdfs://192.0.2.2:48400/bench/sf10/'
+        site = {'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/'},
+                'remote_parent': '/remote', 'dataset': '/data'}
+        manifest = {'tables': [{'files': [{'file': 'orders/part.parquet'}]}]}
+        staging = '/remote/lemo-publication.1234567890'
+
+        def publisher(command, *, check):
+            self.assertTrue(check)
+            self.assertEqual(command[-1], site['hdfs_dataset']['prefix'] + 'iceberg')
+            self.assertEqual((command[-3] / 'orders/part.parquet').read_bytes(), b'input')
+            command[-2].mkdir()
+            (command[-2] / 'publication.json').write_text('{}')
+
+        for failure in (None, 'sha256sum', '-put', '-mv'):
+            with self.subTest(failure=failure), patch('test_environment.Environment') as environment, \
+                 patch('nightly_remote.subprocess.run', side_effect=publisher):
+                remote = Mock()
+                remote.download.side_effect = lambda src, dst: dst.write_bytes(b'input')
+                commands = []
+                def upload(path, target):
+                    self.assertEqual(target, staging + '/iceberg.tar')
+                    commands.append(['upload', hashlib.sha256(path.read_bytes()).hexdigest()])
+
+                def execute(command, **kwargs):
+                    commands.append(command)
+                    if command[0] == 'mktemp':
+                        return staging
+                    if command[0] == 'sha256sum':
+                        self.assertEqual(kwargs['input'], commands[-2][1] + '  ' + staging + '/iceberg.tar\n')
+                    if failure in command:
+                        raise RuntimeError('fixture transfer or publication conflict')
+                    return ''
+
+                remote.run.side_effect = execute
+                remote.upload.side_effect = upload
+                args = remote, site, ['hdfs'], prefix, manifest, object()
+                if failure:
+                    with self.assertRaisesRegex(RuntimeError, 'fixture transfer'):
+                        publish_hdfs_dataset(*args)
+                else:
+                    publish_hdfs_dataset(*args)
+                environment.return_value.ensure.assert_called_once_with({'python'}, prepare=True)
+                self.assertEqual(commands[-1], ['rm', '-r', '--', staging])
+                actions = [cmd[2] for cmd in commands if cmd[0] == 'hdfs']
+                if failure == 'sha256sum':
+                    self.assertEqual(actions, ['-ls'])
+                    continue
+                pending = commands[-2][-1]
+                self.assertRegex(pending.removeprefix(prefix), r'^\.publication-[0-9a-f]{32}$')
+                self.assertEqual(commands[-2], ['hdfs', 'dfs', '-rm', '-r', pending])
+                self.assertEqual(actions, ['-ls', '-mkdir', '-put'] +
+                                 ([] if failure == '-put' else ['-mv']) + ['-rm'])
+                if failure != '-put':
+                    self.assertEqual(commands[-3], ['hdfs', 'dfs', '-mv', pending + '/iceberg', prefix])
+
+    def test_iceberg_publication_reuses_immutable_warehouse_and_rejects_bad_receipts(self):
+        from unittest.mock import Mock
+        from nightly_remote import publication_checks, publish_hdfs_dataset
+        remote = Mock()
+        prefix = 'hdfs://192.0.2.2:48400/bench/sf10/'
+        remote.run.return_value = prefix + 'iceberg\n'
+        site = {'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/'}}
+        publish_hdfs_dataset(remote, site, ['hdfs'], prefix, {}, object())
+        remote.run.assert_called_once_with(['hdfs', 'dfs', '-ls', '-C', prefix], timeout=90)
+        remote.upload.assert_not_called()
+        manifest = {'tables': []}
+        for receipt in ({'dataset': manifest, 'warehouse': 'other'},
+                        {'dataset': manifest, 'warehouse': 'lake', 'files': {}},
+                        {'dataset': manifest, 'warehouse': 'lake', 'files': {'catalog.json': 'a'*64, '../a': 'a'*64}}):
+            with self.assertRaises(ValueError):
+                publication_checks(json.dumps(receipt), 'lake', manifest)
+
     def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
         from unittest.mock import Mock
         from nightly_remote import verify_hdfs_dataset
@@ -669,29 +777,38 @@ class NightlyReport(unittest.TestCase):
         def xml():
             return '<configuration>' + ''.join(
                 f'<property><name>{k}</name><value>{v}</value></property>' for k,v in props.items()) + '</configuration>'
+        manifest = {'tables': [{'name': 'orders'}]}
+        index = {'tables': [{'name': 'orders', 'namespace': 'tpcds', 'metadata-location':
+                             'hdfs://fixture/bench/sf10/iceberg/tpcds/orders/metadata/v1.metadata.json'}]}
+        index_sha = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
+        files = {'catalog.json': index_sha, 'tpcds/orders/metadata/v1.metadata.json': 'c' * 64,
+                 'tpcds/orders/metadata/version-hint.text': 'd' * 64}
+        receipt = json.dumps({'dataset': manifest, 'warehouse': 'hdfs://fixture/bench/sf10/iceberg', 'files': files})
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 active\n',
-                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', xml(), '']
+                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', xml(), receipt, '']
         site = {'java': '/java', 'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/',
                                                  'hadoop': '/hadoop', 'conf': '/conf'}}
         checksum = 'a' * 64
-        endpoint = verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
+        endpoint = verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')], manifest)
         self.assertEqual(endpoint, ('192.0.2.2:48400', 'http://192.0.2.2:48401'))
         self.assertEqual(remote.run.call_args.kwargs['input'],
-                         checksum + '  hdfs://192.0.2.2:48400/bench/sf10/orders/part.parquet\n')
+                         checksum + '  hdfs://192.0.2.2:48400/bench/sf10/orders/part.parquet\n' +
+                         ''.join(sha + '  hdfs://192.0.2.2:48400/bench/sf10/iceberg/' + name + '\n'
+                                 for name, sha in files.items()))
         self.assertTrue(remote.run.call_args.args[0][-3:] == ['/hadoop/bin/hdfs', 'dfs', '-cat'])
 
         del props['dfs.namenode.http-address.fixture.n2']
         remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml()]
         with self.assertRaisesRegex(ValueError, 'WebHDFS address'):
-            verify_hdfs_dataset(remote, site, [])
+            verify_hdfs_dataset(remote, site, [], manifest)
         props['dfs.http.policy'] = 'HTTPS_ONLY'
         props['dfs.namenode.https-address.fixture.n2'] = 'nn2:9871'
-        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), '']
-        self.assertEqual(verify_hdfs_dataset(remote, site, []), ('192.0.2.2:48400', 'https://nn2:9871'))
+        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), receipt, '']
+        self.assertEqual(verify_hdfs_dataset(remote, site, [], manifest), ('192.0.2.2:48400', 'https://nn2:9871'))
         remote.reset_mock()
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 standby\n']
         with self.assertRaisesRegex(ValueError, 'expected one active NameNode'):
-            verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
+            verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')], manifest)
         remote.run.assert_called_once()
 
     def test_import_uses_webhdfs_and_keeps_native_read_endpoint(self):
@@ -781,6 +898,54 @@ class NightlyReport(unittest.TestCase):
             deployment.docker.return_value = 'false true'
             with self.assertRaisesRegex(RuntimeError, 'container exited or OOM'):
                 deployment.wait('lemo.ready', None, ['control'])
+
+    def test_install_records_spark_release_and_verified_jar_digest(self):
+        from unittest.mock import patch
+        from bootstrap_pg import SHA256
+        from nightly_remote import preflight, site_config, DEFAULT_SITE, ROOT
+        site = site_config(DEFAULT_SITE)
+        release = 'Spark 3.5.2 (git revision bb7846dd487)'
+        def run(cmd, **kwargs):
+            if cmd == ['cat', site['dataset'] + '/manifest.json']:
+                # The published SF10 manifest has no trailing newline.
+                return (ROOT / 'scripts/nightly/dataset.json').read_text().removesuffix('\n')
+            if cmd[0] == 'sha256sum':
+                return '\n'.join([site['java_sha256'], site['oracle_module_sha256'], SHA256, site['java_tzdb_sha256']])
+            if cmd == ['cat', site['spark'] + '/RELEASE']:
+                return release
+            if cmd[:2] == ['bash', '-c'] and cmd[-1] == site['spark']:
+                return site['spark_jars_sha256'] + '  -'
+            if cmd[:3] == ['docker', 'image', 'inspect']:
+                return json.dumps([{'Id': cmd[-1], 'Architecture': 'amd64'}])
+            return ''
+        with patch('nightly_remote.Remote') as remote, patch('nightly_remote.verify_hdfs_dataset',
+                                                              return_value=('192.0.2.1:48400', 'http://192.0.2.1:48401')):
+            remote.return_value.run.side_effect = run
+            facts = preflight(site)
+        self.assertEqual(facts['spark_release'], release)
+        self.assertEqual(facts['spark_jars_sha256'], site['spark_jars_sha256'])
+        self.assertEqual(facts['hdfs_rpc_endpoint'], '192.0.2.1:48400')
+
+    def test_native_hdfs_initialization_uses_fixed_index(self):
+        from unittest.mock import Mock, patch
+        from nightly_remote import Deployment
+        deployment = object.__new__(Deployment)
+        deployment.site = {'resources': {}, 'dataset': '/data', 'host': 'host', 'ports': {'metadata': 33193},
+                           'hdfs_dataset': {'prefix': 'hdfs://fixture/tpcds/', 'table_write_backend': 'native'}}
+        deployment.base = '/remote/run'
+        deployment.directory = Path('/local/run')
+        deployment.remote = Mock()
+        deployment.start_compute = Mock(return_value=['control', 'worker0', 'worker1'])
+        deployment.docker = Mock()
+        deployment.wait = Mock(side_effect=RuntimeError('stop at PG readiness'))
+        with patch('nightly_remote.read', return_value={}), patch('nightly_remote.write') as save, \
+             self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
+            deployment.install({'nightly': {'environment': {'hdfs_rpc_endpoint': '192.0.2.1:48400',
+                                                            'hdfs_web_endpoint': 'http://192.0.2.1:48401'}}})
+        self.assertEqual(deployment.start_compute.call_args.args[2]['LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'], 'native')
+        run = save.call_args.args[1]
+        self.assertEqual(run['external_connector'], 'iceberg-static')
+        self.assertEqual(run['external_warehouse'], 'hdfs://fixture/tpcds/iceberg')
 
     def test_object_trace_passes_the_mounted_extension_directory(self):
         from unittest.mock import Mock
@@ -878,9 +1043,15 @@ class NightlyReport(unittest.TestCase):
                 while time.monotonic()<deadline and json.loads((directory/'state.json').read_text())['status']!='等待 lemo R1':
                     time.sleep(.02)
                 self.assertEqual(json.loads((directory/'state.json').read_text())['status'],'等待 lemo R1')
-                progress.update('失败：fixture')
+                progress.update('失败：fixture', terminal=True)
             self.assertIn('失败：fixture',(directory/'nightly.html').read_text())
             self.assertFalse((directory/'history.json').exists())
+            with Progress(directory) as progress:
+                progress.update('next stage')
+                self.assertIn('next stage', (directory/'nightly.html').read_text())
+                (directory/'nightly.html').write_text('rendered SQL results')
+                progress.update('complete', terminal=True)
+            self.assertEqual((directory/'nightly.html').read_text(), 'rendered SQL results')
 
     def test_failed_build_collects_runner_diagnostics(self):
         from unittest.mock import Mock
@@ -945,21 +1116,28 @@ class NightlyReport(unittest.TestCase):
                     idle()
                     self.assertEqual(command.call_count, 2)
 
-    def test_nightly_registers_the_managed_source_used_by_import(self):
-        import runpy
-        from unittest.mock import Mock, call, patch
-        with patch.object(Path, 'read_text', return_value=json.dumps({'master_endpoint': 'fixture'})):
-            client = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
-        query = Mock(return_value=[['generated DDL']])
-        client['register_table'](query, 'call_center')
-        self.assertEqual(query.call_args_list, [
-            call("SELECT pg_catalog.lemo_source_ddl('business','call_center','managed:business:call_center')"),
-            call('generated DDL')])
-        query.reset_mock()
-        query.side_effect = RuntimeError('source mapping failed')
-        with self.assertRaisesRegex(RuntimeError, 'source mapping failed'):
-            client['register_table'](query, "a'b")
-        query.assert_called_once_with("SELECT pg_catalog.lemo_source_ddl('business','a''b','managed:business:a''b')")
+    def test_nightly_binds_external_source_and_commits_managed_table_by_sql(self):
+        from nightly.iceberg_sql import initialize
+        from unittest.mock import Mock
+        client = Mock()
+        table = {'name': 'call_center', 'rows': 24, 'fields': [{'name': 'cc_id', 'type': 'BIGINT'}]}
+        def query(sql, command_tags=None):
+            if sql.startswith('INSERT'):
+                command_tags.append('INSERT 0 24')
+            rows = [['generated DDL']] if 'lemo_source_ddl' in sql else [['24']]
+            return rows, [], None, None
+        client.query.side_effect = query
+        initialize(client, [table])
+        statements = [c.args[0] for c in client.query.call_args_list]
+        self.assertEqual(statements[3:], [
+            "SELECT pg_catalog.lemo_source_ddl('external_tpcds','call_center','external_call_center')",
+            'generated DDL', 'CREATE TABLE business."call_center" ("cc_id" BIGINT)',
+            'INSERT INTO business."call_center" SELECT * FROM external_tpcds."call_center"',
+            'SELECT count(*) FROM business."call_center"'])
+        with self.assertRaisesRegex(ValueError, 'invalid SF10 table name'):
+            initialize(client, [dict(table, name="a'b")])
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected SF10 row count'):
+            initialize(client, [dict(table, rows=23)])
 
 
 class SelectedTrace(unittest.TestCase):

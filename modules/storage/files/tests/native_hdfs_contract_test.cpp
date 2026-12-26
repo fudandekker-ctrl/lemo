@@ -13,6 +13,22 @@ protected:
         EXPECT_TRUE(hdfs::fixture->pending_open.empty());
         EXPECT_TRUE(hdfs::fixture->pending_blocks.empty());hdfs::fixture.reset();}
 };
+TEST_F(NativeHdfsContract, CatalogListingReturnsOnlyDirectoriesAndRejectsPartialResults) {
+    auto reader = native_hdfs_backend("127.0.0.1:8020", "warehouse", "user", HdfsNativeScope::Warehouse);
+    hdfs::StatInfo directory, file;
+    directory.file_type = hdfs::StatInfo::IS_DIR;
+    directory.path = "orders";
+    file.path = "notes";
+    hdfs::fixture->listing = {directory, file};
+    const auto uri = "hdfs://warehouse/sales";
+    EXPECT_EQ(reader->directories(uri), std::vector<std::string>{"orders"});
+    EXPECT_EQ(hdfs::fixture->path, "/sales");
+    hdfs::fixture->listing_status = 2;
+    EXPECT_THROW(reader->directories(uri), HdfsObjectNotFound);
+    hdfs::fixture->listing_status = 5;
+    EXPECT_THROW(reader->directories(uri), std::runtime_error);
+    EXPECT_THROW(reader->directories("hdfs://other/sales"), std::invalid_argument);
+}
 struct ScopeCase {const char *name;HdfsNativeScope scope;unsigned expected_opens;};
 class NativeHdfsScope : public NativeHdfsContract,public testing::WithParamInterface<ScopeCase> {};
 TEST_P(NativeHdfsScope, ExactReadsHandlePartialSdkCompletionsAndRespectHandleScope) {

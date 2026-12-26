@@ -16,6 +16,7 @@ class HdfsFixture:
         self.create_release = threading.Event()
         self.fail_after_create = False
         self.fail_after_delete = False
+        self.unconfirmed_missing = None
         self.fail_status_path = None
         self.failed_status_paths = []
         self.metadata_parquet_footer_offsets = {}
@@ -66,8 +67,14 @@ class HdfsFixture:
                     fixture.pause_gc_path = None
                     fixture.gc_read_entered.set()
                     assert fixture.gc_read_release.wait(10), 'GC read isolation gate timeout'
+                if query.get('op') == ['LISTSTATUS'] and path.is_dir():
+                    entries = [{'pathSuffix': p.name, 'type': 'DIRECTORY' if p.is_dir() else 'FILE'}
+                               for p in path.iterdir()]
+                    return self.reply(200, json.dumps({'FileStatuses': {'FileStatus': entries}}).encode())
                 if not path.is_file():
-                    return self.reply(404)
+                    if logical == fixture.unconfirmed_missing:
+                        return self.reply(404)
+                    return self.reply(404, b'{"RemoteException":{"javaClassName":"java.io.FileNotFoundException"}}')
                 if query['op'] == ['GETFILESTATUS']:
                     info = path.stat()
                     # This byte fixture has no Hadoop inode namespace. Use the

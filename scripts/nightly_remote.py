@@ -261,13 +261,40 @@ class Remote:
 
     def upload(self,source,target):
         with Path(source).open('rb') as stream:
-            command=[*self.prefix,'ssh',*self.options,self.target,shlex.join(['sh','-c','cat > '+shlex.quote(target)])]
             # Bundled preparation inputs can exceed 1 GiB. Budget at least
             # one second per MiB plus setup, retaining the small-file limit.
             size = os.fstat(stream.fileno()).st_size
             timeout = max(self.site.get('upload_timeout_seconds', 300),
                           60 + (size + 1024 * 1024 - 1) // (1024 * 1024))
-            subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=timeout,check=True)
+            deadline = time.monotonic() + timeout
+            offset = 0
+            # Bound the stream passed to each SSH channel. A failed write is
+            # terminal. Never append to an unexpected offset or reset the budget.
+            while True:
+                length = min(size - offset, 16 * 1024 * 1024)
+                block = stream.read(length)
+                if len(block) != length:
+                    raise ValueError('short local upload input')
+                receive = ('test "$(wc -c < "$2")" -eq "$3" && head -c "$1" >> "$2"' if offset else
+                           'head -c "$1" > "$2"')
+                receive += ' && test "$(wc -c < "$2")" -eq "$4"'
+                remaining = timeout if not offset else deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired('upload', timeout)
+                command = [*self.prefix, 'ssh', *self.options, self.target,
+                           shlex.join(['sh', '-c', receive, 'receive', str(length), str(target),
+                                       str(offset), str(offset + length)])]
+                try:
+                    subprocess.run(command, input=block, capture_output=True, env=self.environment,
+                                   timeout=remaining, check=True)
+                except subprocess.CalledProcessError as error:
+                    detail = (error.stderr or b'').decode(errors='replace')[-2000:]
+                    raise RuntimeError(f'upload failed at {offset}/{size} bytes (exit {error.returncode}): {detail}') from error
+                offset += length
+                if offset == size:
+                    return
+                if offset % (128 * 1024 * 1024) == 0:
+                    print(f'Uploaded {offset}/{size} bytes', flush=True)
 
     def download(self,source,target):
         Path(target).write_bytes(self.run(['cat',source],binary=True,timeout=300))
@@ -318,7 +345,79 @@ def active_webhdfs_endpoint(remote, dataset, rpc, active_host):
     return protocol + '://' + host + ':' + match[2]
 
 
-def verify_hdfs_dataset(remote, site, checks):
+def publication_checks(text, warehouse, manifest):
+    receipt = json.loads(text)
+    if receipt['dataset'] != manifest or receipt['warehouse'] != warehouse:
+        raise ValueError('Iceberg publication does not match the pinned SF10 dataset and warehouse')
+    required = {'catalog.json'}
+    for table in manifest['tables']:
+        base = 'tpcds/' + table['name'] + '/metadata/'
+        required.update([base + 'v1.metadata.json', base + 'version-hint.text'])
+    files = receipt['files']
+    if not required.issubset(files):
+        raise ValueError('incomplete Iceberg publication')
+    index = {'tables': [{'namespace': 'tpcds', 'name': table['name'],
+                         'metadata-location': warehouse + '/tpcds/' + table['name'] + '/metadata/v1.metadata.json'}
+                        for table in manifest['tables']]}
+    if files['catalog.json'] != hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest():
+        raise ValueError('unexpected Iceberg publication index')
+    checks = []
+    for name, sha in files.items():
+        if (not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', name) or
+                any(part in ('.', '..') for part in name.split('/')) or not re.fullmatch('[0-9a-f]{64}', sha)):
+            raise ValueError('invalid Iceberg publication file')
+        checks.append((sha, 'iceberg/' + name))
+    return checks
+
+
+def publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args):
+    """Install the immutable benchmark once, independently of any Lemo service."""
+    import tempfile
+    from test_environment import Environment
+    from repository_downloads import sha256
+    warehouse = site['hdfs_dataset']['prefix'] + 'iceberg'
+    listing = remote.run([*hdfs, 'dfs', '-ls', '-C', prefix], timeout=90)
+    if any(urlsplit(path).path.rstrip('/') == urlsplit(warehouse).path for path in listing.splitlines()):
+        return
+    print('Publishing the pinned SF10 Iceberg warehouse', flush=True)
+    environment = Environment(ROOT, args, lambda command: subprocess.run(command, check=True))
+    environment.ensure({'python'}, prepare=True)
+    # Keep the verified source copy, output and archive confined to this installation.
+    with tempfile.TemporaryDirectory(dir=ROOT / 'runs', prefix='sf10-publication-') as temp:
+        work = Path(temp)
+        for table in manifest['tables']:
+            for entry in table['files']:
+                path = work / entry['file']
+                path.parent.mkdir(parents=True, exist_ok=True)
+                remote.download(site['dataset'] + '/' + entry['file'], path)
+        subprocess.run([environment.python, ROOT / 'scripts/nightly/publish_iceberg.py',
+                        work, work / 'iceberg', warehouse], check=True)
+        archive = work / 'iceberg.tar'
+        with tarfile.open(archive, 'w') as output:
+            output.add(work / 'iceberg', arcname='iceberg')
+        checksum = sha256(archive)
+        staging = remote.run(['mktemp', '-d', site['remote_parent'] + '/lemo-publication.XXXXXXXXXX']).strip()
+        if not re.fullmatch(re.escape(site['remote_parent']) + r'/lemo-publication\.[A-Za-z0-9]{10}', staging):
+            raise ValueError('unexpected staging directory')
+        pending = prefix + '.publication-' + uuid.uuid4().hex
+        try:
+            remote.upload(archive, staging + '/iceberg.tar')
+            remote.run(['sha256sum', '-c', '-'], timeout=600,
+                       input=checksum + '  ' + staging + '/iceberg.tar\n')
+            remote.run(['tar', '-xf', staging + '/iceberg.tar', '-C', staging], timeout=600)
+            remote.run([*hdfs, 'dfs', '-mkdir', pending])
+            try:
+                remote.run([*hdfs, 'dfs', '-put', staging + '/iceberg', pending + '/'], timeout=1800)
+                # Move into the existing parent. Hadoop refuses an existing child
+                # named iceberg, including a concurrent publisher's completed copy.
+                remote.run([*hdfs, 'dfs', '-mv', pending + '/iceberg', prefix], timeout=90)
+            finally:
+                remote.run([*hdfs, 'dfs', '-rm', '-r', pending], timeout=300)
+        finally:
+            remote.run(['rm', '-r', '--', staging], timeout=300)
+
+
+def verify_hdfs_dataset(remote, site, checks, manifest, args=None):
     dataset = site['hdfs_dataset']
     authority = urlsplit(dataset['prefix']).netloc
     hdfs = ['env', 'JAVA_HOME='+site['java'], 'HADOOP_CONF_DIR='+dataset['conf'],
@@ -334,6 +433,10 @@ def verify_hdfs_dataset(remote, site, checks):
     endpoint = str(ipaddress.IPv4Address(addresses.pop()))+':'+port
     web_endpoint = active_webhdfs_endpoint(remote, dataset, endpoint, host)
     prefix = 'hdfs://'+endpoint+urlsplit(dataset['prefix']).path
+    if args is not None:
+        publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args)
+    receipt = remote.run([*hdfs, 'dfs', '-cat', prefix + 'iceberg/publication.json'])
+    checks = checks + publication_checks(receipt, dataset['prefix'] + 'iceberg', manifest)
     # Hash the exact files through the same NameNode that both workloads will use.
     verify = '''
 set -o pipefail
@@ -351,7 +454,19 @@ fi
     return endpoint, web_endpoint
 
 
-def preflight(site):
+def verify_spark(remote, directory, expected):
+    release = remote.run(['cat', directory + '/RELEASE'])
+    if not release.startswith('Spark 3.5.2 (git revision bb7846dd487)'):
+        raise ValueError('Spark version differs')
+    command = ('set -o pipefail; cd "$1" && find jars -maxdepth 1 -type f -print0 | '
+               'sort -z | xargs -0 sha256sum | sha256sum')
+    jars = remote.run(['bash', '-c', command, 'spark-jars', directory], timeout=120).split()[0]
+    if jars != expected:
+        raise ValueError('Spark jars checksum mismatch')
+    return release, jars
+
+
+def preflight(site, args=None):
     remote=Remote(site)
     if site.get('object_source'):
         from bootstrap_duckdb_extensions import PLATFORM_PINS
@@ -369,9 +484,12 @@ def preflight(site):
         if not re.fullmatch('[a-z_]+',table['name']):raise ValueError('invalid table name')
         for f in table['files']:
             checks.append((f['sha256'], f['file']))
+    if not site.get('hdfs_dataset') and not site.get('object_source'):
+        receipt = remote.run(['cat', site['dataset'] + '/iceberg/publication.json'])
+        checks.extend(publication_checks(receipt, 'file:///work/dataset/iceberg', expected))
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  '+file for sha, file in checks)+'\n',timeout=300)
-    hdfs_endpoint = verify_hdfs_dataset(remote, site, checks) if site.get('hdfs_dataset') else None
+    hdfs_endpoint = verify_hdfs_dataset(remote, site, checks, expected, args) if site.get('hdfs_dataset') else None
     sql_pins=read(ROOT/'scripts/tpcds/query-manifest.json')['query_sha256']
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  queries/'+name for name,sha in sql_pins.items())+'\n',timeout=60)
@@ -379,11 +497,7 @@ def preflight(site):
     from bootstrap_pg import SHA256
     if [line.split()[0] for line in hashes] != [site['java_sha256'],site['oracle_module_sha256'],SHA256,site['java_tzdb_sha256']]:
         raise ValueError('Java/oracle/PG archive checksum mismatch')
-    release=remote.run(['cat',site['spark']+'/RELEASE'])
-    if not release.startswith('Spark 3.5.2 (git revision bb7846dd487)'):
-        raise ValueError('Spark version differs')
-    jars=remote.run(['sh','-c','cd '+shlex.quote(site['spark'])+' && find jars -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum'],timeout=120).split()[0]
-    if jars!=site['spark_jars_sha256']:raise ValueError('Spark jars checksum mismatch')
+    release, jars = verify_spark(remote, site['spark'], site['spark_jars_sha256'])
     for image in set(site['images'].values()):
         data=json.loads(remote.run(['docker','image','inspect',image]))[0]
         if data['Id']!=image or data['Architecture']!='amd64':raise ValueError('runtime image differs')
@@ -563,8 +677,9 @@ def make_config(root,site,directory,run_id,source_sha,facts):
         metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
         metadata['environment']['hdfs_web_endpoint'] = facts['hdfs_web_endpoint']
         metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
-        metadata['procedure'][1] = 'lemo and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
-    metadata['series'] += '-spark-planning'
+    metadata['procedure'][1] = ('lemo initializes managed tables by SQL from the published SF10 Iceberg catalog; '
+                                'Spark and oracle use the pinned source Parquet; SQL hashes verified')
+    metadata['series'] += '-spark-planning-iceberg-sql'
     if query_timeout != 300:
         metadata['series'] += f'-timeout-{query_timeout}s'
     if query_timeout > 300:
@@ -712,8 +827,31 @@ class Deployment:
 
     def prepare(self,root,config,build_jobs,facts):
         base=self.base
-        self.remote.run(['sha256sum', '-c', '-'], input=
-                        digest(root / 'downloads/manifest.json') + '  ' + self.site['downloads_dir'] + '/manifest.json\n')
+        # Docker on the build host can omit the missing bind source from its
+        # error. Name all required inputs before we transfer the source bundle.
+        required = [self.site[k] for k in ('pg_archive', 'java_tzdb')]
+        if self.site.get('hdfs_writer_git_bundle'):
+            required.append(self.site['hdfs_writer_git_bundle'])
+        verify = '''
+result=0
+sha256sum -c - || result=1
+if ! test -d "$1"; then
+    printf 'Missing build input directory: %s\\n' "$1" >&2
+    result=1
+fi
+shift
+for path do
+    if ! test -f "$path"; then
+        printf 'Missing build input file: %s\\n' "$path" >&2
+        result=1
+    fi
+done
+exit "$result"
+'''
+        self.remote.run(['sh', '-c', verify, 'nightly-build-inputs', self.site['spark'] + '/jars',
+                         self.site['java'] + '/bin/java', *required],
+                        input=digest(root / 'downloads/manifest.json') + '  ' + self.site['downloads_dir'] + '/manifest.json\n')
+        verify_spark(self.remote, self.site['spark'], self.site['spark_jars_sha256'])
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
         self.remote.run(['mkdir',base+'/source',base+'/release',base+'/logs',base+'/results',base+'/spark-results',base+'/oracle',base+'/classes',base+'/events',base+'/conf',base+'/worker',base+'/results/telemetry',base+'/spark-local',base+'/spark-work'])
         transfer = read(self.directory / 'source-transfer.json')
@@ -876,6 +1014,8 @@ class Deployment:
             options['--query-cbo-join-reorder-enabled'] = config['cbo_join_reorder']
         catalog = f'{host}:{site["ports"]["metadata"]}'
         tables = read(self.directory/'run.json')['manifest']['tables']
+        options['--master-catalog-table'] = [
+            f"external_{t['name']}=external.tpcds.{t['name']}" for t in tables]
         if source and site.get('extensions'):
             options['--master-extension-directory'] = '/extensions'
         metadata_env = {key:value for key,value in native_env.items() if key.startswith(('LEMO_STORAGE_HDFS_','LEMO_STORAGE_S3_'))}
@@ -938,7 +1078,7 @@ class Deployment:
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
             allowed={'LEMO_STORAGE_S3_ENDPOINT','LEMO_STORAGE_S3_URL_STYLE','LEMO_STORAGE_S3_SSL_ENABLED','LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED','AWS_REGION','LEMO_STORAGE_HDFS_WEB_ENDPOINT','LEMO_STORAGE_HDFS_AUTHORITY','LEMO_STORAGE_HDFS_USER',
-                     'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_MODE','LEMO_STORAGE_RESULT_ROOT_URI'}
+                     'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_MODE','LEMO_STORAGE_RESULT_ROOT_URI'}
             validate_environment(source.get('environment', {}))
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
             env.update(source.get('environment',{}))
@@ -965,7 +1105,8 @@ class Deployment:
         control=workload[0]
         run=read(self.directory/'run.json')
         run.update(metadata_endpoint=f'{s["host"]}:{s["ports"]["metadata"]}',
-                   import_prefix=source['prefix'] if source else '/work/dataset/')
+                   external_connector='iceberg-static',
+                   external_warehouse=(prefix if source else '/work/dataset/') + 'iceberg')
         write(self.directory/'run.json',run)
         self.remote.upload(self.directory/'run.json',b+'/run.json')
         # The client waits for two registered idle Workers before signalling ready.
@@ -1053,13 +1194,21 @@ class Progress:
         write(temporary, {'status': stage, 'time': datetime.now(timezone.utc).isoformat()})
         temporary.replace(self.directory/'state.json')
         path = self.directory/'nightly.html'
-        if not (self.directory/'nightly.json').exists() and not (self.directory/'lemo-single-round.json').exists() and (not terminal or not path.exists()):
-            path.write_text('<!doctype html><meta charset="utf-8"><h1>Nightly 状态</h1><p>'+html.escape(stage)+'</p><p>尚未归档；运行中页面不是最终 SQL 结论。</p>')
+        if terminal:
+            self.stop.set()
+        # Installation and execution share a directory. Replace the previous
+        # stage's heartbeat, but never a rendered SQL report.
+        header = '<!doctype html><meta charset="utf-8"><h1>Nightly 状态</h1>'
+        if (not (self.directory/'nightly.json').exists() and not (self.directory/'lemo-single-round.json').exists()
+                and (not path.exists() or path.read_text().startswith(header))):
+            path.write_text(header + '<p>' + html.escape(stage) + '</p><p>尚未归档；此页仅显示阶段状态。</p>')
         print('Nightly: '+stage+' | Report: '+str(path), flush=True)
 
     def loop(self):
         while not self.stop.wait(self.interval):
-            self.update(self.stage)
+            with self.guard:
+                if not self.stop.is_set():
+                    self._update(self.stage)
 
     def __enter__(self):
         self.update(self.stage)

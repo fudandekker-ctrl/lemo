@@ -14,12 +14,16 @@ class CatalogRouter final : public CatalogProvider {
         friend class CatalogRouter;
         Mount mount_;
         MetadataTable table_;
-        DescriptionRead(Mount mount, MetadataTable table):mount_(std::move(mount)),table_(std::move(table)) {}
+        std::string version_;
+        DescriptionRead(Mount mount, MetadataTable table, std::string version)
+            : mount_(std::move(mount)), table_(std::move(table)), version_(std::move(version)) {}
     };
     // Capture only the mount registration under the service catalog lock.
     // Source filesystem/bridge work then uses owned values, never name lookup.
     DescriptionRead prepare_description(const MetadataTable &, const std::string &) const;
     MetadataTableDescription read_description(DescriptionRead, const std::function<void()> & = {}) const;
+    MetadataRead plan_read(DescriptionRead, const std::string &expected_id, int64_t revision,
+                           const std::string &request, const std::function<void()> &) const;
     CatalogRouter(CatalogProvider &, std::filesystem::path service_root, std::string hudi_bridge);
     ~CatalogRouter() override;
     std::vector<MetadataCatalog> catalogs() const override;
@@ -32,6 +36,8 @@ class CatalogRouter final : public CatalogProvider {
     MetadataTableDescription table_layout(const MetadataTable &, const std::string &) const override;
     bool external(const std::string &) const override;
     void attach(const std::string &, const std::string &, const std::string &, const std::string &) override;
+    void attach(const std::string &, const std::string &, const std::string &, const std::string &,
+                const std::function<void()> &lock_catalog);
     void detach(const std::string &, const std::string &) override;
     void refresh(const std::string &) const override;
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
@@ -46,9 +52,11 @@ class CatalogRouter final : public CatalogProvider {
     std::optional<Mount> lookup_mount(const std::string &) const;
     std::vector<Mount> mounts() const;
     Mount mount(const std::string &) const;
-    void change(const std::string &, const std::string &, const std::string &, const std::string &, const std::string &);
+    void change(const std::string &, const std::string &, const std::string &, const std::string &,
+                const std::string &, const std::function<void()> &lock_catalog = {});
     std::filesystem::path directory(const Mount &, const std::string &ns = "", const std::string &table = "") const;
     bool marker(const Mount &, const std::filesystem::path &) const;
-    MetadataTableDescription load(const Mount &, const MetadataTable &, const std::function<void()> &) const;
+    MetadataTableDescription load(const Mount &, const MetadataTable &, const std::function<void()> &,
+                                  const std::string &version, MetadataRead *scan = nullptr) const;
 };
 } // namespace lemo::metadata

@@ -45,18 +45,6 @@ def write(path, data):
     tmp.replace(path)
 
 
-def managed_source(name):
-    return 'managed:business:' + name
-
-
-def register_table(query, name):
-    def literal(value):
-        return "'" + value.replace("'", "''") + "'"
-    args = ','.join(map(literal, ('business', name, managed_source(name))))
-    ddl = query('SELECT pg_catalog.lemo_source_ddl(' + args + ')')[0][0]
-    query(ddl)
-
-
 def collect_explain(client, sql):
     # An auxiliary EXPLAIN has its own SQL status. Preserve it without losing
     # the already recorded timed result or preventing the independent oracle.
@@ -79,16 +67,11 @@ def main():
         command(['python3', script, 'start', front])
         started = True
         idle()
-        from managed_table_fixture import initialize_parquet_table
-        catalog=CONFIG['metadata_endpoint']
-        command([BINARY,'metadata-namespace',catalog,'create','local','nightly','nightly-namespace'])
-        for table in CONFIG['manifest']['tables']:
-            files=[CONFIG['import_prefix']+entry['file'] for entry in table['files']]
-            initialize_parquet_table(BINARY,catalog,MASTER,'bench',managed_source(table['name']),
-                'local.nightly.'+table['name'],'nightly-seed-'+table['name'],files,
-                [(field['name'],field['type'],True) for field in table['fields']],OUT,
-                partitions=16,timeout=1800)
-        idle()
+        from nightly.iceberg_sql import initialize
+        catalog = CONFIG['metadata_endpoint']
+        command([BINARY, 'metadata-catalog', catalog, 'attach', 'external',
+                 CONFIG['external_connector'], CONFIG['external_warehouse'], 'nightly-catalog'])
+        command([BINARY, 'metadata-namespace', catalog, 'create', 'local', 'nightly', 'nightly-namespace'])
         client = Client(sock / '.s.PGSQL.56058')
         timeout = int(CONFIG.get('query_timeout_seconds', 300))
         client.socket.settimeout(timeout + 60)
@@ -97,11 +80,10 @@ def main():
             if errors:
                 raise RuntimeError(str(errors))
             return rows
-        query(f"SET statement_timeout='{timeout}s'; SET timezone='UTC'; SET lemo.query_partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
+        query(f"SET statement_timeout='{timeout}s'; SET timezone='UTC'; SET lemo.query_partitions=16")
+        initialize(client, CONFIG['manifest']['tables'])
         if CONFIG.get('trace'):
             query('SET trace = on')
-        for table in CONFIG['manifest']['tables']:
-            register_table(query, table['name'])
         idle()
         (P / 'lemo.ready').write_text('ready')
         for round_id in CONFIG.get('rounds', range(4)):

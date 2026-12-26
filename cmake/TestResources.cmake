@@ -538,6 +538,7 @@ lemo_label_tests(resource_2
   deployment_common_empty_namespace deployment_common_file_import deployment_common_s3_warehouse deployment_common_control deployment_standalone
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
+  pg_external_iceberg pg_external_iceberg_hdfs pg_external_iceberg_hdfs_real pg_external_iceberg_s3 pg_external_iceberg_rest
   native_read_planning
   native_optimizer_rules
   spark_native_rdd

@@ -20,7 +20,12 @@ public:
     int code() const {return code_;}
 };
 struct Options {static constexpr int kNoRetry=0;int max_rpc_retries=3;};
-struct StatInfo {enum {IS_DIR=1,IS_FILE=2};int file_type=IS_FILE;uint64_t length=3,modification_time=7,fileid=9;};
+struct StatInfo {
+    enum {IS_DIR=1,IS_FILE=2};
+    int file_type=IS_FILE;
+    uint64_t length=3,modification_time=7,fileid=9;
+    std::string path;
+};
 class FileBlockLocation {public:bool under_construction=false;bool isUnderConstruction() const {return under_construction;}};
 class IoService {
 public:
@@ -53,6 +58,8 @@ inline std::shared_ptr<IoService> IoService::MakeShared() {return std::make_shar
 struct FixtureState {
     std::string bytes="abc",path,host,port;
     StatInfo info;
+    std::vector<StatInfo> listing;
+    int listing_status = 0;
     bool stat_missing=false,delete_missing=false,construction=false,short_read=false,hold_read=false;
     bool fail_connect=false,fail_open=false,fail_blocks=false,hold_connect=false,hold_open=false,hold_blocks=false;
     unsigned connected=0,opened=0,reads=0,stats=0,removed=0,cancel_connect=0,cancel_files=0,freed=0;
@@ -111,6 +118,11 @@ public:
             state_->pending_open.push_back([handler,state]{handler(Status{},new FileHandle(state));});state_->entered.notify_all();return;
         }
         const bool failed=state_->fail_open;lock.unlock();handler(Status(failed?5:0),failed?nullptr:new FileHandle(state_));
+    }
+    Status GetListing(const std::string &path, std::vector<StatInfo> *entries) {
+        state_->path = path;
+        *entries = state_->listing;
+        return Status(state_->listing_status);
     }
     void GetFileInfo(const std::string &path,const std::function<void(const Status &,const StatInfo &)> &handler) {
         ++state_->stats;state_->path=path;handler(Status(state_->stat_missing?2:0),state_->info);

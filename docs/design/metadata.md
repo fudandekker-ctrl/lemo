@@ -200,7 +200,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 <a id="已实现的首期目录管理契约与目标差距"></a>
 ### 目录管理契约
 
-类型化接口及旧数据处理见[元信息服务](../reference/metadata-service.md)。本地外部 Iceberg/Hudi 连接器当前提供只读目录发现与描述，具体范围见[外部目录实现](../guides/tables/external-catalog.md)。Catalog 与 TM 同进程，权威状态仍分别归属。受管表的格式、分区和 Schema 准入归[受管内表设计](managed-tables.md)；Catalog 提供目录、命名空间的创建/列举/描述，命名空间属性整体替换及空命名空间删除，表创建/发现/描述/存在性查询。Catalog 改名与卸载维持受限管理。配置描述返回固定类型、管理标志、配置版本和 warehouse；不开放任意连接器配置。
+类型化接口及旧数据处理见[元信息服务](../reference/metadata-service.md)。外部 Iceberg 连接器支持发现、描述和固定扫描，Hudi 提供本地发现与描述，具体范围见[外部目录实现](../guides/tables/external-catalog.md)。Catalog 与 TM 同进程，权威状态仍分别归属。受管表的格式、分区和 Schema 准入归[受管内表设计](managed-tables.md)；Catalog 提供目录、命名空间的创建/列举/描述，命名空间属性整体替换及空命名空间删除，表创建/发现/描述/存在性查询。Catalog 改名与卸载维持受限管理。配置描述返回固定类型、管理标志、配置版本和 warehouse；不开放任意连接器配置。
 
 名称由 Catalog、单层 Namespace、Table 三段组成，服务端使用结构化名称；大小写敏感，不做隐式折叠。客户端允许一至三段名称，一段使用显式默认 Catalog/Namespace，两段使用默认 Catalog，默认值为 local/default。各段采用现有 ASCII 字母、数字、下划线、连字符规则，长度 1—128；不支持带点或 SQL 引号标识符。PG 的标识符解析仍归 PG。创建表是否自动创建 Namespace 由管理接口明确规定。
 
@@ -227,7 +227,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 内部 provider 每次按固定 URI 读取文件，保留原生 Iceberg 的文件名、内容和错误检查。只有未压缩 JSON 的完整字节与描述模式（含 Schema 或仅布局）均相同时，才可复用成功解析的值对象。每个 provider 按插入顺序最多保留 16 份，每份输入不超过 64 KiB。压缩或超限文件仍由 Iceberg 直接解析。复用范围不含目录身份、表名、ownership、revision、版本 URI、权限、文件句柄或版本保护，结果按本次捕获的信息组装。解析复用不替代执行刷新或 BeginRead。
 
-外部provider的当前表描述在锁内仅复制挂载ID、连接器、仓库位置及请求表坐标，随后释放目录锁和表锁。目录/标记检查、Iceberg元信息读取和Hudi桥接只消费这份owned挂载记录，不在锁外按目录名称重新解析。detach只移除挂载注册，不删除外部来源；在途描述可按原挂载ID返回，后续同名attach取得新挂载ID。该快照只固定本次目录注册关系，不是外部表内容快照或持久pin，原外部历史描述拒绝和来源保留约定不变。外部存在性和列表仍沿原入口，不由本次描述锁范围变更推导全部目录I/O已隔离。
+外部provider的当前表描述在锁内仅复制挂载ID、连接器、仓库位置及请求表坐标，随后释放目录锁和表锁。目录/标记检查、Iceberg元信息读取和Hudi桥接只消费这份owned挂载记录，不在锁外按目录名称重新解析。detach只移除挂载注册，不删除外部来源；在途描述可按原挂载ID返回，后续同名attach取得新挂载ID。该快照只固定本次目录注册关系，不是外部表内容快照或持久pin，Iceberg 历史描述按连接器验证精确引用，Hudi 仍拒绝历史描述。外部存在性和列表仍沿原入口，不由本次描述锁范围变更推导全部目录I/O已隔离。
 
 Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前、等待期间及返回前检查取消。启动成功后由RAII保护精确PID，取消、超时或异常均先终止并waitpid回收，再退出桥接临时目录；正常退出检查状态，取消后不返回成功。保留原30秒超时及SIGKILL收敛方式，正式launcher沿原exec Java单进程合同，不声称管理任意派生进程树。客户端先返回取消不代表服务端已退出；本次目录锁已先释放，进程及临时文件仍由实际执行者持有到收敛。
 
@@ -269,6 +269,6 @@ Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前
 
 ### 外部事务表与既有实现
 
-第三方 Iceberg 来源保留其 Catalog、快照及提交权威；外部 Iceberg provider 当前只开放本地 Hadoop 表发现与描述，不能通过受管内表注册取得远端写入权。独立服务自己的受管 Iceberg 表属于内表，与第三方来源分开。既有其他 Iceberg 读写适配按原入口保留，不能据此声明任意远程 Catalog 已支持；外部目录范围见[连接器指南](../guides/tables/external-catalog.md)。
+第三方 Iceberg 来源保留其 Catalog、快照及提交权威；外部 Iceberg provider 支持本地及 HDFS Hadoop 目录、本地及 HDFS/S3 固定发布和 REST 目录的发现、描述及只读文件规划，不能通过受管内表注册取得远端写入权。独立服务自己的受管 Iceberg 表属于内表，与第三方来源分开。既有其他 Iceberg 读写适配按原入口保留，不能据此声明任意远程 Catalog 已支持；外部目录范围见[连接器指南](../guides/tables/external-catalog.md)。
 
 Hudi 适配保留原生 Writer、timeline 和操作恢复 API。当前可用的管理命令、读取记录及历史分布式原型边界见[Hudi 指南](../guides/tables/open-tables.md)。普通文件来源走无事务路径。它们的具体限制见[外部表原型](../guides/tables/open-tables.md)，不能从设计推导 MOR、多机或任意外部并发写入已实现。

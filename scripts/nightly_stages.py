@@ -51,6 +51,51 @@ def new_directory(root):
     return run_id, directory
 
 
+def initialize_downloads(root, site, remote, directory):
+    """One-time operator action. Never merge, update, or replace an existing directory."""
+    import tarfile
+    import tempfile
+    from repository_downloads import configured_directory, manifest, sha256, verify
+
+    target = site['remote_parent'] + '/lemo-downloads'
+    if site['downloads_dir'] != target or configured_directory():
+        raise ValueError('initialization requires the default remote path and checkout downloads')
+    remote.run(['sh', '-c', 'test ! -e "$1" && test ! -L "$1" || { echo "materials already exist" >&2; exit 1; }',
+                'init-downloads', target])
+    receipt = verify(root)
+    materials = root / 'downloads'
+    checksums = {str(Path(item['path']).relative_to('downloads')): item['sha256']
+                 for item in manifest(root)['files']}
+    for name in ('manifest.json', 'README.md', 'python/requirements-cp312.txt'):
+        checksums[name] = sha256(materials / name)
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        archive = Path(temp) / 'materials.tar'
+        with tarfile.open(archive, 'w') as bundle:
+            for name in checksums:
+                path = materials / name
+                if (not re.fullmatch('[A-Za-z0-9_./+-]+', name) or not path.is_file() or
+                        '..' in Path(name).parts or path.resolve() != path):
+                    raise ValueError('invalid material path: ' + name)
+                bundle.add(path, arcname=name, recursive=False)
+        staging = remote.run(['mktemp', '-d', target + '.XXXXXXXXXX']).strip()
+        if not re.fullmatch(re.escape(target) + r'\.[A-Za-z0-9]{10}', staging):
+            raise ValueError('invalid materials staging directory')
+        try:
+            remote.upload(archive, staging + '/materials.tar')
+            source = staging + '/downloads'
+            remote.run(['mkdir', source])
+            remote.run(['tar', '-xf', staging + '/materials.tar', '-C', source], timeout=600)
+            remote.run(['sha256sum', '-c', '-'], timeout=600,
+                       input=''.join(sha + '  ' + source + '/' + name + '\n' for name, sha in checksums.items()))
+            # GNU mv -n can succeed without moving anything. Check that our source disappeared.
+            remote.run(['mv', '-nT', '--', source, target])
+            remote.run(['test', '!', '-e', source])
+            write(directory / 'downloads-initialized.json',
+                  dict(receipt, directory=target, manifest_sha256=checksums['manifest.json']))
+        finally:
+            remote.run(['rm', '-r', '--', staging], timeout=300)
+
+
 def build_package(root, args):
     site = options(args)
     run_id, directory = new_directory(root)
@@ -69,6 +114,10 @@ def build_package(root, args):
                       'duckdb_parquet_diagnostics': args.duckdb_parquet_diagnostics,
                       'build_keep_going': args.build_keep_going}
             write(directory / 'nightly-config.json', config)
+            if args.initialize_downloads:
+                progress.update('编译打包：首次核验并放置固定材料')
+                initialize_downloads(root, site, deployment.remote, directory)
+            progress.update('编译打包：核验构建挂载并同步源码')
             deployment.prepare(root, config, build_parallelism(site, args.build_jobs), {})
             write(directory / 'package.json', {'version': 1, 'host': site['host'],
                                              'remote': deployment.base, 'config': config})
@@ -174,7 +223,7 @@ def install_deploy(root, args):
             # Full environment/data checks belong to installation, never to a
             # separately invoked precheck or the test stage.
             from nightly_remote import preflight
-            facts = preflight(site)
+            facts = preflight(site, args)
             if args.trace_cpu_profile:
                 deployment.remote.run(['perf', '--version'])
             verify_package(deployment.remote, package, state['remote'])

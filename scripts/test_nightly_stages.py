@@ -208,6 +208,52 @@ class StageContracts(unittest.TestCase):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     remote.upload(source, '/fixture/source.bundle')
 
+    def test_upload_receiver_finishes_on_exact_size_and_rejects_short_input(self):
+        from nightly_remote import Remote
+        import shlex
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'fixture'
+            source.write_bytes(b'payload')
+            target = Path(temp) / "target with 'quotes'"
+            remote = Remote.__new__(Remote)
+            remote.prefix, remote.options, remote.target, remote.environment, remote.site = [], [], 'fixture', {}, {}
+            with patch('subprocess.run') as call:
+                remote.upload(source, target)
+            receive = shlex.split(call.call_args.args[0][-1])
+            self.assertNotEqual(subprocess.run(receive, input=b'short').returncode, 0)
+            with subprocess.Popen(receive, stdin=subprocess.PIPE) as receiver:
+                receiver.stdin.write(b'payload')
+                receiver.stdin.flush()
+                self.assertEqual(receiver.wait(timeout=5), 0)
+            self.assertEqual(target.read_bytes(), b'payload')
+
+    def test_upload_blocks_match_or_stop_on_changed_destination(self):
+        from nightly_remote import Remote
+        import shlex
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'source'
+            source.write_bytes(b'x' * (16 * 1024 * 1024) + b'tail')
+            target = Path(temp) / 'target'
+            remote = Remote.__new__(Remote)
+            remote.prefix, remote.options, remote.target, remote.environment, remote.site = [], [], 'fixture', {}, {}
+            execute = subprocess.run
+            for corrupt in (False, True):
+                commands = []
+                def receive(command, **kwargs):
+                    if commands and corrupt:
+                        target.write_bytes(b'changed')
+                    commands.append(command[-1])
+                    return execute(shlex.split(command[-1]), **kwargs)
+                with patch('subprocess.run', new=receive):
+                    if corrupt:
+                        with self.assertRaisesRegex(RuntimeError, 'upload failed at 16777216'):
+                            remote.upload(source, target)
+                        self.assertEqual(target.read_bytes(), b'changed')
+                    else:
+                        remote.upload(source, target)
+                        self.assertEqual(target.read_bytes(), source.read_bytes())
+                self.assertEqual(len(commands), 2)
+
     def test_upload_timeout_site_rejects_invalid_budgets(self):
         from nightly_remote import site_config, ROOT
         site = json.loads((ROOT / 'scripts/nightly/site.json').read_text())
@@ -341,6 +387,47 @@ class StageContracts(unittest.TestCase):
         self.assertIn('-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG', optimization_arguments(chosen))
         default = parser().parse_args(['--build-type', 'Release'])
         self.assertIn('-UCMAKE_CXX_FLAGS_RELEASE', optimization_arguments(default))
+
+    def test_initial_materials_fail_closed_and_verify_before_publication(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': ''}):
+            root = Path(temp).resolve()
+            materials = root / 'downloads'
+            (materials / 'python').mkdir(parents=True)
+            (materials / 'README.md').write_text('fixture')
+            (materials / 'python/requirements-cp312.txt').write_text('')
+            (materials / 'input.tar').write_bytes(b'pinned')
+            sha = hashlib.sha256(b'pinned').hexdigest()
+            write(materials / 'manifest.json', {'format': 1, 'files': [
+                {'name': 'input', 'path': 'downloads/input.tar', 'sha256': sha, 'size': 6}]})
+            target = '/remote/lemo-downloads'
+            site = {'remote_parent': '/remote', 'downloads_dir': target}
+            remote = Mock()
+            remote.run.side_effect = RuntimeError('materials already exist')
+            with self.assertRaisesRegex(RuntimeError, 'already exist'):
+                stages.initialize_downloads(root, site, remote, root)
+            remote.upload.assert_not_called()
+            staging = target + '.1234567890'
+            def run(command, **kwargs):
+                if command[0] == 'mktemp':
+                    return staging
+                if command[0] == 'sha256sum':
+                    self.assertIn(sha + '  ' + staging + '/downloads/input.tar\n', kwargs['input'])
+            def upload(archive, destination):
+                self.assertEqual(destination, staging + '/materials.tar')
+                with tarfile.open(archive) as bundle:
+                    self.assertEqual(bundle.extractfile('input.tar').read(), b'pinned')
+            remote.run.side_effect = run
+            remote.upload.side_effect = upload
+            stages.initialize_downloads(root, site, remote, root)
+            commands = [call.args[0] for call in remote.run.call_args_list]
+            self.assertEqual([cmd[0] for cmd in commands[-4:]], ['sha256sum', 'mv', 'test', 'rm'])
+            self.assertEqual(commands[-3], ['mv', '-nT', '--', staging + '/downloads', target])
+            self.assertEqual(read(root / 'downloads-initialized.json')['bytes'], 6)
+            (materials / 'input.tar').write_bytes(b'bad')
+            with self.assertRaisesRegex(OSError, 'checksum'):
+                stages.initialize_downloads(root, site, remote, root)
+            remote.upload.assert_called_once()
 
     def test_package_does_not_install_or_inspect_dataset(self):
         args = parser().parse_args(['--nightly', '--prepare-only', '--build-type', 'Debug'])

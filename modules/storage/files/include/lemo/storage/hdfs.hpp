@@ -34,6 +34,7 @@ public:
     // Bounded raw FileStatus JSON; caller must validate its fields before use.
     // With a 404 body receiver, return an empty status and let the caller verify the error document.
     std::string status_json(const std::string &uri, std::string *not_found_body = nullptr) const;
+    std::string listing_json(const std::string &uri) const;
     std::string located_blocks_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;

@@ -220,6 +220,29 @@ TEST_F(CatalogRouterUnit, HadoopMetadataFollowsSuccessorAndKeepsMountScopedIdent
     error_code(MetadataErrorCode::Unsupported, [&] { router->table(table, "/historical"); });
     EXPECT_THROW(router->read_description(router->prepare_description(table, ""), [] { throw std::runtime_error("cancelled"); }), std::runtime_error);
 }
+TEST_F(CatalogRouterUnit, ExternalScanKeepsBoundVersionAndRejectsRemount) {
+    attach();
+    const auto dir = table_directory() / "metadata";
+    std::ofstream(dir / "version-hint.text") << "1";
+    std::ofstream(dir / "v1.metadata.json") << metadata;
+    const MetadataTable table{"external", "analytics", "orders"};
+    const auto bound = router->table(table).table;
+    std::ofstream(dir / "v2.metadata.json") << metadata;
+    ASSERT_EQ(router->table(table).table.revision, 2);
+    EXPECT_EQ(router->table(table, bound.metadata).table.revision, 1);
+    const auto scan = [&] {
+        return router->plan_read(router->prepare_description(table, {}), bound.table_id, 1, "query", {});
+    };
+    const auto read = scan();
+    EXPECT_EQ(read.metadata, bound.metadata);
+    EXPECT_EQ(read.schema, bound.schema);
+    EXPECT_EQ(read.snapshot, 0);
+    EXPECT_EQ(read.selected_file_rows, 0u);
+    EXPECT_TRUE(read.files.empty());
+    router->detach("detach", "external");
+    router->attach("new", "external", "iceberg-hadoop-local", warehouse.string());
+    error_code(MetadataErrorCode::Conflict, scan);
+}
 TEST_F(CatalogRouterUnit, MalformedHintAndCompressedMetadataFailWithoutReturningEmptyDescription) {
     attach(); const auto dir = table_directory(); const MetadataTable table{"external", "analytics", "orders"};
     for (const auto &hint : {"0", "-1", "1000000001", "1 trailing"}) {

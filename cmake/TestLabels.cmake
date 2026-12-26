@@ -564,6 +564,7 @@ lemo_label_tests(e2e
   lemo_identity
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
+  pg_external_iceberg pg_external_iceberg_hdfs pg_external_iceberg_hdfs_real pg_external_iceberg_s3 pg_external_iceberg_rest
   spark_sql_slice
   spark_sql_group_by
   spark_sql_set_operations
@@ -805,6 +806,7 @@ lemo_label_tests(frontend
   spark_sql_dialect
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
+  pg_external_iceberg pg_external_iceberg_hdfs pg_external_iceberg_hdfs_real pg_external_iceberg_s3 pg_external_iceberg_rest
   pg_gateway_transport
   pg_backend_contract
   pg_session
@@ -906,6 +908,7 @@ lemo_label_tests(table
   metadata_read_poll_schedule
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery
+  pg_external_iceberg pg_external_iceberg_hdfs pg_external_iceberg_hdfs_real pg_external_iceberg_s3 pg_external_iceberg_rest
   catalog_write_abort_restart catalog_write_payload_conflict catalog_write_reservation_rollback
   metadata_read_scope metadata_read_first_intent
   metadata_read_end_before metadata_read_end_after metadata_read_end_retry metadata_read_end_reentry

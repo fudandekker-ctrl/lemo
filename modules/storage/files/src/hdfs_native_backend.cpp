@@ -169,6 +169,15 @@ public:
         std::lock_guard<std::mutex> files_lock(files_mutex_);
         for (auto &file : files_) file.second->handle->CancelOperations();
     }
+    std::vector<std::string> directories(const std::string &uri) override {
+        connect();
+        std::vector<hdfs::StatInfo> entries;
+        accept("list directory", filesystem_->GetListing(path(uri), &entries));
+        std::vector<std::string> result;
+        for (const auto &entry : entries)
+            if (entry.file_type == hdfs::StatInfo::IS_DIR) result.push_back(entry.path);
+        return result;
+    }
     hdfs_detail::Status stat(const std::string &uri) override {
         return measured(false, [&] {
             connect();
