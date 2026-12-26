@@ -579,11 +579,11 @@ SerdeInfo 在构造时保留 STORED AS 与 INPUTFORMAT/OUTPUTFORMAT 不可同时
 <a id="v1-write-definition"></a>
 ## 写接口与自定义指标接口（定义）
 
-Lemo 当前写准备统一消费 [Write](../../modules/query/catalyst/include/lemo/catalyst/connector/write/write.hpp)；已从本项目移除要求 JVM provider/DataFrame 的 V1Write→InsertableRelation 适配，不再保留仅描述该旧入口的接口声明。实际写入能力以[当前能力](../development/capabilities.md)和[写准备合同](spark-plan.md)为准。下述指标接口的固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
+[Write](../../modules/query/catalyst/include/lemo/catalyst/connector/write/write.hpp) 保存逻辑写入描述。正式表写入使用 [TableOutput](../design/managed-tables.md)，不经 JVM provider 或 DataFrame 写回。
 
 同 commit 的 connector/metric [CustomMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_metric.hpp)保留 name、description、aggregateTaskMetrics(long[]) 三个抽象方法及 initialValue=0；[CustomTaskMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_task_metric.hpp)保留 name/value 两方法。对象由既有规划堆管理，返回字符串、signed int64 指标及长整型序列对应原接口，不存 SQL 行或通用 SQL 值。没有移植 CustomSumMetric/CustomAvgMetric、反射零参构造、任务指标采集或 UI 聚合。
 
-首个 consumer 为 [AppendDataExecV1](spark-plan.md#append-data-v1-definition)；SQLMetrics.createV2CustomMetric 仅签名及明确 mock，尚无与 JVM 插件类型名相容的 native 适配。接口存在不证明写入或自定义指标注册/回报可执行。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含完整签名/类型、值域和 consumer 拒绝断言，未编译/运行。
+逻辑计划可携带自定义指标身份。策略拒绝 connector 写入时不读取写入指标，见[命令测试](../../modules/query/execution/tests/command_exec_test.cpp)。
 
 <a id="staging-table-definition"></a>
 ## StagingTableCatalog / StagedTable（接口及默认重载）
@@ -595,16 +595,6 @@ Lemo 当前写准备统一消费 [Write](../../modules/query/catalyst/include/le
 StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges 两抽象方法和 reportDriverMetrics 默认空序列；没有强行加上 SupportsWrite、内部事务状态机或默认 commit/abort 假成功。方法允许 provider 返回空 staged table，源调用方后续 load 路径属于执行范围，此处不伪造对象。source provider 的并发创建/替换/掉表和原子发布责任未安装到 metadata 服务；只定义接口，不创建第二个提交权威。
 
 首个 consumer [AtomicReplaceTableExec](spark-plan.md#atomic-replace-table-definition)的 run 仍 mock；DataSourceV2Utils 只补 commitMetrics 单方法，其非空自定义指标工厂也 mock。上游 StagingInMemoryTableCatalog 与 DataSourceV2SQLSuite 仅核读，未运行；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的原型/默认分派/数组与 consumer 断言未编译/运行。
-
-
-<a id="physical-write-info-definition"></a>
-## PhysicalWriteInfo / PhysicalWriteInfoImpl（定义完成）
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 PhysicalWriteInfo.java 与 PhysicalWriteInfoImpl.scala 全文：接口仅有 `numPartitions(): Int`，实现为一个字段的 case class，没有构造校验或计数规范化。[接口](../../modules/query/catalyst/include/lemo/catalyst/connector/write/physical_write_info.hpp)与[实现](../../modules/query/catalyst/include/lemo/catalyst/connector/write/physical_write_info_impl.hpp)沿既有 LogicalWriteInfo 的受管描述对象合同，使用唯一 PlanningHeapObject 根、int32_t 字段和 Trace；不属于 SparkPlan，也不计作新增 PP。字段 equality/hash 与 copy 默认值保留；native hash 数值不承诺与 Scala MurmurHash3 数值相同，Scala Product/reflection ABI 没有作为 C++ API 引入。
-
-负数、零及 Int 两端值均按原字段保存，不把它改为 size_t 或提前修正为一个分区。实际源调用 WriteToDataSourceV2Exec.writeWithV2 先把零分区输入换成一个空分区，再以实际 rdd.getNumPartitions 构造此描述；该规范化属于调用方，不属于本类型。核读固定 InMemoryRowLevelOperationTable.TestDeltaBatchWrite 的工厂接收签名；它不验证计数，不能作为值域测试证据。DataSourceV2Suite/DataFrameSuite 的核查没有找到此接口的直接计数断言；本次边界断言依据来自接口和 case class 全文，不声称已运行上游测试。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增完整 Int 值域、接口分派、字段值/身份区别、copy 默认与显式零替换的定义断言，未编译/未运行。仅补必要描述抽象；后续 [BatchWrite/提交消息数组定义](#batch-write-definition)已补，[DataWriterFactory 接口](#data-writer-factory-definition)已补定义，实际 DataWriter、提交协调、Task writer、commit/abort 运行仍未接。V2 公共继承适配见[单根组合合同](spark-plan.md#v2-command-composition)。
 
 
 <a id="resolved-table-definition"></a>
@@ -623,47 +613,6 @@ companion 的 public create(catalog, identifier, table) 由既有 analysis consu
 本批 [logical_plan_test.cpp](../../modules/query/catalyst/tests/logical_plan_test.cpp) 覆盖真实 columns 工厂、空列、重复名、元信息/default、嵌套注解、限定名、复制/Origin/tag、错误元信息和未合格 CHAR；[logical_descriptions_test.cpp](../../modules/query/native_planning/tests/logical_descriptions_test.cpp) 验证 Analyzer/Optimizer 三处在 provider 调用前拒绝原始 ResolvedTable。既有 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp) 的 PP 定义断言保留，旧工厂 mock 断言改为非法依赖无副作用检查；完整 PP 命令夹具未在本批运行，不作为执行证据。本批独立审查完成；`runs/test-runner/20261201T175210Z-46ac35f5/report.json` 的实例/准入/模块/文档通过，相邻 V2 relation 夹具缺 SQLConf 宿主导致失败，补用现有真实 planner_conf_fixture 后由 `runs/test-runner/20261201T175448Z-d772277c/report.json` 通过 consumer/模块/文档。产品未因夹具修复改变；上游实读 v2ResolutionPlans.scala:168–189、CatalogV2Util.scala:529–567、CharVarcharUtils.scala:32–49 及 CatalogV2UtilSuite（实际 DataSourceV2Relation 标识保留用例），未运行上游测试。
 
 <a id="batch-write-definition"></a>
-## BatchWrite 与 WriterCommitMessage[]（定义完成，运行未接）
+## BatchWrite 逻辑身份
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 BatchWrite.java、DataWriterFactory.java、WriterCommitMessage.java 全文与 WriteToDataSourceV2Exec.scala 中 V2TableWriteExec.writeWithV2。测试取证核读 DataSourceV2Suite 的 simple counter in writer with onDataWriterCommit（每分区一次回调）和 InMemoryTable.Overwrite 的 commit(messages) 实现；未执行上游测试，也未核读全部数据源失败测试。
-
-[BatchWrite](../../modules/query/catalyst/include/lemo/catalyst/connector/write/batch_write.hpp)是独立于 Write 的抽象接口，沿现有 PhysicalWriteInfo/Write 的受管描述对象约定使用 PlanningHeapObject 根。五个方法保持 source 类型：createBatchWriterFactory(PhysicalWriteInfo): DataWriterFactory、useCommitCoordinator(): Boolean、onDataWriterCommit(WriterCommitMessage): Unit、commit(WriterCommitMessage[]): Unit、abort(WriterCommitMessage[]): Unit。native 名称采用 snake_case，方法使用 const 接口视图；provider 的运行可变状态不由本接口规范化。use_commit_coordinator 默认真实返回 true，可覆写；on_data_writer_commit 默认真实空操作，不抛 unsupported、不检查/复制消息、不委派 commit，null 参数也不被提前拒绝。其余三个方法纯虚，没有模拟成功。DataWriterFactory 在 BatchWrite 签名中仍以前置声明和 transient shared_ptr 引用；其 [createWriter 接口定义](#data-writer-factory-definition)已补。Serializable 传输及 DataWriter 实现未接。
-
-[WriterCommitMessageArray](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message_array.hpp)是 source 基类消息数组的运行期引用适配，普通 native 对象，既非 Spark PP 也非 planning heap 字段，不注册 NativeQualification。Ptr 可 null；create(0) 每次仍得到独立非 null 数组。长度为固定 Int，负长度拒绝，槽位初始 null，允许重复/可变消息引用与 null，signed 索引越界拒绝。别名共享槽位；clone_array 仅新建数组/复制槽位，消息引用保持浅共享。相等/hash 采用对象身份，不按消息内容比较；native 异常类别与 hash 数值不承诺 JVM 字节/ABI 一致。没有源数组协变、反射/Serializable 或任意派生消息数组运行类型检查的完整 JVM 实现；这里只提供实际 writeWithV2 创建的 WriterCommitMessage[] 域。消息仍使用既有 [WriterCommitMessage](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message.hpp)观察接口，不增加数据编码或 generic InternalRow 桥。
-
-createFactory 失败时源不提交 Spark job；callback 失败视为整个写 job 失败并触发 abort；commit 失败同样触发 abort，但 sink 状态不确定且 abort 未必能修复。abort 接受同一数组及缺失消息的 null 槽位，只作 best effort，失败可能需外部清理。Spark 重试失败 Task，不自动重试失败写 job。以上是源调用方/provider 的合同，本轮接口本身不执行协调、重试、commit/abort 驱动或恢复，不新增状态权威或 Task 协议；完整调用方剩余范围见[PP owner](spark-plan.md#batch-write-prerequisite)。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)以真实 PhysicalWriteInfoImpl 检查工厂参数域，并覆盖默认 true/no-op、覆写分派/异常、null/空数组区别、空数组新身份、长度/索引、缺失/重复消息、别名更新、浅 clone 以及 commit→abort 同数组可见性。fixture 三个纯虚执行入口均明确抛错，不返回假 factory，不构造写入行或假提交成功；受管 fixture 不持有 runtime 消息或数组字段。断言依据来自上述固定接口/调用方和 source 引用数组合同，C++ 未编译/运行，不能据静态审查宣称写入可用。
-
-<a id="data-writer-factory-definition"></a>
-## DataWriterFactory：V2 写 Task 的工厂接口（定义完成，运行未接）
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DataWriterFactory.java 全文只有一个方法 `createWriter(int partitionId, long taskId): DataWriter<InternalRow>`，继承 Serializable。核读 WriteToDataSourceV2Exec.scala 的 writeWithV2 与 WritingSparkTask.run：batch 创建工厂在 runJob 之前，Task 调工厂使用 partitionId 与 taskAttemptId（Long），不是分区内 attemptNumber。Task 工厂调用在该函数的 tryWithSafeFinallyAndFailureCallbacks 之前，工厂创建失败时没有已创建 writer 可供此处 abort/close；失败 Task 的重试归调度。该失败顺序和 writer 重用行要求来自源接口及调用方，不由接口自行驱动。
-
-[接口](../../modules/query/catalyst/include/lemo/catalyst/connector/write/data_writer_factory.hpp)保留 int32_t/int64_t 参数顺序、无默认值和纯虚 create_writer，返回 transient shared_ptr<DataWriter<catalyst::InternalRow>>。它是普通 runtime 多态接口，允许 provider 改变自身运行状态，不是受管计划字段，不注册 NativeQualification、不持有规划图。DataWriter 模板与 catalyst::InternalRow 的名义前置声明集中在 [data_writer_runtime_fwd.hpp](../../modules/query/catalyst/include/lemo/catalyst/connector/write/data_writer_runtime_fwd.hpp)，并为 [WritingSparkTask 的 protected write](spark-plan.md#writing-spark-task-definition)独立声明 source java.util.Iterator 的 JavaIterator<T> 参数域；它们仍仅为名义前置声明，没有实例、行/值表示、泛型 SQL 值层或本地计算。source Serializable 在既有 native 观察接口约定下仅记录传输责任；未新增通用序列化 marker/wire/codec，也不声称 JVM Serializable/反射/ABI 已映射。工厂操作接口完成与实际跨 Task 传输分别计账。
-
-源说明 writer 接收的行对象可被复用，provider 若缓存必须按需 defensive copy；本轮不将这些行改成 owned vector 或另造 C++ 逐行执行器。固定 SimpleWritableDataSource.scala 的 MyBatchWrite.createBatchWriterFactory、CSVDataWriterFactory.createWriter 与 CSVDataWriter 生命周期已核读，参数用于区分文件中的 job/partition/task 身份；DataSourceV2Suite 的 writer onDataWriterCommit 计数用例仅取证，未运行，未核读全套失败/重试测试。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)检查准确抽象返回类型、非规划根、两个 signed 参数完整位宽/顺序和真实虚分派的 provider 异常传播。负值/边界仅断言接口不擅自窄化或规范化原 Int/Long，不宣称它们是合法调度 id。fixture 始终在创建 writer 前明确抛错，不返回 null 充当成功 writer，也不构造行或尝试实际写入。C++ 未编译/运行；DataWriter 的方法/default、实际工厂/provider、传输、Task/retry/协调及 V2 写 PP 仍待迁移，见 [PP 前置范围](spark-plan.md#batch-write-prerequisite)。
-
-<a id="writer-commit-message-observation"></a>
-### WriterCommitMessage 的消息对象观察（适配完成，未编译/运行）
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriterCommitMessage.java 是仅 extends Serializable 的 marker，消息由 provider 定义；并未规定所有消息都是结构相等或都是身份相等。源 Java 实现类继承 [Object 的 equals/hashCode](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Object.html)，默认按对象身份，provider 可成对覆写以保持相等/hash 合同。
-
-[现有 runtime marker](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message.hpp)增补 public virtual equals(typed nullable message pointer) 和 hash_code 观察，缺省为原对象身份，null 比较为 false；这两个是 inherited Object 合同的 native 适配，不是声称 Spark marker 定义了新的方法。已有实现类无须新增 pure override，不改变已有写回调、提交选择、对象存储或 wire 数据。typed 比较仅覆盖消息域、hash 数字沿 native size_t；未提供任意 Java Object、JVM Serializable、反射/ABI 或未知 provider 的自动字段等价。provider 选择值比较时仍应同时覆写 hash，并自行保证其相等合同；本适配不反推 FileFormat WriteTaskResult 等现有 provider 的所有 case-class 合同已经迁移。
-
-原 DataWritingSparkTaskResult 消费者及专属结果测试已[移除](spark-plan.md#data-writing-spark-task-result-definition)。共享消息接口保留，提交消息数组仍采用[原身份合同](#batch-write-definition)；不据此宣称存在正式行写入任务或生产消息比较消费者。
-
-<a id="task-metric-runtime-decision"></a>
-## 待决：DataWriter 的 CustomTaskMetric 运行期角色
-
-**方案尚未批准、未实施。** 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` DataWriter.java 全文明确 DataWriter<T> extends Closeable，currentMetricsValues(): CustomTaskMetric[] 默认每次返回新空数组；CustomTaskMetric.java 仅为 name/value 观察接口。WritingSparkTask.run 在 Task 中创建 writer，定期读取指标，再 commit/abort，finally close；同文件 IteratorWithMetrics.next 先按 NUM_ROWS_PER_UPDATE 边界更新指标，再 count += 1，最后 iter.next；hasNext 只委派，不增加计数。DataWriterFactory/CSVDataWriterFactory 及 CSVDataWriter 源已核读；尚未运行或穷尽上游 metrics/retry 测试。
-
-当前 [CustomTaskMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_task_metric.hpp)强制继承 PlanningHeapObject、构造需要 PlanningOwnerAccess；[Write](../../modules/query/catalyst/include/lemo/catalyst/connector/write/write.hpp)和 [StagedTable](../../modules/query/catalyst/include/lemo/catalyst/catalog/staged_table.hpp)的 report_driver_metrics 返回受管借用序列。现有两个方法定义服务于 driver 描述，不能据此声称 Task writer 已有可用的指标对象域。直接让 Task 持有这些规划根、给空数组永久单例、把数组改为不可变值序列或让默认方法抛 unsupported，都不能同时保留源默认值/别名合同和既有生命周期边界。
-
-建议先独立适配同一个 CustomTaskMetric 源观察角色：name(): String、value(): Long 与 source 多态身份不变；观察接口本身不要求规划 GC 根。driver 侧保留受管持有方式，通过封闭适配组合实际规划根；Task 侧由实际 runtime provider 本地拥有，不访问规划 owner/frame。两侧只提供同一对象的观察视图，不复制实时 value、不强制转移所有权，也不引入第二个指标接口语义、指标聚合器、wire 或提交权威。具体 C++ 命名、句柄/Trace 及可转换边界需在实施增量内显式固定；不得把未知 provider 指针/闭包加入 NativeQualification。source 任意 JVM 对象的跨域互转不是当前 native 能力，必须作为适配限制记录，不能声称 C++ ABI/JVM 对象模型完全相同。
-
-最小实施范围是公共观察角色、driver 受管组合及现有 Write/StagedTable/定义断言的必要适配，先不修改 DataWriter 执行或安装 Task provider。随后单独补 currentMetricsValues 的固定长度、mutable、nullable、身份数组域，以及 DataWriter/Closeable/Iterator 的准确接口/default；源 write(metadata, record) 默认只委派 write(record)，writeAll 按 iterator 顺序虚调用 write。行仅为已有名义 InternalRow，不因此开放 SQL 值层、逐行 engine 或 codec。不得提前把 Task 指标接口适配宣称为 writer/PP 运行支持。
-
-替代是保留当前 driver-only 类型，继续将完整 DataWriter 与实际 V2 写执行留为未完成；[V2 物理写外壳](spark-plan.md#v2-table-write-definition)已删除，不再以这些占位实现作为指标 runtime 接入目标。建议方案涉及公共继承/持有合同，按 [架构变更规则](../design/README.md#architecture-change-policy)须先确认；现有 V2CommandExec 单根适配的批准仅覆盖 V2 角色，不自动当作本指标合同已批准。仍不编译；定义、默认分派/身份/生命周期拒绝断言与所有现有调用方需一同静态审查，C++ 与 Task/GC 运行验证另计。
+[BatchWrite](../../modules/query/catalyst/include/lemo/catalyst/connector/write/batch_write.hpp) 只保留规划堆中的对象身份，供 [WriteToDataSourceV2](../../modules/query/execution/include/lemo/execution/datasources/v2/write_to_data_source_v2.hpp) 复制、比较和诊断使用。策略明确拒绝执行。原分区数描述、Task 工厂、提交消息数组及 commit/abort 回调已随旧批写执行路径移除。实际提交与结果未知时的核对见[受管内表事务](../design/managed-tables.md)。

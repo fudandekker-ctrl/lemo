@@ -3878,10 +3878,10 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 | 固定结构 | 当前永久合同与消费者 | 剩余必要依赖 |
 |---|---|---|
-| earlyScanPushDownRules / preCBORules | 原虚方法已覆盖；native read profile在原位置装真实V2规则，非read默认仍拒绝 | SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan；preCBO的OptimizeMetadataOnlyDeleteFromTable |
+| earlyScanPushDownRules / preCBORules | 扫描准备保留六条规则，pre-CBO 保留 metadata-delete | 规则顺序见[扫描规则](spark-plan.md#variant-scan-pushdown)。 |
 | defaultBatches / flattenBatches | 源顺序：preOptimizationBatches→完整父批次→Optimize Metadata Only Query→PartitionPruning→InjectRuntimeFilter→MergeScalarSubqueries→Pushdown Filters from PartitionPruning→Cleanup filters that cannot be pushed down→postHocOptimizationBatches→Extract Python UDFs→Infer window group limit→User Provided Optimizers→Replace CTE with Repartition。未齐时不返回部分可执行列表 | 父Operator Optimization等仍拒绝；core必要组及各自规则未齐。保护不是移植完成，也不能因排除某规则而跳过必要装配 |
 | preOptimizationBatches / postHocOptimizationBatches | 沿源定义两个virtual扩展，默认Nil合法；前者在FinishAnalysis之前，后者在Extract Python UDFs/窗口/用户规则之前 | 没有新增“替换父批次”或caller供应规则表接缝；未来SessionStateBuilder沿源使用这些原接口 |
-| nonExcludableRules | 父原清单后追加源9个完整ruleName；ExtractNativeScalarUDFFromJoinCondition 属于 catalyst.optimizer，另外三个标量规则属于 execution.native_scalar；规则排除仍由父唯一处理 | 九个追加规则当前大多尚未实现，名称保护不等于规则已安装；ExtractPythonUDTFs/V1Writes不擅自加为不可排除 |
+| nonExcludableRules | 父清单后追加八个规则名，规则排除仍由父类处理 | 四条原生标量规则、三条扫描规则与 ReplaceCTERefWithRepartition。 |
 | Pushdown Filters from PartitionPruning | 完整原FixedPoint批次使用真实PushDownPredicates和同一OptimizerServices谓词比较配置，[实际夹具](../../modules/query/execution/tests/spark_optimizer_test.cpp)经RuleExecutor将Filter下推Project | 尚无真实PartitionPruning producer，不冒称数据源分区裁剪/扫描闭合 |
 | User Provided Optimizers / ExperimentalMethods | 完整原FixedPoint批次每次装配读取当前extraOptimizations；真实RemoveNoopOperators、排除机制及空列表由同一RuleExecutor消费 | 默认其它批次未齐，测试仅用源允许的defaultBatches子类覆盖选择上述完整原组，不作为生产默认回退 |
 

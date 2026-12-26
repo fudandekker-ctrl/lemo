@@ -1,7 +1,5 @@
 #include "gtest_runner.hpp"
-#include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
 #include "lemo/execution/datasources/logical_relation.hpp"
-#include "lemo/execution/datasources/write_files.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -15,8 +13,6 @@
 #include "lemo/catalyst/plans/logical/v2_column_commands.hpp"
 #include "lemo/catalyst/plans/logical/procedure_descriptions.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
-#include "lemo/execution/datasources/save_into_data_source_command.hpp"
-#include "lemo/execution/hive/hive_write_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/command_result.hpp"
@@ -45,7 +41,6 @@
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/create_index.hpp"
-#include "lemo/execution/datasources/insert_into_data_source_command.hpp"
 #include "lemo/execution/command/create_data_source_table_as_select_command.hpp"
 #include "lemo/execution/command/table_creation_descriptions.hpp"
 #include "lemo/execution/command/legacy_column_schema_descriptions.hpp"
@@ -204,15 +199,6 @@ public:
     void check_for_batch(LogicalPtr) const override { ++calls; throw std::runtime_error("unexpected RDD batch checker"); }
     void analysis_error(c::PlanningBorrow<const execution::QueryExecution>, c::PlanningFailure::Ptr) const override { ++calls; throw std::runtime_error("unexpected RDD error callback"); }
 };
-class AdmissionHiveFormat final : public execution::datasources::FileFormat {
-    struct GCArgs {}; friend struct c::NodeFactory<AdmissionHiveFormat>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    AdmissionHiveFormat(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : FileFormat(access) {}
-    mutable int calls = 0;
-    std::optional<c::PlanSchema> infer_schema(execution::QueryExecutionSession::Ptr, const std::map<std::string, std::string> &, const std::vector<execution::datasources::FileFormatFileStatus> &) const override { ++calls; throw std::runtime_error("unexpected Hive schema"); }
-    execution::datasources::OutputWriterFactory::Ptr prepare_write(execution::QueryExecutionSession::Ptr, execution::datasources::FileWriteJobContext &, const c::CaseInsensitiveStringMap &, const c::PlanSchema &) const override { ++calls; throw std::runtime_error("unexpected Hive write"); }
-};
 class DescriptionMappingClass final : public c::ObjectClassDescription {
     struct GCArgs {}; friend struct c::NodeFactory<DescriptionMappingClass>;
     static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
@@ -226,12 +212,6 @@ class DescriptionBatchWrite final : public c::connector::BatchWrite {
     static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
 public:
     DescriptionBatchWrite(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
-    mutable int calls = 0;
-    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr) const override { ++calls; throw std::logic_error("description cannot create writer factory"); }
-    bool use_commit_coordinator() const override { ++calls; return true; }
-    void on_data_writer_commit(std::shared_ptr<lemo::connector::WriterCommitMessage>) const override { ++calls; throw std::logic_error("description cannot commit writer"); }
-    void commit(lemo::connector::WriterCommitMessageArray::Ptr) const override { ++calls; throw std::logic_error("description cannot commit"); }
-    void abort(lemo::connector::WriterCommitMessageArray::Ptr) const override { ++calls; throw std::logic_error("description cannot abort"); }
 };
 class DescriptionCustomMetric final : public c::connector::CustomMetric {
     struct GCArgs {};
@@ -748,7 +728,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    const auto insertable_command = c::NodeFactory<execution::datasources::InsertIntoDataSourceCommand>::make(access, insertable_relation, input, true);
     const auto datasource_ctas = c::NodeFactory<command::CreateDataSourceTableAsSelectCommand>::make(access, catalog_view_metadata, lemo::sql::SaveMode::Ignore, input, std::vector<std::string>{});
 
     auto raw_table = catalog_view_metadata;
@@ -803,7 +782,7 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
             c::LogicalPlan::Ptr(show_functions), c::LogicalPlan::Ptr(show_create), c::LogicalPlan::Ptr(show_columns), c::LogicalPlan::Ptr(time_travel), c::LogicalPlan::Ptr(describe_function), c::LogicalPlan::Ptr(create_function),
             c::LogicalPlan::Ptr(create_udf), c::LogicalPlan::Ptr(set_variable), c::LogicalPlan::Ptr(catalog_relation),
             c::LogicalPlan::Ptr(temporary_relation), c::LogicalPlan::Ptr(persistent_view), c::LogicalPlan::Ptr(temporary_view), c::LogicalPlan::Ptr(create_view), c::LogicalPlan::Ptr(alter_view),
-            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(add_jars), c::LogicalPlan::Ptr(add_files), c::LogicalPlan::Ptr(add_archives), c::LogicalPlan::Ptr(list_files), c::LogicalPlan::Ptr(list_jars), c::LogicalPlan::Ptr(list_archives), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(legacy_serde), c::LogicalPlan::Ptr(legacy_add_partition), c::LogicalPlan::Ptr(legacy_rename_partition), c::LogicalPlan::Ptr(legacy_drop_partition), c::LogicalPlan::Ptr(legacy_repair), c::LogicalPlan::Ptr(legacy_location), c::LogicalPlan::Ptr(legacy_load_data), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(describe_metadata_json), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(legacy_describe_table), c::LogicalPlan::Ptr(legacy_describe_query), c::LogicalPlan::Ptr(legacy_show_create), c::LogicalPlan::Ptr(legacy_show_create_serde), c::LogicalPlan::Ptr(directory_write), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(legacy_add_columns), c::LogicalPlan::Ptr(legacy_change_column), c::LogicalPlan::Ptr(legacy_create_table), c::LogicalPlan::Ptr(datasource_create_table), c::LogicalPlan::Ptr(datasource_ctas), c::LogicalPlan::Ptr(insertable_command), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
+            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(add_jars), c::LogicalPlan::Ptr(add_files), c::LogicalPlan::Ptr(add_archives), c::LogicalPlan::Ptr(list_files), c::LogicalPlan::Ptr(list_jars), c::LogicalPlan::Ptr(list_archives), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(legacy_serde), c::LogicalPlan::Ptr(legacy_add_partition), c::LogicalPlan::Ptr(legacy_rename_partition), c::LogicalPlan::Ptr(legacy_drop_partition), c::LogicalPlan::Ptr(legacy_repair), c::LogicalPlan::Ptr(legacy_location), c::LogicalPlan::Ptr(legacy_load_data), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(describe_metadata_json), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(legacy_describe_table), c::LogicalPlan::Ptr(legacy_describe_query), c::LogicalPlan::Ptr(legacy_show_create), c::LogicalPlan::Ptr(legacy_show_create_serde), c::LogicalPlan::Ptr(directory_write), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(legacy_add_columns), c::LogicalPlan::Ptr(legacy_change_column), c::LogicalPlan::Ptr(legacy_create_table), c::LogicalPlan::Ptr(datasource_create_table), c::LogicalPlan::Ptr(datasource_ctas), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
         try {
             rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
             rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
@@ -876,8 +855,8 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     rejects([&] { validate_native_analyzer_read_plan(connection, write_v2); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, write_v2, c::OptimizerReadPhase::Before); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, write_v2, c::OptimizerReadPhase::After); }, "logical node family");
-    if (batch_writer->calls != 0 || custom_metric->calls != 0 || resolved_table_provider->column_reads() != 0)
-        throw std::runtime_error("write LP must refuse before writer/metrics/provider callbacks");
+    if (custom_metric->calls != 0 || resolved_table_provider->column_reads() != 0)
+        throw std::runtime_error("write LP must refuse before metrics/provider callbacks");
 
     const auto object_attribute = c::NodeFactory<c::AttributeReference>::make(access, "object", d::LogicalType::INTEGER);
     const auto object_child = c::NodeFactory<c::Project>::make(access, c::Project::ProjectList{object_attribute}, one);
@@ -909,54 +888,11 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     const auto row_rdd_source = c::NodeFactory<DescriptionMappingFunction<execution::InternalRowRDDDescription>>::make(access);
     const auto logical_rdd_description = c::NodeFactory<execution::LogicalRDD>::make(access, c::LogicalPlan::Attributes{object_attribute}, row_rdd_source,
         c::NodeFactory<c::UnknownPartitioning>::make(access, 0), c::SortOrder::Ordering{}, false, c::PlanningBorrow<const c::SparkDataStream>{}, rdd_session);
-    const auto creatable_provider = c::NodeFactory<DescriptionMappingFunction<execution::datasources::CreatableRelationProviderDescription>>::make(access);
-    const auto save_description = c::NodeFactory<execution::datasources::SaveIntoDataSourceCommand>::make(access, object_child, creatable_provider,
-        execution::datasources::SaveIntoDataSourceCommand::Options(execution::datasources::SaveIntoDataSourceCommand::Map{}), lemo::sql::SaveMode::Append);
-    const auto hive_format = c::NodeFactory<AdmissionHiveFormat>::make(access);
-    const auto write_files = c::NodeFactory<execution::datasources::WriteFiles>::make(access, object_child, hive_format,
-        c::LogicalPlan::Attributes{}, std::nullopt, execution::datasources::WriteFilesOptions{}, execution::datasources::TablePartitionSpec{});
-    for (const auto &files : c::LogicalPlan::Children{write_files, write_files->clone()}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, files); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, files, c::OptimizerReadPhase::Before); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, files, c::OptimizerReadPhase::After); }, "logical node family");
-    }
-    if (hive_format->calls != 0) throw std::runtime_error("WriteFiles admission invoked a file-format provider");
-
-    const auto hadoop_insert = c::NodeFactory<execution::datasources::InsertIntoHadoopFsRelationCommand>::make(access,
-        "/not-opened", execution::datasources::TablePartitionSpec{}, false, c::LogicalPlan::Attributes{},
-        std::nullopt, hive_format, execution::datasources::WriteOptions{}, object_child, lemo::sql::SaveMode::Overwrite,
-        std::optional<c::CatalogTable>{}, execution::CacheFileIndex::Ptr{}, std::vector<std::string>{});
-    for (const auto &node : c::LogicalPlan::Children{hadoop_insert, hadoop_insert->clone()}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, node); }, "qualified command physical consumer");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "qualified command physical consumer");
-        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "qualified command physical consumer");
-    }
-    if (hive_format->calls != 0) throw std::runtime_error("Hadoop insert admission invoked a file-format provider");
-
-    const auto hive_path = c::NodeFactory<DescriptionMappingFunction<execution::hive::HiveTempPathDescription>>::make(access);
-    const c::CatalogTable hive_metadata(c::TableIdentifier("hive", "db"), c::CatalogTableType::MANAGED,
-        c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 123, 456, "4.0.1", {}, {}, {}, {}, {}, {}, false, true, {}, {});
-    const auto hive_ctas_description = c::NodeFactory<execution::hive::CreateHiveTableAsSelectCommand>::make(access, hive_metadata, object_child, std::vector<std::string>{"object"}, lemo::sql::SaveMode::Append);
-    const auto hive_directory_description = c::NodeFactory<execution::hive::InsertIntoHiveDirCommand>::make(access, false, hive_metadata.storage, object_child, true, std::vector<std::string>{"object"});
-    const auto hive_insert_description = c::NodeFactory<execution::hive::InsertIntoHiveTable>::make(access, hive_metadata, execution::hive::InsertIntoHiveTable::PartitionMap{}, object_child, false, false,
-        std::vector<std::string>{"object"}, c::LogicalPlan::Attributes{}, std::optional<c::BucketSpec>{}, execution::datasources::WriteOptions{}, hive_format, hive_path);
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(procedure_description), c::LogicalPlan::Ptr(call_description), c::LogicalPlan::Ptr(logical_rdd_description),
-            c::LogicalPlan::Ptr(save_description), c::LogicalPlan::Ptr(hive_ctas_description)}) {
+    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(procedure_description), c::LogicalPlan::Ptr(call_description), c::LogicalPlan::Ptr(logical_rdd_description)}) {
         rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    const auto v1_hive_role = access.cast<const execution::datasources::FileWriteCommand>(hive_insert_description);
-    if (!v1_hive_role || v1_hive_role->file_format() != hive_format || !v1_hive_role->partition_columns().empty() ||
-            !v1_hive_role->static_partitions().empty() || v1_hive_role->bucket_spec() || !v1_hive_role->options().empty() ||
-            !v1_hive_role->required_ordering().empty())
-        throw std::runtime_error("actual V1 role metadata differs before conservative command admission");
-    for (const auto &plan : c::LogicalPlan::Children{hive_directory_description, hive_directory_description->clone(), hive_insert_description, hive_insert_description->clone()}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family Command requires a qualified command physical consumer");
-        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family Command requires a qualified command physical consumer");
-        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family Command requires a qualified command physical consumer");
-    }
-    if (hive_format->calls != 0) throw std::runtime_error("DataWritingCommand admission invoked a file-format provider");
     const auto set_left_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_left", d::LogicalType::STRUCT({{"left_name", d::LogicalType::INTEGER}}));
     const auto set_right_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_right", d::LogicalType::STRUCT({{"right_name", d::LogicalType::INTEGER}}));
     const auto set_left = c::NodeFactory<c::LocalRelation>::make(access, c::LogicalPlan::Attributes{set_left_attr});
@@ -998,7 +934,7 @@ void validate_supported_description_boundaries(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    if (procedure_catalog->calls || procedure_provider->calls || rdd_session->calls || hive_format->calls) throw std::runtime_error("LP admission must refuse before procedure/RDD/Hive callbacks");
+    if (procedure_catalog->calls || procedure_provider->calls || rdd_session->calls) throw std::runtime_error("LP admission must refuse before procedure/RDD callbacks");
     const auto merge_presence = c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(true));
     const auto merge_rows = c::NodeFactory<c::MergeRows>::make(access, merge_presence, merge_presence,
         c::MergeRows::Instructions{}, c::MergeRows::Instructions{}, c::MergeRows::Instructions{}, false, c::LogicalPlan::Attributes{}, one);

@@ -319,7 +319,7 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 
 `native_optimizer_read`、`native_cte_read` 和 `native_optimizer_subquery_boundary` 按实际规划交接归混合 IT：默认入口包含真实 SparkOptimizer 到七策略 SparkPlanner 的 ShuffleExchange 规划；CTE 与子查询入口将 native settings 的验证回调和 fixed source 接入实际优化器，检查 CTE lowering、递归优化及临时边界消费。它们不证明 Task 执行或跨进程派发。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；IT 内部完整语义核对留待后续。`native_optimizer_semi_anti_settings`、`native_optimizer_diagnostics` 和 `native_optimizer_scan_description` 仍直接验证配置装配、资格诊断和扫描描述合同，保留 UT 归属。
 
-`native_fixed_scan_contract` 和 `native_fixed_scan_runtime_pruning` 是混合 IT 入口：前者含 `RewriteUpdateTable`、group scan planning、`V2Writes` 到固定源扫描配置的交接，最终 writer 使用窄替身；后者将完成的 IN 键经 `BatchScanExec` 翻译为 connector predicate，调用实际 fixed scan 的复制、过滤及分区重规划，并核对所选文件与 sibling 隔离。它们不证明 Task 数据执行或写入提交。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；直接模块合同尚未另拆 UT，分层调整不表示已完成 IT 内部语义核对。
+`native_fixed_scan_contract` 和 `native_fixed_scan_runtime_pruning` 是混合 IT 入口：前者验证 `RewriteUpdateTable` 和 `GroupBasedRowLevelOperationScanPlanning` 产生固定扫描且未构造 connector 写入。另用替身直接验证 `new_write_builder` 在扫描配置前拒绝请求、配置后收到同一扫描对象。后者将完成的 IN 键经 `BatchScanExec` 翻译为 connector predicate，调用实际 fixed scan 的复制、过滤及分区重规划，并核对所选文件与 sibling 隔离。它们不证明 Task 数据执行或写入提交。原具名用例和资源类别保留，外层按 IT 统一规则设为 300 秒；直接模块合同尚未另拆 UT，分层调整不表示已完成 IT 内部语义核对。
 
 `command_result`、`spark_command_exec` 和 `spark_sql_execution` 是混合 IT 入口：前两者使用真实 native backend 将完成的命令结果交给 RDD / Task iterator 消费；后者通过实际 QueryExecution、BasicOperators、ExecutedCommandExec 与 CommandResultExec 检查 eager command、缓存及失败后的执行作用域。它们覆盖进程内交接，不证明跨进程派发。原用例与资源类别保留，外层按 IT 统一规则设为 300 秒；混合入口内的直接模块合同尚未拆为独立 UT，分层调整不表示已完成其 IT 内部语义核对。
 

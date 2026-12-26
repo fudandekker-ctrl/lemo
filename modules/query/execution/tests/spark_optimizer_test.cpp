@@ -155,15 +155,22 @@ void original_pushdown_and_guards() {
         for (size_t i=0; i<expected.size(); ++i) check(rules[i]->rule_name() == expected[i], "source group rule order and identity");
     };
     const std::string cp="org.apache.spark.sql.catalyst.optimizer.", ep="org.apache.spark.sql.execution.";
-    // Fixed SparkOptimizer.scala:39-110 specifies assembly independently of
-    // native execution qualification. Old blanket-unavailable assertions are
-    // obsolete: native preparation uses one write rule and preserves scan consumers.
+    // Only scan rules participate in early pushdown.
     const auto scan_rules=full->early_scan_push_down_rules();
     assert_names(scan_rules, {ep+"datasources.SchemaPruning",
         ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         ep+"datasources.v2.V2ScanRelationPushDown", ep+"datasources.v2.V2ScanPartitioningAndOrdering",
-        "lemo.query.WritePreparation", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
-    for(const size_t index:{1u,2u,5u,6u}) {
+        ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
+    const auto compat = s::internal::SQLConf::get()->clone();
+    for (const bool enabled : {false, true}) {
+        compat->set_conf_string("spark.sql.optimizer.plannedWrite.enabled", enabled ? "true" : "false");
+        s::internal::SQLConf::with_existing_conf(compat, [&] {
+            check(compat->planned_write_enabled() == enabled, "plannedWrite remains a readable setting");
+            check(full->early_scan_push_down_rules().size() == scan_rules.size(),
+                "plannedWrite does not activate a file writer");
+        });
+    }
+    for(const size_t index:{1u,2u,4u,5u}) {
         auto unrelated=make<c::OneRowRelation>();
         check(scan_rules.at(index)->apply(unrelated)==unrelated,
             "scan-preparation consumers retain their legal no-provider, inapplicable path");
@@ -237,10 +244,10 @@ void original_pushdown_and_guards() {
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");
     auto protected_rules = full->non_excludable_rules();
     auto base_rules = full->lemo::catalyst::Optimizer::non_excludable_rules();
-    check(protected_rules.size() == base_rules.size() + 9 &&
+    check(protected_rules.size() == base_rules.size() + 8 &&
         std::equal(base_rules.begin(), base_rules.end(), protected_rules.begin()) &&
         protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractNativeScalarUDFFromJoinCondition" &&
-        protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "source nine non-excludable additions preserve base and full rule identity");
+        protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "eight non-excludable additions preserve base and full rule identity");
 }
 // Spark 4.0.1 BooleanSimplificationSuite's DeMorgan law and
 // FilterPushdownSuite's grouped-key case supply the rewrite expectations.
@@ -454,7 +461,7 @@ void cleanup_callback_across_collection() {
 void supplemental_batches_across_collection() {
     e::PlanningHeapHost heap;
     for (size_t group = 0; group < 4; ++group) {
-        const size_t counts[] = {7, 2, 1, 2};
+        const size_t counts[] = {6, 2, 1, 2};
         for (size_t index = 0; index < counts[group]; ++index) {
             auto root = heap.export_root([&](e::PlanningOwnerAccess &) {
                 c::OptimizerServices::Arguments args;
@@ -473,7 +480,7 @@ void supplemental_batches_across_collection() {
                 check(shared_batch_trace.completed && shared_batch_trace.services.calls == 0 &&
                     shared_batch_trace.values_expression.calls == 0,
                     "all supplemental groups avoid full-service expansion");
-                check(rules.size() == counts[group], "supplemental group preserves source arity");
+                check(rules.size() == counts[group], "supplemental group preserves the registered rules");
                 return rules.at(index);
             });
             heap.collect();

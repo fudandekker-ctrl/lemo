@@ -5,8 +5,7 @@
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/execution/datasources/hadoop_fs_relation.hpp"
-#include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
-#include "lemo/execution/datasources/write_files.hpp"
+#include "lemo/execution/datasources/logical_relation.hpp"
 #include <type_traits>
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
@@ -26,8 +25,6 @@
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/catalyst/plans/logical/procedure_descriptions.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
-#include "lemo/execution/datasources/save_into_data_source_command.hpp"
-#include "lemo/execution/hive/hive_write_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
@@ -48,7 +45,6 @@
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/create_index.hpp"
-#include "lemo/execution/datasources/insert_into_data_source_command.hpp"
 #include "lemo/execution/command/create_data_source_table_as_select_command.hpp"
 #include "lemo/execution/command/table_creation_descriptions.hpp"
 #include "lemo/execution/command/legacy_column_schema_descriptions.hpp"
@@ -2832,41 +2828,6 @@ void ctas_description_contracts() {
         "CTAS diagnostic and structural identity retain hidden query and output names");
 }
 
-class DescriptionSourceRelation final : public lemo::sql::sources::BaseRelation {
-    struct GCArgs {};
-    friend struct c::NodeFactory<DescriptionSourceRelation>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    DescriptionSourceRelation(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : BaseRelation(access) {}
-    lemo::execution::QueryExecutionSession::Ptr spark_session() const override { throw std::logic_error("LP fixture must not access session"); }
-    c::PlanSchema schema() const override { throw std::logic_error("LP fixture must not access schema"); }
-};
-
-void insert_data_source_description_contracts() {
-    namespace source = lemo::execution::datasources;
-    const auto provider = make<DescriptionSourceRelation>();
-    const auto relation = make<source::LogicalRelation>(provider, Attrs{});
-    const auto unresolved_query = make<c::UnresolvedRelation>(std::vector<std::string>{"missing"});
-    const auto insert = make<source::InsertIntoDataSourceCommand>(relation, unresolved_query, true);
-    const auto clone = cast<const source::InsertIntoDataSourceCommand>(insert->clone());
-    check(insert->logical_relation() == relation && insert->query() == unresolved_query && insert->overwrite() &&
-        insert->children().empty() && insert->expressions().empty() && insert->output().empty() && insert->resolved() &&
-        insert->inner_children().size() == 1 && insert->inner_children()[0] == unresolved_query &&
-        clone->logical_relation() == relation && clone->query() == unresolved_query && insert->fast_equals(*clone) && insert->hash_code() == clone->hash_code(),
-        "insert-data-source retains two distinct hidden plan roles, leaf resolution, shared clone identities and overwrite flag");
-    const auto wrapped = cast<const source::InsertIntoDataSourceCommand>(insert->with_cte_defs({}));
-    const auto with = cast<const c::WithCTE>(wrapped->query());
-    check(with && with->plan() == unresolved_query && with->cte_defs().empty() && wrapped->logical_relation() == relation && wrapped->overwrite(),
-        "insert-data-source CTE wrapping only touches inner query, including empty definitions");
-    int visits = 0;
-    insert->transform_down([&](const Ptr &plan) { ++visits; return plan; });
-    check(visits == 1 && !insert->fast_equals(*make<source::InsertIntoDataSourceCommand>(relation, make<c::OneRowRelation>(), true)) &&
-        !insert->fast_equals(*make<source::InsertIntoDataSourceCommand>(relation, unresolved_query, false)) &&
-        insert->as_code().find("missing") != std::string::npos && insert->to_json().find("logicalRelation") != std::string::npos,
-        "insert source field structure is retained without ordinary traversal or provider/schema access");
-    rejects([&] { insert->run({}); }, "no enabled insertable relation consumer");
-}
-
 void create_index_description_contracts() {
     const auto table = make<c::OneRowRelation>();
     const auto unresolved = make<c::UnresolvedFieldName>(std::vector<std::string>{"a", "b.c"});
@@ -3881,12 +3842,6 @@ class DescriptionBatchWrite final : public c::connector::BatchWrite {
     static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
 public:
     DescriptionBatchWrite(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
-    mutable int calls = 0;
-    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr) const override { ++calls; throw std::logic_error("description cannot create writer factory"); }
-    bool use_commit_coordinator() const override { ++calls; return true; }
-    void on_data_writer_commit(std::shared_ptr<lemo::connector::WriterCommitMessage>) const override { ++calls; throw std::logic_error("description cannot commit writer"); }
-    void commit(lemo::connector::WriterCommitMessageArray::Ptr) const override { ++calls; throw std::logic_error("description cannot commit"); }
-    void abort(lemo::connector::WriterCommitMessageArray::Ptr) const override { ++calls; throw std::logic_error("description cannot abort"); }
 };
 class DescriptionCustomMetric final : public c::connector::CustomMetric {
     struct GCArgs {};
@@ -3932,8 +3887,8 @@ void write_v2_description_contracts() {
     check(node->as_code().find("WriteToDataSourceV2") != std::string::npos && node->to_json().find("batchWrite") != std::string::npos &&
         node->to_json().find("customMetrics") != std::string::npos && none->to_json().find("null") != std::string::npos, "complete native four-field diagnostics preserve optional relation and opaque providers");
     rejects([&] { make<Write>(relation, c::connector::BatchWrite::Ptr{}, query, metrics); }, "actual BatchWrite");
-    check(writer->calls == 0 && first->calls == 0 && second->calls == 0 && table->column_reads() == 0,
-        "LP descriptions never create writers, invoke metrics, access provider columns or commit/abort");
+    check(first->calls == 0 && second->calls == 0 && table->column_reads() == 0,
+        "LP descriptions never invoke metrics or access provider columns");
 }
 
 void inline_tvf_transpose_diagnostic_contracts() {
@@ -4208,109 +4163,6 @@ void existing_rdd_description_contracts() {
     }
 }
 
-class DescriptionHiveFileFormat final : public lemo::execution::datasources::FileFormat {
-    struct GCArgs {}; friend struct c::NodeFactory<DescriptionHiveFileFormat>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    DescriptionHiveFileFormat(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : FileFormat(access) {}
-    mutable int calls = 0;
-    std::optional<c::PlanSchema> infer_schema(lemo::execution::QueryExecutionSession::Ptr, const std::map<std::string, std::string> &, const std::vector<lemo::execution::datasources::FileFormatFileStatus> &) const override { ++calls; throw std::logic_error("unexpected Hive schema callback"); }
-    lemo::execution::datasources::OutputWriterFactory::Ptr prepare_write(lemo::execution::QueryExecutionSession::Ptr, lemo::execution::datasources::FileWriteJobContext &, const c::CaseInsensitiveStringMap &, const c::PlanSchema &) const override { ++calls; throw std::logic_error("unexpected Hive write callback"); }
-};
-void write_files_source_contracts() {
-    namespace ds = lemo::execution::datasources;
-    auto access = c::CurrentAccess::get();
-    Attrs attrs; std::vector<std::string> names;
-    ds::WriteFilesOptions options;
-    for (int i = 0; i < 27; ++i) {
-        names.push_back("file_" + std::to_string(i));
-        attrs.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER));
-        options.emplace("option_" + std::to_string(i), "value_" + std::to_string(i));
-    }
-    const auto input = make<c::LocalRelation>(attrs);
-    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending())
-        ->with_native_binding({d::LogicalType::INTEGER, d::LogicalType::INTEGER});
-    const auto child = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
-    const auto format = make<DescriptionHiveFileFormat>();
-    const Attrs columns{attrs[0], attrs[1]};
-    const c::BucketSpec bucket(8, names, {}, 100);
-    const ds::TablePartitionSpec partitions{{"empty", ""}, {"part", "value"}};
-    const auto node = make<ds::WriteFiles>(child, format, columns, bucket, options, partitions);
-    check(node->children().size() == 1 && node->child() == child && node->output() == child->output() &&
-        node->expressions().size() == 2 && node->expressions()[0] == columns[0] && node->expressions()[1] == columns[1] &&
-        node->references().size() == 2 && node->missing_input().empty() && node->resolved() &&
-        !child->output_ordering().empty() && node->output_ordering().empty(),
-        "WriteFiles retains its output/partition expression scope without inheriting child ordering");
-    check(node->arg_string(0).empty() && node->arg_string(100).empty() && node->simple_string(1) == "WriteFiles",
-        "source stringArgs contains only the excluded ordinary child");
-    const auto code = node->code_arguments();
-    check(code.find("FileFormat@") != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos &&
-        code.find("option_26") != std::string::npos && code.find("value_26") != std::string::npos &&
-        code.find("\"part\":\"value\"") != std::string::npos,
-        "asCode includes all six Product fields and untruncated maps independently of stringArgs");
-    const auto original_conf = lemo::sql::internal::SQLConf::get();
-    const auto conf = original_conf->clone();
-    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
-        const std::string limit_key = "spark.sql.debug.maxToStringFields";
-        conf->set_conf_string(limit_key, "1");
-        const auto fields = node->json_fields();
-        check(fields.size() == 6 && fields[0].first == "child" && fields[0].second == child->to_json() &&
-            fields[1] == std::make_pair(std::string("fileFormat"), std::string("null")) &&
-            fields[2].first == "partitionColumns" && fields[2].second.find("file_1") != std::string::npos &&
-            fields[3].first == "bucketSpec" && fields[3].second.find("[file_0, ... 26 more fields]") != std::string::npos &&
-            fields[3].second.find("\"sortColumnNames\":[]") != std::string::npos &&
-            fields[4] == std::make_pair(std::string("options"), std::string("null")) &&
-            fields[5] == std::make_pair(std::string("staticPartitions"), std::string("null")) &&
-            node->code_arguments().find("option_26") != std::string::npos &&
-            node->code_arguments().find("Some(BucketSpec(8,[\"file_0\",\"file_1\"") != std::string::npos,
-            "source JSON preserves opaque fields as null and truncates only nonempty BucketSpec string sequences");
-        conf->set_conf_string(limit_key, "0");
-        check(node->json_fields()[3].second.find("[... 27 more fields]") != std::string::npos,
-            "BucketSpec JSON uses global zero limit while ordinary argString stays empty");
-    });
-    check(lemo::sql::internal::SQLConf::get() == original_conf,
-        "configuration scope restores the original SQLConf identity");
-    const auto none = make<ds::WriteFiles>(child, format, Attrs{}, std::nullopt, ds::WriteFilesOptions{}, ds::TablePartitionSpec{});
-    check(none->json_fields()[2].second == "[]" && none->json_fields()[3].second == "null" &&
-        none->json_fields()[4].second == "null" && none->code_arguments().find(",None,{},{}") != std::string::npos &&
-        !node->fast_equals(*none), "empty maps, empty partition columns and no bucket keep their source Product meanings");
-    const auto changed_format = make<ds::WriteFiles>(child, make<DescriptionHiveFileFormat>(), columns, bucket, options, partitions);
-    const auto changed_columns = make<ds::WriteFiles>(child, format, Attrs{attrs[1], attrs[0]}, bucket, options, partitions);
-    auto other_options = options; other_options["option_26"] = "changed";
-    const auto changed_options = make<ds::WriteFiles>(child, format, columns, bucket, other_options, partitions);
-    auto other_partitions = partitions; other_partitions["empty"] = "changed";
-    const auto changed_partitions = make<ds::WriteFiles>(child, format, columns, bucket, options, other_partitions);
-    check(!node->fast_equals(*changed_format) && !node->fast_equals(*changed_columns) &&
-        !node->fast_equals(*changed_options) && !node->fast_equals(*changed_partitions),
-        "FileFormat identity, partition sequence and the two map fields remain independent parameters");
-    const c::TreeNodeTag<std::string> tag{"write-files-source-contract"}; node->set_tag_value(tag, std::string("retained"));
-    const auto clone = cast<const ds::WriteFiles>(node->clone());
-    check(clone && clone != node && clone->child() != child && clone->child()->fast_equals(*child) &&
-        clone->file_format() == format && clone->partition_columns() == columns && clone->bucket_spec() == node->bucket_spec() &&
-        clone->options() == options && clone->static_partitions() == partitions && !clone->analyzed() &&
-        clone->get_tag_value(tag) == std::optional<std::string>("retained") && clone->fast_equals(*node) && clone->hash_code() == node->hash_code(),
-        "clone copies only the logical child, retains hidden descriptors and preserves structural equality/hash/tags");
-    node->set_analyzed();
-    const auto analyzed_clone = cast<const ds::WriteFiles>(node->clone());
-    const auto copy = cast<const ds::WriteFiles>(node->make_copy({input}));
-    check(analyzed_clone->analyzed() && analyzed_clone->child()->analyzed() && copy && !copy->analyzed() && copy->child() == input &&
-        copy->file_format() == format && copy->partition_columns() == columns && copy->options() == options && copy->static_partitions() == partitions,
-        "clone restores analyzed; explicit child copy keeps fields while rebuilding root analysis state");
-    const auto renamed = attrs[0]->with_name("rewritten_partition");
-    const auto rewritten = cast<const ds::WriteFiles>(node->map_expressions([&](const Expr &value) -> Expr {
-        return value == columns[0] ? Expr(renamed) : value;
-    }));
-    check(rewritten && rewritten->child() == child && rewritten->partition_columns() == Attrs({renamed, attrs[1]}) &&
-        rewritten->file_format() == format && rewritten->bucket_spec() == node->bucket_spec() &&
-        rewritten->options() == options && rewritten->static_partitions() == partitions,
-        "expression rewrite changes only the actual partition attribute list");
-    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "require Attributes");
-    rejects([&] { node->make_copy({}); }, "exactly one logical child");
-    rejects([&] { make<ds::WriteFiles>(Ptr{}, format, columns, bucket, options, partitions); }, "actual child and FileFormat");
-    rejects([&] { make<ds::WriteFiles>(child, ds::FileFormat::Ptr{}, columns, bucket, options, partitions); }, "actual child and FileFormat");
-    rejects([&] { make<ds::WriteFiles>(child, format, Attrs{c::AttributePtr{}}, bucket, options, partitions); }, "actual partition Attributes");
-    check(format->calls == 0, "LP diagnostics, metadata, hashing and rewrites never invoke the file-format provider");
-}
 class LogicalRelationSourceProbe final : public lemo::sql::sources::BaseRelation {
     struct GCArgs { std::tuple<c::QualifiedNative<c::PlanSchema>, int64_t> fields; };
     friend struct c::NodeFactory<LogicalRelationSourceProbe>;
@@ -4355,7 +4207,6 @@ public:
         return FileFormat::metadata_schema_fields();
     }
     std::optional<c::PlanSchema> infer_schema(lemo::execution::QueryExecutionSession::Ptr, const std::map<std::string, std::string> &, const std::vector<lemo::execution::datasources::FileFormatFileStatus> &) const override { ++forbidden_calls; throw std::logic_error("unexpected format inference"); }
-    lemo::execution::datasources::OutputWriterFactory::Ptr prepare_write(lemo::execution::QueryExecutionSession::Ptr, lemo::execution::datasources::FileWriteJobContext &, const c::CaseInsensitiveStringMap &, const c::PlanSchema &) const override { ++forbidden_calls; throw std::logic_error("unexpected format writer"); }
 };
 void logical_relation_source_contracts() {
     namespace ds = lemo::execution::datasources;
@@ -4464,7 +4315,7 @@ void logical_relation_source_contracts() {
         const auto index = make<LogicalRelationIndexProbe>();
         const auto format = make<LogicalRelationMetadataFormat>();
         c::PlanSchema file_schema; file_schema.fields.push_back({"_METADATA", d::LogicalType::INTEGER, false, {}, {}});
-        const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, ds::WriteOptions{}, session);
+        const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, std::map<std::string, std::string>{}, session);
         const auto session_reads = session->conf_reads;
         const auto user = make<c::AttributeReference>("_METADATA", d::LogicalType::INTEGER, false);
         const auto file_node = make<ds::LogicalRelation>(fs, Attrs{user});
@@ -4503,218 +4354,6 @@ void logical_relation_source_contracts() {
     check(lemo::sql::internal::SQLConf::get() == original_conf,
         "configuration scope restores the original SQLConf identity");
 }
-void insert_hadoop_source_contracts() {
-    namespace ds = lemo::execution::datasources;
-    namespace e = lemo::execution;
-    Attrs attrs; std::vector<std::string> names;
-    ds::WriteOptions options{{"url", "private-value"}, {"PASSWORD", "credential-value"}, {"keep", "visible"}};
-    for (int i = 0; i < 27; ++i) {
-        names.push_back("insert_" + std::to_string(i));
-        attrs.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER));
-    }
-    const auto input = make<c::LocalRelation>(attrs);
-    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending())
-        ->with_native_binding({d::LogicalType::INTEGER, d::LogicalType::INTEGER});
-    const auto query = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
-    const auto format = make<DescriptionHiveFileFormat>();
-    const auto index = make<LogicalRelationIndexProbe>();
-    const Attrs partitions{attrs[0], attrs[1]};
-    const ds::TablePartitionSpec statics{{names[0], ""}};
-    auto table = description_metadata(c::TableIdentifier("destination", "db", "cat"));
-    table.storage.serde = "InsertFixtureSerde";
-    const c::BucketSpec bucket(8, {names[2]}, {names[3]}, 100);
-    const auto build = [&](const ds::WriteOptions &opts, lemo::sql::SaveMode mode = lemo::sql::SaveMode::Overwrite,
-                           const ds::TablePartitionSpec &fixed = ds::TablePartitionSpec{}) {
-        return make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", fixed, true, partitions,
-            std::optional<c::BucketSpec>{}, format, opts, query, mode, std::optional<c::CatalogTable>{},
-            e::CacheFileIndex::Ptr{}, names);
-    };
-    const auto node = make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", statics, true, partitions,
-        bucket, format, options, query, lemo::sql::SaveMode::Overwrite, table, index, names);
-    check(dynamic_cast<const ds::FileWriteCommand *>(node.operator->()) && node->query() == query && node->child() == query &&
-        node->children().to_vector() == c::LogicalPlan::Children{query}, "Hadoop insert retains its V1 unary query child");
-    check(node->output().empty() && node->resolved(), "Hadoop insert must resolve with empty result output");
-    check(node->expressions().size() == 2 && node->expressions()[0] == attrs[0] && node->expressions()[1] == attrs[1],
-        "Hadoop insert must expose both partition expressions");
-    check(node->references().size() == 2 && node->missing_input().empty(),
-        "Hadoop insert references must come from both partition expressions");
-    check(node->output_ordering().empty(), "Hadoop insert must have empty result ordering");
-    check(node->output_path() == "/source/path" && node->static_partitions() == statics && node->if_partition_not_exists() &&
-        node->partition_columns() == partitions && node->bucket_spec() == bucket && node->file_format() == format &&
-        node->options() == options && node->mode() == lemo::sql::SaveMode::Overwrite && node->catalog_table() == table &&
-        node->file_index() == index && node->output_column_names() == names && !node->host() &&
-        node->output_columns().size() == names.size() && node->output_columns().back()->name() == names.back(),
-        "all twelve source constructor fields and native uninstalled host are retained");
-    const c::TreeNodeTag<std::string> tag{"insert-hadoop-source"}; node->set_tag_value(tag, std::string("kept")); node->set_analyzed();
-    const auto clone = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->clone());
-    const auto copy = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->make_copy({input}));
-    check(clone && clone != node && clone->query() != query && clone->query()->fast_equals(*query) && clone->analyzed() &&
-        clone->get_tag_value(tag) == "kept" && clone->file_format() == format && clone->file_index() == index &&
-        clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && copy && !copy->analyzed() &&
-        copy->query() == input && copy->static_partitions() == statics && copy->bucket_spec() == bucket &&
-        copy->catalog_table() == table && copy->options() == options && copy->output_column_names() == names,
-        "clone restores analyzed and tags; ordinary child copy retains all hidden fields and starts fresh analysis state");
-    const auto renamed = attrs[0]->with_name("rewritten_partition");
-    const auto rewritten = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->map_expressions([&](const Expr &value) -> Expr {
-        return value == attrs[0] ? Expr(renamed) : value;
-    }));
-    check(rewritten && rewritten->query() == query && rewritten->partition_columns() == Attrs({renamed, attrs[1]}) &&
-        rewritten->static_partitions() == statics && rewritten->bucket_spec() == bucket && rewritten->file_index() == index &&
-        rewritten->options() == options && rewritten->catalog_table() == table && !rewritten->fast_equals(*node),
-        "partition expression rewrite does not rewrite static map keys or other source fields");
-    const auto original_conf = lemo::sql::internal::SQLConf::get();
-    const auto conf = original_conf->clone();
-    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
-        const std::vector<std::string> keys{"spark.sql.sources.partitionOverwriteMode", "spark.sql.maxConcurrentOutputFileWriters",
-            "spark.sql.debug.maxToStringFields", "spark.sql.redaction.options.regex", "spark.test.noSerdeInExplain"};
-        conf->set_conf_string(keys[0], "DYNAMIC"); conf->set_conf_string(keys[1], "0"); conf->set_conf_string(keys[4], "false");
-        const auto lazy = build({});
-        check(lazy->dynamic_partition_overwrite(), "dynamic overwrite uses current query configuration on first evaluation");
-        conf->set_conf_string(keys[0], "STATIC");
-        check(lazy->dynamic_partition_overwrite() && !build({})->dynamic_partition_overwrite() &&
-            build({{"PARTITIONOVERWRITEMODE", "dYnAmIc"}})->dynamic_partition_overwrite() &&
-            !build({{"partitionOverwriteMode", "STATIC"}})->dynamic_partition_overwrite(),
-            "successful lazy value is retained, fresh nodes see configuration, case-insensitive option overrides config");
-        check(!build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Append)->dynamic_partition_overwrite() &&
-            !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Ignore)->dynamic_partition_overwrite() &&
-            !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Overwrite, {{names[0], "a"}, {names[1], "b"}})->dynamic_partition_overwrite(),
-            "dynamic overwrite requires overwrite mode and at least one nonstatic partition column");
-        const auto invalid = build({{"partitionOverwriteMode", "unsupported"}});
-        rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
-        rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
-        const auto no_bucket = build({}, lemo::sql::SaveMode::Overwrite, statics);
-        const auto ordering = no_bucket->required_ordering();
-        check(ordering.size() == 1 && ordering[0]->child()->fast_equals(*attrs[1]),
-            "required ordering delegates the actual output and static-prefix count to FileWriteUtils");
-        conf->set_conf_string(keys[1], "1");
-        check(no_bucket->required_ordering().empty(), "qualified concurrent-writer option suppresses ordinary partition ordering");
-        rejects([&] { node->required_ordering(); }, "bucket");
-        const auto short_text = node->arg_string(1);
-        check(short_text.find("/source/path") != std::string::npos && short_text.find("... 26 more fields") != std::string::npos &&
-            short_text.find("8 buckets, bucket columns: [insert_2], sort columns: [insert_3]") != std::string::npos &&
-            short_text.find("InsertFixtureSerde") != std::string::npos && short_text.find("credential-value") == std::string::npos &&
-            short_text.find("*********(redacted)") != std::string::npos && short_text.find("Sort ") == std::string::npos,
-            "human Product display redacts maps then truncates lists, keeps bucket/catalog and omits the query child");
-        conf->set_conf_string(keys[4], "true");
-        check(node->arg_string(100).find("InsertFixtureSerde") == std::string::npos && node->options() == options,
-            "serde control and display redaction leave stored fields unchanged");
-        const auto code = node->code_arguments();
-        check(code.find("insert_26") != std::string::npos && code.find("InsertFixtureSerde") != std::string::npos &&
-            code.find("credential-value") != std::string::npos && code.find("Some(FileIndex@") != std::string::npos &&
-            code.find(query->as_code()) != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos,
-            "full code preserves twelve source fields without human truncation or provider invocation");
-        conf->set_conf_string(keys[2], "1");
-        const auto fields = node->json_fields();
-        check(fields.size() == 12 && fields[0] == std::make_pair(std::string("outputPath"), std::string("null")) &&
-            fields[1].second == "null" && fields[2].second == "true" && fields[3].second.find("insert_1") != std::string::npos &&
-            fields[4].second.find("numBuckets") != std::string::npos && fields[5].second == "null" && fields[6].second == "null" &&
-            fields[7].second == query->to_json() && fields[8].second == "null" && fields[9].second.find("InsertFixtureSerde") != std::string::npos &&
-            fields[10].second == "null" && fields[11].second == "\"[insert_0, ... 26 more fields]\"",
-            "source JSON uses opaque nulls/maps and global string-sequence limit, with native expanded child/catalog descriptors");
-        conf->set_conf_string(keys[3], "custom");
-        rejects([&] { node->arg_string(25); }, "custom Java SQLConf option redaction regex");
-        check(!node->code_arguments().empty(), "full code does not depend on human Java regex qualification");
-        const auto physical = make<DescriptionRDDPartitioningExec>(make<c::UnknownPartitioning>(0));
-        const auto session = make<DescriptionRDDSession>(99);
-        rejects([&] { node->run(session, physical); }, "actual file-relation insert Session/filesystem/catalog host unavailable");
-        check(index->refresh_calls == 0 && format->calls == 0 && session->conf_reads == 0,
-            "uninstalled native host refuses before filesystem/catalog/format/Session side effects");
-        rejects([&] { node->make_copy({}); }, "one logical query child");
-        rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "not an Attribute");
-        rejects([&] { make<ds::InsertIntoHadoopFsRelationCommand>("", statics, false, partitions, std::nullopt, format,
-            options, query, lemo::sql::SaveMode::Overwrite, std::nullopt, e::CacheFileIndex::Ptr{}, names); }, "actual output path");
-    });
-    check(lemo::sql::internal::SQLConf::get() == original_conf,
-        "configuration scope restores the original SQLConf identity");
-}
-
-void save_hive_description_contracts() {
-    namespace ds = lemo::execution::datasources;
-    namespace h = lemo::execution::hive;
-    auto access = c::CurrentAccess::get();
-    Attrs attributes; std::vector<std::string> names;
-    for (int i = 0; i < 27; ++i) { names.push_back("hive_out_" + std::to_string(i)); attributes.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER)); }
-    const auto query = make<c::LocalRelation>(attributes);
-    const auto provider = make<DescriptionObjectFunction<ds::CreatableRelationProviderDescription>>();
-    const auto options = ds::SaveIntoDataSourceCommand::Options(ds::SaveIntoDataSourceCommand::Map{{"password", "private-value"}, {"url", "connection-target"}, {"driver", "visible-driver"}});
-    const auto save = make<ds::SaveIntoDataSourceCommand>(query, provider, options, lemo::sql::SaveMode::Overwrite);
-    const auto display = save->simple_string();
-    check(display.find("private-value") == std::string::npos && display.find("connection-target") == std::string::npos && display.find("visible-driver") != std::string::npos && save->option("password") == "private-value",
-        "SaveIntoDataSourceCommand applies both source SQLConf redaction patterns to display only");
-    const auto ci_options = ds::SaveIntoDataSourceCommand::Options(c::qualify_native(c::CaseInsensitiveStringMap({{"MixedCase", "kept"}})));
-    const auto ci_save = make<ds::SaveIntoDataSourceCommand>(query, provider, ci_options, lemo::sql::SaveMode::Append);
-    const c::TreeNodeTag<std::string> parent_tag{"save-parent-tag"}, query_tag{"save-query-tag"};
-    ci_save->set_tag_value(parent_tag, std::string("parent")); query->set_tag_value(query_tag, std::string("child"));
-    const auto clone = cast<const ds::SaveIntoDataSourceCommand>(ci_save->clone());
-    check(clone && clone->options().index() == 1 && clone->option("MIXEDCASE") == "kept" && clone->data_source() == provider && clone->query() != query && clone->query()->fast_equals(*query) &&
-        clone->query()->get_tag_value(query_tag) == "child" && !clone->get_tag_value(parent_tag), "source custom Save clone preserves map container kind and clones hidden query, without copying parent tags");
-    check(save->children().empty() && save->inner_children().size() == 1 && save->expressions().empty() && save->output().empty() && save->resolved(), "Save has hidden inner query rather than ordinary child or expression");
-    const auto cte_save = cast<const ds::SaveIntoDataSourceCommand>(save->with_cte_defs({}));
-    const auto saved_query = cast<const c::WithCTE>(cte_save->query());
-    check(saved_query && saved_query->plan() == query && saved_query->cte_defs().empty() &&
-        cte_save->data_source() == provider && cte_save->options().index() == save->options().index(),
-        "Save CTE wrapping retains the exact hidden query and empty definitions");
-    rejects([&] { save->run({}); }, "no enabled creatable provider/cache consumer");
-    ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", "custom-pattern"}}, [&] {
-        rejects([&] { save->simple_string(); }, "custom Java SQLConf option redaction regex is not qualified");
-    });
-    auto table = description_metadata(c::TableIdentifier("hive_target", "db", "cat")); table.table_type = c::CatalogTableType::MANAGED;
-    table.storage = {std::string("relative-hive-output"), std::string("input"), std::string("output"), std::string("serde"), true, {{"format-option", "retained"}}};
-    table.schema.fields.clear();
-    const auto ctas = make<h::CreateHiveTableAsSelectCommand>(table, query, names, lemo::sql::SaveMode::ErrorIfExists);
-    const auto directory = make<h::InsertIntoHiveDirCommand>(true, table.storage, query, true, names);
-    const auto format = make<DescriptionHiveFileFormat>();
-    const auto path = make<DescriptionObjectFunction<h::HiveTempPathDescription>>();
-    using Value = h::hive_write_description::PartitionValue;
-    h::InsertIntoHiveTable::PartitionMap partitions{{"dynamic", Value{}}, {"null", Value(std::in_place, std::nullopt)}, {"empty", Value(std::in_place, std::string{})}, {"value", Value(std::in_place, std::string("v"))}};
-    const auto insert = make<h::InsertIntoHiveTable>(table, partitions, query, true, true, names, Attrs{attributes.back()}, std::optional<c::BucketSpec>{}, ds::WriteOptions{{"key", "value"}}, format, path);
-    const auto normalized = h::V1WritesHiveUtils::get_partition_spec(partitions);
-    check(normalized.at("dynamic").empty() && normalized.at("empty").empty() && normalized.at("null") == "__HIVE_DEFAULT_PARTITION__" && normalized.at("value") == "v" &&
-        insert->partition().at("dynamic") != insert->partition().at("empty") && insert->partition().at("empty") != insert->partition().at("null"), "Hive source None/Some(null)/Some(empty) remain distinct metadata while getPartitionSpec follows source conversion");
-    rejects([&] { insert->static_partitions(); }, "Some(null) is not representable");
-    auto non_null = partitions; non_null.erase("null");
-    const auto static_insert = make<h::InsertIntoHiveTable>(table, non_null, query, false, false, names, Attrs{attributes.back()}, std::optional<c::BucketSpec>{}, ds::WriteOptions{}, format, path);
-    check(static_insert->static_partitions().count("dynamic") == 0 && static_insert->static_partitions().at("empty").empty() && static_insert->static_partitions().at("value") == "v", "Hive static partitions filter only outer Option presence, retaining static empty values");
-    const auto ordering = static_insert->required_ordering();
-    check(ordering.size() == 1 && ordering[0]->references().contains(*attributes.back()) && format->calls == 0, "Hive requiredOrdering reuses existing V1 metadata helper without file-format callbacks");
-    check(dynamic_cast<const h::SaveAsHiveFileRole *>(&*directory) && dynamic_cast<const h::SaveAsHiveFileRole *>(&*insert) && dynamic_cast<const ds::FileWriteCommand *>(&*insert), "Hive write trait composes with real DataWritingCommand/FileWriteCommand families");
-    static_assert(std::is_abstract_v<ds::FileWriteCommand>, "V1 write metadata does not instantiate a command");
-    static_assert(std::is_base_of_v<lemo::execution::command::DataWritingCommand, ds::FileWriteCommand>,
-        "V1 metadata composes with source DataWritingCommand");
-    const auto v1 = cast<const ds::FileWriteCommand>(static_insert);
-    check(v1 && v1->file_format() == format && v1->partition_columns() == Attrs{attributes.back()} &&
-        v1->static_partitions() == ds::TablePartitionSpec({{"empty", ""}, {"value", "v"}}) &&
-        !v1->bucket_spec() && v1->options().empty() && v1->required_ordering().size() == 1 &&
-        v1->required_ordering()[0]->references().contains(*attributes.back()) && v1->query() == query && v1->child() == query,
-        "all six V1 methods dispatch through the actual abstract role and retain query/child identity");
-    const auto v1_copy = cast<const ds::FileWriteCommand>(v1->make_copy({query}));
-    check(v1_copy && v1_copy != v1 && v1_copy->file_format() == format &&
-        v1_copy->partition_columns() == v1->partition_columns() && v1_copy->static_partitions() == v1->static_partitions() &&
-        !v1_copy->bucket_spec() && v1_copy->options() == v1->options() && format->calls == 0,
-        "V1 copy retains concrete descriptors without calling the file-format provider");
-    const auto bucket = c::BucketSpec(4, {names[0]}, {}, 100);
-    const auto bucketed_v1 = cast<const ds::FileWriteCommand>(make<h::InsertIntoHiveTable>(table, non_null,
-        query, false, false, names, Attrs{attributes.back()}, bucket, ds::WriteOptions{{"MixedCase", "retained"}}, format, path));
-    check(bucketed_v1->bucket_spec() && *bucketed_v1->bucket_spec() == bucket &&
-        bucketed_v1->options().at("MixedCase") == "retained" && !bucketed_v1->options().count("mixedcase") && format->calls == 0,
-        "V1 optional bucket and case-sensitive option map remain metadata without requiring a writer");
-    check(h::V1WritesHiveUtils::get_options_with_hive_bucket_write(bucket).at("__hive_compatible_bucketed_table_insertion__") == "true" && h::V1WritesHiveUtils::get_options_with_hive_bucket_write({}).empty(), "Hive bucket-write option helper preserves source key and optional presence");
-    for (const Ptr &plan : {Ptr(ctas), Ptr(directory), Ptr(insert), Ptr(save)}) check(plan->as_code().find("hive_out_26") != std::string::npos && plan->to_json().find("hive_out_26") != std::string::npos, "Hive and Save diagnostics preserve every query/output-name Product field");
-    const auto ctas_clone = cast<const h::CreateHiveTableAsSelectCommand>(ctas->clone());
-    const auto directory_clone = cast<const h::InsertIntoHiveDirCommand>(directory->clone());
-    const auto insert_clone = cast<const h::InsertIntoHiveTable>(insert->clone());
-    check(ctas_clone->query() == query && ctas_clone->fast_equals(*ctas) && directory_clone->query() != query && directory_clone->query()->fast_equals(*query) && insert_clone->file_format() == format &&
-        insert_clone->hive_tmp_path() == path && insert_clone->fast_equals(*insert) && insert_clone->hash_code() == insert->hash_code(), "Hive leaf hidden query versus ordinary write child clone semantics retain provider references");
-    insert->set_tag_value(h::InsertIntoHiveTable::by_ctas, std::monostate{});
-    check(insert->get_tag_value(h::InsertIntoHiveTable::by_ctas).has_value(), "Hive BY_CTAS unit tag remains planning metadata");
-    rejects([&] { ctas->run({}); }, "no enabled catalog/create/insert/cleanup consumer");
-    rejects([&] { directory->run({}, {}); }, "no enabled write/staging/cleanup consumer");
-    rejects([&] { insert->run({}, {}); }, "no enabled write/catalog/staging/cleanup consumer");
-    rejects([&] { h::InsertIntoHiveTable::apply(access, table, partitions, query, true, false, names); }, "unported Hive file-format/Hadoop/temporary-path preparation");
-    rejects([&] { make<h::CreateHiveTableAsSelectCommand>(table, make<c::UnresolvedRelation>(std::vector<std::string>{"unresolved"}), names, lemo::sql::SaveMode::Ignore); }, "query must be resolved");
-    check(format->calls == 0, "missing Hive backend refuses before any file-format discovery/write callback");
-}
-
 class DescriptionDefaultColumnAnalysis final : public c::DefaultColumnAnalysisDescription {
     using Fields = c::PlanningFields<cppgc::Member<const c::Expression>, cppgc::Member<const c::connector::Literal>, std::vector<std::string>>;
     struct GCArgs { Fields fields; }; friend struct c::NodeFactory<DescriptionDefaultColumnAnalysis>;
@@ -7039,5 +6678,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

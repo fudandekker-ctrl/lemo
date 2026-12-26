@@ -848,8 +848,6 @@ macro(lemo_register_query_tests_part_010)
 
   add_executable(spark_command_exec_test
     modules/query/execution/tests/command_exec_test.cpp
-    modules/query/execution/tests/file_write_freeze_contract_test.cpp
-    modules/query/execution/tests/file_write_task_contract_test.cpp
     modules/query/spark_task/tests/native_leaf_contract_test.cpp
     modules/query/spark_task/tests/sealed_compute_contract_test.cpp
     modules/query/spark_task/tests/native_partition_contract_test.cpp

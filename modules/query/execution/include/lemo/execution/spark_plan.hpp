@@ -30,22 +30,17 @@
 namespace duckdb { class DataChunk; }
 namespace lemo { class NativeSourceReplanCompilation; }
 namespace lemo::broadcast { template<class T> class Broadcast; }
-namespace lemo::connector { class WriterCommitMessage; }
 namespace lemo::catalyst { class LogicalPlan; }
 namespace lemo::execution {
 namespace adaptive { class AdaptiveSparkPlanExec; }
 class ExecSubqueryExpression;
 class SparkPlanRDDBackend;
-class WriteFilesSpec;
 class QueryExecutionSession;
-// These are the upstream RDD/Broadcast/commit-message roles, not aliases to
-// an old PhysicalRDDGraph and not a new row codec. Concrete native RDD/backend,
-// writes and broadcast payload implementations remain separate dependencies.
+// Native batch execution and broadcast use separate payload contracts.
 class SparkPlan : public catalyst::QueryPlan<SparkPlan> {
 public:
     using BatchRDD = rdd::RDD<duckdb::DataChunk>;
     using BatchRDDPtr = std::shared_ptr<BatchRDD>;
-    using WriteRDDPtr = std::shared_ptr<rdd::RDD<connector::WriterCommitMessage>>;
     inline static const catalyst::TreeNodeTag<PlanningBorrow<const catalyst::LogicalPlan>> LOGICAL_PLAN_TAG{"logical_plan"};
     inline static const catalyst::TreeNodeTag<PlanningBorrow<const catalyst::LogicalPlan>> LOGICAL_PLAN_INHERITED_TAG{"logical_plan_inherited"};
     virtual int32_t id() const { return fields_.get<0>(); }
@@ -70,7 +65,6 @@ public:
     template<class T> std::shared_ptr<broadcast::Broadcast<T>> execute_broadcast() const {
         return std::any_cast<std::shared_ptr<broadcast::Broadcast<T>>>(execute_broadcast_value());
     }
-    virtual WriteRDDPtr execute_write(const WriteFilesSpec &) const;
     virtual CollectedPlanResult::Ptr execute_collect() const;
     virtual CollectedPlanResult::Ptr execute_take(int32_t) const;
     virtual CollectedPlanResult::Ptr execute_tail(int32_t) const;
@@ -102,7 +96,6 @@ protected:
     virtual PlanningRDD::Ptr do_execute() const = 0;
     virtual PlanningRDD::Ptr do_execute_columnar() const;
     virtual std::any do_execute_broadcast() const;
-    virtual WriteRDDPtr do_execute_write(const WriteFilesSpec &) const;
     static std::string format_field(const std::string &, const Attributes &);
 private:
     friend class adaptive::AdaptiveSparkPlanExec;

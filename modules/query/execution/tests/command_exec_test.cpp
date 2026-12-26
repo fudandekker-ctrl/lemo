@@ -47,10 +47,8 @@
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
-#include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
 #include "lemo/catalyst/catalog/byte_array.hpp"
-#include "lemo/catalyst/connector/write/data_writer_factory.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
@@ -487,6 +485,42 @@ protected:
 private:
     cppgc::Member<const State> state_;
 };
+void adaptive_write_input(Borrow<e::SparkPlanRDDBackend> backend, e::CollectedPlanResult::Ptr rows) {
+    using Insert = e::adaptive::InsertAdaptiveSparkPlan;
+    auto access = e::CurrentAccess::get();
+    auto session = make<Session>(backend);
+    auto active = session->activate_query();
+    auto conf = lemo::sql::internal::SQLConf::get();
+    conf->set_conf_string("spark.sql.adaptive.enabled", "true");
+    conf->set_conf_string("spark.sql.adaptive.forceApply", "true");
+    auto state = make<State>(rows);
+    auto query = make<c::LocalRelation>(state->output());
+    auto input = make<e::EmptyRelationExec>(query);
+    input->set_logical_link(query);
+    auto command = make<Write>(state, query);
+    auto writing = make<cmd::DataWritingCommandExec>(command, input, session);
+    writing->set_logical_link(command);
+    auto context = make<e::adaptive::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, query));
+    // Stop at the actual controller boundary before execution. A skipped child
+    // or a controller for the command itself must fail this check.
+    struct InputReached {};
+    auto factory = Insert::Factory::make(access, std::tuple<>{},
+        [](e::PlanningOwnerAccess &, const std::tuple<> &, e::SparkPlan::Ptr plan,
+                e::adaptive::AdaptiveExecutionContext::Ptr, Insert::Rules, bool subquery)
+                -> Borrow<e::adaptive::AdaptiveSparkPlanExec> {
+            check(!subquery && bool(cast<e::EmptyRelationExec>(plan)), "AQE must receive the input query alone");
+            throw InputReached{};
+        });
+    auto rule = make<Insert>(context, factory);
+    for (const auto *setting : {"false", "true"}) {
+        conf->set_conf_string("spark.sql.optimizer.plannedWrite.enabled", setting);
+        bool reached = false;
+        try { rule->apply(writing); }
+        catch (const InputReached &) { reached = true; }
+        check(reached && state->calls == 0, "AQE visits the write input without executing the command");
+    }
+}
+
 void v2_composition_definition(Borrow<Session> session, e::CollectedPlanResult::Ptr rows,
         Borrow<e::SparkPlanRDDBackend> backend) {
     using Role = e::datasources::v2::V2CommandExec;
@@ -3873,118 +3907,13 @@ void sort_metrics_definition(Borrow<Session> session) {
     verify_metric_copy_context(plan, session);
 }
 
-// PhysicalWriteInfo.java has only numPartitions(): Int. The source case class
-// has no non-negative check; the write caller normalizes zero-partition RDDs.
-void physical_write_info_definition() {
-    using Info = c::connector::PhysicalWriteInfo;
-    using Impl = c::connector::PhysicalWriteInfoImpl;
-    static_assert(std::is_abstract_v<Info> && std::is_final_v<Impl>);
-    static_assert(std::is_base_of_v<Info, Impl> && std::is_convertible_v<const Impl *, const e::PlanningHeapObject *>);
-    static_assert(std::is_same_v<decltype(std::declval<const Info &>().num_partitions()), int32_t>);
-    static_assert(!std::is_base_of_v<e::SparkPlan, Impl>);
-    for (int32_t count : {std::numeric_limits<int32_t>::min(), int32_t(-1), int32_t(0), int32_t(1), std::numeric_limits<int32_t>::max()}) {
-        auto info = make<Impl>(count);
-        auto access = e::CurrentAccess::get();
-        auto role = access.cast<const Info>(info);
-        check(role->num_partitions() == count, "physical write info preserves the full source Int domain without normalization");
-        auto copy = info->copy();
-        auto same = make<Impl>(count);
-        check(copy != info && *copy == *info && *same == *info && copy->hash_code() == info->hash_code(),
-            "case field equality is independent of managed identity and copy defaults to original field");
-        const int32_t replacement = count == 0 ? 1 : 0;
-        auto changed = info->copy(replacement);
-        check(changed->num_partitions() == replacement && *changed != *info && info->num_partitions() == count,
-            "copy can explicitly replace the single field, including zero, without mutating original");
-    }
-}
-
-// BatchWrite.java defaults and WriteToDataSourceV2Exec.scala's same mutable
-// WriterCommitMessage[] contract. Providers below throw: no actual sink is installed.
-class DefinitionBatchWrite : public c::connector::BatchWrite {
-protected:
+class DefinitionBatchWrite final : public c::connector::BatchWrite {
     struct GCArgs {};
-private:
     friend struct c::NodeFactory<DefinitionBatchWrite>;
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
     DefinitionBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
-    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr info) const override {
-        ++factory_calls;
-        observed_partitions = info->num_partitions();
-        throw std::logic_error("definition fixture has no writer factory");
-    }
-    void commit(lemo::connector::WriterCommitMessageArray::Ptr messages) const override {
-        ++commit_calls;
-        if (messages && messages->length()) messages->update(0, nullptr);
-        throw std::logic_error("definition fixture cannot commit");
-    }
-    void abort(lemo::connector::WriterCommitMessageArray::Ptr messages) const override {
-        ++abort_calls;
-        observed_missing = messages && messages->length() && !messages->apply(0);
-        throw std::logic_error("definition fixture cannot abort");
-    }
-    mutable int factory_calls = 0, commit_calls = 0, abort_calls = 0;
-    mutable int32_t observed_partitions = 0;
-    mutable bool observed_missing = false;
 };
-class DefinitionUncoordinatedBatchWrite final : public DefinitionBatchWrite {
-    struct GCArgs {};
-    friend struct c::NodeFactory<DefinitionUncoordinatedBatchWrite>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    DefinitionUncoordinatedBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept
-        : DefinitionBatchWrite(access, DefinitionBatchWrite::GCArgs{}) {}
-    bool use_commit_coordinator() const override { return false; }
-    void on_data_writer_commit(std::shared_ptr<lemo::connector::WriterCommitMessage>) const override {
-        throw std::runtime_error("definition fixture commit callback failure");
-    }
-};
-void batch_write_definition() {
-    using Batch = c::connector::BatchWrite;
-    using Array = lemo::connector::WriterCommitMessageArray;
-    static_assert(std::is_abstract_v<Batch> && !std::is_base_of_v<c::connector::Write, Batch>);
-    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Array> && !std::is_copy_constructible_v<Array>);
-    static_assert(std::is_same_v<decltype(std::declval<const Batch &>().create_batch_writer_factory(
-        std::declval<c::connector::PhysicalWriteInfo::Ptr>())), std::shared_ptr<lemo::connector::DataWriterFactory>>);
-    struct Message final : lemo::connector::WriterCommitMessage { int value = 7; };
-    auto empty = Array::create(0), another_empty = Array::create(0);
-    Array::Ptr null_array;
-    check(empty && !null_array && empty->length() == 0 && *empty != *another_empty,
-        "null array and fresh empty arrays preserve reference distinctions");
-    auto messages = Array::create(3);
-    check(!messages->apply(0) && !messages->apply(1) && !messages->apply(2), "source new array slots initialize null");
-    rejects<std::invalid_argument>([] { Array::create(-1); });
-    rejects<std::out_of_range>([&] { messages->apply(-1); });
-    rejects<std::out_of_range>([&] { messages->update(3, nullptr); });
-    auto message = std::make_shared<Message>();
-    messages->update(0, message); messages->update(2, message);
-    auto alias = messages, clone = messages->clone_array();
-    check(*alias == *messages && alias->hash_code() == messages->hash_code() && *clone != *messages &&
-        clone->length() == 3 && clone->apply(0) == message && clone->apply(2) == message && !clone->apply(1),
-        "array aliases preserve identity; clone preserves nullable slots and duplicate message references");
-    clone->update(0, nullptr); message->value = 9;
-    check(alias->apply(0) == message && !clone->apply(0) &&
-        std::static_pointer_cast<Message>(clone->apply(2))->value == 9, "clone slots are independent but message references are shallow");
-    auto provider = make<DefinitionBatchWrite>();
-    auto role = e::CurrentAccess::get().cast<const Batch>(provider);
-    check(role->use_commit_coordinator(), "BatchWrite source default enables coordinator");
-    role->on_data_writer_commit(message); role->on_data_writer_commit(nullptr);
-    check(provider->factory_calls == 0 && provider->commit_calls == 0 && provider->abort_calls == 0,
-        "default callback is a true no-op, including a null argument");
-    auto info = make<c::connector::PhysicalWriteInfoImpl>(-1);
-    rejects<std::logic_error>([&] { role->create_batch_writer_factory(e::CurrentAccess::get().cast<const c::connector::PhysicalWriteInfo>(info)); });
-    check(provider->factory_calls == 1 && provider->observed_partitions == -1, "factory receives actual managed write info without normalization");
-    rejects<std::logic_error>([&] { role->commit(messages); });
-    check(!alias->apply(0), "provider receives the same mutable array, not a detached message sequence");
-    rejects<std::logic_error>([&] { role->abort(alias); });
-    check(provider->commit_calls == 1 && provider->abort_calls == 1 && provider->observed_missing,
-        "abort observes the same array and missing message; provider failures propagate");
-    rejects<std::logic_error>([&] { role->commit(nullptr); });
-    rejects<std::logic_error>([&] { role->abort(empty); });
-    auto override_role = e::CurrentAccess::get().cast<const Batch>(make<DefinitionUncoordinatedBatchWrite>());
-    check(!override_role->use_commit_coordinator(), "provider can disable the coordinator through the interface");
-    rejects<std::runtime_error>([&] { override_role->on_data_writer_commit(message); });
-}
 
 class ExistingWriteState final : public e::PlanningHeapObject {
     using GCArgs = std::tuple<cppgc::Member<const e::CollectedPlanResult>>;
@@ -4976,37 +4905,10 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
         catch (const e::UnsupportedQueryExecutionPath &error) {
             rejected = std::string(error.what()) == "Unsupported QueryExecution path: Connector batch write execution is unsupported";
         }
-        check(rejected && batch->factory_calls == 0 && batch->commit_calls == 0 && batch->abort_calls == 0,
-            "batch write rejects with or without a target before factory, commit or abort");
+        check(rejected && command->batch_write() == batch,
+            "batch write rejects with or without a target and keeps its original provider identity");
     }
     check(!append->write() && !overwrite->write() && !dynamic->write(), "original unprepared commands remain unchanged");
-}
-
-void data_writer_factory_definition() {
-    using Factory = lemo::connector::DataWriterFactory;
-    using Writer = lemo::connector::DataWriter<c::InternalRow>;
-    static_assert(std::is_abstract_v<Factory> && !std::is_base_of_v<e::PlanningHeapObject, Factory>);
-    static_assert(std::is_same_v<decltype(std::declval<Factory &>().create_writer(int32_t{}, int64_t{})), std::shared_ptr<Writer>>);
-    struct Failure final : std::runtime_error { Failure() : std::runtime_error("no actual writer installed") {} };
-    struct Provider final : Factory {
-        std::shared_ptr<Writer> create_writer(int32_t partition_id, int64_t task_id) override {
-            ++calls; observed_partition = partition_id; observed_task = task_id;
-            throw Failure();
-        }
-        int calls = 0;
-        int32_t observed_partition = 0;
-        int64_t observed_task = 0;
-    } provider;
-    Factory &role = provider;
-    int calls = 0;
-    for (int32_t partition : {std::numeric_limits<int32_t>::min(), int32_t(-1), int32_t(0), std::numeric_limits<int32_t>::max()}) {
-        for (int64_t task : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(1) << 40,
-                            std::numeric_limits<int64_t>::max()}) {
-            rejects<Failure>([&] { role.create_writer(partition, task); });
-            check(provider.calls == ++calls && provider.observed_partition == partition && provider.observed_task == task,
-                "factory dispatch preserves full signed source id widths/order and propagates provider failure");
-        }
-    }
 }
 
 // JLS 4.2.1/4.12.5 and 10.2/10.4/10.7: byte is signed, new cells
@@ -5046,9 +4948,6 @@ void code_byte_array_definition() {
 
 void contracts(){
     code_byte_array_definition();
-    data_writer_factory_definition();
-    physical_write_info_definition();
-    batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
@@ -5133,6 +5032,7 @@ void contracts(){
         "source UnaryRunnableCommand preserves its actual logical child");
     auto unary_exec=make<cmd::ExecutedCommandExec>(unary,session);
     check(unary_exec->execute_collect()==rows,"executed command supports the source unary runnable trait");
+    adaptive_write_input(backend, rows);
     auto write_state=make<State>(rows);auto write=make<Write>(write_state,build);auto writing=make<cmd::DataWritingCommandExec>(write,physical,session);
     auto unbound_write_state = make<State>(rows);
     auto unbound_write = make<cmd::DataWritingCommandExec>(make<Write>(unbound_write_state, build), physical, session);

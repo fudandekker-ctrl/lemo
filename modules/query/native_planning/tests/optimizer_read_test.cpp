@@ -1148,7 +1148,6 @@ void original_default_chain(Fixture &f) {
         "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown",
         "org.apache.spark.sql.execution.datasources.v2.V2ScanPartitioningAndOrdering",
-        "lemo.query.WritePreparation",
         "org.apache.spark.sql.execution.datasources.PruneFileSourcePartitions",
         "org.apache.spark.sql.execution.datasources.PushVariantIntoScan"};
     std::vector<std::string> scan_rules;

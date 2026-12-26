@@ -7,7 +7,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/execution/datasources/v2/push_down_utils.hpp"
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
-#include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/connector/write/supports_overwrite_v2.hpp"
@@ -1285,7 +1284,7 @@ public:
     mutable int calls = 0;
 };
 }
-TEST(SparkDataSourceV2Scan, ConnectorWritesRemainUnpreparedAndRejectBeforeBuilder) {
+TEST(SparkDataSourceV2Scan, ConnectorWritesRejectBeforeBuilder) {
     const auto conf = lemo::test::initialize_planner_conf();
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &access) {
@@ -1294,7 +1293,6 @@ TEST(SparkDataSourceV2Scan, ConnectorWritesRemainUnpreparedAndRejectBeforeBuilde
         const auto table = make<RejectedWriteTable>();
         const auto target = c::DataSourceRelation::create(access, table);
         const auto query = make<c::LocalRelation>(target->output());
-        const auto rule = make<v::WritePreparation>();
         const auto strategy = make<v::DataSourceV2Strategy>();
         const auto schema = table->schema();
         const auto projection = c::ProjectingInternalRow(schema, {0});
@@ -1307,11 +1305,10 @@ TEST(SparkDataSourceV2Scan, ConnectorWritesRemainUnpreparedAndRejectBeforeBuilde
             make<c::WriteDelta>(target, c::Literal::true_literal(), query, target,
                 c::WriteDeltaProjections{{}, projection, {}})};
         for (const auto &command : commands) {
-            EXPECT_EQ(rule->apply(command), command);
             EXPECT_THROW(strategy->apply(command), e::UnsupportedQueryExecutionPath);
         }
         EXPECT_EQ(table->calls, 0);
-        EXPECT_EQ(rule->apply(query), query);
+        EXPECT_TRUE(strategy->apply(query).empty());
     });
 }
 

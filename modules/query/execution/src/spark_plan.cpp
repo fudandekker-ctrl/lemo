@@ -191,9 +191,6 @@ std::any SparkPlan::execute_broadcast_value() const {
 NativeBroadcastPayload SparkPlan::execute_broadcast_payload() const {
     return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get_qualified([&] { fields_.get<2>() = true; return do_execute_broadcast(); }); });
 }
-SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) const {
-    return execute_query([&] { reject_canonicalized_execution(); return do_execute_write(spec); });
-}
 CollectedPlanResult::Ptr SparkPlan::execute_collect() const {
     reject_canonicalized_execution();
     auto result = rdd_backend()->collect_plan_ready(local_self<SparkPlan>(), execute());
@@ -272,7 +269,6 @@ void SparkPlan::wait_for_subqueries() const {
 }
 PlanningRDD::Ptr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError("Columnar support mismatch: " + node_name(), origin()); }
 std::any SparkPlan::do_execute_broadcast() const { throw std::logic_error("doExecuteBroadcast is not implemented for " + node_name()); }
-SparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError("Write support mismatch: " + node_name(), origin()); }
 void SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }
 std::string SparkPlan::format_field(const std::string &name, const Attributes &attributes) {
     if (attributes.empty()) return name + ": []";

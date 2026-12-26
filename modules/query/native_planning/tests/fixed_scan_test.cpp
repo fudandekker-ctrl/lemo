@@ -17,7 +17,6 @@
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
-#include "lemo/execution/datasources/v2/write_preparation.hpp"
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/in.hpp"
@@ -255,10 +254,10 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
     check(replace && !replace->write(), "aligned UPDATE did not produce unconfigured ReplaceData");
     const auto local = make<c::LocalRelation>(replace->query()->output());
     const auto without_scan = cast<const c::ReplaceData>(
-        make<v::WritePreparation>()->apply(replace->with_new_query(local)));
-    check(bool(without_scan), "WritePreparation lost the empty replacement command");
+        replace->with_new_query(local));
+    check(bool(without_scan), "missing empty replacement command");
     check(!without_scan->write() && without_scan->query() == local,
-        "file-only preparation leaves the replacement query unconfigured");
+        "a scan-free replacement has no connector write");
 
     const auto merge_info = make<c::connector::RowLevelOperationInfoImpl>(
         c::connector::RowLevelOperation::Command::MERGE, c::CaseInsensitiveStringMap{});
@@ -275,16 +274,15 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
             slots.at(2)->name(), slots.at(2)->expr_id())}, make<c::OneRowRelation>());
     const auto merge = cast<const c::ReplaceData>(replace->with_new_table(merge_relation));
     const auto insert_only = merge->with_new_query(inserted);
-    const auto planned_insert = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(insert_only));
+    const auto planned_insert = cast<const c::ReplaceData>(insert_only);
     check(planned_insert && !planned_insert->write() && planned_insert->query() == inserted &&
         planned_insert->operation()->command() == c::connector::RowLevelOperation::Command::MERGE,
         "scan-free MERGE lost its nonempty insertion query");
-    const auto prepared = make<v::GroupBasedRowLevelOperationScanPlanning>()->apply(replace);
-    const auto planned = cast<const c::ReplaceData>(make<v::WritePreparation>()->apply(prepared));
-    check(bool(planned), "WritePreparation lost the fixed replacement command");
+    const auto planned = cast<const c::ReplaceData>(make<v::GroupBasedRowLevelOperationScanPlanning>()->apply(replace));
+    check(bool(planned), "group scan planning lost the fixed replacement command");
     const auto planned_scan = cast<const c::DataSourceScanRelation>(planned->query()->children()[0]);
-    check(!planned->write() && planned_scan && planned == prepared,
-        "file-only preparation preserves the group scan without constructing a connector write");
+    check(!planned->write() && planned_scan,
+        "group planning produces a fixed scan without constructing a connector write");
 }
 void real_catalog_and_lifetimes() {
     Temporary temporary;execution::PlanningHeapHost host;

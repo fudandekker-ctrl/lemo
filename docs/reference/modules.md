@@ -41,7 +41,7 @@ Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链
 
 独立 metadata 入口由 `modules/catalog/service/CMakeLists.txt` 拥有；实现目标唯一声明于 `modules/catalog/service/runtime.cmake`。common 继续独立工具链/进程；standalone 使用同一工具链，复用主工程已有基础目标，不链接另一个构建中的基础对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。runner 通过 scripts/cmake_test_sources.py 递归读取项目内显式 include 的注册源，选择和构建目标发现共用该来源。cmake/ModuleTests.cmake 按原顺序调用各模块宏，宏保留原调用作用域、条件、资源预算、RUN_SERIAL 与超时。特殊 frontend/foundation 模式由其各自注册文件拥有。
 
-V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。V1 原生 recipe、候选引用本身不依赖协议；execution → protocol 的新增依赖来自独立指标完成 adapter，具体 V1 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
+表写入准备由 [query/integration](../../modules/query/integration/src/query_write_preparation.cpp) 负责，分区表输出由 [cluster/worker](../../modules/cluster/worker/src/fragment_execution.cpp) 消费。旧 Spark 文件写入专用路径的范围见[写入边界](spark-plan.md#v1-file-writes)。
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
@@ -61,7 +61,7 @@ V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst e
 
 V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connector 引用解析归 Catalyst plans；execution 转换工具委派 pure resolver，无 plans → execution 反链，见[模型 owner](spark-plan.md#v2-batch-write-model)。
 
-WritePreparation 的文件输出准备与 metadata-delete 逻辑规则归 `lemo_spark_execution`；connector builder 协商和 Session 写分布注入已删除；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
+metadata-delete 逻辑规则归 `lemo_spark_execution`，见[写命令与元数据删除](spark-plan.md#v2-batch-write-preparation)。
 
 静态文件裁剪及 Catalog/InMemory/PartitioningAware 索引、FileStatusCache、路径/分区元信息算法归 `lemo_spark_execution`；原目录统计逆向映射仍归 Catalyst plans，文件 IO/native 运算由明确provider承担，见[静态裁剪 owner](spark-plan.md#static-file-partition-pruning)。
 
@@ -76,7 +76,7 @@ V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo
 WriteToDataSourceV2 的纯 LP 描述同样归既有 `lemo_spark_execution`，仅组合 plans 与现有 BatchWrite/CustomMetric，未增模块依赖或写入阶段。
 
 TypedFilter、UnresolvedDeserializer 和 serde 所需 Class/Encoder AST 描述仍归 Catalyst；对象 Map/Group/Append 及 R 描述已移除，不增加对象 runtime、行编解码或新模块依赖。
-ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans；LogicalRDD、SaveIntoDataSourceCommand 与 Hive 三个写入/SaveAsHiveFile 描述归 lemo_spark_execution，复用实际 QueryExecutionSession、FileWriteCommand 与元描述 provider，不新增 RDD/Session/暂存目录/提交状态权威或模块边。
+ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans，LogicalRDD 描述归 `lemo_spark_execution`。
 
 LocalRelation 的显式 SQL 诊断助手 `catalyst_local_relation_sql.hpp`/原 `catalyst_local_relation.cpp` 归既有 `lemo_catalyst_duckdb`，只消费已认证原生集合与 DuckDB literal 格式化；纯 plans 不增加引擎依赖或新传输协议。
 
@@ -1451,8 +1451,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 
-`catalyst/connector/write/physical_write_info.hpp` 与 `physical_write_info_impl.hpp` 沿 LogicalWriteInfo 同归 Catalyst 描述层，复用 PlanningHeapObject/PlanningFields，无新增依赖；它们是写入 PP 的必要元数据抽象，见[接口 owner](catalyst-catalog.md#physical-write-info-definition)。未引入 Task 数据类型、codec 或提交权威。
-
 
 
 
@@ -1496,10 +1494,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 `execution/datasources/v2/show_tables_extended_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode，四字段中 pattern 为 String；private helper 的 catalogName/connector Identifier/Table 只为临时参数，不新增详情存储、分区/临时视图状态、模块、provider 或 JVM 依赖。定义与 run/getTableDetails mock 见 [ShowTablesExtended owner](spark-plan.md#show-tables-extended-definition)，源同文件分区 PP 不合并入此实现。
 
-`catalyst/connector/write/batch_write.hpp` 与 `writer_commit_message_array.hpp` 同归既有 Catalyst connector/write 层，前者为受管接口，后者仅为 transient runtime 消息数组引用，不存入规划图、不提供编码或新增模块依赖；见 [BatchWrite owner](catalyst-catalog.md#batch-write-definition)。DataWriterFactory 接口见下条，实际 writer/提交执行归后续已有执行接缝。
-
-
-`catalyst/connector/write/data_writer_factory.hpp` 同归既有 Catalyst connector/write，提供 transient runtime 工厂接口及 DataWriter/InternalRow 名义返回域，无规划图字段、NativeQualification、行表示、新模块或传输依赖；见 [DataWriterFactory owner](catalyst-catalog.md#data-writer-factory-definition)。
+Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示逻辑计划中的提供方身份。
 
 
 `catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
@@ -1521,10 +1516,6 @@ Catalyst plans→execution 的依赖。
 它们只组合已存在的 StructField qualification、TableChange/metadata arrays，
 不依赖 analysis 实现目标，不增加执行阶段或 Catalog 写入消费者。
 
-
-`execution/datasources/insert_into_data_source_command.hpp` 沿既有 `lemo_spark_execution`
-数据源描述归属，强引用已有 LogicalRelation 与独立 query；不引入 InsertableRelation
-运行接口、Dataset 执行或任何 Row 转换。
 
 `catalyst/plans/logical/create_index.hpp` 同归 `lemo_catalyst_plans`：组合 FieldName 的
 GC 元数据表达式及 owned 属性 map，不链接索引执行或 analysis 实现。

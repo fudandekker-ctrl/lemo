@@ -55,7 +55,6 @@
 #include "lemo/execution/command_result_exec.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
-#include "lemo/execution/datasources/write_files.hpp"
 #include <limits>
 namespace lemo::execution {
 namespace {
@@ -274,10 +273,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, runnable, session)};
-    }
-    if (const auto files = access.cast<const datasources::WriteFiles>(plan)) {
-        return {c::NodeFactory<datasources::WriteFilesExec>::make(access, plan_later(files->child()),
-            files->file_format(), files->partition_columns(), files->bucket_spec(), files->options(), files->static_partitions())};
     }
     if (const auto result = access.cast<const c::MultiResult>(plan)) {
         const auto logical_children = result->children();

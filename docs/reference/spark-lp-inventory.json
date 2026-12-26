@@ -7527,16 +7527,11 @@
       "line": 32,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/insert_into_data_source_command.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T142502Z-6a14772d/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "InsertIntoHadoopFsRelationCommand",
@@ -7550,31 +7545,11 @@
       "line": 48,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
-      "verification_status": "not-verified",
-      "physical_admission": "actual-command-and-clone-refused-at-existing-Catalyst-Command-native-analyzer-and-optimizer-before-after-gate;uninstalled-host-rejected-before-Session-filesystem-format-side-effects",
-      "translation_evidence": {
-        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e InsertIntoHadoopFsRelationCommand.scala full; V1Writes/TreeNode/catalog interface/SQLConf/Utils.redact; InsertSuite 550-650 and 2485-2608; seven indexed hashes matched; SaveMode.java unindexed byte-matched against rehashed pinned archive SHA256 b73d57616a2066a0661d686eb09076fa7fd3055ebe424e39e615ef5c6179f3bc",
-        "local": "Twelve Product fields retained with full/short/JSON diagnostics; source unary/expression/copy and lazy dynamic overwrite/ordering helpers checked; source-only field/copy/config/diagnostics/refusal assertions and actual command/clone native admission assertions",
-        "validation": "Independent context-only read-only static review found no actionable issue at fixed 34-path diff; no compilation/tests/checker per user; filesystem/write/catalog/commit/provider/GC/ABI and final integration unverified",
-        "independent_static_review": {
-          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
-          "scope": "InsertIntoHadoopFsRelationCommand twelve-field contract, helpers, descriptors, assertion sources, native admission and owners; 34 tracked paths",
-          "diff_sha256": "294608796516448e012a79165cf09d8d30e55c5a59e6d04a602028b231da9a74",
-          "untracked_catalog_metadata_description_sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a",
-          "result": "no actionable findings; same scoped hash before and after; shared checkout, independent context only; no build/test/checker"
-        }
-      },
-      "retained_differences": [
-        "Native qualified paths/schema/catalog descriptors and managed opaque FileFormat/FileIndex identities replace JVM types; FileIndex is existing refresh/identity CacheFileIndex projection",
-        "Native host identity remains an additional equality/hash execution-binding qualification, excluded from twelve source diagnostic fields",
-        "Native ordered maps, expanded tree/catalog JSON, opaque nulls and exception spelling are compiler adaptation, not JVM/Scala wire compatibility; custom Java redaction regex explicitly rejected",
-        "Existing ASCII STATIC/DYNAMIC option domain; Java default-locale Unicode uppercase not certified; no actual write/provider installation or runtime commit-authority changes"
-      ]
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "LogicalRelation",
@@ -7644,21 +7619,11 @@
       "line": 42,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/save_into_data_source_command.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "native immutable options support plain map and qualified case-insensitive string map; preserve container alternative through custom clone; native map equality uses canonical visible entries",
-        "SQLConf default/empty option-redaction regexes supported; other Java regexes explicitly refused; native diagnostic provider identity",
-        "provider creation/write/cache execution absent and explicitly refused; custom source clone clones hidden query and does not copy parent tags"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "WriteFiles",
@@ -7672,35 +7637,11 @@
       "line": 48,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/write_files.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
-      "verification_status": "not-verified",
-      "physical_admission": "actual-WriteFiles-and-clone-explicitly-refused-by-existing-native-analyzer-and-optimizer-before-after-unknown-family-gate;not-a-Command;write-only-PP-consumer-does-not-qualify-native-read",
-      "translation_evidence": {
-        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e WriteFiles.scala:48–59, TreeNode display/Product/JSON/clone, QueryPlan.expressions, AnalysisHelper.clone, StringUtils.truncatedString, BucketSpec, FileFormat base, V1Writes and SparkStrategies consumers; V1WriteCommandSuite WriteFiles root/partition columns, TreeNodeSuite and StringUtilsSuite original assertions; twelve indexed hashes matched",
-        "local": "Existing six fields, single child and partition-expression/output scope, structure/hash/copy retained; short argString now empty, complete code/JSON Product fields restored with source opaque/null/sequence rules and native diagnostic adaptations; actual node/clone native three-phase denial assertions without reverse execution dependency",
-        "validation": "No compilation/tests/module/documentation runner per user; independent static source review found no actionable findings; source-only assertions; actual V1Writes/writer/Task/commit/provider/GC/ABI/current integration not qualified",
-        "independent_static_review": {
-          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
-          "scope": "WriteFiles six fields/tree/output/reference/copy/clone/analyzed/equality/hash, short versus complete diagnostics and opaque/Map/BucketSpec JSON, source-only assertions, existing native three-phase node/clone denial and real V1Writes/strategy interfaces; nineteen tracked paths plus one untracked compiler diagnostic helper",
-          "final_reviewed_tracked_diff_sha256": "ff74fdcc4f82a1c5738c2c7c25a6e514251a1e9b4ee6d2146231a9fdafc6cb40",
-          "untracked_files": [
-            {
-              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
-              "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
-            }
-          ],
-          "result": "No actionable findings; HEAD/scoped diff/helper hash stable before/after read-only review. Only review-status documents updated afterwards. Independent context in shared checkout, no source/machine isolation; no compilation/tests/checkers or actual writer/commit/GC/ABI/runtime qualification. Other LP increments excluded."
-        }
-      },
-      "retained_differences": [
-        "Native opaque FileFormat descriptor identity and complete code spellings adapt JVM provider toString/equality; arbitrary provider Product/custom semantics not emulated",
-        "Compiler child/attribute JSON expands existing native trees instead of JVM child-index array wire; native option null and vector/map/code spelling retained; opaque FileFormat/maps and nonempty BucketSpec Seq[String] rules preserved",
-        "No ordinary native read admission, PP/RDD/writer/commit expansion, new public protocol or streaming support"
-      ]
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "CreateTable",
@@ -7990,19 +7931,11 @@
       "line": 37,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "native closed CatalogTable/SaveMode; no catalog-create/insert/drop rollback runtime enabled"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "InsertIntoHiveDirCommand",
@@ -8017,19 +7950,11 @@
       "line": 55,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "source storage descriptor and DataWritingCommand/SaveAsHiveFile roles retained; run explicitly refuses missing Hive write/staging/cleanup consumer"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "InsertIntoHiveTable",
@@ -8045,21 +7970,11 @@
       "line": 71,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "Some(null) versus None versus Some(empty) partition metadata preserved with nested optional; native V1 static string-map accessor explicitly refuses Some(null)",
-        "raw 11-field descriptor preserves format/path managed references; six-argument factory refuses unported Hive/Hadoop/staging preparation before side effects",
-        "required ordering reuses existing V1 metadata helper; no Hive writer/catalog/temporary path lifecycle enabled"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "NamedRelation",
@@ -9394,29 +9309,11 @@
       "line": 31,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/datasources/file_write_support.hpp"
-      ],
-      "definition_status": "reviewed-existing-source",
-      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
-      "verification_status": "not-verified",
-      "physical_admission": "existing-Catalyst-Command-base-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;no-ingress-to-execution-trait-dependency;metadata-interfaces-do-not-qualify-writer",
-      "translation_evidence": {
-        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e V1Writes.scala:31–62 complete trait and V1Writes consumer, DataWritingCommand, WriteFiles receiver, FileFormatWriter ordering, InsertIntoHiveTable metadata, TreeNode/AnalysisHelper; V1WriteCommandSuite partition/bucket-sort cases; seven indexed hashes matched; unindexed Hive source byte-matched against rehashed pinned full archive (file SHA256 f925d4884dba3195e69bb9f3be83c05e9634cc9d78406968eafa46716f4ffad6)",
-        "local": "Existing six pure metadata methods and DataWritingCommand inheritance retained; no Product/default ordering/state added; source-only actual-role metadata/copy/provider-zero and ordinary native Command node/clone denial assertions expanded",
-        "validation": "No compilation/tests/module/documentation runner per user; independent static source review found no actionable findings; source-only assertions; actual rule/writer/provider/commit/GC/ABI/current integration not qualified",
-        "independent_static_review": {
-          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
-          "scope": "V1 six-method metadata trait and DataWritingCommand inheritance, actual Hive role/copy/provider-zero assertions, native existing Command node/clone denial, related interface consumers and owners; seventeen tracked paths",
-          "final_reviewed_tracked_diff_sha256": "e9b519246e82a82af7b3c1aaa648b1683cd5eaec0b9c33d686c55dfc3d60d354",
-          "result": "No actionable findings; HEAD and scoped diff stable before/after read-only review. Only review-status documentation updated afterwards. Independent context in shared checkout, no source/machine isolation; no compilation/tests/checkers or untracked implementation reads. Reviewer did not independently revalidate archive provenance or qualify full V1 algorithms/writer/commit/GC/ABI/runtime."
-        }
-      },
-      "retained_differences": [
-        "Native traced FileFormat borrow, attribute/ordering vectors, optional BucketSpec and immutable const map references adapt source metadata methods without defaults",
-        "Query/CTE/output-names/metrics/run remain native DataWritingCommand composition; concrete classes own fields/copy/Trace",
-        "Ingress retains low-level Command rejection instead of importing execution trait or adding marker/protocol; no streaming/writer/runtime/commit expansion"
-      ]
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "SaveAsHiveFile",
@@ -9430,20 +9327,11 @@
       "line": 32,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-role-and-concrete-composition-passed",
-      "physical_admission": "abstract-composition-no-independent-admission",
-      "retained_differences": [
-        "LP DataWritingCommand inheritance composes with V1WriteCommand; protected helper keeps native metadata signature but explicitly refuses unavailable FileFormatWriter/commit/staging backend",
-        "Hadoop configuration and temporary paths are opaque managed metadata references, not new state authorities"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T200846Z-7aaf258a/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     }
   ]
 }

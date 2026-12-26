@@ -1,11 +1,11 @@
 # Catalyst LogicalPlan 组成与分析改写
 
-本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。固定非 streaming LP 清单的字段、树与 helper 合同已完成逐项源码翻译和独立静态审查；现行生产路径已消费受支持的 LP。PG 输入覆盖、完整 Analyzer 的剩余范围及各节点的物理策略分别见[规划内核两层对账](planning-kernel.md#bound-pg-lp-coverage)、[规则参考](catalyst-rules.md)和下文 LP 到 PP 清单。
+本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。现行生产路径已消费受支持的 LP。PG 输入覆盖、完整 Analyzer 的剩余范围及各节点的物理策略分别见[规划内核两层对账](planning-kernel.md#bound-pg-lp-coverage)、[规则参考](catalyst-rules.md)和下文 LP 到 PP 清单。
 
 ## 全量 LP 翻译范围与逐项清单
 
-当前工作范围是固定 Spark 4.0.1 的全部非 streaming LP 描述，逐项 1:1 核对并翻译；
-不再只以 PG SELECT 会产生哪些节点筛选。完整具名清单维护在
+固定 Spark 4.0.1 的非 streaming LP 描述用于逐项核对。清单保留上游身份，已移除的本地实现单独标记。
+完整具名清单见
 [LP 实现与基类清单](spark-lp-inventory.json)，PG 映射仍归下节的两层对账，二者分别记账。
 
 ### LP 到 PP 对接进度
@@ -66,11 +66,11 @@
 | 46 | `ReplaceTable` + `ResolvedIdentifier` | ReplaceTableExec / AtomicReplaceTableExec | 已接 V2 分派。复用建表列校验和转换，并沿 Spark 按 staging 能力选型，完整交接分区变换、表定义、orCreate 和旧表级联缓存失效回调。Iceberg 分别使用 replaceTransaction 和 createOrReplaceTransaction。生成列和未限定的绝对路径仍拒绝；生产入口及 PP 执行仍待完成。未编译或运行。 |
 | 47 | `CreateTableAsSelect` + `ResolvedIdentifier` | CreateTableAsSelectExec / AtomicCreateTableAsSelectExec | 已接 V2 分派。沿 Spark 检查分析完成标志，按目录是否支持 staging 选择原子或普通 PP；直接交接原查询 LP、受管分区变换、表定义、写入选项和 IF NOT EXISTS。Iceberg stageCreate 使用 createTransaction。未限定的绝对路径因缺会话文件系统限定而拒绝；生产入口和现有 PP 写入仍待完成。未编译或运行。 |
 | 48 | `ReplaceTableAsSelect` + `ResolvedIdentifier` | ReplaceTableAsSelectExec / AtomicReplaceTableAsSelectExec | 已接 V2 分派。沿 Spark 仅接受分析完成的命令，按 staging 能力选型，交接原查询、分区变换、表定义、写入选项和 orCreate；回调按 PP 提供的旧表、目录及标识构造关系并级联清理缓存。Iceberg 分别使用 replaceTransaction 和 createOrReplaceTransaction。未限定的绝对路径因缺会话文件系统限定而拒绝；生产入口及 PP 写入仍待完成。未编译或运行。 |
-| 49 | `AppendData` + 已构造 Write | `AppendDataExecV1` / `AppendDataExec` | 已按 Spark 对 V1_BATCH_WRITE 使用 V1Write 与保存的已分析查询；V2 使用 PlanLater 规划当前查询。两条路径刷新实际目标关系的缓存。Write 构造、实际批写入及 Iceberg 提交仍由各自执行边界承担；现有执行缺口保留。未编译或运行。 |
-| 50 | `OverwriteByExpression` + 已构造 Write | `OverwriteByExpressionExec` / `OverwriteByExpressionExecV1` | 已按 Spark 接线并传递实际目标关系的缓存刷新回调。V1 使用保存的已分析查询与 V1Write；V2 使用 PlanLater。覆盖谓词由上游构造的 Write 承载。 批写入和 Iceberg 提交仍由执行端负责。未编译或运行。 |
-| 51 | `OverwritePartitionsDynamic` + 已构造 Write | `OverwritePartitionsDynamicExec` | 已按 Spark 接线并传递实际目标关系的缓存刷新回调。直接使用构造完成的动态分区覆盖 Write 和 PlanLater；动态边界由 connector 的 WriteBuilder 承载。 批写入和 Iceberg 提交仍由执行端负责。未编译或运行。 |
-| 52 | `ReplaceData` + 已构造 Write | `ReplaceDataExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 OverwriteFiles 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
-| 53 | `WriteDelta` + 已构造 Write | `WriteDeltaExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 RowDelta 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
+| 49 | `AppendData` + 已构造 Write | `AppendDataExecV1` / `AppendDataExec` | 保留逻辑描述。匹配目标关系后[明确拒绝执行](spark-plan.md#v2-table-write-definition)，不调用写入器。 |
+| 50 | `OverwriteByExpression` + 已构造 Write | `OverwriteByExpressionExec` / `OverwriteByExpressionExecV1` | 保留逻辑描述。匹配目标关系后[明确拒绝执行](spark-plan.md#v2-table-write-definition)，不调用写入器。 |
+| 51 | `OverwritePartitionsDynamic` + 已构造 Write | `OverwritePartitionsDynamicExec` | 保留逻辑描述。匹配目标关系后[明确拒绝执行](spark-plan.md#v2-table-write-definition)，不调用写入器。 |
+| 52 | `ReplaceData` + 已构造 Write | `ReplaceDataExec` | 保留逻辑描述。匹配目标关系后[明确拒绝执行](spark-plan.md#v2-table-write-definition)，不调用写入器。 |
+| 53 | `WriteDelta` + 已构造 Write | `WriteDeltaExec` | 保留逻辑描述。匹配目标关系后[明确拒绝执行](spark-plan.md#v2-table-write-definition)，不调用写入器。 |
 | 54 | `MergeRows` | `MergeRowsExec` | 已按 Spark 交接源/目标行存在表达式、三组指令、基数检查与原输出，并通过 PlanLater 规划 child。Iceberg 的写入提交仍在外层 ReplaceData/WriteDelta；本项仅接行处理 PP。未编译或运行。 |
 | 55 | `DeleteFromTableWithFilters` + `DataSourceV2Relation` | `DeleteFromTableExec` | 已按 Spark 交接 SupportsDeleteV2、原 connector 谓词数组和目标关系缓存刷新回调。Iceberg SparkTable 的 deleteWhere 负责构造和提交删除操作；策略沿用已翻译谓词。未编译或运行。 |
 | 56 | `DeleteFromTable` + `DataSourceV2ScanRelation` | `DeleteFromTableExec` / `TruncateTableExec` | 已接 Spark V2 扫描路径：拒绝子查询，按扫描输出规范化并翻译全部合取项，调用 connector 能力检查；仅布尔 TRUE 可进入仅支持 truncate 的表分支。目录删除仍由 connector 执行，其他关系形态不由本分支接管。未编译或运行。 |
@@ -154,17 +154,17 @@
 | 134 | `TypedFilter` | `FilterExec` | 按固定 Spark BasicOperators 将 typed_condition(deserializer) 交给现有 FilterExec。重用本地函数绑定和类型校验，opaque 函数继续显式拒绝。原生读取入口对原始 TypedFilter 的门禁仍保留；EliminateSerialization 已能把合格对象子树改写为普通 Filter。 本轮静态核对，未编译或运行。 |
 | 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
-| 137 | `WriteFiles` | `WriteFilesExec` | BasicOperators 已交接子计划、格式、分区列、bucket spec、options 和静态分区。该节点走写路径，原生读的 Analyzer 和 Optimizer 不接纳。 本轮静态核对，未编译或运行。 |
+| 137 | `WriteFiles` | `WriteFilesExec` | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地 HadoopFsRelation 未提供 FileSourceScanRelation；现有 V1TableScanRelation.build_scan 返回 RDDNode，而 RowDataSourceScanExec 的实际输入角色是 InternalRowRDDDescription，现有 NativeExistingRDDDescription 归 spark_task。最小扩展是由拥有 RDD 的宿主交接可追踪的实际扫描描述，再在策略内保留关系、源 schema 与剩余过滤；不能传空 RDD 或引入反向依赖。需确认扫描宿主接口范围。本轮静态核对，未编译或运行。 |
-| 139 | `InsertIntoHadoopFsRelationCommand` | DataWritingCommandExec | BasicOperators 通过 DataWritingCommand 保留命令身份、活动 Session 和待规划查询。V1Writes 优化开启时可先生成 WriteFiles，继续到 WriteFilesExec；写入与提交仍由现有命令和宿主负责。 本轮静态核对，未编译或运行。 |
-| 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，relation、查询与 overwrite 留在命令内。run 仍拒绝执行，缺 InsertableRelation 写入消费者；上游 InsertIntoStatement 的分析分派见第 147 项。 本轮静态核对，未编译或运行。 |
-| 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session。provider、options、mode 和查询由命令持有，规划不提前调用写入宿主。 本轮静态核对，未编译或运行。 |
+| 139 | `InsertIntoHadoopFsRelationCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
+| 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
+| 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 142 | `CreateTempViewUsing` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，schema、provider 及视图作用域参数随命令保留。Session 创建和登记视图仍由命令负责。 本轮静态核对，未编译或运行。 |
 | 143 | `InsertIntoDataSourceDirCommand` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，storage、provider、query、overwrite 随命令保留。 本轮静态核对，未编译或运行。 |
-| 144 | `InsertIntoDir` | ExecutedCommandExec / DataWritingCommandExec | 阻塞。固定 Spark DataSourceAnalysis 对已解析非 Hive provider 构造 InsertIntoDataSourceDirCommand，覆盖前用 DDLUtils.verifyNotReadPath 比较目标 URI 与查询中 HadoopFsRelation 的 rootPaths；HiveAnalysis 另建 InsertIntoHiveDirCommand。本地 InsertIntoDir 始终 unresolved，须在分析阶段转换。现有命令已能接入 PP，但缺写入 Analyzer 装配及能证明源/目标身份的路径检查；原生读准入拒绝写命令。最小扩展为在写入 Analyzer 装配中使用已有命令，覆盖形态只在真实路径检查可用时生成。待确认宿主范围。 本轮静态核对，未编译或运行。 |
-| 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 通过 DataWritingCommand 交接命令、待规划 query 和活动 Session。该分派不建立从 InsertIntoDir 的 Hive 分析规则。 本轮静态核对，未编译或运行。 |
-| 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 通过 V1WriteCommand 的 DataWritingCommand 角色进入 BasicOperators，保留命令、待规划 query 和活动 Session。Hive 表分析与写入宿主仍独立。 本轮静态核对，未编译或运行。 |
-| 147 | `InsertIntoStatement` | ExecutedCommandExec / DataWritingCommandExec | 阻塞。固定 Spark DataSourceAnalysis 在空 partition spec 且未请求 IF NOT EXISTS 时将 InsertableRelation 分支改写成 InsertIntoDataSourceCommand；文件分支还须还原静态分区投影、解析分区 schema、验证单根路径及覆盖安全。HiveAnalysis 另分派 Hive 表。本地 InsertableRelation 只有前置声明，InsertIntoDataSourceCommand::run 明确拒绝；现有 RunnableCommand 物理分派不能补齐此写入能力。后续需先确定实际 writer 交接，再在 Analyzer 绑定隐藏目标并保留列映射及覆盖检查。固定 InsertSuite 覆盖覆盖模式及自读同一路径拒绝。 本轮静态核对，未编译或运行。 |
+| 144 | `InsertIntoDir` | 上游目录写入命令 | 仅保留逻辑描述，未提供 Hive 目录写入。 |
+| 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
+| 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
+| 147 | `InsertIntoStatement` | 上游数据源写入命令 | 不经旧文件写入命令执行。正式表写入的输入交接见[受管内表事务](../design/managed-tables.md)。 |
 | 148 | `UnresolvedCatalogRelation` | LogicalRelation / HiveTableRelation → 扫描 PP | 阻塞。固定 Spark FindDataSourceTable 以目录表和 options 查缓存或解析 V1 relation，再选数据源或 Hive 表；本地缺同等目录与关系解析接线，尚无稳定的已解析扫描输入。 本轮静态核对，未编译或运行。 |
 | 149 | `HiveTableRelation` | HiveTableScanExec | 现有 Planner 可将真实 Hive 关系叶节点、原输出属性和活动 Session 交给 HiveTableScanExec。直接 Filter 可把整个条件确定、无异常且无子查询时仅引用分区列的项交给扫描，保留原 Filter 复核；直接 Project 或 Project→Filter 可按原关系列序裁剪扫描输出，保留投影、过滤所需列及原外层算子。多层别名规范化、零列扫描及本地 PP 执行宿主仍待接入。原生读准入未变。本轮静态核对，未编译或运行。 |
 | 150 | `UnresolvedRelation` | 解析后的关系 → 对应扫描 PP | CTESubstitution 可先替换 CTE 引用；Analyzer 的 ResolveRelations 或单遍 Resolver 查找具体关系。PP 由解析后的关系决定，未找到关系时保持分析失败。V1 关系的扫描限制见 LogicalRelation。 本轮静态核对，未编译或运行。 |
@@ -211,7 +211,7 @@
 | 191 | `RefreshResource` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令将原路径交给活动 Session 的 CacheManager.recache_by_path，复用文件系统限定、文件索引刷新和缓存重建。共享缓存策略且提供 CacheManagerHost 时，原生会话已接通命令准入及同会话结果校验。生产入口仍需供应实际缓存宿主。 本轮静态核对，未编译或运行。 |
 | 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述与 ignoreIfExists；这里只核已生成命令的物理分派，V1 表解析和 catalog 写入由命令及其宿主负责。 本轮静态核对，未编译或运行。 |
 | 193 | `CreateDataSourceTableAsSelectCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述、SaveMode、查询与输出列名。尽管包含查询字段，源角色为 RunnableCommand，查询规划由命令控制。 本轮静态核对，未编译或运行。 |
-| 194 | `CreateHiveTableAsSelectCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 Hive 表描述、查询、列名与 SaveMode。源角色为 RunnableCommand，建表和后续写入由命令及 Hive 宿主控制。 本轮静态核对，未编译或运行。 |
+| 194 | `CreateHiveTableAsSelectCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 195 | `CreateDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，Session catalog 的数据库名、属性和建库条件随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 196 | `DropDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，数据库名以及 IF EXISTS 和 CASCADE 参数随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 197 | `AlterDatabasePropertiesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，数据库标识与原属性映射随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
@@ -267,7 +267,7 @@
 | 247 | `ResolvedPersistentView` | 父命令 → ExecutedCommandExec | 现有 legacy_view_identifier 已接受单层命名空间的会话目录持久视图，并交给绑定模式及属性命令。生产 ResolveRelations 尚不能生成持久视图描述；ALTER VIEW AS 另缺分析期转换与命令消费。 未编译或运行。 |
 | 248 | `ResolvedTempView` | 父命令 → ExecutedCommandExec | ResolveRelations 可生成临时视图描述，现有绑定模式及属性分派可提取至多一层命名空间的临时视图标识。DROP VIEW 使用 ResolveCatalogs 生成的 FakeSystemCatalog 标识；ALTER VIEW AS 仍缺分析期转换与命令消费。 未编译或运行。 |
 | 249 | `TemporaryViewRelation` | 展开视图后交给子计划 PP | RelationResolution 的临时视图 lookup 将此元描述交给 SessionCatalog 取视图，再进入原有视图解析；元描述本身不作为扫描输入。 本轮静态核对，未编译或运行。 |
-| 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 采用固定 Spark DataSourceV2Strategy：保留 BatchWrite、原自定义指标和待规划查询；现有 PP 的缓存回调仅在有目标关系时级联失效。固定 Iceberg SparkWrite 的 BatchWrite 提交和 abort 仍归 writer。 本轮静态核对，未编译或运行。 |
+| 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 只保留目标、查询、提供方身份与指标描述。策略[明确拒绝执行](spark-plan.md#v2-table-write-definition)。 |
 | 251 | `CreateVariable` | CreateVariableExec | 按固定 Spark V2CommandStrategy 交接已解析标识、默认表达式与 replace。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
 | 252 | `DropVariable` | DropVariableExec | 按固定 Spark V2CommandStrategy 交接已解析变量标识的名称及 IF EXISTS。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
 | 253 | `SetVariable` | SetVariableExec | 交接按原顺序绑定的 VariableReference 和待规划查询；非变量目标不进入 PP。原生分析入口仍缺目标、列数与类型绑定。 本轮静态核对，未编译或运行。 |
@@ -312,7 +312,7 @@
 | 292 | `ResolvedTable` | 父命令 → 表操作 PP | DataSourceV2Strategy 从已解析描述交接 catalog、identifier 和 table，按父命令及表能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
 | 293 | `ResolvedIdentifier` | 父命令 → DDL PP | 作为 CreateTable、DropTable 等父命令输入，保留 catalog 和 identifier，DataSourceV2Strategy 据父命令选择具体 PP。 本轮静态核对，未编译或运行。 |
 
-第 261、262 项整组重写边界。现有固定表写入入口从 `StatementPlan` 编译保留行查询，经 `TableOutput` 与原子提交回执执行单个 BIGINT 等值条件的 COW UPDATE。Catalyst 的 `V2Writes` 则从改写后的 `ReplaceData` 取得行与元数据投影并向同一个操作表请求 `WriteBuilder`。新增的固定源表适配器能接收授权入口提供的行级操作构造器，优化器与 RDD 对整组重写包装表仍按原表身份验证实际扫描。整组重写构造器验证实际扫描与原表快照一致，并交接该扫描持有的固定文件清单。V2Writes 确认优化后的计划已消除目标扫描时，仍交接原查询和固定目标身份，由写入端消费剩余输出，例如 MERGE 的插入行。通用替换提交仍需类型化写入意图与冲突范围。现有维护重写合同要求单输出文件且行数不变，COW UPDATE/DELETE 合同只接受 BIGINT 等值条件。生产入口尚未装配该适配器。[固定 Spark V2Writes](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2Writes.scala#L95-L108)
+第 261、262 项整组重写边界。现有固定表写入入口从 `StatementPlan` 编译保留行查询，经 `TableOutput` 与原子提交回执执行单个 BIGINT 等值条件的 COW UPDATE。上游 Spark 的 `V2Writes` 则从改写后的 `ReplaceData` 取得行与元数据投影并向同一个操作表请求 `WriteBuilder`。新增的固定源表适配器能接收授权入口提供的行级操作构造器，优化器与 RDD 对整组重写包装表仍按原表身份验证实际扫描。整组重写构造器验证实际扫描与原表快照一致，并交接该扫描持有的固定文件清单。Lemo 保留无目标扫描时的替换查询描述，例如 MERGE 的插入行。规划策略会明确拒绝 connector 写命令。通用替换提交仍需类型化写入意图与冲突范围。现有维护重写合同要求单输出文件且行数不变，COW UPDATE/DELETE 合同只接受 BIGINT 等值条件。生产入口尚未装配该适配器。[固定 Spark V2Writes](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2Writes.scala#L95-L108)
 
 第 261、262 项行增量提交与读取边界。现有写入合同已编码基础快照、schema ID、位置删除文件角色和所引用的数据路径，生产写入入口仍拒绝行增量请求。固定版 [Iceberg C++ RowDelta::Validate](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/update/row_delta.cc#L114-L158) 校验起始快照是否为祖先、被引用的数据文件是否仍有效，并按选项校验并发新增的数据文件和删除文件。UPDATE/MERGE 需要启用已删除数据文件和并发删除文件校验，两种隔离级别均适用。可串行化隔离还需要启用并发新增数据文件校验。此处只核对了上游 C++ 实现，未运行相关测试。
 
@@ -332,7 +332,7 @@ LogicalPlan 继承关系，避免把同名表达式、sources.Filter 或流式 O
 
 本目标遵守不编译、不运行测试的授权。**25 个具体节点、5 个抽象组成的源码增量仍未运行验证**；清单保留的 **268 个具体、46 个抽象**聚焦通过是历史证据，不是当前最终修改集合的编译/运行认证。PP/实际 provider/分析降低缺失时仍在对应准入边界抛异常，源码完成不等于全 SQL、完整 Analyzer/Optimizer 或完整分布式执行完成。
 
-收尾只读核对范围和证据：共 365 个唯一 FQN，排除项仍为 20 个具体节点与 1 个专属 trait；344 个 included 条目的本地候选均存在。对应 72 份上游源文件中，65 份 SHA256 与固定索引一致，其余 7 份已与重新哈希的固定完整归档逐字节匹配。Range 的旧 pending 准入登记已沿实际 Analyzer/Optimizer Range 门禁、BasicOperators→RangeExec 和 native PP 分区资格核对为保留原有 qualified batch 路径；没有修改门禁或 PP。最后两个节点的逐项审查见 [LogicalRelation](spark-plan.md#logical-relation-source-contract) 与 [InsertIntoHadoopFsRelationCommand](spark-plan.md#insert-hadoop-lp-source-contract)。这些为静态清单/来源检查，不是测试或执行能力认证。
+上述数量记录固定上游及当时的审查范围。旧文件写入涉及的七个具体节点和两个抽象角色现已移除，详见[文件写入边界](spark-plan.md#v1-file-writes)。
 
 streaming 排除包含流式 relation/scan/write、micro-batch/continuous 宿主、watermark、
 stateful groups、streaming explain 与 offset/memory 宿主；每项在清单具名标记。
@@ -2107,22 +2107,6 @@ run 先于任何目录/provider/session 访问抛错。实例、clone/CTE/全部
 已通过聚焦运行与独立审查，未实现 CTAS 写入或表元信息提交。
 
 
-### V1 数据源插入命令描述
-
-新增 [InsertIntoDataSourceCommand](../../modules/query/execution/include/lemo/execution/datasources/insert_into_data_source_command.hpp)，
-实读固定同名 Scala 全文件；相关上游取证为 InsertSuite:935–960 的真实插入 schema/NOT NULL
-消费失败边界（未运行；本批不迁移该执行行为）。复用现有强类型 LogicalRelation GC 指针，
-另保 query/overwrite：两张 plan 均为隐藏 Product 字段，但 innerChildren 只有 query，
-普通 children/expressions 空，leaf resolved 不检查隐藏 query；不能把 relation 加入 innerChildren
-或把 query 偷改成 Unary child。默认 clone 保两字段身份，显式 CTE 方法只包装 query，空 defs
-同样包装。结构相等/hash 保两张 plan 与覆盖标志，diagnostics 沿各自既有 native 定义，
-该实例批本身不认证 LogicalRelation 的完整合同；后续逐项核对及未运行状态见 [V1 关系 owner](spark-plan.md#logical-relation-source-contract)。
-
-实例夹具使用已有 BaseRelation/LogicalRelation，schema/session 接口一旦访问即失败；没有加载
-provider、Dataset、InsertableRelation 或 recache。run 在上述消费者访问前直接拒绝；真实三阶段
-LP gate 拒绝与复制/遍历/CTE/身份断言已通过聚焦及独立审查，不新增 V1 写入或缓存能力。
-
-
 ### CREATE INDEX 元数据描述
 
 新增 [CreateIndex](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/create_index.hpp)，
@@ -2546,7 +2530,7 @@ ScanBuilderHolder 的三字段 Product 与七个非 Product 可变字段逐项�
 
 ### WriteToDataSourceV2 批处理旧写入描述
 
-固定 WriteToDataSourceV2Exec.scala:47–57 的四字段 relation: Option[DataSourceV2Relation]、batchWrite、query、customMetrics 在[原执行包描述](../../modules/query/execution/include/lemo/execution/datasources/v2/write_to_data_source_v2.hpp)逐项翻译。query 是唯一 child，output/自身 expressions 为空；可选 relation 不是普通/inner child，None 与 Some 空关系不同；metrics 保顺序和重复。沿现有受管 BatchWrite/CustomMetric 服务身份，不调用 writer factory、commit/abort、metric name/description/aggregate 或 provider columns。C++ 明确拒绝 null writer/metric；不模拟 JVM provider 自定义 equals 或插件反射。
+固定 WriteToDataSourceV2Exec.scala:47–57 的四字段 relation: Option[DataSourceV2Relation]、batchWrite、query、customMetrics 在[原执行包描述](../../modules/query/execution/include/lemo/execution/datasources/v2/write_to_data_source_v2.hpp)逐项翻译。query 是唯一 child，output/自身 expressions 为空；可选 relation 不是普通/inner child，None 与 Some 空关系不同；metrics 保顺序和重复。BatchWrite 只表示提供方身份。复制与比较不读取指标或提供方列信息。C++ 明确拒绝 null writer/metric；不模拟 JVM provider 自定义 equals 或插件反射。
 
 复制更换 query，通用解析性沿 query；clone 按源 TreeNode.scala:789–817 的结构 containsChild 判断，隐藏 Some(relation) 若结构等于 query，也单独 clone；Origin/tag 保留。完整四字段 code/JSON 用 provider 身份作不透明元描述，没有 row/value codec。正式 Analyzer/Optimizer 三处拒绝此节点，物理写出/提交、cache invalidation 及源弃用替代路线都未接。本批聚焦与独立审查已完成，`runs/test-runner/20261201T180546Z-c21ba948/report.json` 的完整实例、provider 零回调、实际三门拒绝、模块与文档全部通过。
 
@@ -2601,19 +2585,6 @@ LogicalRDD newInstance 使用属性完整结构相等的映射而非只按 ExprI
 RDD 字段为不透明受管来源引用，不分配 RDD ID、不复制 partitions/dependencies/cache/调度状态，未提供 arbitrary native RDD bridge。session 复用实际 QueryExecutionSession 角色，不另建会话/SQLConf 权威。Native 非表达式 Partitioning 无通用值 hash，保类 hash 的合法碰撞；诊断为不透明身份。现有 RDDScanExec 仅 OneRowRelation 路径，不能据同名 PP 宣称任意 RDD 支持；两个新 LP 在三个正式门禁仍拒绝。共享 streaming 字段只保元信息，未新增 streaming 算子或执行。
 
 实读固定两个类全部 LP 方法/companion、SparkStrategies 两个消费分支、DataFrameSuite SPARK-11633/39834/46794 的复制、约束和排除子查询案例。已验证真实统计/约束 helper、身份/重复槽、partition/order、secondary args、Dataset view、clone/tag 与入口拒绝；未运行 RDD/Task/Spark。实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
-
-### SaveIntoDataSourceCommand / Hive 写入描述
-
-[Save 描述](../../modules/query/execution/include/lemo/execution/datasources/save_into_data_source_command.hpp)按固定 SaveIntoDataSourceCommand.scala:42–102 保 query/provider/options/mode 四字段。query 是 inner child、不是普通 child/expression，CTE 只包隐藏 query；自定义 clone 克隆 query 并保 case-insensitive map 容器种类，按源直接构造、不复制父标签。native options 支持 plain map 与 qualified CaseInsensitiveStringMap 两类不可变值，等价/hash 按可见 canonical entries；不声称复刻任意 Scala Map 子类。
-
-simpleString 沿 SQLConf.scala:6742–6758 和 Utils.scala:2734–2797 对 key/value 依次使用 SQL options 的 `(?i)url` 与全局 `(?i)secret|password|token|access[.]?key` 脱敏，不修改原 options；保 source 空 regex 匹配全部语义，其余自定义 Java regex 明确拒绝。未新增 provider.createRelation、写入、异常包装或 cache recache 执行，run 与三个 LP 门禁先拒绝。实读 SaveIntoDataSourceCommandSuite 的 redaction/39952 recache、ExplainSuite SPARK-34970 及 CaseInsensitiveMap 源码；验证覆盖描述、默认脱敏、容器和隐藏查询的 clone/CTE 及拒绝。Recache 执行尚未实现。
-
-[Hive 描述](../../modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp)逐项保 CreateHiveTableAsSelectCommand 四字段（resolved query 前置、leaf+inner query）、InsertIntoHiveDirCommand 五字段（普通 query child）、InsertIntoHiveTable 十一字段（普通 query child、partitionColumns 表达式）。SaveAsHiveFile 的 LP 角色按 DataWritingCommand 组合至 V1WriteCommand，protected helper 保 native 元描述签名并拒绝缺失的 Hive FileFormatWriter/commit/staging backend；Source Hadoop/Hive API 不导入生产 JVM。
-
-Hive partition 用两层 optional 保 None/Some(null)/Some(empty)；getPartitionSpec 按源把静态 null 转 `__HIVE_DEFAULT_PARTITION__`、动态 None 转空串。native V1 static string map 不能保 null，staticPartitions 访问显式拒绝 Some(null)，不把它静默并成动态/空值。requiredOrdering 复用既有 V1WritesUtils；BY_CTAS 为 unit tag。原始十一字段可保已有 fileFormat/path 的不透明受管引用；六参数 companion 涉及未迁移 Hive/Hadoop/临时目录准备，明确拒绝，不创建另一个暂存目录或提交权威。
-
-已实读三个 Hive 类的描述、companion、run/finally 路径，以及 SaveAsHiveFile/V1WritesHiveUtils 与既有 native DataWritingCommand/V1WritesUtils/FileFormat 调用链。Hive write、目录复制/rename、暂存清理、catalog publish/rollback/cache 更新均未接入，三个门禁和 run 先拒绝。已验证27输出、原生元描述字段、trait、三态 partition、复制/clone/CTE、requiredOrdering 与回调零次拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。上游 Hive 执行测试未运行。
-
 
 ### 列变更与 ClusterBySpec 描述
 
@@ -2683,25 +2654,10 @@ native Analyzer/Optimizer Before/After 对未降低的 TypedFilter 明确抛缺 
 
 新增测试源码以[纯 AST 夹具](../../modules/query/catalyst/tests/project_schema_description_fixture.hpp) 检查 nullable/non-null STRUCT 的重排/metadata/typed NULL、ARRAY lambda 身份与 NULL 事实、MAP 两个独立参数及 key/value 调用顺序、当前时区透传、NULL 收窄/缺字段/赋值拒绝与 provider 异常；夹具只构造现有未绑定表达式，不能提供执行资格。native 准入断言分别覆盖 flat 等类型投影和未绑定 schema cast 的三阶段拒绝。用户明确禁止编译与运行，以上仅是断言源码；独立静态审查及 owner 旧结论修订复审已完成，无剩余可操作问题。审查为独立上下文、共享冻结 checkout，十一文件与 HEAD 的审前后 hash 已核对；没有源码/机器隔离或运行验证，不更新历史运行通过数量。
 
-<a id="insert-hadoop-lp-source-contract"></a>
-### InsertIntoHadoopFsRelationCommand
-
-固定源十二字段、V1/Unary/query 与分区表达式域、lazy dynamic overwrite/requiredOrdering、copy 身份及完整/短诊断已逐项核对；native host 缺失仍明确拒绝。固定证据、实际写入与原生诊断适配、adapter 门禁及未运行边界统一见 [V1 写命令 owner](spark-plan.md#insert-hadoop-lp-source-contract)。
-
 <a id="logical-relation-source-contract"></a>
 ### LogicalRelation 五字段与 batch helper
 
 固定 LogicalRelation.scala 的五字段、Leaf/输出表达式、统计配置、metadata lazy/扩展/refresh、newInstance/clone/canonical/两 factory/pattern 已逐项核对。修正配置来源、newInstance tag 和 Relation 显示，补完整 Product 诊断；详细来源、native schema/lookup/诊断适配、准入与未运行边界统一在 [V1 关系 owner](spark-plan.md#logical-relation-source-contract)，不据此开放 V1 扫描执行。
-
-<a id="write-files-lp-source-contract"></a>
-### WriteFiles 六字段
-
-固定 WriteFiles.scala:48–59 的 UnaryNode/输出/表达式/复制逐项核对；补空短 argString、六字段完整 code 和源 opaque/Map/字符串序列 JSON 规则。详细来源、原生诊断适配、既有 native 三阶段拒绝和未编译/未运行边界统一见 [V1 owner](spark-plan.md#write-files-lp-source-contract)，不扩展 WriteFilesExec 或 writer/Task/提交执行。
-
-<a id="v1-write-command-source-contract"></a>
-### V1WriteCommand 六接口
-
-固定 V1Writes.scala:31–62 的六个纯元数据方法及 DataWritingCommand 继承合同已逐项对照，原生定义对应，保留而不引入默认排序/新执行。实际子类经抽象角色的接口/复制断言、native 既有 Command 门禁和未运行边界统一见 [V1 owner](spark-plan.md#v1-write-command-source-contract)。具体文件 LP 和 writer/provider/commit 状态仍分别记录。
 
 <a id="data-writing-command-source-contract"></a>
 ### DataWritingCommand 抽象合同
@@ -2788,11 +2744,11 @@ metadata 对每个属性只读取一次 command，再按源 match/guard 顺序�
 
 补完整 code/JSON 的六字段及三个投影的 schema/ordinals，保 rowProjection/metadataProjection 的 None 与 Some(empty) 区别；rowIdProjection 始终为必要描述。结构化 hash 使用现有 StructField::hash_code、ordinals 和 optional presence，合法 signed-zero/非有限 metadata 的 equality/hash/clone 不依赖受限诊断；完整诊断沿共享 formatter 对非有限 metadata 明确拒绝。原生 compiler 拼写、Table/DeltaWrite opaque identity、typed delta accessor 为 C++ 适配边界，不模拟任意 JVM 对象。源 stringArgs 仍仅 table/query/write，短诊断按身份省略 query，不能把完整条件/投影插入该显示域。
 
-withNewQuery/Table/Child、mapExpressions、CTE 和 native withWriteAndQuery 保未替换字段；clone 按结构 containsChild 对 table/query/originalTable 出现分别克隆，保其余表达式/投影/DeltaWrite 身份语义、origin/tags/analyzed，新实例重建缓存。所有投影只保 qualified native schema/ordinal 元描述，实际逐行访问、DeltaBatchWrite/DataWriter 及写入提交未接。
+withNewQuery/Table/Child、mapExpressions、CTE 和 native withWriteAndQuery 保未替换字段；clone 按结构 containsChild 对 table/query/originalTable 出现分别克隆，保其余表达式/投影/DeltaWrite 身份语义、origin/tags/analyzed，新实例重建缓存。所有投影只保 qualified native schema/ordinal 元描述，不提供 Task 写入或提交。
 
 实读 DeltaBasedDelete/Update/UpdateAsDeleteAndInsert suites 的 row-id/metadata NULL schema 与 split 日志断言、InMemoryRowLevelOperationTable 的 delta provider 和共享写 schema 断言；没有运行这些上游测试。新增纯元描述 SupportsDelta/DeltaWrite 探针复用受管 RowLevelOperationTable，scan/write builder 和 DeltaWrite.description 均抛异常。断言覆盖六字段/表达式/引用/无 fallback、复制/CTE、typed 拒绝、clone/隐藏 original/analyzed/tags、三投影/optional/ordinals/完整诊断、signed-zero/infinity、各命令 NULL 策略/command 与 split 读取次数/标记短路，以及 row/row-id mismatch 在下一阶段之前拒绝。fresh schema 属性分配与 table/output 的精确次序、成功 cache/GC 生命周期仅做源码核对，不由探针当作运行认证。
 
-V2Writes 保 row/row-id/metadata schema→DeltaWriteBuilder→typed build→prepareQuery→copy；native Analyzer/Optimizer Before/After 对原节点/clone 继续通过真实 V2WriteCommand 角色明确拒绝缺 qualified write physical consumer。实现与断言源码已补，独立静态审查未发现可操作问题；审前后 HEAD、二十七 tracked 文件差异及既存 untracked compiler schema helper 内容 hash 一致，实际为独立上下文、共享冻结 checkout，无源码/机器隔离，审后仅更新审查状态文档。实现者核对十六份实读源/测试与固定索引 SHA256 相符；审查者实读相关源，但未独立重做这十六份索引 hash 核对。按用户要求未编译、未运行测试，实际 provider/GC/ABI、投影值计算、delta写入/提交和最终集成运行未经认证，不增加历史通过数量；无 streaming、公共 wire 或提交/恢复权威扩展。
+上游 V2Writes 将 row、row-id 与 metadata 交给 DeltaWriteBuilder。Lemo 未安装此规则，native Analyzer/Optimizer Before/After 对原节点/clone 继续通过真实 V2WriteCommand 角色明确拒绝缺 qualified write physical consumer。实现与断言源码已补，独立静态审查未发现可操作问题；审前后 HEAD、二十七 tracked 文件差异及既存 untracked compiler schema helper 内容 hash 一致，实际为独立上下文、共享冻结 checkout，无源码/机器隔离，审后仅更新审查状态文档。实现者核对十六份实读源/测试与固定索引 SHA256 相符；审查者实读相关源，但未独立重做这十六份索引 hash 核对。按用户要求未编译、未运行测试，实际 provider/GC/ABI、投影值计算、delta写入/提交和最终集成运行未经认证，不增加历史通过数量；无 streaming、公共 wire 或提交/恢复权威扩展。
 
 <a id="replace-data-source-contract"></a>
 ### ReplaceData 七字段合同
@@ -2807,7 +2763,7 @@ withNewQuery/Table/Child、mapExpressions 与 native withWriteAndQuery 保未替
 
 实读 GroupBasedDeleteFromTableSuite 的 carried-over metadata 与 GroupBasedUpdateTableSuite 的 nullable INDEX 元数据断言，以及 RowLevelOperationSuiteBase 的写入 schema 检查和 InMemoryRowLevelOperationTable 的 provider 定义；这不是本地数据写入证据。新增探针只构造实际 RowLevelOperationTable/DataSourceV2Relation 元描述，允许明确配置的 command/metadata 访问，scan/write/operation builder 均抛异常。断言涵盖字段复制/CTE/无 fallback、表达式顺序/query 引用域、operation 获取、各命令 NULL 规则、默认标记/DELETE 标记访问短路、操作列/row mismatch 短路、row skip/空 metadata、None/Some(empty) 区别、完整诊断与三十字段投影、身份/hash/clone/tags/analyzed、未解析输入和非法空 groupFilter。cache/GC 的完整运行行为没有由这些探针认证。
 
-V2Writes 的 row/metadata schema→builder→prepareQuery→copy 调用链无需新阶段；native Analyzer/Optimizer Before/After 对原节点与 clone 均保实际 V2WriteCommand 角色的明确拒绝，不将 LP 元描述登记为可执行 Spark 写链。初轮独立静态审查发现投影 hash 使用 JSON formatter 会使合法非有限 metadata 抛异常，并破坏等价 signed-zero 的 hash 一致性；已改为 StructField/ordinals/optional 的结构化 hash，补 +0.0/-0.0、infinity 的 equality/hash/clone 与诊断拒绝断言，最终独立静态复审未发现剩余可操作问题。审前后 HEAD、二十六 tracked 文件差异及既存 untracked compiler schema helper 的内容 hash 一致；实际为独立上下文、共享冻结 checkout，无源码/机器隔离，审后仅更新审查状态文档。十四份实读源/测试与固定索引 SHA256 相符。按用户要求未编译、未运行测试。实际 provider/GC/ABI、metadata 计算、组替换/写入/提交和最终集成运行未经认证，不增加历史运行通过数量。无 streaming 或公共协议、执行职责/提交恢复权威扩展。
+上游 V2Writes 的 builder 调用链不在 Lemo 生产路径中。native Analyzer/Optimizer Before/After 对原节点与 clone 均保实际 V2WriteCommand 角色的明确拒绝，不将 LP 元描述登记为可执行 Spark 写链。初轮独立静态审查发现投影 hash 使用 JSON formatter 会使合法非有限 metadata 抛异常，并破坏等价 signed-zero 的 hash 一致性；已改为 StructField/ordinals/optional 的结构化 hash，补 +0.0/-0.0、infinity 的 equality/hash/clone 与诊断拒绝断言，最终独立静态复审未发现剩余可操作问题。审前后 HEAD、二十六 tracked 文件差异及既存 untracked compiler schema helper 的内容 hash 一致；实际为独立上下文、共享冻结 checkout，无源码/机器隔离，审后仅更新审查状态文档。十四份实读源/测试与固定索引 SHA256 相符。按用户要求未编译、未运行测试。实际 provider/GC/ABI、metadata 计算、组替换/写入/提交和最终集成运行未经认证，不增加历史运行通过数量。无 streaming 或公共协议、执行职责/提交恢复权威扩展。
 
 <a id="row-level-write-source-contract"></a>
 ### RowLevelWrite 抽象合同
@@ -2855,7 +2811,7 @@ withNewQuery/Table/Child、mapExpressions、storeAnalyzedQuery 和 native withWr
 
 补齐完整 code/JSON 六字段及短 argString：短诊断省略身份等于 query 的 table/analyzedQuery，非空 options 经 SQLConf URL/secret 两轮脱敏后独立截断、保剩余数量，isByName 始终显示，write 只显示原生对象身份。复用既有 native 脱敏资格规则，默认/空模式支持，任意 Java regex 明确抛异常；不把 native regex 宣称为 Java regex 兼容。完整 compiler code/JSON 保留原始 map 和所有可选字段，不受短显示限制；这是受管元描述诊断，不能当作已脱敏展示。map 有序遍历、原生 code/JSON 拼写、write 的 identity token 保留为 C++ 适配差异，不调用 Write.description/toBatch/metrics/provider。
 
-clone 按源 TreeNode 的结构 containsChild 对各 Product 出现分别克隆；table/analyzedQuery 若结构等于 query 也分别克隆，其他非 child 保共享，write 保身份，origin/tags 保留。该规则与短诊断的身份省略不同，不把 saved plan 永远共享误写成完整 Spark clone 语义。新增纯元描述断言涵盖模式/六字段复制/快照/CTE/可选项/identity/hash、结构相等但身份不同、table alias、tags、脱敏与截断及完整字段。既有 HandleSpecialCommand 和 V2Writes 调用链无需新阶段；native Analyzer/Optimizer Before/After 的真实 V2WriteCommand gate 继续明确拒绝缺 qualified write physical consumer，增加 byName + stored-query 准入断言。PP、V1 fallback、BatchWrite、提交和 streaming 不扩展。
+clone 按源 TreeNode 的结构 containsChild 对各 Product 出现分别克隆；table/analyzedQuery 若结构等于 query 也分别克隆，其他非 child 保共享，write 保身份，origin/tags 保留。该规则与短诊断的身份省略不同，不把 saved plan 永远共享误写成完整 Spark clone 语义。新增纯元描述断言涵盖模式/六字段复制/快照/CTE/可选项/identity/hash、结构相等但身份不同、table alias、tags、脱敏与截断及完整字段。上游 Spark 通过 V2Writes 准备写入。Lemo 未安装该规则。native Analyzer/Optimizer Before/After 对缺少物理执行支持的 V2WriteCommand 明确拒绝，测试覆盖 byName 与已保存查询的组合。
 
 实现与断言源码已补，独立静态审查未发现可操作问题；七份实读源/测试文件与固定索引 SHA256 相符。审前后 HEAD 与十一文件差异 hash 一致，实际为独立上下文、共享冻结 checkout，无源码/机器隔离；审后仅更新审查状态文档。按用户要求未编译、未运行测试，Analyzer 重排/赋值策略、provider/runtime 和最终集成未经运行验证，不增加历史通过数量。
 

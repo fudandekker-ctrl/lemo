@@ -62,7 +62,7 @@ DuckDB 承担局部原生函数计算。未接通的 Pandas/Arrow 批处理 Map�
 
 Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连接器兼容。Read 固定来源身份、Schema 和分片，支持的下推由明确能力协商；Write 准备写入模式与输入要求，Worker 生成候选输出，Catalog/事务层继续拥有提交、中止及恢复权威。
 
-生产读取使用 DataSourceRelation / DataSourceScanRelation 描述，写入准备统一由 WritePreparation 组织。文件布局、分区值转换、排序和字段身份重绑属于内部文件写入适配，不构成第二代接入体系。历史 Spark 类名及内部适配目录不代表另一个对外连接器合同；保留的未接通描述节点不因此获得生产准入。实际 SQL 与表写入范围见[能力矩阵](../development/capabilities.md#原生-insert-select-接入)。
+生产读取使用 DataSourceRelation / DataSourceScanRelation 描述。表写入由 Query 将输入查询的结果端口绑定到 TableOutput，Worker 生成候选文件，Catalog 负责提交与恢复，详见[受管内表事务](managed-tables.md)。Spark 文件写入命令、专用写入 RDD 和 Hadoop 提交器不属于产品执行路径。保留的 connector 逻辑描述用于分析、身份比较和拒绝校验。实际 SQL 与表写入范围见[能力矩阵](../development/capabilities.md#原生-insert-select-接入)。
 
 ## 角色和状态权威
 
