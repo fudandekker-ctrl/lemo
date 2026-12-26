@@ -237,6 +237,13 @@ struct ShowCurrentNamespace {};
 struct ShowCatalogs {
     std::optional<std::string> pattern;
 };
+struct ShowFunctions {
+    enum class Scope { All, System, User };
+    Scope scope;
+    std::string schema;
+    std::optional<std::string> pattern;
+};
+const std::set<std::string> &system_function_names();
 struct ShowTables {
     std::string schema;
     std::optional<std::string> pattern;
@@ -280,7 +287,7 @@ struct DropTempView {
     bool if_exists = false;
 };
 using Statement = std::variant<Query, SettingRows, DescribeSource, ExplainQuery, DescribeQuery, InsertQuery,
-                               CreateTempView, DropTempView, RenameTempView, ShowViews, ShowCatalogs, ShowTables, UseNamespace,
+                               CreateTempView, DropTempView, RenameTempView, ShowViews, ShowCatalogs, ShowFunctions, ShowTables, UseNamespace,
                                ShowNamespaces, ShowCurrentNamespace>;
 
 std::optional<Statement> parse_next(std::string_view &sql, SessionOptions &options, const SessionViews &views);

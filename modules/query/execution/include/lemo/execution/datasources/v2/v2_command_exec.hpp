@@ -29,6 +29,7 @@ public:
     virtual SparkPlan::Ptr spark_plan() const = 0;
     virtual catalyst::AttributeSet produced_attributes() const { return spark_plan()->output_set(); }
     virtual CollectedPlanResult::Ptr execute_collect() const;
+    bool has_completed_result(CollectedPlanResult::Ptr rows) const;
     virtual CollectedPlanResult::Ptr execute_take(int32_t) const;
     virtual CollectedPlanResult::Ptr execute_tail(int32_t) const;
     virtual CollectedPlanResult::IteratorPtr execute_to_iterator() const;

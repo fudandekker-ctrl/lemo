@@ -289,7 +289,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 075 | 方案成型 | SetCatalogAndNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/SetCatalogAndNamespaceExec.scala:27 | LeafV2CommandExec | **节点已接，生产策略待接。** 命令依次委托现有 CatalogManager 设置 catalog 和 namespace，保留 None 与 Some(empty) 的差异；默认生产选择仍待接。 新增断言未运行。见[执行边界](#set-catalog-and-namespace-definition)。  现有 CatalogManager setter 与选项顺序已接；当前生产 BoundCatalogManager 明确拒绝会话 catalog／namespace 修改。 OPERATOR-SetCatalogAndNamespaceExec |
 | 076 | 待讨论 | ShowColumnsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowColumnsExec.scala:28 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **两字段定义已翻译，run mock**；真实 V2CommandExec + LeafExecNode 单根组合，保留独立 output/ResolvedTable、复制/表达式和默认合同；所需四字段 ResolvedTable 及 create schema factory mock 见[定义边界](#show-columns-definition)。尚无命令结果或生产策略接线； 源列顺序可从 ResolvedTable 取得；需要输出 Schema 对齐的单列原生结果构造后才能交付。 OPERATOR-ShowColumnsExec |
 | 077 | 待讨论 | ShowCreateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowCreateTableExec.scala:36 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **两字段定义与十个 private helper 签名已翻译，run/helper mock**；独立 V2CommandExec + LeafExecNode，复用真实 ResolvedTable，保留复制、表达式及默认合同，见[定义边界](#show-create-table-definition)。尚未生成业务表 DDL 或安装生产命令； 除最终结果构造，仍需列注解、分区变换、表属性及 SerDe 的完整 DDL 格式化合同。 OPERATOR-ShowCreateTableExec |
-| 078 | 待讨论 | ShowFunctionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowFunctionsExec.scala:34 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **六字段定义与 private applyPattern 签名已翻译，run/helper mock**；真实 V2CommandExec + LeafExecNode，保留 FunctionCatalog、namespace、两个 scope 与可选 pattern，见[定义边界](#show-functions-definition)。函数列举、过滤及生产命令尚未接线； 仍缺 Spark pattern 的等价过滤器和 Session 内置／用户函数的合并枚举；不能用简单前缀或只枚举永久函数替换。 OPERATOR-ShowFunctionsExec |
+| 078 | 待讨论 | ShowFunctionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowFunctionsExec.scala:34 | V2CommandExec, LeafExecNode | 已实现[作用域、匹配与目录列举](#show-functions-definition)。需宿主提供相应注册表和目录，待编译和运行验证。OPERATOR-ShowFunctionsExec 看板说明待同步。 |
 | 079 | 方案成型 | ShowNamespacesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowNamespacesExec.scala:32 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **四字段定义已翻译，run mock**；真实 V2CommandExec + LeafExecNode，保留 SupportsNamespaces、原 namespace 和 Option pattern，见[定义边界](#show-namespaces-definition)。既有 metadata namespace RPC/CLI 能力独立，未接本节点的列表/legacy/过滤结果或生产策略； SupportsNamespaces 已提供分层枚举；待接 pattern 和按 SQL 结果合同保留多段 namespace 的输出。 OPERATOR-ShowNamespacesExec |
 | 080 | 待讨论 | ShowPartitionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowPartitionsExec.scala:33 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认Planner对应选择仍未安装；分区管理provider、原生命令结果构造及分区显示格式化未安装，run明确拒绝；未执行表操作。见[本批边界](#batch-pp-definitions-20261203)； 实际分区标识可通过 provider 获得；缺类型感知的分区值转义／路径表示及原生结果交接。 OPERATOR-ShowPartitionsExec |
 | 081 | 待讨论 | ShowTablePropertiesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablePropertiesExec.scala:27 | LeafV2CommandExec | **目录 provider 或命令接线待补。** **定义已翻译，run mock**；保留 output、实际 catalogTable、独立 tableName、Option propertyKey，None 与空键不同；输出、复制/表达式映射、相等/hash 保持四参数边界。属性读取、脱敏、保留键过滤、排序及结果行未实现，见[定义边界](#show-table-properties-definition)。； 表属性读取已具备；待接隐藏属性规则、指定键缺失行和对应原生结果列布局。 OPERATOR-ShowTablePropertiesExec |
@@ -2828,20 +2828,31 @@ output 是唯一表达式参数，producedAttributes 为 outputSet，references 
 
 
 <a id="show-functions-definition"></a>
-## ShowFunctionsExec：六字段函数列举描述（定义完成，run/applyPattern mock）
+## ShowFunctionsExec 与 CLI 函数列举
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShowFunctionsExec.scala 全文、FunctionCatalog.java 的 CatalogPlugin 超类型和 list/load 方法，以及 ShowFunctionsSuite/ShowFunctionsSuiteBase 的持久/临时 USER、SYSTEM 内建函数/操作符、ALL、精确名、`*` 和 `|` pattern 案例。源 JVM 测试未执行，pattern 算法内部没有在本轮移植。
+Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `AstBuilder.visitShowFunctions`、
+`ResolveCatalogs`、`DataSourceV2Strategy`、`ShowFunctionsExec.run`、`SessionCatalog.listTemporaryFunctions`
+及 `StringUtils.filterPattern` 给出解析、目录解析、执行和匹配次序。对照用例为 `ShowFunctionsParserSuite`
+和 `ShowFunctionsSuiteBase`。本地有两个入口，函数来源随会话能力而定。
 
-[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/show_functions_exec.hpp)采用已确认的 `V2CommandExecNode<LeafExecNode>` 单根组合，保留六个无默认值源字段：output: Seq[Attribute]、catalog: FunctionCatalog、namespace: Seq[String]、userScope: Boolean、systemScope: Boolean、pattern: Option[String]。namespace 保留顺序、大小写、重复、空分段和空 Seq；两个 scope 独立存储，四种组合均可描述；None、Some(空字符串)、Some("*") 不在构造或复制时合并。未按 pattern/namespace 预查询或规范化目录。
+- [Spark SQL CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)与其他 SHOW 语句一样在前端处理，
+  显示适配器支持的 SQL 名称。CLI 暂无用户函数注册和持久函数目录，`USER` 返回空集。
+- 在开启 `catalog_commands` 的 [NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 中，
+  `ShowFunctions` 接受当前或指定命名空间。解析后要求目录是该会话目录管理器登记的同一个 FunctionCatalog。
+  [V2 策略](../../modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp)交接输出、目录、
+  命名空间、两个作用域和原始可选模式。[ShowFunctionsExec](../../modules/query/execution/src/datasources/v2/show_functions_exec.cpp)
+  的 `SYSTEM` 枚举内建标量、表函数和操作符，`USER` 枚举[会话临时函数](../../modules/query/catalyst/src/catalog/session_catalog.cpp)
+  与目录 `list_functions` 返回的持久名称。缺少所需注册表或目录会报错。未配置函数目录的普通绑定读取不因此开放。
 
-FunctionCatalog 沿既有 native 受管角色保存并 Trace；prepare 校验同一对象具备源必需的 CatalogPlugin 身份，不以服务名替代对象。原 output 保存完整属性槽，允许重复和空结果描述；只有 output 参与表达式映射，producedAttributes 为 outputSet，references 扣除自产属性。其余 row-based、UnknownPartitioning(0)、空排序/metrics/孩子要求沿叶/根默认。复制保留实际 Session 并新建冷 V2 状态；Session 不入 case key，catalog 按既有服务身份、其余五字段按原值/序列结构相等/hash，表达式改写保持 Attribute 类型。native 字符串 Seq/Map、catalog 身份与诊断/JSON/hash 的既有表示边界沿原 owner，不承诺任意 JVM 插件自定义 equals 或逐字输出。
+模式默认为 `*`。匹配前去掉两端空白，以 `|` 分隔候选，将 `*` 展开为 `.*`，忽略无效分支。
+沿用本地 SHOW 的 C++ 正则匹配，按完整名称忽略 ASCII 大小写，不保证 Java 正则和非 ASCII 排序完全一致。
+持久函数先按短名匹配，再按目录、命名空间和函数名分段按需引用。合并结果去重排序，
+每行一列 `function`，不加载函数实现。V2 使用原生字符串结果运行时，成功后才缓存。
+接收已完成结果时核对会话、命令字段、输出和已缓存结果身份。
 
-[实现](../../modules/query/execution/src/datasources/v2/show_functions_exec.cpp)保留 protected run 和 private applyPattern(names: Seq[String]): Seq[String]；后者沿现有 native 字符串序列签名表达，**两个函数体均明确 mock**。run 在读取 builtin registry、operators、Session temporary functions、catalog.listFunctions、名称、pattern、排序/去重或转换结果行之前拒绝；即使两个 scope 都为 false，也不伪造已实现的成功空结果。原 V2 的实际 Session 作用域及失败不缓存保持不变。
-
-源后续运行合同：systemScope 选择 FunctionRegistry.functionSet、TableFunctionRegistry.functionSet 和 builtinOperators，并对 unquoted 名称过滤；userScope 先取临时函数的 unquoted 名称，再取目标 namespace 的 catalog 函数短名，分别 applyPattern 后只对持久目录函数组成 catalog + namespace + name 的 quoted 名。最终 userFunctions ++ systemFunctions 整体 distinct.sorted 并逐名 toCatalystRow。applyPattern 在实际调用时才以 pattern.getOrElse("*") 交 StringUtils.filterPattern，不能提前改变 case 字段或把过滤放到限定名之后。这些列举/过滤/引用/排序/错误行为尚未实现，不能由描述字段存在推导 UDF 可调用。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补真实角色/唯一根、六字段独立比较、同字段 hash/clone、namespace 和三个 Option 形态、两个 scope 的四种组合、typed output 改写、Session 非 key、默认属性/空重复输出及两次精确 mock 拒绝。目录夹具的 list/load 都仅抛错，不返回伪函数列表，并用调用计数证明定义与 mock 无 provider 访问。私有签名按源静态核对，不为测试开放过滤入口。C++ 未编译/未运行；模板、GC、registry/临时函数、实际 pattern/SQL 与生产 DataSourceV2Strategy/COMMAND、BoundSessionCatalog 的 lookup/metadata 接线仍未验证或安装。四个自定义 PP 及其他待决未改变。
-
+`spark_command_exec` 保留节点复制与无作用域测试，`native_read_session` 的
+`ShowFunctionsScopesAndCatalogResults` 覆盖注册表、目录、失败重试和结果归属。
+`spark_sql_catalog_metadata` 覆盖 CLI 的语法、过滤、命名空间和范围。新增路径尚未编译或运行。
 
 <a id="show-namespaces-definition"></a>
 ## ShowNamespacesExec：根/子命名空间列举描述（定义完成，run mock）

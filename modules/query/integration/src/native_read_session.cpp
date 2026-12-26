@@ -37,6 +37,9 @@
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
+#include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
@@ -227,6 +230,22 @@ bool session_control_command(const c::LogicalPlan::Ptr &plan, bool catalog_comma
         (refresh_resource && e::CurrentAccess::get().cast<const e::datasources::RefreshResource>(plan));
 }
 
+bool show_functions_namespace(const c::LogicalPlan::Ptr &plan, e::PlanningBorrow<const c::CatalogManager> manager,
+        bool allow_unresolved) {
+    auto access = e::CurrentAccess::get();
+    const auto show = access.cast<const c::ShowFunctions>(plan);
+    if (!show) return false;
+    const auto target = show->namespace_plan();
+    if (const auto resolved = access.cast<const c::ResolvedNamespace>(target)) {
+        const auto plugin = resolved->catalog();
+        return access.cast<const c::FunctionCatalog>(plugin) && manager->catalog(plugin->name()) == plugin;
+    }
+    if (!allow_unresolved) return false;
+    if (access.cast<const c::CurrentNamespace>(target)) return true;
+    const auto ns = access.cast<const c::UnresolvedNamespace>(target);
+    return ns && !ns->fetch_metadata();
+}
+
 bool describe_function_identifier(const c::LogicalPlan::Ptr &plan) {
     auto access = e::CurrentAccess::get();
     const auto describe = access.cast<const c::DescribeFunction>(plan);
@@ -243,12 +262,23 @@ bool session_control_plan(const c::LogicalPlan::Ptr &plan, e::QueryExecutionSess
     auto access = e::CurrentAccess::get();
     if (const auto result = access.cast<const c::CommandResult>(plan)) {
         const auto command = result->command_logical_plan();
+        if (catalog_commands && show_functions_namespace(command, session->analyzer()->catalog_manager(), false)) {
+            const auto show = access.cast<const c::ShowFunctions>(command);
+            const auto ns = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
+            const auto physical = access.cast<const e::datasources::v2::ShowFunctionsExec>(result->command_physical_plan());
+            return physical && physical->session() == session && physical->has_completed_result(result->rows()) &&
+                physical->catalog() == access.cast<const c::FunctionCatalog>(ns->catalog()) &&
+                physical->name_space() == ns->name_space() && physical->pattern() == show->pattern() &&
+                physical->user_scope() == show->user_scope() && physical->system_scope() == show->system_scope() &&
+                physical->output() == show->output() && result->output() == show->output();
+        }
         const auto physical = access.cast<const e::command::ExecutedCommandExec>(result->command_physical_plan());
         return session_control_command(command, catalog_commands, refresh_resource) && physical && physical->session() == session &&
             physical->cmd()->fast_equals(*command) && result->output() == command->output() &&
             physical->has_completed_result(result->rows());
     }
-    return session_control_command(plan, catalog_commands, refresh_resource);
+    return session_control_command(plan, catalog_commands, refresh_resource) ||
+        (catalog_commands && show_functions_namespace(plan, session->analyzer()->catalog_manager(), false));
 }
 
 bool valid_view_name(const c::TableIdentifier &name) {
@@ -297,13 +327,17 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
 
     auto services = settings.resolution_services->values();
     using Validator = decltype(services.validate_read_plan);
-    using Captures = std::tuple<Validator, bool, bool, bool>;
+    using Captures = std::tuple<Validator, bool, bool, bool, e::PlanningBorrow<const c::CatalogManager>>;
     services.validate_read_plan = Validator::make(access,
-        Captures{services.validate_read_plan, view_commands, catalog_commands, refresh_resource},
+        Captures{services.validate_read_plan, view_commands, catalog_commands, refresh_resource, catalog},
         [](e::PlanningOwnerAccess &owner, const Captures &captured, const c::LogicalPlan::Ptr &plan) {
             const auto &validate = std::get<0>(captured);
             if (session_control_command(plan, std::get<2>(captured), std::get<3>(captured))) return;
             if (std::get<2>(captured)) {
+                if (owner.cast<const c::ShowFunctions>(plan)) {
+                    if (show_functions_namespace(plan, std::get<4>(captured), true)) return;
+                    throw c::UnsupportedAnalysisPath("SHOW FUNCTIONS requires a namespace in a session function catalog");
+                }
                 if (owner.cast<const c::DescribeFunction>(plan)) {
                     if (describe_function_identifier(plan)) return;
                     throw c::UnsupportedAnalysisPath("DESCRIBE FUNCTION requires a function identifier");
@@ -341,7 +375,8 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
             [](e::PlanningOwnerAccess &owner, const CommandOptions &options,
                     const c::LogicalPlan::Ptr &plan) -> std::optional<c::LogicalPlan::Ptr> {
                 const auto [catalog, refresh, views] = options;
-                if (session_control_command(plan, catalog, refresh) || (catalog && describe_function_identifier(plan)))
+                if (session_control_command(plan, catalog, refresh) ||
+                        (catalog && (describe_function_identifier(plan) || owner.cast<const c::ShowFunctions>(plan))))
                     return c::LogicalPlan::Ptr{};
                 if (!views) return std::nullopt;
                 if (const auto create = owner.cast<const c::CreateView>(plan); create && !create->collation())

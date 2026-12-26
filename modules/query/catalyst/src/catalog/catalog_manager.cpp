@@ -144,6 +144,10 @@ void CatalogManager::set_current_catalog(const std::string &name) const {
 std::vector<std::string> CatalogManager::list_catalogs(std::optional<std::string> pattern) const {
     std::vector<std::string> names{SESSION_CATALOG_NAME};
     for (const auto &entry : fields_.get<3>()) names.push_back(entry.first);
+    return filter_catalog_names(std::move(names), pattern);
+}
+std::vector<std::string> filter_catalog_names(std::vector<std::string> names,
+        const std::optional<std::string> &pattern) {
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
     if (pattern) {

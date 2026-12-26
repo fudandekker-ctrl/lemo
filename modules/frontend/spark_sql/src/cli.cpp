@@ -381,6 +381,20 @@ void validate_namespace(const std::string &name) {
     validate_metadata_source(client, setting("LEMO_SPARK_SQL_ROLE"), found->second);
 }
 
+void show_functions(const spark_sql::ShowFunctions &command) {
+    validate_namespace(command.schema);
+    // This CLI session has no user-defined function registry.
+    if (command.scope == spark_sql::ShowFunctions::Scope::User) return;
+    const auto patterns = compile_show_patterns(command.pattern.value_or("*"));
+    for (const auto &name : spark_sql::system_function_names()) {
+        if (!matches_show_pattern(name, patterns)) continue;
+        print_cell(name, LogicalTypeId::Varchar);
+        std::cout << '\n';
+    }
+    std::cout.flush();
+    if (!std::cout) throw std::runtime_error("could not write function metadata");
+}
+
 void show_namespaces(const spark_sql::ShowNamespaces &command) {
     if (command.parent) {
         validate_namespace(*command.parent);
@@ -769,6 +783,8 @@ int run_spark_sql(int argc, char **argv) {
             show_views(*show, views);
         } else if (const auto *show = std::get_if<spark_sql::ShowCatalogs>(&*statement)) {
             show_catalogs(*show);
+        } else if (const auto *show = std::get_if<spark_sql::ShowFunctions>(&*statement)) {
+            show_functions(*show);
         } else if (const auto *show = std::get_if<spark_sql::ShowTables>(&*statement)) {
             show_tables(*show, views);
         } else if (const auto *use = std::get_if<spark_sql::UseNamespace>(&*statement)) {

@@ -1473,7 +1473,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/show_create_table_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 V2 角色、LeafExecNode 与 ResolvedTable；ddl_runtime 的 StringBuilder/Iterable[String] 只用于 private helper 的不透明临时引用签名，不实例化或留存于规划图，不新增模块、运行 API 或 JVM/serde 依赖。字段、十个 helper 及 mock 边界见 [ShowCreateTable owner](spark-plan.md#show-create-table-definition)。
 
 
-`execution/datasources/v2/show_functions_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，仅消费原 FunctionCatalog/CatalogPlugin 角色与 V2/LeafExecNode 单根组合，六字段受管保存；不引入 registry provider、目录状态、UDF 执行、模块或 JVM 依赖。接口、比较/复制、run/过滤 mock 和未运行边界见 [ShowFunctions owner](spark-plan.md#show-functions-definition)。
+`execution/datasources/v2/show_functions_exec.hpp/.cpp` 归 `lemo_spark_execution`。它复用 Catalyst 会话注册表与 FunctionCatalog、既有 V2 命令结果和原生字符串结果运行时。CLI 的名称来自前端已支持的函数语法，见 [ShowFunctions 的两种入口](spark-plan.md#show-functions-definition)。
 
 
 `execution/datasources/v2/show_namespaces_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，只消费原 SupportsNamespaces/CatalogPlugin 角色和 V2/LeafExecNode 单根组合；四字段受管持有，不新增目录状态、RPC、模块或 JVM/运行依赖。字段/复制/default、legacy 与 pattern 的待实现执行合同及 mock 边界见 [ShowNamespaces owner](spark-plan.md#show-namespaces-definition)。

@@ -69,6 +69,8 @@ private:
     mutable PlanningFields<cppgc::Member<const SessionCatalog>, cppgc::Member<const CatalogPlugin>, cppgc::Member<const CatalogManagerSettings>,
         CatalogsMap, std::optional<std::vector<std::string>>, std::optional<std::string>, cppgc::Member<const TempVariableManager>> fields_;
 };
+// Spark StringUtils.filterPattern for short catalog and function names.
+std::vector<std::string> filter_catalog_names(std::vector<std::string>, const std::optional<std::string> &);
 // Source equalsIgnoreCase is only ported for the supported ASCII metadata domain.
 bool catalog_name_equals_ignore_case(const std::string &, const std::string &);
 } // namespace lemo::catalyst

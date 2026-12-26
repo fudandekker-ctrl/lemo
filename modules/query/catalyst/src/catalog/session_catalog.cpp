@@ -20,6 +20,34 @@
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/name_resolution_error.hpp"
 namespace lemo::catalyst {
+std::vector<FunctionIdentifier> SessionCatalog::list_builtin_functions() const {
+    const auto scalars = builtin_registry();
+    const auto tables = builtin_table_registry();
+    if (!scalars || !tables)
+        throw UnsupportedAnalysisPath("SHOW SYSTEM FUNCTIONS requires the builtin function registries");
+    auto names = scalars->list_function();
+    const auto table_names = tables->list_function();
+    names.insert(names.end(), table_names.begin(), table_names.end());
+    return names;
+}
+std::vector<FunctionIdentifier> SessionCatalog::list_temporary_functions() const {
+    const auto scalars = function_registry();
+    const auto tables = table_function_registry();
+    const auto builtins = builtin_registry();
+    const auto builtin_tables = builtin_table_registry();
+    if (!scalars || !tables || !builtins || !builtin_tables)
+        throw UnsupportedAnalysisPath("SHOW USER FUNCTIONS requires the session and builtin function registries");
+    std::vector<FunctionIdentifier> names;
+    const auto append = [&](const auto &registry) {
+        for (const auto &id : registry->list_function()) {
+            if (!id.database && !builtins->function_exists(id) && !builtin_tables->function_exists(id))
+                names.push_back(id);
+        }
+    };
+    append(scalars);
+    append(tables);
+    return names;
+}
 void SessionCatalog::drop_temporary_function(const std::string &name, bool ignore_if_missing) const {
     const auto scalars = function_registry();
     const auto builtins = builtin_registry();

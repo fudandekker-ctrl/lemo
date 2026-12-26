@@ -54,6 +54,8 @@ public:
     virtual PlanningBorrow<const LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,const Expression::Children &) const;
     virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const;
     PlanningBorrow<const ExpressionInfo> lookup_registered_function_description(const std::string &) const;
+    std::vector<FunctionIdentifier> list_builtin_functions() const;
+    std::vector<FunctionIdentifier> list_temporary_functions() const;
     void drop_temporary_function(const std::string &name, bool ignore_if_missing) const;
     virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const;
     virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &) const;

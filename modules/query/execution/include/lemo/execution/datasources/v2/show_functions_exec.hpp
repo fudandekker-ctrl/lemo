@@ -52,7 +52,7 @@ protected:
     size_t parameter_hash() const override;
     CollectedPlanResult::Ptr run() const override;
 private:
-    std::vector<std::string> apply_pattern(const std::vector<std::string> &) const;
+    std::vector<std::string> apply_pattern(std::vector<std::string>) const;
     const Fields fields_;
 };
 } // namespace lemo::execution::datasources::v2

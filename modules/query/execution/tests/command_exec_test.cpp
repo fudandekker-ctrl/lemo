@@ -1348,14 +1348,13 @@ void show_functions_definition(Borrow<Session> session) {
         auto scoped = make<Show>(session, e::SparkPlan::Attributes{}, catalog, std::vector<std::string>{}, user, system, std::string(" a*|B "));
         check(scoped->user_scope() == user && scoped->system_scope() == system && scoped->output().empty() && scoped->name_space().empty() &&
             scoped->pattern() == std::optional<std::string>(" a*|B "), "all source scope combinations and empty fields preserve unnormalized pattern");
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            bool mock = false;
-            try { (void)scoped->execute_collect(); }
-            catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowFunctionsExec execution is not implemented (definition-only translation)"; }
-            check(mock, "run is explicit mock even for no scopes; failed run never becomes a fake successful empty result");
+        if (!user && !system) {
+            const auto empty = scoped->execute_collect();
+            check(empty->row_count() == 0 && scoped->execute_collect() == empty,
+                "no selected scopes yield a completed empty result without accessing the provider");
         }
     }
-    check(plugin->calls == 0, "construction/copy/rewrite/mock never name/list/load the function provider");
+    check(plugin->calls == 0, "construction, rewrite and empty scopes never query the function provider");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::FunctionCatalog>{}, ns, true, true, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }

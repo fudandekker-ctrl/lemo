@@ -407,6 +407,50 @@ NativeQueryDialect spark_dialect(bool rtrim_enabled) {
     return rtrim_enabled ? NativeQueryDialect::Spark401RtrimV1 : NativeQueryDialect::Spark401V1;
 }
 
+const std::pair<std::string_view, LogicalType> cast_aliases[] = {
+    {"BOOLEAN", {LogicalTypeId::Boolean}}, {"TINYINT", {LogicalTypeId::TinyInt}},
+    {"SMALLINT", {LogicalTypeId::SmallInt}}, {"INT", {LogicalTypeId::Integer}},
+    {"BIGINT", {LogicalTypeId::BigInt}}, {"FLOAT", {LogicalTypeId::Float}},
+    {"DOUBLE", {LogicalTypeId::Double}}, {"DECIMAL", {LogicalTypeId::Decimal, 10, 0}},
+    {"DATE", {LogicalTypeId::Date}}, {"TIMESTAMP", {LogicalTypeId::TimestampTz}},
+    {"BINARY", {LogicalTypeId::Blob}},
+    {"STRING", {LogicalTypeId::Varchar}},
+};
+
+constexpr std::pair<std::string_view, Arithmetic> arithmetic_functions[] = {
+    {"MOD", Arithmetic::Remainder}, {"PMOD", Arithmetic::PositiveModulo}, {"TRY_ADD", Arithmetic::TryAdd},
+    {"TRY_SUBTRACT", Arithmetic::TrySubtract}, {"TRY_MULTIPLY", Arithmetic::TryMultiply},
+    {"TRY_DIVIDE", Arithmetic::TryDivide}, {"TRY_MOD", Arithmetic::TryRemainder},
+};
+
+constexpr std::string_view scalar_functions[] = {
+    "LENGTH", "LEN", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH",
+    "INSTR", "REPLACE", "YEAR", "QUARTER", "MONTH", "DAY", "DAYOFMONTH", "DAYOFYEAR",
+    "DAYOFWEEK", "WEEKDAY", "WEEKOFYEAR", "MONTHNAME", "DAYNAME", "HOUR", "MINUTE", "SECOND",
+    "DATE_ADD", "DATEADD", "DATE_SUB", "ADD_MONTHS", "DATEDIFF", "DATE_DIFF", "UNIX_DATE",
+    "DATE_FROM_UNIX_DATE", "LIKE", "ILIKE",
+    "LPAD", "RPAD", "REPEAT", "SPACE", "ASCII", "ABS", "SIGN", "SIGNUM", "SQRT", "CBRT",
+    "DEGREES", "RADIANS", "RINT", "FACTORIAL", "POSITIVE", "NEGATIVE",
+    "EXP", "LN", "LOG", "LOG2", "LOG10", "POW", "POWER", "FLOOR", "CEIL", "CEILING",
+    "CHR", "CHAR", "HEX", "BIN", "UNHEX", "BASE64", "TO_BINARY", "TRY_TO_BINARY", "TYPEOF", "ENCODE", "DECODE", "NULLIFZERO", "ZEROIFNULL", "ISNAN", "NANVL",
+    "STARTSWITH", "ENDSWITH", "CONTAINS", "FIND_IN_SET",
+    "LOWER", "LCASE", "UPPER", "UCASE", "REVERSE", "LAST_DAY", "TO_DATE", "MAKE_DATE", "TRUNC"
+};
+
+constexpr std::pair<const char *, const char *> ranking_functions[] = {
+    {"ROW_NUMBER", "row_number"},
+    {"RANK", "rank"}, {"DENSE_RANK", "dense_rank"},
+    {"PERCENT_RANK", "percent_rank"}, {"CUME_DIST", "cume_dist"},
+    {"NTILE", "ntile"}
+};
+
+constexpr std::pair<std::string_view, std::string_view> comparison_operators[] = {
+    {"<=>", "<=>"},
+    {"<=", "<="}, {">=", ">="}, {"<>", "<>"}, {"!=", "<>"},
+    {"==", "="}, {"!>", "<="}, {"!<", ">="},
+    {"=", "="}, {"<", "<"}, {">", ">"},
+};
+
 class Parser {
 public:
     Parser(std::string_view sql, SessionOptions &options, const SessionViews *views = nullptr)
@@ -475,7 +519,9 @@ public:
                 statement = DescribeSource{std::move(source), false, {}, std::move(column)};
             }
         } else if (keyword("SHOW")) {
-            if (keyword("VIEWS")) {
+            if (ahead("FUNCTIONS") || ahead("USER") || ahead("SYSTEM") || ahead("ALL")) {
+                statement = show_functions();
+            } else if (keyword("VIEWS")) {
                 auto schema = keyword("IN") || keyword("FROM") ? namespace_name(source_name()) : options_.current_namespace;
                 if (ascii_lower(schema) == "global_temp") schema = "global_temp";
                 statement = ShowViews{std::move(schema), show_pattern("SHOW VIEWS LIKE requires a string literal")};
@@ -1316,6 +1362,40 @@ private:
         if (keyword("OFFSET")) statement.offset = slice_expression("OFFSET");
     }
 
+    ShowFunctions show_functions() {
+        using Scope = ShowFunctions::Scope;
+        auto scope = Scope::All;
+        if (keyword("USER")) scope = Scope::User;
+        else if (keyword("SYSTEM")) scope = Scope::System;
+        else keyword("ALL");
+        if (!keyword("FUNCTIONS")) fail("expected FUNCTIONS after SHOW scope");
+
+        ShowFunctions command{scope, options_.current_namespace, std::nullopt};
+        if (keyword("IN") || keyword("FROM")) {
+            command.schema = namespace_name(source_name());
+            command.pattern = show_pattern("SHOW FUNCTIONS IN requires a string literal pattern");
+        } else {
+            const bool like = keyword("LIKE");
+            if (end_of_statement()) {
+                if (like) fail("SHOW FUNCTIONS LIKE requires a pattern");
+            } else if (string_ahead()) {
+                command.pattern = string_token();
+            } else {
+                // Spark's legacy syntax takes the last identifier as the pattern.
+                auto part = identifier();
+                std::string schema;
+                while (take('.')) {
+                    if (!schema.empty()) schema += '.';
+                    schema += part;
+                    part = identifier();
+                }
+                if (!schema.empty()) command.schema = namespace_name(std::move(schema));
+                command.pattern = std::move(part);
+            }
+        }
+        return command;
+    }
+
     std::optional<std::string> show_pattern(const char *message) {
         const bool like = keyword("LIKE");
         space();
@@ -2140,10 +2220,7 @@ private:
 
     std::optional<RankingWindow> ranking_window() {
         const auto start = sql_;
-        for (const auto &[token, name] : {std::pair{"ROW_NUMBER", "row_number"},
-                 std::pair{"RANK", "rank"}, std::pair{"DENSE_RANK", "dense_rank"},
-                 std::pair{"PERCENT_RANK", "percent_rank"}, std::pair{"CUME_DIST", "cume_dist"},
-                 std::pair{"NTILE", "ntile"}}) {
+        for (const auto &[token, name] : ranking_functions) {
             sql_ = start;
             if (!keyword(token) || !take('(')) continue;
             Expression buckets;
@@ -3038,45 +3115,21 @@ private:
     }
 
     std::optional<std::pair<std::string_view, LogicalType>> cast_alias_ahead() {
-        static const std::pair<std::string_view, LogicalType> aliases[] = {
-            {"BOOLEAN", {LogicalTypeId::Boolean}}, {"TINYINT", {LogicalTypeId::TinyInt}},
-            {"SMALLINT", {LogicalTypeId::SmallInt}}, {"INT", {LogicalTypeId::Integer}},
-            {"BIGINT", {LogicalTypeId::BigInt}}, {"FLOAT", {LogicalTypeId::Float}},
-            {"DOUBLE", {LogicalTypeId::Double}}, {"DECIMAL", {LogicalTypeId::Decimal, 10, 0}},
-            {"DATE", {LogicalTypeId::Date}}, {"TIMESTAMP", {LogicalTypeId::TimestampTz}},
-            {"BINARY", {LogicalTypeId::Blob}},
-            {"STRING", {LogicalTypeId::Varchar}},
-        };
-        for (const auto &alias : aliases) {
+        for (const auto &alias : cast_aliases) {
             if (function_ahead(alias.first)) return alias;
         }
         return {};
     }
 
     std::string_view scalar_function_ahead() {
-        for (const auto name : {"LENGTH", "LEN", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH",
-                                "INSTR", "REPLACE", "YEAR", "QUARTER", "MONTH", "DAY", "DAYOFMONTH", "DAYOFYEAR",
-                                "DAYOFWEEK", "WEEKDAY", "WEEKOFYEAR", "MONTHNAME", "DAYNAME", "HOUR", "MINUTE", "SECOND",
-                                "DATE_ADD", "DATEADD", "DATE_SUB", "ADD_MONTHS", "DATEDIFF", "DATE_DIFF", "UNIX_DATE",
-                                "DATE_FROM_UNIX_DATE", "LIKE", "ILIKE",
-                                "LPAD", "RPAD", "REPEAT", "SPACE", "ASCII", "ABS", "SIGN", "SIGNUM", "SQRT", "CBRT",
-                                "DEGREES", "RADIANS", "RINT", "FACTORIAL", "POSITIVE", "NEGATIVE",
-                                "EXP", "LN", "LOG", "LOG2", "LOG10", "POW", "POWER", "FLOOR", "CEIL", "CEILING",
-                                "CHR", "CHAR", "HEX", "BIN", "UNHEX", "BASE64", "TO_BINARY", "TRY_TO_BINARY", "TYPEOF", "ENCODE", "DECODE", "NULLIFZERO", "ZEROIFNULL", "ISNAN", "NANVL",
-                                "STARTSWITH", "ENDSWITH", "CONTAINS", "FIND_IN_SET",
-                                "LOWER", "LCASE", "UPPER", "UCASE", "REVERSE", "LAST_DAY", "TO_DATE", "MAKE_DATE", "TRUNC"}) {
+        for (const auto name : scalar_functions) {
             if (function_ahead(name)) return name;
         }
         return {};
     }
 
     std::pair<std::string_view, Arithmetic> arithmetic_function_ahead() {
-        constexpr std::pair<std::string_view, Arithmetic> functions[] = {
-            {"MOD", Arithmetic::Remainder}, {"PMOD", Arithmetic::PositiveModulo}, {"TRY_ADD", Arithmetic::TryAdd},
-            {"TRY_SUBTRACT", Arithmetic::TrySubtract}, {"TRY_MULTIPLY", Arithmetic::TryMultiply},
-            {"TRY_DIVIDE", Arithmetic::TryDivide}, {"TRY_MOD", Arithmetic::TryRemainder},
-        };
-        for (const auto &function : functions) {
+        for (const auto &function : arithmetic_functions) {
             if (function_ahead(function.first)) return function;
         }
         return {};
@@ -3435,13 +3488,7 @@ private:
 
     std::string comparison() {
         space();
-        constexpr std::pair<std::string_view, std::string_view> operators[] = {
-            {"<=>", "<=>"},
-            {"<=", "<="}, {">=", ">="}, {"<>", "<>"}, {"!=", "<>"},
-            {"==", "="}, {"!>", "<="}, {"!<", ">="},
-            {"=", "="}, {"<", "<"}, {">", ">"},
-        };
-        for (const auto &[token, canonical] : operators) {
+        for (const auto &[token, canonical] : comparison_operators) {
             if (sql_.substr(0, token.size()) == token) {
                 sql_.remove_prefix(token.size());
                 return std::string(canonical);
@@ -4334,6 +4381,30 @@ Expression integer_literal(int64_t value, char suffix) {
 }
 
 } // namespace
+
+const std::set<std::string> &system_function_names() {
+    static const auto names = [] {
+        // Special syntax handled directly by the parser, including operators and the range TVF.
+        std::set<std::string> result{
+            "%", "*", "+", "-", "/", "||",
+            "and", "between", "btrim", "case", "cast", "coalesce", "concat", "concat_ws", "count",
+            "count_if", "curdate", "current_catalog", "current_database", "current_date", "current_schema",
+            "current_timestamp", "current_timezone", "date_part", "div", "e", "equal_null", "extract",
+            "grouping", "grouping_id", "if", "ifnull", "in", "isnotnull", "isnull", "lag", "lead",
+            "left", "localtimestamp", "locate", "ltrim", "not", "now", "nth_value", "nullif", "nvl",
+            "nvl2", "or", "overlay", "pi", "position", "range", "right", "rtrim", "struct", "substr",
+            "substring", "to_timestamp", "to_timestamp_ltz", "to_timestamp_ntz", "trim", "try_cast",
+            "try_to_timestamp"};
+        for (const auto &entry : comparison_operators) result.emplace(entry.first);
+        for (const auto name : scalar_functions) result.insert(ascii_lower(std::string(name)));
+        for (const auto &entry : cast_aliases) result.insert(ascii_lower(std::string(entry.first)));
+        for (const auto &entry : arithmetic_functions) result.insert(ascii_lower(std::string(entry.first)));
+        for (const auto &entry : named_aggregates) result.insert(ascii_lower(std::string(entry.keyword)));
+        for (const auto &entry : ranking_functions) result.insert(entry.second);
+        return result;
+    }();
+    return names;
+}
 
 std::optional<Statement> parse_next(std::string_view &sql, SessionOptions &options, const SessionViews &views) {
     if (!options.variable_substitute.value_or(true) || sql.find("${") == std::string_view::npos) {

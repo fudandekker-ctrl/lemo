@@ -43,7 +43,7 @@
 | 23 | `RenamePartitions` + `ResolvedTable` | `RenamePartitionExec` | 已按 Spark 接入支持分区管理的表，分别传递已解析的源规格、目标规格和缓存刷新回调。重命名由现有 PP 委托 connector；Iceberg 1.10.0 SparkTable 未声明该接口。未编译或运行。 |
 | 24 | `ShowPartitions` + `ResolvedTable` | `ShowPartitionsExec` | 已按 Spark 接入支持分区管理的表，保留原输出、catalog 与可选已解析分区规格；有过滤条件时须先解析完成。现有 PP 结果执行为占位，Iceberg 1.10.0 SparkTable 未声明该分区管理接口。未编译或运行。 |
 | 25 | `RefreshTable` + `ResolvedTable` | `RefreshTableExec` | 已按 Spark 交接实际 catalog、identifier 和原表关系的缓存刷新回调。现有 PP 先请求目录元数据失效，再刷新缓存；Iceberg SparkCatalog 将失效操作委托底层目录。未编译或运行。 |
-| 26 | `ShowFunctions` + `ResolvedNamespace` | `ShowFunctionsExec` | 已按 Spark 交接 FunctionCatalog、命名空间、用户/系统范围、pattern 与原输出。PP 的函数枚举和过滤仍为占位；此项无 Iceberg 表事务。未编译或运行。 |
+| 26 | `ShowFunctions` + `ResolvedNamespace` | `ShowFunctionsExec` | 已接入[函数列举与过滤](spark-plan.md#show-functions-definition)。要求会话提供相应注册表与 FunctionCatalog，普通读入口仍受准入限制。未编译或运行。 |
 | 27 | `SetTableProperties` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 策略中的此具体分支，原样传递 catalog、标识与 LP 生成的 TableChange。Iceberg SparkCatalog 的 alterTable 负责提交属性更新；未编译或运行。 |
 | 28 | `UnsetTableProperties` + `ResolvedTable` | `AlterTableExec` | 已按 Spark AlterTableCommand 分派，交接实际 catalog、表标识和 LP 生成的 RemoveProperty 序列；IF EXISTS 不作为独立 PP 参数。Iceberg SparkCatalog 将 RemoveProperty 加入属性更新事务。未编译或运行。 |
 | 29 | `CommentOnTable` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，交接 LP 生成的 PROP_COMMENT 属性更新，与设置和删除表属性共用分派。Iceberg SparkCatalog 的 alterTable 负责提交属性变更；未编译或运行。 |
@@ -478,8 +478,9 @@ BooleanType 分别适配既有 DuckDB VARCHAR/BOOLEAN，不新增本地数据计
 属性替换不能变成非 Attribute 表达式。pattern 的 None/空串、ShowColumns 的可选 namespace
 分段与 ShowFunctions 的两个 scope 标志分别保存；ShowCreateTable.asSerde 默认 false。
 
-实例断言覆盖默认输出、显式输出、复制/hash/表达式替换及拒绝；真实 Analyzer 与
-Optimizer Before/After 对五项继续拒绝，不新增 SHOW 执行消费者。新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
+实例断言覆盖默认输出、显式输出、复制、哈希、表达式替换及拒绝。普通绑定读取的 Analyzer 和
+Optimizer Before/After 仍拒绝这五个命令。开启 `catalog_commands` 并具备函数目录的会话可单独接入
+[ShowFunctions](spark-plan.md#show-functions-definition)，该路径待运行验证。
 
 ### RelationTimeTravel 描述
 
@@ -1793,7 +1794,7 @@ Spark 4.0.1 的 `SetCommand.scala`、`cache.scala` 和 `functions.scala` 分别�
   [回归脚本](../../scripts/spark_sql_regression.py)仍需识别上游结果中的 `SetCommand`。
 - [缓存管理器](../../modules/query/execution/src/cache_manager.cpp)保留 `clear_cache`，其他命令仍可使用 `IgnoreCachedData`。
 - [V2 策略](../../modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp)将已解析命名空间的 `ShowFunctions` 交给
-  [ShowFunctionsExec](../../modules/query/execution/src/datasources/v2/show_functions_exec.cpp)，其 `run` 尚未实现。
+  [ShowFunctionsExec](../../modules/query/execution/src/datasources/v2/show_functions_exec.cpp)，见[会话能力和匹配规则](spark-plan.md#show-functions-definition)。
 
 ### CTE 引用、定义与包装的逐项核对
 

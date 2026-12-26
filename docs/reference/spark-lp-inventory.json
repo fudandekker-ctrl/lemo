@@ -4776,12 +4776,9 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_show_commands.hpp"
       ],
       "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T115624Z-d61f598f/report.json"
-      }
+      "contract_status": "session-catalog-command",
+      "verification_status": "pending-build-and-execution",
+      "physical_admission": "catalog-commands-with-resolved-session-function-catalog"
     },
     {
       "name": "AnalyzeTable",

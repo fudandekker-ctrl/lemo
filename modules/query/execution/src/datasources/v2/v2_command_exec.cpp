@@ -31,6 +31,10 @@ CollectedPlanResult::Ptr V2CommandExec::result() const {
     }
     return access.local(result_);
 }
+bool V2CommandExec::has_completed_result(CollectedPlanResult::Ptr rows) const {
+    std::lock_guard<std::recursive_mutex> lock(result_mutex_);
+    return rows && catalyst::CurrentAccess::get().local(result_) == rows;
+}
 CollectedPlanResult::Ptr V2CommandExec::execute_collect() const { return result(); }
 CollectedPlanResult::Ptr V2CommandExec::execute_take(int32_t limit) const { return result()->take(limit); }
 CollectedPlanResult::Ptr V2CommandExec::execute_tail(int32_t limit) const { return result()->tail(limit); }

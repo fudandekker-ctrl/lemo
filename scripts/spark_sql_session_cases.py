@@ -220,6 +220,36 @@ def show_catalogs(binary, root, settings):
     ], (show_catalogs.stdout, show_catalogs.stderr)
 
 
+def show_function_scopes(binary, root, settings):
+    check_cli_success(binary, settings,
+                      "SHOW SYSTEM FUNCTIONS LIKE ' SUM|coUNT*|SUM|[ '; "
+                      "SHOW USER FUNCTIONS; SHOW ALL FUNCTIONS IN spark_catalog.default 'abs|RaNgE'; "
+                      "SHOW FUNCTIONS LIKE default.lower; SHOW FUNCTIONS 'no_such_function'",
+                      ["count", "count_if", "sum", "abs", "range", "lower"])
+
+
+def show_function_inventory(binary, root, settings):
+    listed = run_metadata_sql(binary, settings, "SHOW FUNCTIONS")
+    names = listed.stdout.splitlines()
+    assert listed.returncode == 0 and names == sorted(set(names)), (names, listed.stderr)
+    assert {"<>", "||", "abs", "avg", "count", "int", "range", "row_number", "try_add"} <= set(names)
+    check_cli_success(binary, settings, "SHOW ALL FUNCTIONS", names)
+    check_cli_success(binary, settings, "SHOW SYSTEM FUNCTIONS", names)
+    check_cli_success(binary, settings, "SHOW SYSTEM FUNCTIONS LIKE '!<|!>'", ["!<", "!>"])
+
+
+def show_function_namespace(binary, root, settings):
+    check_cli_success(binary, settings, "USE showdb; SHOW FUNCTIONS FROM showdb LIKE 'sUm'; "
+                      "SHOW FUNCTIONS LIKE spark_catalog.showdb.abs", ["sum", "abs"])
+    check_cli_failure(binary, settings, "SHOW USER FUNCTIONS IN missing", [], "SCHEMA_NOT_FOUND")
+
+
+def invalid_function_pattern(binary, root, settings):
+    check_cli_failure(binary, settings, "SHOW FUNCTIONS LIKE", [], "requires a pattern")
+    check_cli_failure(binary, settings, "SHOW FUNCTIONS IN default LIKE abs", [], "string literal")
+    check_cli_failure(binary, settings, "SHOW OTHER FUNCTIONS", [], "unsupported SHOW statement")
+
+
 def invalid_catalog_pattern(binary, root, settings):
     invalid_catalog_pattern = subprocess.run(
         [str(binary), 'frontend', 'spark-sql', '-e', "SHOW CATALOGS LIKE"],
@@ -2073,6 +2103,10 @@ SESSION_ENTRY_CASES = {
         set_catalog,
         missing_catalog,
         show_catalogs,
+        show_function_scopes,
+        show_function_inventory,
+        show_function_namespace,
+        invalid_function_pattern,
         invalid_catalog_pattern,
         current_catalog,
         current_catalog_arity,

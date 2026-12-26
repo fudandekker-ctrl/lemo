@@ -19,6 +19,9 @@
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "../../integration/src/native_disk_cache_runtime.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/datasources/v2/show_functions_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "gtest_runner.hpp"
@@ -400,6 +403,118 @@ public:
     }
     mutable int calls = 0;
 };
+
+class FunctionPlugin final : public c::CatalogPlugin, public c::FunctionCatalog {
+    friend struct c::NodeFactory<FunctionPlugin>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    FunctionPlugin(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CatalogPlugin(access) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override {}
+    std::string name() const override { return "spark_catalog"; }
+    std::vector<std::shared_ptr<const c::Identifier>> list_functions(const Rows &ns) const override {
+        ++listings;
+        if (fail_listing) throw std::runtime_error("function catalog unavailable");
+        check(ns == Rows{"db"}, "SHOW FUNCTIONS forwards the resolved namespace");
+        return {c::Identifier::of(ns, "zeta"), c::Identifier::of(ns, "persist.fn"),
+            c::Identifier::of(ns, "zeta")};
+    }
+    Borrow<c::UnboundFunction> load_function(const c::Identifier &) const override {
+        throw std::logic_error("listing must not load a function");
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        CatalogPlugin::Trace(visitor);
+        FunctionCatalog::Trace(visitor);
+    }
+    mutable int listings = 0;
+    mutable bool fail_listing = false;
+};
+
+void show_functions_contract(const Directory &directory) {
+    Owner owner(directory.path/"show-functions");
+    auto access = e::CurrentAccess::get();
+    const auto scalars = make<c::SimpleFunctionRegistry>();
+    const auto builtins = make<c::SimpleFunctionRegistry>();
+    const auto tables = make<c::SimpleTableFunctionRegistry>();
+    const auto builtin_tables = make<c::SimpleTableFunctionRegistry>();
+    const auto plugin = make<FunctionPlugin>();
+    const auto registry = make<Catalog>(false, scalars, builtins, tables, builtin_tables);
+    const auto manager = make<c::CatalogManager>(plugin, registry);
+    const auto create = [&](bool enabled) {
+        NativeReadSessionOptions options;
+        options.catalog_commands = enabled;
+        return NativeReadSession::create(access, owner.connection, manager, owner.hints, owner.conf_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, options);
+    };
+    const auto session = create(true);
+    const auto info = make<c::ExpressionInfo>(std::optional<std::string>{"example.Function"}, std::string{"example"});
+    using ScalarBuilder = c::PlanningClosure<c::Expression::Ptr(const c::Expression::Children &)>;
+    const auto scalar = make<c::FunctionRegistry::Builder>("fixture",
+        ScalarBuilder::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Children &) -> c::Expression::Ptr {
+                throw std::logic_error("listing must not bind scalar functions");
+            }));
+    using TableBuilder = c::PlanningClosure<LP(const c::Expression::Children &)>;
+    const auto table = make<c::TableFunctionRegistry::Builder>("fixture",
+        TableBuilder::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Children &) -> LP {
+                throw std::logic_error("listing must not bind table functions");
+            }));
+    builtins->register_function(c::FunctionIdentifier("abs"), info, scalar);
+    builtin_tables->register_function(c::FunctionIdentifier("range"), info, table);
+    scalars->register_function(c::FunctionIdentifier("abs"), info, scalar);
+    scalars->register_function(c::FunctionIdentifier("temp"), info, scalar);
+    scalars->register_function(c::FunctionIdentifier("other", "db"), info, scalar);
+    tables->register_function(c::FunctionIdentifier("tvf"), info, table);
+    tables->register_function(c::FunctionIdentifier("temp"), info, table);
+    const auto listing = [](bool user, bool system, std::optional<std::string> pattern) {
+        return make<c::ShowFunctions>(make<c::UnresolvedNamespace>(Rows{"spark_catalog", "db"}),
+            user, system, std::move(pattern));
+    };
+    const auto verify = [](e::CollectedPlanResult::Ptr result, const Rows &expected) {
+        check(result->types().size() == 1 && result->row_count() == expected.size(), "function result shape");
+        auto cursor = result->to_iterator();
+        Rows names;
+        while (cursor->has_next()) {
+            const auto batch = cursor->next();
+            for (d::idx_t i = 0; i < batch->size(); ++i) names.push_back(batch->GetValue(0, i).ToString());
+        }
+        cursor->close();
+        check(names == expected, "SHOW FUNCTIONS must return exact, sorted, distinct names");
+    };
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)create(false)->execute_plan(listing(true, true, {}))->analyzed(); });
+    const auto foreign = make<c::ResolvedNamespace>(make<FunctionPlugin>(), Rows{"db"});
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)session->execute_plan(make<c::ShowFunctions>(foreign, true, true, std::nullopt))->analyzed();
+    });
+    const auto system = session->execute_plan(listing(false, true, " ABS|ra*|<>|[ "));
+    verify(system->executed_plan()->execute_collect(), {"<>", "abs", "range"});
+    check(plugin->listings == 0, "SYSTEM does not list persistent functions");
+    const auto user = session->execute_plan(listing(true, false, {}));
+    const auto analyzed = access.cast<const c::ShowFunctions>(user->analyzed());
+    check(analyzed && analyzed->output().front()->name() == "function" && plugin->listings == 0,
+        "resolution keeps the function column and defers listing");
+    verify(user->executed_plan()->execute_collect(), {"spark_catalog.db.`persist.fn`", "spark_catalog.db.zeta", "temp", "tvf"});
+    const auto completed = access.cast<const c::CommandResult>(user->command_executed());
+    check(completed && plugin->listings == 1, "eager execution lists the namespace once");
+    rejects<c::UnsupportedOptimizerPath>([&] { create(true)->check_for_batch(completed); });
+    const auto forged = make<c::CommandResult>(completed->output(), completed->command_logical_plan(),
+        completed->command_physical_plan(), e::CollectedPlanResult::empty(completed->output()));
+    rejects<c::UnsupportedOptimizerPath>([&] { session->check_for_batch(forged); });
+
+    const auto all = session->execute_plan(listing(true, true, "a*|t*|PERSIST*|temp"));
+    verify(all->executed_plan()->execute_collect(), {"abs", "spark_catalog.db.`persist.fn`", "temp", "tvf"});
+    verify(session->execute_plan(listing(true, false, "spark_catalog*"))->executed_plan()->execute_collect(), {});
+    const auto physical = access.cast<const e::datasources::v2::ShowFunctionsExec>(completed->command_physical_plan());
+    check(physical && physical->execute_collect() == completed->rows(), "V2 reuses the completed native result");
+    const auto retry = access.cast<const e::datasources::v2::ShowFunctionsExec>(physical->clone());
+    plugin->fail_listing = true;
+    const auto attempts = plugin->listings;
+    rejects<std::runtime_error>([&] { (void)retry->execute_collect(); });
+    plugin->fail_listing = false;
+    verify(retry->execute_collect(), {"spark_catalog.db.`persist.fn`", "spark_catalog.db.zeta", "temp", "tvf"});
+    check(plugin->listings == attempts + 2, "a failed listing does not publish a result");
+}
 
 void analyzer_session_extensions(const Directory &directory) {
     Owner owner(directory.path/"analyzer-extensions");
@@ -1469,6 +1584,18 @@ TEST(NativeReadSession, NativeReadSessionDependenciesAndExecution) {
     if (!HasFailure()) {
         EXPECT_EQ(status, 0);
     }
+}
+
+TEST(NativeReadSession, ShowFunctionsScopesAndCatalogResults) {
+    Directory directory;
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root();
+        test::initialize_planner_conf();
+        show_functions_contract(directory);
+    });
+    heap.close();
+    directory.success = true;
 }
 
 TEST(NativeReadSession, ProjectFilterStageIsolationAndSharing) {

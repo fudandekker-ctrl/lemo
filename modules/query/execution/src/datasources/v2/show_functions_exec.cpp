@@ -17,6 +17,11 @@
 // Apache Spark 4.0.1 ShowFunctionsExec.scala, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/catalog/session_catalog.hpp"
+#include "lemo/execution/command/command_string_result.hpp"
+#include <set>
 namespace lemo::execution::datasources::v2 {
 ShowFunctionsExec::GCArgs ShowFunctionsExec::prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
         Attributes output, PlanningBorrow<const catalyst::FunctionCatalog> catalog, std::vector<std::string> name_space,
@@ -77,9 +82,44 @@ size_t ShowFunctionsExec::parameter_hash() const {
     return hash;
 }
 CollectedPlanResult::Ptr ShowFunctionsExec::run() const {
-    throw std::logic_error("ShowFunctionsExec execution is not implemented (definition-only translation)");
+    if (!user_scope() && !system_scope()) return CollectedPlanResult::empty(output());
+    const auto analyzer = session()->analyzer();
+    if (!analyzer || !analyzer->catalog_manager() || !analyzer->catalog_manager()->v1_session_catalog())
+        throw UnsupportedQueryExecutionPath("SHOW FUNCTIONS requires the session catalog");
+    const auto registry = analyzer->catalog_manager()->v1_session_catalog();
+    std::set<std::string> names;
+    const auto append = [&](const std::vector<catalyst::FunctionIdentifier> &functions, bool operators) {
+        std::vector<std::string> unquoted;
+        for (const auto &id : functions) unquoted.push_back(id.unquoted_string());
+        if (operators) {
+            for (const auto &entry : catalyst::FunctionRegistry::builtin_operators()) unquoted.push_back(entry.first);
+        }
+        for (const auto &name : apply_pattern(std::move(unquoted))) names.insert(name);
+    };
+    if (system_scope()) append(registry->list_builtin_functions(), true);
+    if (user_scope()) {
+        append(registry->list_temporary_functions(), false);
+        std::vector<std::string> persistent;
+        for (const auto &id : catalog()->list_functions(name_space())) {
+            if (!id) throw std::logic_error("SHOW FUNCTIONS received a null function identifier");
+            persistent.push_back(id->name());
+        }
+        // Filter short names before qualifying only persistent functions.
+        const auto matched = apply_pattern(std::move(persistent));
+        if (!matched.empty()) {
+            const auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
+            std::vector<std::string> parts{plugin->name()};
+            parts.insert(parts.end(), name_space().begin(), name_space().end());
+            for (const auto &name : matched)
+                names.insert(catalyst::Identifier::of(parts, name)->to_string());
+        }
+    }
+    if (names.empty()) return CollectedPlanResult::empty(output());
+    const auto runtime = session()->command_string_result_runtime();
+    if (!runtime) throw UnsupportedQueryExecutionPath("SHOW FUNCTIONS requires a command string result runtime");
+    return runtime->rows(std::vector<std::string>(names.begin(), names.end()));
 }
-std::vector<std::string> ShowFunctionsExec::apply_pattern(const std::vector<std::string> &) const {
-    throw std::logic_error("ShowFunctionsExec applyPattern is not implemented (definition-only translation)");
+std::vector<std::string> ShowFunctionsExec::apply_pattern(std::vector<std::string> names) const {
+    return catalyst::filter_catalog_names(std::move(names), pattern().value_or("*"));
 }
 } // namespace lemo::execution::datasources::v2

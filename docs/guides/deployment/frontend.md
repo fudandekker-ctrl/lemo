@@ -144,6 +144,12 @@ CLI 对每条读取查询只提交一次，等待查询成功后打开结果游�
 重名的普通 `CREATE TEMPORARY VIEW` 在定义通过来源授权和分析后报 `42P07 / TEMP_TABLE_OR_VIEW_ALREADY_EXISTS`，登记时才替换或新增定义。
 `CURRENT_DATABASE()` 和 `CURRENT_SCHEMA()` 返回当前 CLI 会话的命名空间，初始为 `default`，`CURRENT_CATALOG()` 返回 `spark_catalog`。`SHOW CATALOGS [LIKE pattern]` 列出该会话目录，支持与 `SHOW VIEWS` 相同的模式过滤。`USE [NAMESPACE | DATABASE | SCHEMA] namespace` 可切换到 `default` 或读来源白名单中的命名空间。非默认命名空间下，未限定的持久表名使用对应前缀；CTE 和临时视图仍优先匹配，视图定义保留创建时的命名空间。目录固定为 `spark_catalog`。三段表名可加此目录前缀，解析时移除前缀，再按剩余限定名精确授权。
 `SHOW NAMESPACES`、`SHOW DATABASES` 和 `SHOW SCHEMAS` 列出 `default` 和读来源白名单中的命名空间，可用 `LIKE` 过滤。非默认命名空间经 Master 校验后输出。指定已知命名空间作为父级时返回空结果。 `SHOW CURRENT NAMESPACE`（也可用 `SCHEMA` 或 `DATABASE`）返回当前目录和命名空间。
+`SHOW [ALL | SYSTEM | USER] FUNCTIONS [IN | FROM namespace] [LIKE pattern]` 每行输出一个函数名，去重后排序。
+例如 `SHOW FUNCTIONS LIKE 'count*|sum'` 会列出 `count`、`count_if`、`sum`。模式忽略 ASCII 大小写，
+可以省略 `LIKE`。不指定作用域时等同于 `ALL`。`SYSTEM` 显示 CLI 支持的函数和操作符，
+当前 CLI 没有可注册的用户函数，`USER` 返回空集。命名空间沿用 `SHOW TABLES` 的来源校验。
+也可用 `SHOW FUNCTIONS LIKE default.abs` 按命名空间与短名查询。实现和验证边界见[函数列举](../../reference/spark-plan.md#show-functions-definition)。
+
 `SHOW TABLES [IN namespace] [LIKE pattern]` 从读来源白名单选取候选表，并在输出前通过 Master 校验每个匹配来源及前端角色。无前缀来源列入 `default`，带前缀的来源按最后一个点分隔命名空间和表名。结果含命名空间、表名和临时标志，同一会话中的临时视图也出现在匹配结果中。选中的来源校验失败时整条命令报错。
 `SHOW VIEWS` 列出当前会话的临时视图，可用 `IN namespace` 或 `FROM namespace` 指定已知命名空间，并用 `LIKE` 过滤名称。局部临时视图也出现在 `global_temp` 的枚举结果中。`DESCRIBE view`、`DESCRIBE view column` 和 `SHOW COLUMNS IN view` 返回临时视图的列元数据。`DESCRIBE` 显示定义时显式登记的列注释。
 `SHOW TABLES IN global_temp` 同样列出当前会话的局部临时视图，支持目录前缀和名称过滤。跨会话的全局临时视图尚未接入。
