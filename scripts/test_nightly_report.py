@@ -840,6 +840,49 @@ class NightlyReport(unittest.TestCase):
                 if failure != '-put':
                     self.assertEqual(commands[-3], ['hdfs', 'dfs', '-mv', pending + '/iceberg', prefix])
 
+    def test_host_publication_uses_owned_offline_container_and_checks_archive_before_hdfs(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment, publish_hdfs_dataset
+        staging = '/data/lemo-publication.0123456789'
+        prefix = 'hdfs://192.0.2.1:8020/bench/'
+        warehouse = 'hdfs://fixture/bench/'
+        site = {'remote_parent': '/data', 'dataset': '/dataset', 'downloads_dir': '/materials',
+                'hdfs_dataset': {'prefix': warehouse, 'publish_on_host': True},
+                'resources': {'control_cpus': '0-3', 'control_memory': '8g'}, 'images': {'build': 'image'}}
+        for checksum in ('a' * 64, 'invalid'):
+            with self.subTest(checksum=checksum), tempfile.TemporaryDirectory() as tmp:
+                remote = Mock()
+                deployment = Mock(site=site, remote=remote, directory=Path(tmp),
+                                  owned=['publisher'], prepared_base='/package')
+                deployment.stage_iceberg = lambda *args: Deployment.stage_iceberg(deployment, *args)
+                deployment.launch.return_value = 'publisher'
+                deployment.docker.return_value = checksum
+                remote.run.side_effect = lambda cmd, **kw: staging if cmd[0] == 'mktemp' else ''
+                args = remote, site, ['hdfs'], prefix, {}, object(), deployment
+                if checksum == 'invalid':
+                    with self.assertRaisesRegex(ValueError, 'archive checksum'):
+                        publish_hdfs_dataset(*args)
+                else:
+                    publish_hdfs_dataset(*args)
+                remote.download.assert_not_called()
+                remote.upload.assert_not_called()
+                launch = deployment.launch.call_args
+                self.assertEqual(launch.args[3:5], ('0-3', '8g'))
+                self.assertEqual(launch.kwargs['network'], 'none')
+                self.assertEqual(launch.args[5], [('/dataset', '/dataset', True), ('/materials', '/downloads', True),
+                                                 ('/package/source', '/source', True), (staging, '/staging', False)])
+                self.assertEqual(deployment.docker.call_args_list[0].args[-1], warehouse + 'iceberg')
+                deployment.docker.assert_called_with('rm', '-f', 'publisher')
+                self.assertFalse(deployment.owned)
+                commands = [c.args[0] for c in remote.run.call_args_list]
+                self.assertEqual(commands[-1], ['rm', '-r', '--', staging])
+                if checksum == 'invalid':
+                    self.assertFalse(any('-put' in cmd for cmd in commands))
+                else:
+                    check = next(c for c in remote.run.call_args_list if 'iceberg.tar' in c.kwargs.get('input', ''))
+                    self.assertEqual(check.kwargs['input'], checksum + '  ' + staging + '/iceberg.tar\n')
+                    self.assertLess(remote.run.call_args_list.index(check), next(i for i, c in enumerate(commands) if '-put' in c))
+
     def test_iceberg_publication_reuses_immutable_warehouse_and_rejects_bad_receipts(self):
         from unittest.mock import Mock
         from nightly_remote import publication_checks, publish_hdfs_dataset

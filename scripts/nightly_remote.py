@@ -102,6 +102,8 @@ def site_config(path=None):
             raise ValueError('unsafe site path: '+key)
     if 'hdfs_dataset' in site:
         dataset = site['hdfs_dataset']
+        if type(dataset.get('publish_on_host', False)) is not bool:
+            raise ValueError('hdfs_dataset.publish_on_host must be boolean')
         if 'table_write_backend' in dataset and dataset['table_write_backend'] != 'native':
             raise ValueError('hdfs_dataset.table_write_backend must be native when specified')
         if not re.fullmatch(r'hdfs://[a-z0-9.-]+/(?:[A-Za-z0-9_-]+/)+', dataset['prefix']):
@@ -370,16 +372,43 @@ def publication_checks(text, warehouse, manifest):
     return checks
 
 
-def publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args):
+def publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args, deployment=None):
     """Install the immutable benchmark once, independently of any Lemo service."""
-    import tempfile
-    from test_environment import Environment
-    from repository_downloads import sha256
     warehouse = site['hdfs_dataset']['prefix'] + 'iceberg'
     listing = remote.run([*hdfs, 'dfs', '-ls', '-C', prefix], timeout=90)
     if any(urlsplit(path).path.rstrip('/') == urlsplit(warehouse).path for path in listing.splitlines()):
         return
     print('Publishing the pinned SF10 Iceberg warehouse', flush=True)
+    staging = remote.run(['mktemp', '-d', site['remote_parent'] + '/lemo-publication.XXXXXXXXXX']).strip()
+    if not re.fullmatch(re.escape(site['remote_parent']) + r'/lemo-publication\.[A-Za-z0-9]{10}', staging):
+        raise ValueError('unexpected staging directory')
+    pending = prefix + '.publication-' + uuid.uuid4().hex
+    try:
+        if site['hdfs_dataset'].get('publish_on_host'):
+            if deployment is None:
+                raise ValueError('host publication requires a leased deployment')
+            checksum = deployment.stage_iceberg(staging, warehouse)
+        else:
+            checksum = stage_controller_iceberg(remote, site, manifest, args, staging, warehouse)
+        remote.run(['sha256sum', '-c', '-'], timeout=600,
+                   input=checksum + '  ' + staging + '/iceberg.tar\n')
+        remote.run(['tar', '-xf', staging + '/iceberg.tar', '-C', staging], timeout=600)
+        remote.run([*hdfs, 'dfs', '-mkdir', pending])
+        try:
+            remote.run([*hdfs, 'dfs', '-put', staging + '/iceberg', pending + '/'], timeout=1800)
+            # Move into the existing parent. Hadoop refuses an existing child
+            # named iceberg, including a concurrent publisher's completed copy.
+            remote.run([*hdfs, 'dfs', '-mv', pending + '/iceberg', prefix], timeout=90)
+        finally:
+            remote.run([*hdfs, 'dfs', '-rm', '-r', pending], timeout=300)
+    finally:
+        remote.run(['rm', '-r', '--', staging], timeout=300)
+
+
+def stage_controller_iceberg(remote, site, manifest, args, staging, warehouse):
+    import tempfile
+    from test_environment import Environment
+    from repository_downloads import sha256
     environment = Environment(ROOT, args, lambda command: subprocess.run(command, check=True))
     environment.ensure({'python'}, prepare=True)
     # Keep the verified source copy, output and archive confined to this installation.
@@ -396,25 +425,32 @@ def publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args):
         with tarfile.open(archive, 'w') as output:
             output.add(work / 'iceberg', arcname='iceberg')
         checksum = sha256(archive)
-        staging = remote.run(['mktemp', '-d', site['remote_parent'] + '/lemo-publication.XXXXXXXXXX']).strip()
-        if not re.fullmatch(re.escape(site['remote_parent']) + r'/lemo-publication\.[A-Za-z0-9]{10}', staging):
-            raise ValueError('unexpected staging directory')
-        pending = prefix + '.publication-' + uuid.uuid4().hex
-        try:
-            remote.upload(archive, staging + '/iceberg.tar')
-            remote.run(['sha256sum', '-c', '-'], timeout=600,
-                       input=checksum + '  ' + staging + '/iceberg.tar\n')
-            remote.run(['tar', '-xf', staging + '/iceberg.tar', '-C', staging], timeout=600)
-            remote.run([*hdfs, 'dfs', '-mkdir', pending])
-            try:
-                remote.run([*hdfs, 'dfs', '-put', staging + '/iceberg', pending + '/'], timeout=1800)
-                # Move into the existing parent. Hadoop refuses an existing child
-                # named iceberg, including a concurrent publisher's completed copy.
-                remote.run([*hdfs, 'dfs', '-mv', pending + '/iceberg', prefix], timeout=90)
-            finally:
-                remote.run([*hdfs, 'dfs', '-rm', '-r', pending], timeout=300)
-        finally:
-            remote.run(['rm', '-r', '--', staging], timeout=300)
+        remote.upload(archive, staging + '/iceberg.tar')
+        return checksum
+
+
+def build_iceberg_archive(warehouse):
+    """Run inside the isolated build image with read-only dataset and wheel mounts."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+    import tarfile
+
+    root = Path('/tmp/publication')
+    shutil.copytree('/source', root)
+    sys.path.insert(0, str(root / 'scripts'))
+    from run_tests import parser
+    from test_environment import Environment
+    from repository_downloads import sha256
+    environment = Environment(root, parser().parse_args([]), lambda cmd: subprocess.run(cmd, check=True))
+    environment.ensure({'python'}, prepare=True)
+    subprocess.run([environment.python, root / 'scripts/nightly/publish_iceberg.py',
+                    '/dataset', root / 'iceberg', warehouse], check=True)
+    archive = Path('/staging/iceberg.tar')
+    with tarfile.open(archive, 'x') as output:
+        output.add(root / 'iceberg', arcname='iceberg')
+    print(sha256(archive), flush=True)
 
 
 def verify_hdfs_dataset(remote, site, checks, manifest, args=None, deployment=None):
@@ -436,7 +472,7 @@ def verify_hdfs_dataset(remote, site, checks, manifest, args=None, deployment=No
     web_endpoint = active_webhdfs_endpoint(remote, dataset, endpoint, host)
     prefix = 'hdfs://'+endpoint+urlsplit(dataset['prefix']).path
     if args is not None:
-        publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args)
+        publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args, deployment)
     receipt = remote.run([*hdfs, 'dfs', '-cat', prefix + 'iceberg/publication.json'])
     checks = checks + publication_checks(receipt, dataset['prefix'] + 'iceberg', manifest)
     # One JVM and one FileSystem for the entire checklist. Keep individual file
@@ -512,7 +548,7 @@ def preflight(site, args=None, deployment=None):
            'spark_jars_sha256':jars,'dataset_sha256':site['dataset_manifest_sha256']}
     if hdfs_endpoint:
         facts['hdfs_rpc_endpoint'], facts['hdfs_web_endpoint'] = hdfs_endpoint
-    print('Nightly remote preflight OK: data, images, fixed archives and allocated ports; no containers/SQL started',flush=True)
+    print('Nightly remote preflight OK: data, images, fixed archives and allocated ports; no workload services or benchmark SQL started',flush=True)
     return facts
 
 
@@ -773,6 +809,31 @@ class Deployment:
                 outcomes.append({'name':name,'error':str(error)})
         write(self.directory/'cleanup.json',outcomes)
         return all(v.get('removed') for v in outcomes)
+
+    def stage_iceberg(self, staging, warehouse):
+        site = self.site
+        resources = site['resources']
+        checks = ('manifest.json', 'python/requirements-cp312.txt')
+        self.remote.run(['sha256sum', '-c', '-'], input=''.join(
+            digest(ROOT / 'downloads' / item) + '  ' + site['downloads_dir'] + '/' + item + '\n'
+            for item in checks))
+        mounts = [(site['dataset'], '/dataset', True), (site['downloads_dir'], '/downloads', True),
+                  (self.prepared_base + '/source', '/source', True), (staging, '/staging', False)]
+        name = self.launch('publication', site['images']['build'], ['sleep', 'infinity'],
+                           resources['control_cpus'], resources['control_memory'], mounts,
+                           env={'LEMO_DOWNLOADS_DIR': '/downloads'}, network='none')
+        try:
+            script = inspect.getsource(build_iceberg_archive) + "\nbuild_iceberg_archive(__import__('sys').argv[1])"
+            output = self.docker('exec', name, 'python3', '-c', script, warehouse, timeout=1800)
+            (self.directory / 'publication.log').write_text(output)
+            checksum = output.strip().splitlines()[-1] if output.strip() else ''
+            if not re.fullmatch('[0-9a-f]{64}', checksum):
+                raise ValueError('missing Iceberg archive checksum')
+            return checksum
+        finally:
+            self.docker('rm', '-f', name)
+            self.owned.remove(name)
+            write(self.directory / 'owned.json', self.owned)
 
     def build_step(self, build, command, mode):
         log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('dependency-preflight.log' if mode == '--preflight-only' else 'build-list.log' if mode == '--list' else 'build-prepare.log'))
