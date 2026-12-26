@@ -208,6 +208,8 @@ def assemble_lemo_once(directory, config, *, render_preview=True):
               'succeeded': sum(x['lemo']['status'] == 'succeeded' for x in items),
               'oracle_matched': None if skipped else sum(x['check']['comparison_ok'] for x in items),
               'queries': items}
+    if report['mode'] == 'lemo-trace' and 'trace_cbo' in config:
+        report['trace_cbo'] = config['trace_cbo']
     (directory/'lemo-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
     if render_preview and config.get('mode') != 'lemo-trace':
         from nightly_report import preview_lemo_once

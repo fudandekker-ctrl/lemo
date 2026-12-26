@@ -479,6 +479,7 @@ def parser():
     result.add_argument('--trace-cpu-profile', action='store_true', help='Sample the owned Master CPU stacks at 99 Hz for one selected trace SQL')
     result.add_argument('--skip-oracle', action='store_true', help='Run the lemo single round without oracle; result comparisons remain unverified')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
+    result.add_argument('--trace-cbo', choices=['on', 'off'], help='Set base CBO at selected SQL trace installation')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
@@ -1414,6 +1415,9 @@ def _main(args):
     if args.nightly_cbo_join_reorder and not (args.deploy_only and args.nightly and
             not args.tpcds_lemo_once and not args.tpcds_trace):
         print('--nightly-cbo-join-reorder is only for full nightly installation', file=sys.stderr)
+        return 2
+    if args.trace_cbo and not (args.deploy_only and args.tpcds_trace):
+        print('--trace-cbo is only for --tpcds-trace installation', file=sys.stderr)
         return 2
     if args.deploy_only and (not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace)
                              or args.nightly_check_tests or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):

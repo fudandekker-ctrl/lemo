@@ -119,6 +119,8 @@ def render_trace(directory):
               'rpc_methods': [{'side': side, 'method': method, 'count': len(v), 'sum_ms': sum(v), 'max_ms': max(v)}
                               for (side, method), v in sorted(methods.items())],
               'limits': ('%d consecutive traced rounds in one session, no independent warmup.' % len(observation.get('rounds', [0]))) + ' RPC and stage durations overlap. Task intervals include queueing, computation and notification. Internal timers are inclusive; compression is nested in row-group preparation, storage and fingerprint work may overlap callbacks. Uninstrumented waits and logging loss are not excluded.'}
+    if 'trace_cbo' in observation:
+        report['trace_cbo'] = observation['trace_cbo']
     (directory / 'trace-summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     esc = html.escape
     content = ['<!doctype html><meta charset="utf-8"><title>TPC-DS selected trace</title>',
@@ -127,6 +129,8 @@ def render_trace(directory):
                '<p>' + esc(report['limits']) + '</p>',
                '<p>RPC spans: %d; task links: %d; unobserved statuses: %d</p>' %
                (report['span_count'], report['task_link_records'], report['unobserved_status_spans'])]
+    if 'trace_cbo' in report:
+        content.append('<p>Master base CBO ' + esc(report['trace_cbo']) + '</p>')
     for q in queries:
         content.append('<h2>Q%d R%d — %.3f s</h2><p>Execution: %s; oracle equal: %s; linked/dispatched tasks: %d/%d; coverage complete: %s</p>' %
                        (q['query'], q['round'], q['seconds'], esc(q['execution_status']),

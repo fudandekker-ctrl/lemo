@@ -690,9 +690,11 @@ class NightlyReport(unittest.TestCase):
         from start_role import launch_spec
         from parameter_names import NAMES
         hdfs = {'prefix': 'hdfs://fixture/tpcds/'}
-        for object_source, has_extensions, reorder in ((None, False, None), (hdfs, True, None),
-                (hdfs, False, None), (hdfs, False, 'on'), (hdfs, False, 'off')):
-            with self.subTest(source=object_source, extensions=has_extensions, reorder=reorder), tempfile.TemporaryDirectory() as temp:
+        for object_source, has_extensions, reorder, cbo in (
+                (None, False, None, None), (hdfs, True, None, None), (hdfs, False, None, None),
+                (hdfs, False, 'on', None), (hdfs, False, 'off', None),
+                (hdfs, False, None, 'on'), (hdfs, False, None, 'off')):
+            with self.subTest(source=object_source, extensions=has_extensions, reorder=reorder, cbo=cbo), tempfile.TemporaryDirectory() as temp:
                 deployment = object.__new__(Deployment)
                 deployment.directory = Path(temp)
                 deployment.base = '/remote/run'
@@ -716,6 +718,8 @@ class NightlyReport(unittest.TestCase):
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
+                if cbo:
+                    config.update(mode='lemo-trace', trace_cbo=cbo)
                 if reorder:
                     config['cbo_join_reorder'] = reorder
                     config['query_timeout_seconds'] = 1800
@@ -739,8 +743,8 @@ class NightlyReport(unittest.TestCase):
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
                     self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
-                    for flag, expected in (('--query-cbo-enabled', 'on'), ('--query-cbo-join-reorder-enabled', reorder)):
-                        if reorder and not index:
+                    for flag, expected in (('--query-cbo-enabled', 'on' if reorder else cbo), ('--query-cbo-join-reorder-enabled', reorder)):
+                        if expected and not index:
                             self.assertEqual(args.count(flag), 1)
                             self.assertEqual(args[args.index(flag) + 1], expected)
                         else:

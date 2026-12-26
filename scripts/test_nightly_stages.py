@@ -122,6 +122,14 @@ class StageContracts(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(main(selection), 2)
 
+    def test_base_cbo_requires_trace_installation(self):
+        from run_tests import main
+        for selection in (['--nightly', '--deploy-only'], ['--tpcds-lemo-once', '--deploy-only'],
+                          ['--tpcds-trace', '2', '--nightly-deployment', 'fixture']):
+            with self.subTest(selection=selection), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main([*selection, '--trace-cbo', 'off']), 2)
+                self.assertIn('--trace-cbo', errors.getvalue())
+
     def test_trace_rounds_fix_one_installed_session(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);package=root/'package';package.mkdir()
@@ -135,6 +143,15 @@ class StageContracts(unittest.TestCase):
             self.assertEqual(config['rounds'],[0,1,2])
             self.assertEqual(config['engines'],['lemo'])
             self.assertTrue(config['trace_skip_oracle'])
+            self.assertNotIn('trace_cbo', config)
+            for mode in ('on', 'off'):
+                args = parser().parse_args(['--deploy-only', '--tpcds-trace', '2', '--trace-cbo', mode])
+                with patch.object(stages, 'make_config', return_value={'nightly': {
+                        'resources': {}, 'environment': {}, 'series': 'fixture'}}):
+                    config = stages.workload_config(root, site, root, 'fixture', package, args, {})
+                self.assertEqual(config['trace_cbo'], mode)
+                self.assertEqual(config['nightly']['series'], 'fixture-trace-cbo-' + mode)
+                self.assertNotIn('cbo_join_reorder', config)
 
     def test_trace_execution_advances_rounds_without_installing_again(self):
         from nightly_remote import Deployment
@@ -164,13 +181,15 @@ class StageContracts(unittest.TestCase):
                       {'status':'succeeded', 'seconds':round_id+1, 'query_id':'query-%d' % round_id})
                 write(root/('results/q2-r%d-explain.json' % round_id),
                       {'status':'failed', 'errors':['diagnostic-%d' % round_id]})
-            config = {'mode':'lemo-trace', 'trace_skip_oracle':True, 'queries':[2],
+            config = {'mode':'lemo-trace', 'trace_skip_oracle':True, 'queries':[2], 'trace_cbo':'off',
                       'rounds':[0,1,2], 'main_commit':'fixture', 'source_sha256':'fixture'}
             report = assemble_lemo_once(root, config)
             self.assertEqual(report['rounds'], [0,1,2])
             self.assertEqual(report['succeeded'], 3)
             self.assertEqual([x['lemo']['seconds'] for x in report['queries']], [1,2,3])
             trace = render_trace(root)
+            self.assertEqual(trace['trace_cbo'], 'off')
+            self.assertIn('Master base CBO off', (root/'nightly.html').read_text())
             self.assertEqual([x['round'] for x in trace['queries']], [0,1,2])
             self.assertEqual([x['explain_diagnostic_failure']['errors'] for x in trace['queries']],
                              [['diagnostic-0'],['diagnostic-1'],['diagnostic-2']])

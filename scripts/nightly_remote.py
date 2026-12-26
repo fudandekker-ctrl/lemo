@@ -1012,6 +1012,8 @@ exit "$result"
         if 'cbo_join_reorder' in config:
             options['--query-cbo-enabled'] = 'on'
             options['--query-cbo-join-reorder-enabled'] = config['cbo_join_reorder']
+        elif config.get('mode') == 'lemo-trace' and 'trace_cbo' in config:
+            options['--query-cbo-enabled'] = config['trace_cbo']
         catalog = f'{host}:{site["ports"]["metadata"]}'
         tables = read(self.directory/'run.json')['manifest']['tables']
         options['--master-catalog-table'] = [

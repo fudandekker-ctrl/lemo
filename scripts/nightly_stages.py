@@ -169,6 +169,10 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
             'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
             'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
+        if args.trace_cbo:
+            config['trace_cbo'] = args.trace_cbo
+            config['nightly']['series'] += '-trace-cbo-' + args.trace_cbo
+            config['nightly']['procedure'].append('Master base CBO ' + args.trace_cbo)
     if args.nightly_cbo_join_reorder:
         reorder = args.nightly_cbo_join_reorder
         config['cbo_join_reorder'] = reorder
