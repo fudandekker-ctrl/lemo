@@ -11,7 +11,7 @@
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
-| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）、5（COW UPDATE）、6/7（固定文件合并）、8（类型化分区覆盖）或 9（作业文件导入）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
+| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）、5（COW UPDATE）、6/7（固定文件合并）、8（类型化分区覆盖）、[9/10（作业文件导入）](#作业文件导入)。携带 operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding 和对应模式的字段 | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
@@ -553,7 +553,9 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 
 ### 作业文件导入
 
-`SubmitWritePlan` v9 使用 `import_files`（字段14）携带有界的 Parquet 输入出现列表，目标仍是固定 `SourceBinding`。旧版本携带该字段、版本9不带输入或与其他写入模式混用均拒绝。列表允许重复路径；同次请求只能使用本地绝对路径（含 `file:///`）或 HDFS URI 中的一类。Master 只接受由 `import_files_query(target)` 构造的完整单输入逐列复制查询，不允许借导入替换成任意查询或改变目标列类型。
+[SubmitWritePlan](../../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc) v9 和 v10 都用 `import_files`（字段 14）按出现顺序传递 Parquet 输入，目标为固定的 `SourceBinding`。两版均要求合法的 `operation_id` 和非空文件列表，其他版本不得携带该列表。v9 最多 10,000 项，允许重复路径。v10 的单文件限制见下文。两版只接受 `import_files_query(target)` 定义的完整逐列复制，不能混用其他写入模式。
+
+[Statement 校验](../../../modules/query/plan/src/statement.cpp)要求每个路径非空、至多 4096 字节且无 NUL。[编译入口](../../../modules/query/integration/src/query_preparation.cpp)按首个路径确定来源类型。同一作业可用本地绝对路径（含 `file:///`）、`hdfs://` 或 `s3://` 中的一类，不能在列表内混用本地与远端路径或两种远端协议。
 
 编译仅为该作业注入 `__lemo_file_import` 固定输入，不登记表名、不保存目录 Schema，也不为外部文件建立内表快照身份。原来源内容稳定性由调用者保证。终端 Writer、选中 Attempt、上传登记、持久交接、Unknown 确认、取消及回收沿用普通追加路径，行为入口见[内表导入指南](../../guides/tables/internal.md#批量-parquet-初始化)。
 

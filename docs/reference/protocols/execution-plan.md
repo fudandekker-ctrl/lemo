@@ -52,22 +52,24 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 编码格式与兼容
 
-编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。计划文本用于通信、诊断和初始计划摘要，查询执行状态与结果选择仍由运行时持有。编码器根据图中实际字段选择保存版本：
+[编码器](../../../modules/query/plan/src/plan_codec.cpp)检查整张图的 Task 输入和表输出。只要一个表输出有非空 `storage_schema`，就使用 v32。其余图按是否有缓存输入和固定分区规格选取版本。
 
-| 版本 | 缓存输入 | 表输出固定分区规格 |
+| 表输出特征 | 无缓存输入 | 有缓存输入 |
 |---|---|---|
-| 26 | 无 | 无 |
-| 27 | 有 | 无 |
-| 28 | 无 | 有 |
-| 29 | 有 | 有 |
+| 无固定分区规格 | 26 | 27 |
+| 有固定分区规格，均无附加分区字段 | 28 | 29 |
+| 至少一个规格含 `additional_fields` | 30 | 31 |
+| 有非空存储 Schema，分区规格不限 | 32 | 32 |
 
-解码器接受 v26–v29，按版本读取字段并重新校验完整图。包含固定分区规格的版本要求至少一个表输出实际携带该规格。v25 及更早的保存图须重新编译。
+v32 在版本行后用 `features` 依次记录是否有缓存输入、固定分区规格和多字段分区规格。每个表输出在逻辑 Schema 后另存 `table_storage_schema` 和 `preserve_input_file`。多字段规格在首个分区字段后保存附加字段数和有序字段列表。
+
+`decode_plan` 接受 v26–v32，核对预期查询身份并重新校验完整图。声明多字段规格时必须同时声明固定分区规格。声明固定规格的图须有对应表输出，声明多字段时至少一个规格须有附加字段。v25 及更早的保存图须重新编译。运行状态与结果选择仍由运行时持有。
 
 现行版本统一保存 `shuffle_reads`，并显式编码表目的地、Parquet 字段映射、分区来源、上传登记及匹配行统计。DuckDBHash 是唯一分区规则；解码拒绝未知版本、旧 `physical_read` 字段及无法证明合法的读取布局。
 
 ## 保存字段与校验边界
 
-[保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `LEMO_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
+[保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `LEMO_EXECUTION_PLAN VERSION` 开头，v32 在此处多一行 `features`。各版本随后依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
 
 Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 允许广播/MapPipeline 的 probe，或由单个 RoundRobin 或 Hash Exchange 供给的 RowLocal 计算。后者可以是终端 Result，也可以写入单个重新分桶的 Hash Exchange。共享矩形读取须完整且不重复。不继承输入的 Hash 或顺序属性。原生 AQE 的 Hash 来源限定为有键 Rebalance 热点拆分。TableOutput 和 Range 读取继续由原生图合同校验。 RoundRobin Exchange(4) 使用无键、多桶的普通 Shuffle 读取，生产端要求 RoundRobin 输出布局(3)，不授予 Hash 共置或 Range 顺序属性。
 
@@ -139,11 +141,11 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 ### 执行计划 v18：统一 Hash 键
 
-复合 Hash 键使用自 v18 起的键列表格式。整张执行图按[版本表](#编码格式与兼容)根据缓存输入与固定分区规格选用 v26–v29。Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。运行时只保存 `key_fields` 列表；Task 文本和 Protobuf 同样直接传递键列表，计算能力版本门禁不变。见 [Task v34](task.md#task-v34-复合-hash-键)。
+复合 Hash 键使用自 v18 起的键列表格式。整张执行图按[版本表](#编码格式与兼容)选择保存格式。Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。运行时只保存 `key_fields` 列表；Task 文本和 Protobuf 同样直接传递键列表，计算能力版本门禁不变。见 [Task 复合 Hash 键](task.md#task-v34-复合-hash-键)。
 
 ## Worker 直接读取来源
 
-PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，执行计划自 v23 引入 `shared_shuffle`，现行 v26–v29 均显式保存该字段，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
+PlanInput 携带 Worker 可读URI、选中生产分区、显式空源或共享Exchange域，不含master本地文件成员。来源记录保留 `uri`/`producer`/`empty` 及可选range，执行计划自 v23 引入 `shared_shuffle`，[现行保存版本](#编码格式与兼容)均显式保存该字段，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。
 
 全图校验的累计元数据预算为 4000000；共享输入按实际范围记录计数，逻辑输出块仍按原始 map×bucket 布局计数；不改变单 Task 或普通 gRPC 消息上限。共享机制与验证边界见[Shuffle 依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。
 
@@ -153,7 +155,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 
 <a id="plan19-共享-exchange-读取"></a>
 
-现行 v26–v29 均保留共享读取及表写入匹配行统计字段。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
+[现行保存版本](#编码格式与兼容)均保留共享读取及表写入匹配行统计字段。每个输入在原 source range 后增加 `shared_shuffle <0|1>`，存在时紧跟 `map_begin map_end bucket_end`，随后保留 Parquet 字段映射。原 `producer` 指向生产 Stage/输出端口、map_begin 对应的稳定 Task ID和 bucket_begin；map/bucket 均为半开区间。map 域由生产 Stage 的 Task ID 排序得到，同 Exchange 读者共享，不在每个输入重存 map 列表。
 
 共享输入只用于整块 Exchange，必须无 URI/empty/source range，端口 Exchange 身份、Schema、map anchor、区间、覆盖和布局均校验。不能混用平铺块与共享域来绕过同一依赖的完整性证明。coalesce/skew/broadcast 的范围证明见[共享 Shuffle 依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。容量沿用单项10000、每 Stage Task131072、累计4000000及64 MiB；范围标量受同一现有域上限约束，逻辑输出块预算不变。
 

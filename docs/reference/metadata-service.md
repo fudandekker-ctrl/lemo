@@ -9,7 +9,11 @@
 
 ## 单表只读事务协议
 
-`BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id、revision 和必需的 expected_table_id，并可携带整数等值约束或 snapshot_only，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
+`BeginReadTransaction` 的请求携带表、`transaction_id`、`revision` 和必需的 `expected_table_id`，另有可选的整数等值约束和 `snapshot_only`。返回的 `MetadataRead` 固定版本，响应的 `transaction_id` 是调用方事务身份。内部 pin ID 不出现在公共 C++ 值、RPC 消息或 CLI 参数中。
+
+[客户端](../../modules/catalog/metastore/src/metadata_client_operations.hpp)收到非空预期表 ID 时直接使用。省略该参数时先调用 `DescribeTable` 取得表 ID。仅在描述返回 `NotFound` 或 `Unsupported` 时，客户端填入 `unresolved` 并继续发起获取，由服务端判定。其他描述错误直接返回。已经固定身份的调用方应传入原 ID，避免重新按名称解析。
+
+调用方须先确认所有读取退出，再用 `CommitReadTransaction` 或 `AbortReadTransaction` 传入表和事务 ID 结束事务。`CancelReadAcquisition` 使用同一 `MetadataReadTransactionRequest`，可取消 active 获取，对未知获取也会原子登记 aborted 围栏并拒绝迟到的 Begin。同一 aborted 身份可幂等重放，表不匹配或已 committed 时拒绝。普通 Abort 对未知身份仍返回 `NotFound`。
 
 文件列表响应的 `MetadataRead.file_bytes` 按文件顺序传递清单记录的存储字节。任一大小非正时省略整组，客户端遇到长度不匹配时忽略。文件计划缓存按相同顺序保留并计费，供已有小文件合并独立使用。
 
@@ -62,11 +66,15 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 ## 类型化服务接口
 
-内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 LEMO_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。旧 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 已退役，收到这些命令时在读文件和发 RPC 前拒绝。受管 SQL 写入的作业恢复仍使用 Master 已持久化的原操作记录，对应入口为 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。操作前提和原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
+[Metadata 服务](../../modules/catalog/protocol/transport_catalog_commit.proto.inc)为目录管理、描述、固定读取和事务分别声明 gRPC 方法与结构化消息。它与[旧 Catalog 服务](modules.md#元信息服务的目录与对象访问)使用不同的服务路径和客户端。`DescribeCatalog` 和 `DescribeTable` 返回完整描述，C++ 的基础方法从同一响应提取基础信息，`describe_catalog_v2` 和 `describe_table_v2` 保留完整描述。CLI 的 `describe-v2` 选择本地输出格式，网络上没有 `LEMO_METADATA 1/2` 文本协议。
 
-按版本类型推导要求客户端与元信息服务配套更新；描述接口不开始只读事务。
+`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本。`DescribeLayout` 按明确元信息 URI 读取布局。按版本推导类型要求客户端与元信息服务配套更新。描述会校验名称、集合数量、Schema 和布局，不扫描 manifest 或数据文件，也不建立读取 pin。
 
-名称、集合数量、Schema 和布局仍校验。描述不读取 manifests 或数据文件，不建立读取 pin。领域错误通过 gRPC 状态传递，客户端保留原 MetadataErrorCode；PermissionDenied 仍不代表已经实现认证。
+`LoadView` 返回视图元数据文档，`LoadCurrentView` 返回当前版本的类型化 Schema 和 SQL 表示，两者都按目录中当前视图头读取并拒绝挂接目录。`CommitViewDefinition` 仅向受管目录发布。替换需要预期的视图身份和旧元数据位置。提交结果未知时先重读确认，见[持久视图元数据发布](../design/metadata.md#持久视图元数据发布)。
+
+[命令入口](../../modules/application/src/metadata_cli.cpp)在本地解析 `metadata-rpc` 命令，再发起类型化调用。旧 `metadata-resume`、`metadata-abort` 和 `metadata-reclaim` 在读文件和发 RPC 前拒绝。受管 SQL 写入恢复沿用 Master 持久化的原操作记录，使用 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。前提与原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
+
+客户端按[传输状态映射](protocols/transport.md#服务与消息)还原领域错误。`PermissionDenied` 表示请求被拒绝，不能据此推断已实现认证。
 
 `RecordWriteAttempt` 供 Master 的内表写入入口调用。派发登记携带原写请求、规范 URI 和 Worker 注册身份。只有调度器明确收到上一 Worker 未接纳时才可按原身份改派。关闭确认必须匹配登记，并记录大小与摘要。Seal 在同一事务中固定胜者并登记已关闭的落选文件，迟到关闭确认按持久裁决处理。分区表以整个 Attempt 的规范命名空间登记，完整关闭清单在单个事务中确认。Seal 校验文件组与确认清单一致。见[写入交接与恢复](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
@@ -117,17 +125,25 @@ CLI：
 
 ## 模块边界
 
-- `catalog/provider.hpp`：来源无关的目录、Database/Table 访问接口，不包含事务 API。
-- `catalog/metadata_rpc_client.cpp` / `metadata_wire.cpp`：类型化调用与 owned 值转换；服务方法在既有 Service 中分派至来源无关 provider 或原事务路径。
-- `catalog/catalog_manager.*`：从 iceberg 子目录移出的原目录管理实现；保留 SQLite 管理回执和恢复行为。
+- [CatalogProvider](../../modules/catalog/metastore/include/lemo/catalog/provider.hpp) 提供来源无关的目录、Namespace 和表访问接口，不包含事务 API。
+- [MetadataClient](../../modules/catalog/metastore/src/metadata_rpc_client.cpp) 通过[客户端操作实现](../../modules/catalog/metastore/src/metadata_client_operations.hpp)调用具体 RPC 并转换错误。[metadata_wire.cpp](../../modules/catalog/metastore/src/metadata_wire.cpp) 负责 C++ 值与 Protobuf 的转换。
+- [目录管理器](../../modules/catalog/metastore/src/catalog_manager.cpp) 维护目录身份、SQLite 管理回执和恢复。
 - [内部 Iceberg provider](../../modules/catalog/metastore/src/iceberg/provider.cpp) 负责对象访问、详细定义加载及 Schema/布局映射。每个实例为表描述和布局保留至多一条启用 `query_only` 的 SQLite 连接。目录 ID 相同且连接空闲时复用，仍有调用方持有或目录切换时另开连接。每次请求仍按名称解析当前目录和表身份，核对指定版本或读取当前表头，重新读取对应的元信息文件。写入、读事务和描述期间的文件保护沿用各自原有路径。
-- [Iceberg Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 负责进程组装、共享锁、原生文件 IO 和读取/事务请求，将管理及描述委托给 dispatcher/provider。获取和结束读取保护可[分别复用专用的空闲连接](../design/metadata.md#metadata-read-initialization)，每次仍按原协议独立校验事务身份和状态。IO 由组装层注入，不让公共目录层依赖事务实现。
+- [Iceberg Service](../../modules/catalog/transaction/src/iceberg/service.cpp) 实现 `Metadata` RPC，负责共享锁、原生文件 IO 和读取、事务请求，将管理及描述委托给目录路由和提供者。获取和结束读取保护可[分别复用专用的空闲连接](../design/metadata.md#metadata-read-initialization)，每次仍按原协议独立校验事务身份和状态。IO 由组装层注入，不让公共目录层依赖事务实现。
 
-目录管理、dispatcher 和内部提供者在独立 C++23 服务中分别构建；客户端/公共描述保持 C++17 可用。未重构旧 CatalogStore/ScanPlanner 路径，避免以本段对象整理替代其独立兼容工作。
+[运行时与构建目标](modules.md#iceberg-cpp-独立构建)说明独立进程和 standalone 如何组装同一 Service 与 NetworkServer，以及客户端与服务的工具链边界。
 
 ## 验证边界
 
-扩展既有 metadata_runtime 检查：v1 编码、v2 描述、无 pin/操作副作用、多 Catalog 重启与重放、历史布局及 bucket 参数、未知变换保真、畸形规格拒绝及描述与执行资格分离。布局测试使用独立元信息 fixture；受管分区读写验证见[内表指南](../guides/tables/internal.md#验证入口与范围)。既有 iceberg_store 覆盖原子提交接缝；最终验证结果记录在开发进展，源码实现不代替运行证据。
+下列测试源码分别覆盖客户端、值转换和服务运行时。实际通过范围以对应制品的运行报告为准。
+
+| 注册项 | 核查内容 |
+|---|---|
+| [metadata_client_unit](../../modules/catalog/metastore/tests/metadata_client_test.cpp) | 通过 FakeRpc 检查方法选择、预期表身份补全、取消传递与错误映射 |
+| [metadata_wire_unit](../../modules/catalog/metastore/tests/metadata_wire_test.cpp) | 检查字段身份、历史布局、能力顺序、可选计数和读取专用统计 |
+| [metadata_runtime](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) | 检查多 Catalog 隔离、重启和重放、固定版本描述无读取 pin、历史布局、bucket 参数、未知变换保真及畸形规格拒绝 |
+
+布局检查使用独立元信息夹具。受管分区读写和 `iceberg_store` 的提交验证见[内表指南](../guides/tables/internal.md#验证入口与范围)。
 
 
 ## 写入状态与操作回执

@@ -10,11 +10,25 @@ Shuffle 输出资格核验使用 Cluster 的 `CheckShuffleOutput(ShuffleBlockIde
 
 固定 gRPC 1.76.0，源码提交 `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`；依赖版本沿该提交的 gitlink 固定，官方源码归档 SHA-256 记录于 `scripts/grpc-sources.json`；BoringSSL 同一固定提交使用官方 GitHub 镜像的固定 SHA-256 归档，保留 main 的可选完整归档树摘要校验能力。准备及配置核对实际源码 provenance。主 C++17 与独立元信息 C++23 各自构建，不跨工具链链接对象。
 
-业务接口由按模块源定义组装的 `transport.proto` 的 `Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 服务声明，计划、表达式、Schema、Task 和结果清单使用 构建组装的 `values.proto` 的结构化消息。每项操作有自己的请求和响应；不存在 command/body 或 status/body 通用信封。PG 的本地 C ABI、保存计划、检查点及事务日志继续使用其各自的本地格式，不作为 RPC 正文传输。
+[协议组装清单](../../../cmake/protocol_sources.json)将各模块的 `.proto.inc` 片段分别组装为 `transport.proto` 和 `values.proto`。前者声明 `Transport`、`Worker`、`Cluster`、`Catalog`、`Metadata` 及各方法的请求和响应，后者提供计划、表达式、Schema、Task 和结果清单等共享值。PG 本地 C ABI、保存计划、检查点和事务日志各有独立格式。网络接口使用类型化消息，不提供通用 command/body 或 status/body 信封。
+
+`Catalog` 和 `Metadata` 虽在[同一份协议源](../../../modules/catalog/protocol/transport_catalog_commit.proto.inc)声明，却由[不同的服务入口](../modules.md#元信息服务的目录与对象访问)注册。即使两边都有 `BeginWrite`，也必须使用与目标服务匹配的客户端、请求和端点。
 
 Protobuf 消息 `DataType` 沿用既有字段号。[值适配器](../../../modules/foundation/transport/src/value_wire.cpp)按上下文解码，`from_wire` 返回逻辑标量，`storage_from_wire` 返回存储描述。存储的内部枚举固定为 STRUCT=19、LIST=20。STRUCT 的 `child_names(4)` 与 `children(5)` 等长；LIST 只有一个无名 `children`，`child_names` 必须为空。解码继续校验整棵类型树的深度、节点和参数，公共 SQL/PG Schema 仍拒绝内部类型。枚举与字段号不重排；缺少 LIST=20 的旧制品会拒绝 LIST，因此节点仍须使用匹配制品。这项值转换合同不授予跨 Task LIST 执行能力，实际准入仍由 [Task 协议](task.md)与原生片段合同决定。
 
-普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
+普通 gRPC 消息上限为 8 MiB 加 1 KiB，角色可有更小上限。队列或配额耗尽使用 `RESOURCE_EXHAUSTED`。传输不可达、超过截止时间或调用取消时，不能据此认定远端操作已回滚。Worker 客户端将进程代不符及 Attempt 不存在保留为 NetworkError，供调度核对。查询执行和消费错误的 SQLSTATE 随类型化响应传递。
+
+[Catalog 客户端](../../../modules/catalog/metastore/src/catalog_client_operations.hpp)把 `ABORTED` 解释为版本冲突，`ALREADY_EXISTS` 解释为其他冲突。[Metadata 客户端](../../../modules/catalog/metastore/src/metadata_client_operations.hpp)的 `exchange` 捕获 `RpcStatusError` 后按下表转换。`Metadata` 服务端的[错误转换](../../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)把未单列的领域错误转为 `FAILED_PRECONDITION`，客户端收到后归入 `Unknown`。
+
+| gRPC 状态 | `MetadataErrorCode` |
+|---|---|
+| `INVALID_ARGUMENT` | `Validation` |
+| `ALREADY_EXISTS`、`ABORTED` | `Conflict` |
+| `NOT_FOUND` | `NotFound` |
+| `DATA_LOSS` | `IO` |
+| `UNIMPLEMENTED` | `Unsupported` |
+| `PERMISSION_DENIED` | `PermissionDenied` |
+| 其他状态，包括 `FAILED_PRECONDITION` | `Unknown` |
 
 `Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。客户端在目标目录独占创建本次私有 `.lemo-download-<token>` 文件，完整取得并确认 stream OK、关闭文件后，用同目录硬链接原子发布且不覆盖现有目标，再移除私有暂存名；不承诺掉电持久化。目标预检不代替发布时的原子冲突检查，悬空符号链接同样属于已存在的目标。竞争、取消及失败只清理本次暂存文件，不截断、删除或接管其他下载及遗留 `.download` 路径；本地文件错误不改写为远端网络错误。发布成功后的暂存删除失败仍可能留下完整目标，不能因错误就删除目标。
 

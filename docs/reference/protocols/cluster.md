@@ -26,11 +26,13 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Hash 语义为 `duckdb_hash_2_0_0`，Remote 接受 10、12、13、14，Task 必须精确等于 `current_task_protocol`；实际派发再次核对当前格式代际 |
-| 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
+| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 `compatible` 要求 worker_id 匹配、DuckDB v2.0.0、Hash 语义为 `duckdb_hash_2_0_0`，Task 协议精确匹配 `current_task_protocol`，Remote 接受 10 或 12–15。注册、Task 结果、公共定义、广播元信息和结果归档协议各自最多为 1 |
+| 同 incarnation 能力稳定 | `require_same_capabilities` 核对重启证据及注册、Task、Remote、扫描准备、Task 结果、公共定义、广播元信息、结果归档、结果租约和状态通知能力。`resource_update` 单独检查资源版本不得倒退，槽位、线程、内存或资源配置变化须推进版本 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol_wire/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式要求结果保留协议精确为 2，直接消费 Registry 已核验、随 SchedulingWorker/SchedulingNode 交付的同 incarnation/registration 能力；0 或其他值明确拒绝，不从 Task/Remote 号推导支持。派发不再同步查询 Inventory，也不维护 Query 私有能力缓存 |
 | 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。调度调用者必须显式提供独立准备回调，不支持预留后的有状态准备入口。目标能力拒绝不构成全查询派发前预检 |
+
+[当前 Worker](../../../modules/cluster/worker/src/server.cpp) 上报 `remote_protocol=15`。注册能力与[Remote 文本版本](task.md#remote-输入与结果)分别判断。例如，仅增加 `scan_keys` 时文本可写成 Remote11，注册不接受 `remote_protocol=11`。扫描准备由 `scan_preparation_protocol=1` 单独声明。[提交客户端](../../../modules/cluster/worker/src/client.cpp) 在缺少该能力时省略 `scan_keys`，对共享读取、分段文件和原生 Shuffle 格式则分别要求 Remote 至少为 12、13、14。
 
 托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后按协商能力使用完整 SubmitTask 或定义提交，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约能力也由成员快照交付；Coordinator 已移除原 256 项缓存及派发期 Inventory 探测。
 

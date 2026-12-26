@@ -215,8 +215,10 @@ SELECT 直接使用 NativeQuery 编码。带目标的语句使用 `LEMO_STATEMEN
 | 4 DELETE / 5 UPDATE | 等值谓词的字段 ID 和整数值 |
 | 6 REWRITE / 7 REWRITE | 固定文件列表；v7 在文件数之前携带分区值 |
 | 8 INSERT | 表示类型化覆盖范围的 NativeQuery |
+| 9 IMPORT | 输入文件数（1–10,000），随后按出现顺序逐项保存带引号的路径 |
+| 10 IMPORT | 同样的列表编码，限定一个输入文件。解码时由版本恢复 `preserve_import_file=true` |
 
-目标须有有效固定快照。编解码均应用模式专用的目标、输入 Schema 和字段校验。完整准入以 [Statement 编解码器](../../../modules/query/plan/src/statement.cpp)为准；其文本版本与 [SubmitWritePlan 请求版本](frontend-master.md#计划提交与固定来源)分别校验。
+目标须有有效固定快照。编解码均应用模式专用的目标、输入 Schema 和字段校验。导入只允许完整复制声明的输入，不能与覆盖、重写或行级修改组合。路径及提交约束见[作业文件导入](frontend-master.md#作业文件导入)。完整准入以 [Statement 编解码器](../../../modules/query/plan/src/statement.cpp)为准；其文本版本与 [SubmitWritePlan 请求版本](frontend-master.md#计划提交与固定来源)分别校验。
 
 ## 测试隔离
 

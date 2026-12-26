@@ -72,8 +72,8 @@ Worker接纳后的canonical可用私有分段凭据共享公共字节；wire与�
 
 | 对象 | 当前格式 | 职责 |
 |---|---|---|
-| Task | v1 | 一份结构化任务外壳，计算形态和附加动作由字段表达 |
-| Remote | v14 | 输入位置、共享读取、来源证明及缓存资格；与 Task 格式分开 |
+| Task | v3 | `LEMO_TASK` 必须匹配 [current_task_protocol](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp)，计算形态和附加动作由字段表达 |
+| Remote | v15 上限，按实际字段选择 | 输入位置、共享读取、来源证明、缓存资格及可选的 Shuffle 输出资格核验 |
 | Result | v7 上限，按实际字段选择 | 完整 Attempt 输出清单与独立结果合同 |
 
 ### 统一 Task 外壳
