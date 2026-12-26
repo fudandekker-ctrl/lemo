@@ -24,6 +24,39 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
     assert hash_exchanges(repartitioned) > hash_exchanges(reused), (reused, repartitioned)
     print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
 
+    def check_branches(body):
+        from plan_description import input_summaries, stage_sections
+        expected = native_expected(body)
+        actual = query(body)
+        assert expected and numeric_bag(actual) == numeric_bag(expected.elements()), (body, actual, expected)
+        plan = distributed_explain(body)
+        ports = [row for stage in stage_sections(plan) for row in input_summaries(stage)
+                 if row['kind'] == '2']
+        left, right = [{(r['exchange'], r['producer_stage_id']) for r in ports if r['port'] == port}
+                       for port in ('1', '2')]
+        return actual, left, right
+
+    # Keep AQE and exchange reuse enabled together. Each left filter is
+    # distinct, while all six consumers require the same fixed right input.
+    body = ' UNION ALL '.join(
+        f'SELECT {i} AS branch,a.amount,b.user_id,b.amount FROM business.orders a '
+        f'JOIN business.native_values b ON a.user_id=b.user_id WHERE a.amount < {i}'
+        for i in range(3, 9))
+    actual, left, right = check_branches(body)
+    assert len(left) == 6 and len(right) == 1 and left.isdisjoint(right), (left, right)
+    print(f'PASS six Inner SMJ branches share one fixed right input, {len(actual)} rows match DuckDB', flush=True)
+
+    # The two branches read the same CTE on opposite sides of the join.
+    # Only the differently filtered inputs must stay separate.
+    body = ('WITH dim AS (SELECT user_id,amount FROM business.native_values) '
+            'SELECT a.amount,b.user_id,b.amount FROM business.orders a '
+            'JOIN dim b ON a.user_id=b.user_id WHERE a.amount < 2 UNION ALL '
+            'SELECT a.amount,b.user_id,b.amount FROM dim b '
+            'JOIN business.orders a ON a.user_id=b.user_id WHERE a.amount < 5')
+    actual, left, right = check_branches(body)
+    assert len(left) == len(right) == 2 and len(left & right) == 1, (left, right)
+    print(f'PASS inlined CTE on opposite join sides shares one input, {len(actual)} rows match DuckDB', flush=True)
+
 
 def run_join_trees(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
     def check_distributed_join_tree_shapes():

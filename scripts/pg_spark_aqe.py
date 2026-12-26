@@ -393,8 +393,7 @@ def _has_fragment(stage, kind):
     return bool(re.search(r'(?m)^(?:format ' + str(kind) + r' scope |region_fragment node \d+ format ' + str(kind) + r'$)', stage))
 
 
-def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enabled):
-    # Distinct left filters ensure only the grouped right side can be shared.
+def _check_join_branches(client, db, scan, endpoint, root, reuse_enabled):
     # Grouping on two keys requires a fresh Hash exchange on user_id after Final.
     def branch(left_filter, threshold):
         return ('SELECT l.amount,r.user_id,r.amount,r.n FROM business.orders l JOIN '
@@ -402,9 +401,11 @@ def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enable
                 f'GROUP BY user_id,amount HAVING count(*)>{threshold}) r '
                 f'ON l.user_id=r.user_id WHERE {left_filter}')
 
-    for name, threshold in [('same', 0), ('different', 1)]:
-        sql = (branch('l.amount IS NOT NULL', 0) + ' UNION ALL ' +
-               branch('l.amount IS NULL', threshold))
+    def scan_branch(left_filter, right_filter):
+        return ('SELECT l.amount,r.user_id,r.amount FROM business.orders l JOIN business.orders r '
+                f'ON l.user_id=r.user_id WHERE {left_filter}{right_filter}')
+
+    def check(sql, name, *, grouped=False, share_left=False, share_right=False, materialized=False):
         reference = Counter(tuple(None if v is None else str(v) for v in row)
                             for row in db.execute(sql.replace('business.orders', scan)).fetchall())
         assert any(None in row for row in reference) and max(reference.values()) > 1, reference
@@ -415,7 +416,7 @@ def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enable
         query_id, = set(observed) - previous
         observation = observed[query_id]
         plan = observation.execution_plan
-        (root / f'grouped-right-{name}.plan').write_text(plan)
+        (root / f'{name}.plan').write_text(plan)
         # UNION ALL can place both joins in a single stage. Count input
         # domains by port, including both sets of reads on a shared domain.
         ports = [row for stage in stage_sections(plan) if _has_fragment(stage, 65)
@@ -423,8 +424,9 @@ def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enable
         domains = [{(row['exchange'], int(row['producer_stage_id']))
                     for row in ports if row['port'] == port} for port in ('1', '2')]
         left, right = domains
-        shared = reuse_enabled and threshold == 0
-        assert len(left) == 2 and len(right) == (1 if shared else 2) and left.isdisjoint(right), ports
+        assert len(left) == (1 if materialized or (reuse_enabled and share_left) else 2), (name, ports)
+        assert len(right) == (1 if materialized or (reuse_enabled and share_right) else 2), (name, ports)
+        assert left.isdisjoint(right), (name, ports)
         reads = Counter()
         for row in ports:
             reads[row['port']] += int(row['shared_reads'])
@@ -436,14 +438,41 @@ def _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_enable
                 stage_id = int(line.split()[1])
             elif line.startswith('selected '):
                 selected[stage_id] += 1
-        # With reuse off AQE may replace the Final/Join stages. Each distinct
-        # Partial producer still has to execute once, in full.
-        partials = set().union(*(producer_stages(plan, s) for _, s in right))
-        assert len(partials) == len(right) and partials <= source_stages(plan), (partials, right)
-        assert all(selected[s] == expected[s] > 0 for s in partials), (partials, selected, expected)
+        # AQE can replace downstream joins. Check each actual scan producer,
+        # looking through the Final exchange only for the grouped variant.
+        sources = (set().union(*(producer_stages(plan, s) for _, s in right))
+                   if grouped else {s for _, s in right})
+        sources.update(s for _, s in left)
+        assert len(sources) == len(left) + len(right) and sources <= source_stages(plan), (sources, ports)
+        assert all(selected[s] == expected[s] > 0 for s in sources), (sources, selected, expected)
         if reuse_enabled:  # AQE off, all planned stages must actually run.
             assert selected == expected, (selected, expected)
-        print(f'PASS grouped right {name}, {len(rows)} rows, {len(right)} right producers', flush=True)
+        print(f'PASS {name}, {len(rows)} rows, {len(left)} left and {len(right)} right producers, '
+              f'{sum(selected[s] for s in sources)} selected source tasks', flush=True)
+
+    for name, different in [('same', False), ('different', True)]:
+        grouped = (branch('l.amount IS NOT NULL', 0) + ' UNION ALL ' +
+                   branch('l.amount IS NULL', int(different)))
+        fixed = (scan_branch('l.amount IS NOT NULL', '') + ' UNION ALL ' +
+                 scan_branch('l.amount IS NULL', ' AND r.amount > 10' if different else ''))
+        for kind, sql in [('grouped', grouped), ('scan', fixed)]:
+            check(sql, f'{kind}-right-{name}', grouped=kind == 'grouped', share_right=not different)
+
+        # Only y is filtered differently unless the second reader also filters x.
+        body = ('WITH pairs AS (SELECT l.user_id AS k,l.amount AS x,r.amount AS y '
+                'FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id) '
+                'SELECT k,x,y FROM pairs WHERE y IS NOT NULL UNION ALL '
+                'SELECT k,x,y FROM pairs WHERE y IS NULL')
+        check(body + (' AND x > 10' if different else ''), f'cte-left-{name}', share_left=not different)
+
+    # Both inputs remain identical across readers, but are different from
+    # one another. The two consumer projections must retain their own aliases.
+    pairs = ('(SELECT l.user_id AS k,l.amount AS x,r.amount AS y '
+             'FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id '
+             'WHERE l.amount IS NOT NULL) '
+             'SELECT k,x,y FROM pairs UNION ALL SELECT k,y,x FROM pairs')
+    check('WITH pairs AS ' + pairs, 'cte-both', share_left=True, share_right=True)
+    check('WITH pairs AS MATERIALIZED ' + pairs, 'cte-materialized', materialized=True)
 
 
 def _assert_branch_switches(observation, reuse_enabled):
@@ -565,7 +594,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     if reuse_switch is not None:
         _assert_branch_switches(observation, reuse_switch)
         _sync_after_result(client)
-        _check_grouped_right_branches(client, db, scan, endpoint, root, reuse_switch)
+        _check_join_branches(client, db, scan, endpoint, root, reuse_switch)
         mode = 'AQE off, Exchange reuse on' if reuse_switch else 'AQE on, Exchange reuse off'
         print(f'PASS PG dual branches ({mode}): {len(rows)} rows match DuckDB', flush=True)
         return

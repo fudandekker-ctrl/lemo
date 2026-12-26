@@ -163,6 +163,38 @@ void native_materialized_sharing() {
     }
     check(rejected_nested,"a real filter remains part of the nested CTE producer identity");
 
+    // A reused join input may rename columns, but a swap of same-typed
+    // columns inside the definition must still be visible to the comparison.
+    auto pair = make<c::LocalRelation>(c::LogicalPlan::Attributes{
+        make<c::AttributeReference>("x", duckdb::LogicalType::INTEGER),
+        make<c::AttributeReference>("y", duckdb::LogicalType::INTEGER)});
+    auto hash = make<e::exchange::ShuffleExchangeExec>(
+        make<c::HashPartitioning>(c::Expression::Children{pair->output()[0]}, 3), make<Planner>()->plan(pair).next());
+    hash->set_logical_link(pair);
+    auto materialized = make<c::Repartition>(1, true, pair);
+    materialized->set_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID, c::CTERelationDef::new_id());
+    const auto gather = [&](e::SparkPlan::Ptr input) {
+        auto result = make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(), input,
+            e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+        result->set_logical_link(materialized);
+        return result;
+    };
+    for (bool swap : {false, true}) {
+        auto view = make<e::ProjectExec>(e::ProjectExec::NamedList{
+            make<c::Alias>(hash->output()[swap ? 1 : 0], "a"),
+            make<c::Alias>(hash->output()[swap ? 0 : 1], "b")}, hash);
+        view->set_logical_link(pair);
+        view->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE, true);
+        auto branches = make<e::UnionExec>(e::SparkPlan::Children{gather(hash), gather(view)});
+        bool rejected = false;
+        try { reuse->apply(branches); }
+        catch (const std::invalid_argument &error) {
+            if (std::string(error.what()) != "native CTE definition changed between references") throw;
+            rejected = true;
+        }
+        check(rejected == swap, "only positional aliases preserve the materialized CTE definition");
+    }
+
     // A corrupt definition identity must fail the whole preparation, and the
     // next apply starts from an empty per-query producer map.
     auto changed_logical=make<c::Repartition>(1,true,make<c::OneRowRelation>());
