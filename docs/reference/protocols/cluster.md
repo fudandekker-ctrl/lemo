@@ -44,6 +44,12 @@
 
 Report 在成员锁内核对当前代次、能力、单调资源版本和预算后安装快照并续租，不反向访问 Worker。未知、失联或替换关系返回 reregister，非法 inventory 不续租。普通 Heartbeat 保留显式反向核对语义，不作为规模路径。内部节点与工具使用匹配构建，不降级到旧信封。
 
+[ClusterRegistry](../../../modules/cluster/membership/src/registry.cpp) 先排除过期的 inventory 快照。对同一实例的新快照，资源版本不能倒退。槽位、线程数、内存或完整配置发生变化时，版本必须严格递增。Worker 更新请求按预期版本加一，Master 收到的相邻两份上报可以跨过中间版本。拒绝变更时保留原容量和预留，参见[成员账本断言](../../../modules/cluster/membership/tests/registry_contract_test.cpp)。
+
+[资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在 `applied` 或成功恢复旧配置的 `failed` 状态报告 `resource_ready=true`。`applying`、`draining` 和 `unavailable` 均报告 false。[成员状态判定](../../../modules/cluster/membership/src/registry.cpp)优先检查管理排空，再检查注册准备，最后按资源就绪状态选择 `alive` 或 `updating`。只有 `alive` 成员可新增预留。槽位缩减不会移除仍在使用的预留。
+
+[注册循环](../../../modules/cluster/worker/src/registration.cpp)在本地保存上报时的版本和更新请求 ID。收到有效确认后，Worker 只在 registration 仍匹配时推进确认状态。线程调整等待对应请求的上报得到确认，此时上报的仍可为旧版本。新版本生效后须由后续上报确认。单次提交的 [RSS 检查](../../design/worker.md#worker-process-memory-admission)独立于资源版本和成员状态。
+
 ### 注册准备能力
 
 WorkerInventory 新增 registration_protocol、installed_registration、registration_ready、retiring_attempts。托管 Worker 声明协议 1；未声明的旧能力及显式无注册循环 fixture 为 0，保留原准入语义，不据此声称具备重入清理保证。能力在 incarnation 内固定。协议 1 注册后必须报告已安装当前 registration 且 ready、retiring_attempts=0 才能进入可派发状态；否则为 reconciling，心跳正常续租。draining/updating 与该准备门禁分别维护，drain/resume 不可绕过准备。

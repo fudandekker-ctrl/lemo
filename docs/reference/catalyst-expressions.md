@@ -2,6 +2,8 @@
 
 本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。当前 C++ Spark 规划链的 LP 和 PP 使用这些表达式节点；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
 
+核对类型转换时，先区分[入口的结果定型](#conditional-result-binding)、[分析器按配置选择的转换规则](catalyst-rules.md#native-read-type-coercion)和[原生 Cast 绑定检查](#bound-cast-admission)。独立表达式测试覆盖的输入可能比 SQL 入口更窄。
+
 ## 原构造入口的准备与消费
 
 And 与 Literal 使用永久表达式节点类型，经 [NodeFactory](../../modules/query/catalyst/include/lemo/catalyst/trees/planning_fields.hpp) 在当前 `PlanningOwnerAccess` 下准备 Origin、孩子引用及输入字段，再由受 `nothrow` 静态约束的 consuming 构造器消费 `GCArgs`。孩子及其他规划引用保存为可追踪 Member，局部返回值为 Borrow；不使用旧公开构造器或 shared 图桥。And 仍允许未解析或类型待检查的描述，不把 Analyzer 的 Boolean 检查前移。Literal 单值入口先构造原生注释再验证，显式注释入口按实际类型校验；Value 和注释以具体原生资格保存，true/false 通过同一 owner 的受控服务创建。构造与寿命合同归[Tree owner](catalyst-trees.md#现有节点的构造准备)。早期 shared 图首批记录中的 catalyst_expressions、catalyst_literal 和 catalyst_combine_filters 仅证明对应制品的原场景，不能认证当前 Member/collector 或全部派生类。
@@ -22,13 +24,13 @@ AttributeReference 与 Alias 同样通过 NodeFactory 的 prepare/GCArgs 路径�
 | `sql/api/.../util/AttributeNameParser.scala` 与 unresolved.scala 的 quoted/quotedString | [attribute_name_parser.hpp](../../modules/query/catalyst/include/lemo/catalyst/util/attribute_name_parser.hpp)、[实现](../../modules/query/catalyst/src/expressions/attribute_name_parser.cpp)、UnresolvedAttribute 静态 helper | 点号分段、完整反引号段/转义、单段不处理、语法错误条件；不是 SQL Parser |
 | `BoundAttribute.scala`：BoundReference / BindReferences；`expressions/package.scala`：AttributeSeq.indexOf | [bound_attribute.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/bound_attribute.hpp)、[实现](../../modules/query/catalyst/src/expressions/bound_attribute.cpp) | 全 ExprId→第一个输入槽位、输入 nullable、强制/容忍缺失、批量绑定及 BoundReference 叶子；AttributeSeq 候选及最终解析见下文，嵌套支持受已移植 ExtractValue 节点限制 |
 | `literals.scala`：Literal / LiteralTreeBits | [literal.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/literal.hpp)、[实现](../../modules/query/catalyst/src/expressions/literal.cpp) | 常量叶子、foldable、nullable、Boolean/NULL 模式和单例；值/类型/相等/哈希/格式化采用 DuckDB 原生合同 |
-| `SortOrder.scala`：SortDirection / NullOrdering / SortOrder | [sort_order.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/sort_order.hpp)、[实现](../../modules/query/catalyst/src/expressions/sort_order.cpp) | 封闭方向/NULL 顺序、主键与等价键 children、satisfies/前缀满足、树改写和诊断；完整原生类型可排序性检查仍未接入，节点不作为已解析算子使用 |
-| `Expression.scala`：BinaryOperator；`predicates.scala`：BinaryComparison / EqualTo / EqualNullSafe | [binary_operator.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_operator.hpp)、[binary_comparison.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_comparison.hpp)、[实现](../../modules/query/catalyst/src/expressions/binary_comparison.cpp) | 同类型/允许类型检查顺序、Boolean 比较、标准/NULL-safe 区分、严格 hash 顺序 canonicalization、原生事实及局部编译；其余比较家族尚未移植 |
+| `SortOrder.scala`：SortDirection / NullOrdering / SortOrder | [sort_order.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/sort_order.hpp)、[实现](../../modules/query/catalyst/src/expressions/sort_order.cpp) | 封闭方向/NULL 顺序、主键与等价键 children、satisfies/前缀满足、树改写和诊断；原生类型检查与绑定失效条件见[排序描述](#排序描述与满足关系) |
+| `Expression.scala`：BinaryOperator；`predicates.scala`：BinaryComparison / EqualTo / EqualNullSafe | [binary_operator.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_operator.hpp)、[binary_comparison.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_comparison.hpp)、[实现](../../modules/query/catalyst/src/expressions/binary_comparison.cpp) | 同类型/允许类型检查顺序、Boolean 比较、标准/NULL-safe 区分、严格 hash 顺序 canonicalization、原生事实及局部编译；已定义 EqualTo、EqualNullSafe 及四种大小比较，见[比较表达式](#binaryoperator-与比较表达式) |
 | `stringExpressions.scala`：String2StringExpression / Empty2Null | [string_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/string_expressions.hpp) | 字符串输入标记/child 类型、空字节串转 NULL 描述及原生单次求值；Upper/Lower 另见下文，其余字符串接线按独立条目及 LP-BOUND-07 登记；文件写入用途和通用排序剥离证明未迁入 |
 | `stringExpressions.scala`：ConcatWs | [string_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/string_expressions.hpp) | 可变参数/ImplicitCastInputTypes、首 separator 类型及 NULL 性、GC/复制身份；标量参数使用可变参数签名、显式 Cast 和原生绑定数据校验，数组入口仍待完成，见 [LP-BOUND-74](planning-kernel.md#bound-concat-ws) |
-| `datetimeExpressions.scala`：Extract 主构造 | [datetime_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/datetime_expressions.hpp) | RuntimeReplaceable/InheritAnalysisRules，field/source 原参数及单 replacement 分析孩子、SQL alias/身份/换子；节点主构造见 [LP-BOUND-75](planning-kernel.md#bound-extract-node)；固定字段/DATE adapter 与私有原生改绑、NULL/类型资格见 [LP-BOUND-76](planning-kernel.md#bound-date-extract)，非时区 TIMESTAMP/TIME 与实际输入类型、PG 原生结果回填见 [LP-BOUND-80](planning-kernel.md#bound-temporal-extract)；时区/interval 等其余时间输入及 Spark DatePart/createExpr 构造仍未接、未运行 |
+| `datetimeExpressions.scala`：Extract 主构造 | [datetime_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/datetime_expressions.hpp) | RuntimeReplaceable/InheritAnalysisRules，field/source 原参数及单 replacement 分析孩子、SQL alias/身份/换子；节点主构造见 [LP-BOUND-75](planning-kernel.md#bound-extract-node)；固定字段/DATE adapter 与私有原生改绑、NULL/类型资格见 [LP-BOUND-76](planning-kernel.md#bound-date-extract)，非时区 TIMESTAMP/TIME 与实际输入类型、PG 原生结果回填见 [LP-BOUND-80](planning-kernel.md#bound-temporal-extract)；原生 LP 的 INTERVAL 见 [LP-BOUND-91](planning-kernel.md#bound-interval-extract)，PG 入口不包含 INTERVAL。时区及 Spark DatePart/createExpr 构造另需核实 |
 | `Cast.scala`：Cast 规划节点 | [cast.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/cast.hpp)、[实现](../../modules/query/catalyst/src/expressions/cast.cpp) | 原生 CAST/TRY_CAST 描述、显式绑定事实、模式/上下文/重绑定及局部编译；Spark 转换内核/LEGACY 规则不迁移，完整语义环境与精确 NULL 事实仍待接入 |
-| `ExpectsInputTypes.scala`：ExpectsInputTypes / ImplicitCastInputTypes | [expects_input_types.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/expects_input_types.hpp)、[实现](../../modules/query/catalyst/src/expressions/expects_input_types.cpp) | 输入要求、zip 首个类型失败、隐式转换标记；当前后端要求支持 ANY/精确 LogicalType/原生 IsIntegral/VARCHAR，其余抽象类型族及隐式转换规则尚未接通 |
+| `ExpectsInputTypes.scala`：ExpectsInputTypes / ImplicitCastInputTypes | [expects_input_types.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/expects_input_types.hpp)、[实现](../../modules/query/catalyst/src/expressions/expects_input_types.cpp) | 输入要求、zip 首个类型失败、隐式转换标记；当前后端要求支持 ANY/精确 LogicalType/原生 IsIntegral/VARCHAR，[ImplicitTypeCasts](catalyst-rules.md#implicit-type-coercion)已进入读分析批次，仍按原生服务支持的类型决定是否转换 |
 | `complexTypeExtractors.scala`：ExtractValue / GetStructField / GetArrayStructFields / GetMapValue | [complex_type_extractors.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/complex_type_extractors.hpp)、[实现](../../modules/query/catalyst/src/expressions/complex_type_extractors.cpp) | 抽取模式/NULL intolerant、一元形状、ordinal、显示名、childSchema 惰性读取和规范化；数组 field/ordinal/numFields/containsNull 描述；精确嵌套事实及其余抽取家族未迁移 |
 | `predicates.scala`：Predicate；`nullExpressions.scala`：IsNull / IsNotNull | [predicates.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/predicates.hpp)、[null_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/null_expressions.hpp) | Boolean 类型、一元形状、非 nullable 与 NULL_CHECK、子表达式属性/引用传播、复制/规范化及 SQL 诊断；求值不移植到 C++ 规划器 |
 | `namedExpressions.scala`：NamedExpression / ExprId | [expr_id.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/expr_id.hpp)、[named_expression.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/named_expression.hpp) | UUID + 进程内原子编号；完整身份相等、编号哈希；命名表达式不折叠，qualifiedName / qualifier / metadata / toAttribute / newInstance |
@@ -73,7 +75,7 @@ AttributeReference 与 Alias 同样通过 NodeFactory 的 prepare/GCArgs 路径�
 
 源 InSet interpreted eval 的 NaN 分支在 hasNull 之前返回 hasNaN（665–670），genCodeWithSet 的未命中路径则可设置 NULL（735–739）；“NaN 探针、集合无 NaN 但有 NULL”在已读 NaN 矩阵中没有断言。这是静态源路径差异，未运行 JVM 复现，不据此新增 C++ evaluator 或声称两条源执行路径一致。
 
-实施顺序固定为：永久 In/InSet 描述及原生常量集合身份资格 → 原生绑定/完整 Task 执行及元信息验证 → OptimizeIn 独立规则 → FilterEstimation 原消费者。前两项需覆盖空/NULL/重复、collation、NaN/±0、集合值、非确定性/异常及改写后绑定失效；后两项再验证规则开关、严格阈值和原始集合统计。In 的实际实现与验证边界见下节；其余项目不因源码核查而算作已实现或测试已运行，[Filter 主估算器](catalyst-logical-plan.md#filter-estimation)已接入，[Join CBO](catalyst-logical-plan.md#join-estimation)已接入，生产入口仍未闭合。
+历史核查顺序为 永久 In/InSet 描述及原生常量集合身份资格 → 原生绑定/完整 Task 执行及元信息验证 → OptimizeIn 独立规则 → FilterEstimation 原消费者。前两项需覆盖空/NULL/重复、collation、NaN/±0、集合值、非确定性/异常及改写后绑定失效；后两项再验证规则开关、严格阈值和原始集合统计。In 的实际实现与验证边界见下节；其余项目不因源码核查而算作已实现或测试已运行，[Filter 主估算器](catalyst-logical-plan.md#filter-estimation)已接入，[Join CBO](catalyst-logical-plan.md#join-estimation)已接入。生产路径使用统计的条件见[成本重排](catalyst-rules.md#cost-based-join-reorder)。
 
 <a id="in-native"></a>
 ## In 永久描述与原生绑定
@@ -103,13 +105,13 @@ LiteralValueSet 是原生常量**描述**集合，没有逐行 membership 求值
 
 [独立验证](../../modules/engine/duckdb/tests/in_set_test.cpp)覆盖原始集合顺序无关、NaN/±0/NULL、精确类型/collation 与真实 DECIMAL 类型参数哈希碰撞、BLOB 内嵌 NUL、嵌套 NULL、标量/嵌套 VARIANT 表示差异、不可变别名/移动，及 unary/pattern/references、复制/孩子改写、实际改变 child 的 canonicalization、过期绑定、unresolved/截断诊断。真实原生执行覆盖空集合单一语义及ANSI独立性、NULL 三值、Double/Float NaN、signed zero、BLOB/LIST/STRUCT/38位 DECIMAL、10种整数类型极值的常量专用绑定、nocase 混合批次、volatile/error probe 与共享常量错误边界；原始集合大小/hash 在绑定和执行后保持。不能把这些测试外推为所有 collation、UDF 或类型全集证明。
 
-[完整 Task 夹具](../../modules/engine/duckdb/tests/spark_unary_test.cpp)再将长 InSet 放入永久 ProjectExec→FilterExec，经单棵原生 Task 树执行，检查精确结果袋、一次输入构造及 raw hset 保留；没有启动真实分布式 Task。[ConstantFolding 组合验证](../../modules/engine/duckdb/tests/constant_folding_test.cpp)另经真实规则/evaluator 检查 TRUE/NULL 折叠、开关关闭后描述仍合法、输入依赖保持、普通错误上抛及条件分支延迟失败标签。默认 collation/目录变化的完整 BindingEnvironment、StatementProperties、默认 Analyzer/Optimizer、完整生产 CBO、生产切换/Stage/AQE/恢复仍未闭合。原生 hash fixture 的源码核对与独立审阅不等于运行上游 JVM/DuckDB 测试套件。
+[完整 Task 夹具](../../modules/engine/duckdb/tests/spark_unary_test.cpp)再将长 InSet 放入永久 ProjectExec→FilterExec，经单棵原生 Task 树执行，检查精确结果袋、一次输入构造及 raw hset 保留；没有启动真实分布式 Task。[ConstantFolding 组合验证](../../modules/engine/duckdb/tests/constant_folding_test.cpp)另经真实规则/evaluator 检查 TRUE/NULL 折叠、开关关闭后描述仍合法、输入依赖保持、普通错误上抛及条件分支延迟失败标签。这些组合测试未覆盖默认 collation 或目录变化后的完整绑定环境、StatementProperties、生产查询的分析与优化、Stage、AQE 或恢复。原生 hash fixture 的源码核对与独立审阅不等于运行上游 JVM/DuckDB 测试套件。
 
 ## DuckDB 与 C++ 适配
 
 `lemo_catalyst` 依赖 Threads 与 `lemo_planning_heap`，后者提供统一 owner/collector 宿主；`lemo_catalyst_expressions` 公开依赖 `lemo_catalyst` 及 `lemo_duckdb_types`，实际模块归属见[模块参考](modules.md)。表达式直接使用固定 DuckDB 的 LogicalType，不建立 Spark DataType 的另一份计算类型权威。Metadata 是编译器列注释，不是 SQL Value，也不用于数据行传输。
 
-Expression 没有 C++ eval、InternalRow 或 Java codegen。计算、常量折叠的实际求值、函数/UDF 属性、转换、聚合状态和 spill 由 DuckDB 语义桥接/Task backend 提供。独立 [DuckDB 语义服务](planning-kernel.md#自有-lp-的局部语义绑定基础)已从原型库拆出，首批[永久表达式原生编译](planning-kernel.md#永久表达式的局部原生编译)已接通；函数/CAST/聚合的事实尚未回填正式节点；这里的抽象默认传播不代替对实际 DuckDB 函数的事实绑定。Generator 的 LIST(元素 STRUCT) 是 DuckDB 类型表达，行生成及 terminate 也交给完整 Task。
+Expression 没有 C++ eval、InternalRow 或 Java codegen。计算、常量折叠的实际求值、函数/UDF 属性、转换、聚合状态和 spill 由 DuckDB 语义桥接/Task backend 提供。独立 [DuckDB 语义服务](planning-kernel.md#自有-lp-的局部语义绑定基础)已从原型库拆出，首批[永久表达式原生编译](planning-kernel.md#永久表达式的局部原生编译)已接通；[标量函数](#native-callable)、[Cast](#bound-cast-admission)和[聚合](#native-aggregate-functions)分别保存原生定义或绑定事实。判断具体表达式的稳定性和异常行为须核对这些事实。Generator 的 LIST(元素 STRUCT) 是 DuckDB 类型表达，行生成及 terminate 也交给完整 Task。
 
 Scala trait 组合以 C++ 单继承、显式 children/copy 方法表达。NamedExpression 与 Attribute/Alias 的职责仍分开；不会为了复用 shape 类而丢失命名身份。ExprId 的 JVM UUID 改为本进程随机 UUID；跨实例还原必须保留传入的完整 UUID 和编号，不能仅保存编号。其哈希及其他结构哈希仅用于进程内容器，不要求和 JVM 数字相同，不承担 wire 或计划身份。
 
@@ -127,7 +129,7 @@ C++ 以运行时接口加模板组合保留单个 Expression，具体节点在�
 
 ## String2StringExpression 与 Empty2Null
 
-实际核读固定 stringExpressions.scala 的 String2StringExpression / Empty2Null，以及其在 AliasAwareOutputExpression 中的排序剥离用途；V1WriteCommandSuite 的空串/NULL 分区场景作为来源语义证据读取，没有迁移文件写入流程。C++ [string_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/string_expressions.hpp)保留 unary 形状、ImplicitCastInputTypes、VARCHAR（含 collation）输入要求、child 原生类型、nullable=true、复制与子表达式属性；不在 C++ 定义 convert/eval/codegen。String2StringExpression 不会擅自把 nullIntolerant 改成 true，Upper/Lower 已补永久描述及 native 定义，见[下节](#upper-lower)；其余字符串函数仍未迁移。
+实际核读固定 stringExpressions.scala 的 String2StringExpression / Empty2Null，以及其在 AliasAwareOutputExpression 中的排序剥离用途；V1WriteCommandSuite 的空串/NULL 分区场景作为来源语义证据读取，没有迁移文件写入流程。C++ [string_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/string_expressions.hpp)保留 unary 形状、ImplicitCastInputTypes、VARCHAR（含 collation）输入要求、child 原生类型、nullable=true、复制与子表达式属性；不在 C++ 定义 convert/eval/codegen。String2StringExpression 不会擅自把 nullIntolerant 改成 true，Upper/Lower 已补永久描述及 native 定义，见[下节](#upper-lower)。其他文本函数按各自入口登记，例如 [TRIM](planning-kernel.md#trim-binding-contract) 和 [CONCAT_WS](planning-kernel.md#bound-concat-ws)。
 
 局部编译使用固定 DuckDB invoke/lambda 计算输入一次，原生 strlen 读字节长度，再由原生 CASE 返回同类型 NULL 或输入引用。核读固定 v2.0.0 src/function/scalar/string/length.cpp 的 StrLenOperator/StrlenFun：strlen 返回原字符串字节数，返回类型 BIGINT；复用此前核读的 invoke 求值/槽位合同。没有 native 值导出、规划器字符串计算或普通表达式物化。`catalyst_project` 验证空串/中文/NULL/错类型、单次求值；排序剥离的适用性仍须独立证明，见[Project 适配](catalyst-logical-plan.md#project-alias-ordering)，不能从能够计算 Empty2Null 推导可无条件保留排序。
 
@@ -143,7 +145,7 @@ C++ 以运行时接口加模板组合保留单个 Expression，具体节点在�
 
 [BinaryBindingCheckScope](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_operator.hpp) 依赖规划堆的固定单一 owner 线程。每次进入分配新的线程内序号，嵌套返回或异常退出时恢复外层序号。节点只记最近成功的序号，内层覆盖后外层重新校验。作用域外和序号耗尽时始终重查，共享堆上的后续请求也不能命中先前的序号。
 
-独立语义库 `bind_native_comparison` 沿固定 DuckDB v2.0.0 [bind_comparison_expression.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/expression/bind_comparison_expression.cpp) 的类型校验和 PushCollation 路径，调用 [comparison.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/comparison/comparison.cpp) 的 BoundComparisonExpression.Create；NULL-safe 对应 IS NOT DISTINCT FROM，四个大小关系对应原生比较函数。当前要求显式完成两边定型，完整 Analyzer common-type / coercion 尚未接入；绑定失败、类型不相容或事实变化明确拒绝，不回退整体 Planner 或 Gather。类型级绑定不等于所有原生类型、扩展和 UDF 都已取得执行证明。
+独立语义库 `bind_native_comparison` 沿固定 DuckDB v2.0.0 [bind_comparison_expression.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/expression/bind_comparison_expression.cpp) 的类型校验和 PushCollation 路径，调用 [comparison.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/comparison/comparison.cpp) 的 BoundComparisonExpression.Create；NULL-safe 对应 IS NOT DISTINCT FROM，四个大小关系对应原生比较函数。当前要求显式完成两边定型，[分析期字符串提升](catalyst-rules.md#native-read-type-coercion)仍需满足原生类型条件；绑定失败、类型不相容或事实变化明确拒绝，不回退整体 Planner 或 Gather。类型级绑定不等于所有原生类型、扩展和 UDF 都已取得执行证明。
 
 [Not](../../modules/query/catalyst/include/lemo/catalyst/expressions/boolean_expressions.hpp) 保留 Predicate / UnaryExpression / ImplicitCastInputTypes 家族、Boolean 要求、NOT pattern、子表达式 NULL 性与 nullIntolerant。它只声明转换要求，不自行转换。规范化按源码对四种大小关系取补关系，Not(EqualTo) 与双重 Not 保留原形，优化规则责任不挪到节点。执行构造 DuckDB BoundOperatorExpression(OPERATOR_NOT)，核读原生 execute_operator.cpp 的 VectorOperations.Not 路径；不复制 JVM 的值计算。
 
@@ -155,7 +157,7 @@ C++ 以运行时接口加模板组合保留单个 Expression，具体节点在�
 
 实际核读固定 Spark Cast.scala 的节点字段、复制、模式、SupportQueryContext、resolved、canonicalized、nullable 及相邻计算代码，并读取 CastSuiteBase 的 NULL/数值/字符串/结构/集合转换，TryCastSuite 全文（尤其 TRY_CAST 不捕获 child 异常），以及 ANSI on/off suite 的模式入口。这里只移植规划节点职责和必要后端适配，不复制 Spark Cast 的值转换内核、类型提升表、JVM 时区实现或 LEGACY 转换行为。
 
-[Cast 描述](../../modules/query/catalyst/include/lemo/catalyst/expressions/cast.hpp)与[实现](../../modules/query/catalyst/src/expressions/cast.cpp)保留 unary child、target type、模式、CAST pattern、结构身份、复制/规范化与错误上下文；模式为 DuckDB 原生 CAST / TRY_CAST。源 SQLConf 的配置责任由后续 Analyzer/adapter 的查询配置快照承担，不另立全局设置。Spark 节点级 timeZoneId 不迁成第二个时区计算域；实际转换依赖原生会话，完整 BindingEnvironment 及其时区/扩展身份仍待接线，当前证据仅限同一原生环境。
+[Cast 描述](../../modules/query/catalyst/include/lemo/catalyst/expressions/cast.hpp)与[实现](../../modules/query/catalyst/src/expressions/cast.cpp)保留 unary child、target type、模式、CAST pattern、结构身份、复制/规范化与错误上下文；模式为 DuckDB 原生 CAST / TRY_CAST。查询级 SQLConf 控制分析规则的选择，节点自身保留 Native 或 Try 模式，不另立全局设置。Spark 节点级 timeZoneId 不迁成第二个时区计算域；实际转换依赖原生会话，完整 BindingEnvironment 及其时区/扩展身份仍待接线，当前证据仅限同一原生环境。
 
 节点构造时可以只描述目标，但在取得原生事实前保持未解析，foldable/deterministic 保守为 false、throwable 保守为 true。`CatalystExpressionCompiler.bind_cast` 用原生 BoundReference 代替真实孩子进行类型级绑定，不计算真实常量或调用全局关系 Planner；得到输入/目标/mode、consistent/volatile/can_throw 和 PropagatesNullValues 的不可变事实后构造新节点。另有实际 no-op 的 identity 和默认内置 numeric 范围的 safe_numeric_widening 事实，参与身份/hash，供 [SimplifyCasts](catalyst-rules.md#simplify-casts) 消费；它们不把通用 Cast.nullable 改成精确推导。无函数指针、bind data 或连接状态放入规划树。事实与当前孩子类型（包括 collation）、目标、mode 必须一致；重写改变孩子类型后旧事实失效，须重新绑定。绑定前后结构相等可区分，避免 TreeNode 的相等复用丢掉分析进展；clone/withNewChildren 和普通 canonicalization 保留相应身份。
 
@@ -172,7 +174,9 @@ Cast 现可额外保存不可变 `target_annotations`，对应 Spark Cast 的 da
 <a id="bound-cast-admission"></a>
 ### PG 绑定目标与分析后的 Cast 交接（源码已写入，未运行）
 
-实际调用链为 [绑定块适配](planning-kernel.md#bound-query-block-ingress)按 PG 给定的集合输出位置/目标类型构造 Cast → `CatalystExpressionCompiler.bind_cast` → `validate_native_analyzer_read_plan` → Optimizer Before/After 检查 → 原生 Project 编译。Analyzer 不再另设只允许 BIGINT→INTEGER 的转换表；与优化后准入一致，先要求 `binding_matches_input()`，再用当前连接的类型级绑定核对全部 `NativeCastBinding` 事实，并实际编译原表达式。普通 CAST/TRY_CAST 沿节点已有模式交接，目标类型和注释仍由原调用方声明，支持资格最终由原生 binder/compiler 与后端决定，不表示 PG 任意类型均可执行。
+[绑定块适配](planning-kernel.md#bound-query-block-ingress)按集合输出位置和 PG 给出的目标类型构造 Cast。[标量入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)也会在对齐 CASE 或 COALESCE 的结果时插入 Cast。两条路径都通过 CatalystExpressionCompiler.bind_cast 取得类型级绑定。
+
+[分析期读检查](../../modules/query/native_planning/src/catalyst_ingress/catalyst_read_checks.cpp)先检查 binding_matches_input()，再用当前连接重绑并比较完整 NativeCastBinding。普通表达式在可见输入作用域编译。含规划子查询或聚合调用的转换须先核对实际子节点，不能在聚合提取或子查询处理之前直接编译整个表达式。后续优化器与原生 Project 仍按各自输入复核。可选的 SimplifyCasts 关闭时，同样要求实际转换合法。
 
 `bind_cast` 的探针是 BoundReference，不求值真实孩子。已有字段身份/作用域递归检查仍执行，未绑定、当前源类型/目标/mode 不匹配或消费连接产生不同事实都直接失败，不通过改写或吞错把它们放行；相同类型的 ExprId/别名改写可保留原事实，类型变化必须由产生新表达式的原适配器/规则显式绑定。本包不新增全局重绑阶段，不装配名称/星号/View 解析，也不调用旧全局 Planner。
 
@@ -186,7 +190,7 @@ Predicate 使用 C++ 模板 mixin 组合已有 Expression 形状，提供 DuckDB
 
 这两个节点并非 null-intolerant：输入 NULL 正是它们处理的情况，不能因输出非 NULL 就推断输入非 NULL。foldable、deterministic、throwable 和 references 按原 UnaryExpression/Expression 合同传播，canonicalized 继续使用子表达式的身份；不在规划器手写 truth-value 计算、InternalRow 或 JVM codegen。后续原生绑定/Task backend 必须构造 DuckDB 的 NULL 检查表达式，不能靠重新解析诊断 SQL 执行。
 
-[null_predicates_test.cpp](../../modules/query/catalyst/tests/null_predicates_test.cpp) 经 runner `catalyst_null_predicates` 验证 12 种 DuckDB 类型及可空/非空属性、未解析孩子、NULL_CHECK、引用、属性传播、语义/结构相等、子替换和 arity、clone 与诊断。测试的 Probe 仅提供属性事实，不进行值计算。该描述测试不运行上游 JVM 求值或 Task backend；首批 DuckDB 原生批次执行另见[编译接缝](planning-kernel.md#永久表达式的局部原生编译)。ConstraintHelper 和实际优化规则仍待接入。
+[null_predicates_test.cpp](../../modules/query/catalyst/tests/null_predicates_test.cpp) 经 runner `catalyst_null_predicates` 验证 12 种 DuckDB 类型及可空/非空属性、未解析孩子、NULL_CHECK、引用、属性传播、语义/结构相等、子替换和 arity、clone 与诊断。测试的 Probe 仅提供属性事实，不进行值计算。该描述测试不运行上游 JVM 求值或 Task backend；首批 DuckDB 原生批次执行另见[编译接缝](planning-kernel.md#永久表达式的局部原生编译)。规划约束与优化消费者见[计划约束](catalyst-logical-plan.md#query-plan-constraints)和 [NullPropagation](catalyst-rules.md#null-propagation)。
 
 ## 条件表达式与 Coalesce
 
@@ -194,9 +198,21 @@ Predicate 使用 C++ 模板 mixin 组合已有 Expression 形状，提供 DuckDB
 
 ConditionalExpression 的 foldable 最终由所有孩子决定；即使 Coalesce 的首项为非 NULL 常量，也不能据此跳过后续非 foldable 孩子的属性。Coalesce 只保证第一项必执行，多于一项时全部孩子构成一个有序 branch group；替换必执行输入只改前缀、保留其余孩子。nullable 为所有孩子 nullable 的合取，不是 null-intolerant。空节点可先构造，但参数检查与类型访问会拒绝；同类型失败返回 DATA_DIFF_TYPES，不自行猜测共同类型。
 
-ComplexTypeMergingExpression 保留惰性输入类型及结果类型合同。适配后的孩子须已具有同一 DuckDB LogicalType（含 collation）；Spark mergeInternalDataTypes 的嵌套 containsNull 标志不另建为一套 Spark 类型。隐式转换和定型交 DuckDB 绑定，当前尚未接入完整 Analyzer coercion；正式 Cast 描述及原生绑定见上节。因此 mixed-type Coalesce 当前明确未解析，不能把这个检查当作完整 SQL 类型推导。异常条件保留类别文字，完整 Spark 错误格式与 PG 映射尚未移植。
+<a id="conditional-result-binding"></a>
+### CASE 与 COALESCE 的结果定型
 
-[conditional_test.cpp](../../modules/query/catalyst/tests/conditional_test.cpp) 经 `catalyst_conditional` 验证分支/必执行输入、属性、类型拒绝、顺序和树复制。真实求值由原生 OPERATOR_COALESCE 承担，按[固定 DuckDB execute_operator.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/expression_executor/execute_operator.cpp) 仅将仍为 NULL 的行交给后续孩子；该源码已核读。`catalyst_duckdb` 验证混合 NULL/VARCHAR 批次、常量短路，以及混合批次中未选中行的失败 CAST 不执行、选中后报错。CAST 仅在测试中注入原生表达式探测后端，正式 Catalyst Cast 描述仍未实现；没有 C++ 值求值、ConstantFolding 或 EquivalentExpressions 规则迁移声明，也未运行 JVM/codegen 测试。
+ComplexTypeMergingExpression 惰性读取输入和结果类型。直接构造的 Coalesce 需要输入已具有相同的 DuckDB LogicalType（含 collation），异型孩子不能直接通过节点检查。Spark 的嵌套 containsNull 信息由规划侧注释承载。
+
+[NativeQuery 标量入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)先构造节点。初次类型检查失败时，按表达式选择共同类型。
+
+| 输入 | 要求与转换范围 |
+|---|---|
+| CASE | 条件必须是 BOOLEAN。find_native_conditional_common_type 只合并各分支的结果值及 ELSE，保留条件和求值顺序。 |
+| COALESCE | 至少一个参数。find_native_function_argument_common_type 根据函数和全部参数确定结果类型。 |
+
+align_scalar_results 保留已匹配目标类型及注释的孩子，对其他孩子创建并绑定 Cast。找不到共同类型或重建后类型检查仍失败时拒绝。这里的定型发生在入口，独立的 [CaseWhenCoercion / IfCoercion](catalyst-rules.md#conditional-type-coercion) 有自己的服务要求。完整 Spark 错误格式及 PG 映射仍需单独核对。
+
+[conditional_test.cpp](../../modules/query/catalyst/tests/conditional_test.cpp) 经 `catalyst_conditional` 验证分支/必执行输入、属性、类型拒绝、顺序和树复制。真实求值由原生 OPERATOR_COALESCE 承担，按[固定 DuckDB execute_operator.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/expression_executor/execute_operator.cpp) 仅将仍为 NULL 的行交给后续孩子；该源码已核读。`catalyst_duckdb` 验证混合 NULL/VARCHAR 批次、常量短路，以及混合批次中未选中行的失败 CAST 不执行、选中后报错。该夹具注入的 CAST 探针用于验证短路和异常时机。正式节点另见[原生 Cast](#bound-cast-admission)。该测试未运行 JVM 或 codegen。
 
 ## If 与 CaseWhen
 
@@ -206,9 +222,9 @@ If 按 predicate/trueValue/falseValue 保留三元形状，只有 predicate 必�
 
 CaseWhen 保留有序 condition/value 对及可选 ELSE，普通孩子按条件、值交错展开后接 ELSE。只有第一项孩子必执行；多分支条件形成一个组，只有显式 ELSE 存在时全部值和 ELSE 才形成值组，两个组保留为空的情况。NULL 性检查只到第一个字面量 TRUE 的值为止，保留此前可空值；没有 TRUE 时纳入 ELSE，缺省 ELSE 可空。这不等于跳过后续孩子的类型检查或 foldable 属性。值类型错误优先于条件错误，条件错误保留第几个分支信息。普通树复制保持 arity，内部平铺重建按上游奇偶合同处理 ELSE，不改变分支顺序或引用身份。
 
-两类都只接受已定型的同类型值分支，完整 coercion/分析规则尚未接通，错误字符串继续使用本模块的 DuckDB 类型诊断适配。所有值计算、NULL 条件视为未匹配、首个匹配值及分支异常由原生 BoundCaseExpression 承担；缺省 ELSE 降为同类型原生 NULL 常量。实际核读固定 DuckDB v2.0.0 的 [bound_case_expression.hpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/planner/expression/bound_case_expression.hpp) 与 [execute_case.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/expression_executor/execute_case.cpp)：按选择向量对仍未匹配的行评估条件，再只计算选中值，没有 C++ 分支求值或普通表达式间的物化。
+If 和 CaseWhen 节点都要求值分支已经对齐类型，CASE 的入口转换见[结果定型](#conditional-result-binding)，错误字符串继续使用本模块的 DuckDB 类型诊断适配。所有值计算、NULL 条件视为未匹配、首个匹配值及分支异常由原生 BoundCaseExpression 承担；缺省 ELSE 降为同类型原生 NULL 常量。实际核读固定 DuckDB v2.0.0 的 [bound_case_expression.hpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/planner/expression/bound_case_expression.hpp) 与 [execute_case.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/expression_executor/execute_case.cpp)：按选择向量对仍未匹配的行评估条件，再只计算选中值，没有 C++ 分支求值或普通表达式间的物化。
 
-`catalyst_conditional` 验证上述描述、改写、诊断、模式和语义相等；`catalyst_duckdb` 验证 12 种标量/列表/结构体/map 的 TRUE/FALSE/NULL 选择、原生混合批次首匹配、选中 NULL 不继续、缺省 ELSE、同类型拒绝，以及未选中条件/值的失败 CAST 跳过和选中时报错。CAST 仍只作为测试原生探针，并非正式 Cast 节点已迁移。未运行上游 JVM 套件、PG 或完整 Task，也未迁移 EquivalentExpressions/ConstantFolding 等消费者。
+`catalyst_conditional` 验证上述描述、改写、诊断、模式和语义相等；`catalyst_duckdb` 验证 12 种标量/列表/结构体/map 的 TRUE/FALSE/NULL 选择、原生混合批次首匹配、选中 NULL 不继续、缺省 ELSE、同类型拒绝，以及未选中条件/值的失败 CAST 跳过和选中时报错。该批用 CAST 探针验证条件求值，未运行 JVM 套件、PG 或完整 Task，也未验证 EquivalentExpressions 和 ConstantFolding 的组合。
 
 ## AliasHelper 的映射与名称保留
 
@@ -242,7 +258,7 @@ UnresolvedAlias 的 aliasFunc 是分析期列名生成函数，与 SQL UDF/数�
 
 所有 SQL 值构造、类型/域校验、比较/哈希及 ToString/ToSQLString 格式化均由 DuckDB 提供。Literal 的 JSON/代码文本是诊断，保留值和类型文字，不是值传输或可执行计划编码。SQL 标签采用 DuckDB 格式，不承诺 Spark 的类型后缀和 JVM 时间格式；后端须直接绑定原生 Value，不通过诊断 SQL 重建值。没有 C++ Literal.eval、JVM codegen 或独立行值编解码。Scala/JVM Any/create/default/converter 等入口不直接迁入；前端字面量定型和转换须由 DuckDB 语义桥接完成。
 
-[literal_test.cpp](../../modules/query/catalyst/tests/literal_test.cpp) 经 `catalyst_literal` 验证类型化 NULL、Boolean 单例/模式、同值异类型、NaN/正负零相等与哈希、ExpressionSet、非法 decimal 域、常量与 NULL 检查的属性组合及 clone。测试用固定 DuckDB 内存实例生成 15 列标量/NULL/列表/结构体/map 常量，并覆盖 SQL 相等但内部表示不同的标量/列表 VARIANT；从本版本 QueryResult 的原生批次读取，未使用旧版 GetValue 接口。这里证明原生值与规划叶子的交接，不是 Catalyst→Task 或 PG 查询入口的运行证明；首批 backend 常量构造见[局部原生编译](planning-kernel.md#永久表达式的局部原生编译)；真实常量折叠规则仍待接入；结构体名称求值已由[原生 struct 绑定](#create-named-struct)独立承接。
+[literal_test.cpp](../../modules/query/catalyst/tests/literal_test.cpp) 经 `catalyst_literal` 验证类型化 NULL、Boolean 单例/模式、同值异类型、NaN/正负零相等与哈希、ExpressionSet、非法 decimal 域、常量与 NULL 检查的属性组合及 clone。测试用固定 DuckDB 内存实例生成 15 列标量/NULL/列表/结构体/map 常量，并覆盖 SQL 相等但内部表示不同的标量/列表 VARIANT；从本版本 QueryResult 的原生批次读取，未使用旧版 GetValue 接口。这里证明原生值与规划叶子的交接，不是 Catalyst→Task 或 PG 查询入口的运行证明；首批 backend 常量构造见[局部原生编译](planning-kernel.md#永久表达式的局部原生编译)；[ConstantFolding](catalyst-rules.md#constantfolding)另列规则及原生求值条件；结构体名称求值已由[原生 struct 绑定](#create-named-struct)独立承接。
 
 ## BoundReference 与局部槽位绑定
 
@@ -282,7 +298,7 @@ GetArrayStructFields 保留上游 field、ordinal、numFields、containsNull 参
 
 类型要求直接使用后端 NativeInputType 描述：当前支持 ANY、精确 DuckDB LogicalType（含 collation）、native IsIntegral 及 VARCHAR 类型族，没有复制 Spark AbstractDataType 的整个族或默认转换表。其余抽象类型族与真实隐式转换规则仍待原生绑定接入。ANY 只表示接受输入类型，不是节点 arity 或可执行证明；精确类型检查不会把不同整数宽度当作自动相同。它是输入合同适配，不是第二套 SQL 类型推导。
 
-GetMapValue 保留 child/key 二元顺序、ImplicitCastInputTypes 与 ExtractValue、原生 keyType/valueType、始终 nullable、foldable/引用/复制/canonical/SQL 描述。Map 子节点类型由工厂确定，输入要求只约束 key；键未解析时整个节点未解析，输出 valueType 可独立读取。当前要求键已定型为同一原生类型，不匹配返回类型失败；完整 Analyzer 消费隐式转换标记尚未接通。Spark 的排序类型检查和 GetMapValueUtil 的 O(n) 值查找/codegen 不复制到规划器，键比较与可执行性由 DuckDB 的 Map 函数绑定/内核负责；这属于已确定的类型/计算语义边界，不能宣称 Spark 的全部 Map 键规则已迁移。
+GetMapValue 保留 child/key 二元顺序、ImplicitCastInputTypes 与 ExtractValue、原生 keyType/valueType、始终 nullable、foldable/引用/复制/canonical/SQL 描述。Map 子节点类型由工厂确定，输入要求只约束 key；键未解析时整个节点未解析，输出 valueType 可独立读取。当前要求键已定型为同一原生类型，不匹配返回类型失败；[隐式转换](catalyst-rules.md#implicit-type-coercion)的注册不保证任意 Map 键都能转换。Spark 的排序类型检查和 GetMapValueUtil 的 O(n) 值查找/codegen 不复制到规划器，键比较与可执行性由 DuckDB 的 Map 函数绑定/内核负责；这属于已确定的类型/计算语义边界，不能宣称 Spark 的全部 Map 键规则已迁移。
 
 后端局部绑定 `map_extract_value(map,key)`，保持单值结果与缺失键 NULL，不使用返回列表的 `map_extract`。实际核读固定 DuckDB v2.0.0 [map_extract.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/scalar/map/map_extract.cpp)：模板键/值类型由原生 FunctionBinder 定型，原生查找和向量复制处理 NULL Map/键/值、未命中和嵌套结果。名称解析的大小写 resolver 只决定基列/结构字段匹配，Map 键 Literal 保留原值，不能把 m.A 与 m.a 合并。没有 C++ Map 遍历、值比较或逐值编解码。
 
@@ -435,7 +451,7 @@ C++以RandomSeedExpression形状mixin实现ExpressionWithRandomSeed角色，RDG�
 |---|---|
 | expressions/analysis / seed入口 | ExpressionWithRandomSeed.expressionToSeed的参数提取/诊断、function registry/PG builder尚未接；当前类不冒充已支持rand SQL调用。Uuid/Shuffle/RandStr等其它seed表达式按原模块逐个接入，不能用普通Nondeterministic标记伪装 |
 | native/functions / Rand执行 | Native带seed+partition的局部初始化、完整Task原生计划/重执行与恢复能力尚缺，compiler明确拒绝这两个描述；不得绑定无参random()或靠会话setseed掩盖；后续需要实际引擎合同和正确性验证 |
-| optimizer / OptimizeRand | 具体规则、原生range/错误域资格及组合执行尚未闭合；虽然永久Rand已定义，不能用此规划元数据或源数学范围替代native执行证明；原OptimizeRand源码/tests及必要接缝继续归本节 |
+| optimizer / OptimizeRand | [规则主体](catalyst-rules.md#optimize-rand)已进入两轮 Operator Optimization。原生读默认工厂未提供 random_range，缺少资格时保留原表达式。范围改写与 Rand/Randn 的 Task 求值须分别验证。 |
 
 未验证Rand/Randn随机值、分区隔离、Task重算、跨实例恢复或分布式执行。
 
@@ -470,7 +486,7 @@ Project 重载直接委托 projectList 的 Seq 收集逻辑，不排除聚合别
 
 `catalyst_named_struct` 增加完全重复/大小写等价名字、混合空名字、全空名字、标点/Unicode/零字节、原生复制以及新 DuckDB 实例重绑；逐 ordinal 比较真实值，不以名字去重，重复名字的按名访问继续报歧义。新增副本/重绑验证只覆盖表达式原生定义，不证明完整 Task 的跨实例恢复或全部类型/环境。测试显式核对新 TUPLE 的原生字段全为空，尚未运行 DuckDB debug 构建。[ConstantFolding 的字面量注释合同](catalyst-rules.md#constantfolding)已接入独立验证，重复/空名 TUPLE 的折叠组合、PG/结果协议以及完整 Task 接线仍须后续闭合；不能据这些局部测试宣称整个框架迁移完成。
 
-[AliasHelper](../../modules/query/catalyst/src/expressions/alias_helper.cpp)现有 `trim_aliases`/`trim_non_top_level_aliases` 保留固定源码全部分支：一般 Alias/MultiAlias 递归删除；CreateNamedStruct 的直接 Alias 孩子 metadata 非空时保留此 Alias，仅 trim 其孩子；顶层 Alias 保留 name/ExprId/qualifier/有效 metadata/nonInheritableMetadataKeys，顶层 MultiAlias 保留名字。仅普通表达式孩子递归，不进入子查询所持 LP。`catalyst_alias_helper` 补充上述各分支及明确空 metadata；上游未找到独立 AliasHelper suite，断言从固定完整源码及 NamedExpressionSuite metadata 用例推导。[CleanupAliases](catalyst-rules.md#cleanup-aliases)已接入 Unpivot/对象分类等完整分支，并由真实 Analyzer 原 Cleanup FixedPoint 工厂消费；完整默认分析仍受 Resolution 等未组装批次阻塞。
+[AliasHelper](../../modules/query/catalyst/src/expressions/alias_helper.cpp)现有 `trim_aliases`/`trim_non_top_level_aliases` 保留固定源码全部分支：一般 Alias/MultiAlias 递归删除；CreateNamedStruct 的直接 Alias 孩子 metadata 非空时保留此 Alias，仅 trim 其孩子；顶层 Alias 保留 name/ExprId/qualifier/有效 metadata/nonInheritableMetadataKeys，顶层 MultiAlias 保留名字。仅普通表达式孩子递归，不进入子查询所持 LP。`catalyst_alias_helper` 补充上述各分支及明确空 metadata；上游未找到独立 AliasHelper suite，断言从固定完整源码及 NamedExpressionSuite metadata 用例推导。[CleanupAliases](catalyst-rules.md#cleanup-aliases)已接入 Unpivot/对象分类等完整分支，并由真实 Analyzer 原 Cleanup FixedPoint 工厂消费。读会话中的位置见[分析批次](catalyst-rules.md#analyzer-default-batches)。
 
 
 <a id="native-callable"></a>
@@ -500,7 +516,7 @@ AliasResolution 优先返回孩子 NamedExpression，随后处理已就绪的 Ge
 
 PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qualifier、newInstance、withName/Type/Metadata 等均抛错。toPrettySQL 的原生字面量格式仍由 DuckDB Value 提供，不复制 Spark 数值类型域。RuntimeReplaceable/InheritAnalysisRules 已按固定全文定义实际基类，canonicalized 委托 replacement，参数打印通过可覆盖 makeSQLString，不把参数误作分析孩子；[Left](planning-kernel.md#bound-left)/[Right](planning-kernel.md#bound-right) 已接双参数 wrapper、私有原生 replacement 及既有 ReplaceExpressions 消费，补了前后门禁与常量值断言源码，未编译或执行；其它 wrapper、类型/环境/组合与执行覆盖仍须逐项核对，不据此宣称整个 RuntimeReplaceable 家族完成。NativeFunctionExpression 的 NonSQL 诊断分支使用独立的三字段 PrettyFunctionExpression 展示占位，见[展示合同](#pretty-function-expression)；usePrettyExpression 对 PythonUDAF 沿既有诊断适配返回 PrettyAttribute，不据此宣称整个 util/package.scala 已迁入。
 
-[catalyst_alias_resolution](../../modules/engine/duckdb/tests/alias_resolution_test.cpp)覆盖占位拒绝/复制、具名与未解析孩子优先级、两种 Generator 路径、空 MultiAlias、真实 DuckDB Cast 绑定及用户 tag 保留、struct/array 字段名称、extractOnly、回调顺序、metadata 类型、fresh ExprId、嵌套底向上解析，以及 RuntimeReplaceable 的参数/分析孩子分离、原生 Schema 注释、规范化语义相等和自定义打印。GeneratorFixture 仅提供 Schema，不执行行生成；没有完整 ResolveAliases/Analyzer、PG 或 Task 验证。已核读 Analyzer.ResolveAliases 的 Aggregate/Pivot/Unpivot/Project/CollectMetrics 分支及 collation 前置调用；[Pivot 描述](catalyst-logical-plan.md#pivot-node)与 [ResolveAliases 独立规则及 collation 次序](catalyst-rules.md#resolve-aliases)已另行接入；native collation 提供者和真实 Analyzer 批次仍未闭合。
+[catalyst_alias_resolution](../../modules/engine/duckdb/tests/alias_resolution_test.cpp)覆盖占位拒绝/复制、具名与未解析孩子优先级、两种 Generator 路径、空 MultiAlias、真实 DuckDB Cast 绑定及用户 tag 保留、struct/array 字段名称、extractOnly、回调顺序、metadata 类型、fresh ExprId、嵌套底向上解析，以及 RuntimeReplaceable 的参数/分析孩子分离、原生 Schema 注释、规范化语义相等和自定义打印。GeneratorFixture 仅提供 Schema，不执行行生成；没有完整 ResolveAliases/Analyzer、PG 或 Task 验证。已核读 Analyzer.ResolveAliases 的 Aggregate/Pivot/Unpivot/Project/CollectMetrics 分支及 collation 前置调用；[Pivot 描述](catalyst-logical-plan.md#pivot-node)与 [ResolveAliases 独立规则及 collation 次序](catalyst-rules.md#resolve-aliases)已另行接入；读会话将 [CollationRulesRunner](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp) 传给 ResolveAliases，适用范围见[分析批次](catalyst-rules.md#analyzer-default-batches)。
 
 全图迁移隔离分支已适配上述Alias原完整消费者：真实节点与Schema-only Generator夹具经NodeFactory创建；RuntimeReplaceable夹具打印参数以Member列表追踪，replacement继续沿原Unary孩子合同，未把打印参数改作分析孩子。AliasFunction确切PlanningClosure捕获owner内计数对象，PrettyAttribute等占位仍走真实实现。保原41处check调用（含辅助函数）、11处rejects调用和全部原字符串/输出预期；未改命名优先级、ExprId、metadata、打印或产品生成/计算支持域。首轮仅Alias夹具将临时CurrentAccess传入要求左值的闭包工厂导致编译失败，零测试执行；605d66125改用当前frame的access变量，未改产品机制。不替代完整注册核对或独立审查。
 
@@ -719,7 +735,7 @@ PG bound LIKE 的完整 escape 表达式也使用同一标准节点，但 read �
 
 [catalyst_apply_function](../../modules/query/catalyst/tests/apply_function_expression_test.cpp) 只用定义元信息夹具验证零/多参数、NULL 声明、函数/参数非确定性、throwable 常量、输入依赖、复制/身份及错误参数数量，不实现计算。[catalyst_native_aggregate](../../modules/engine/duckdb/tests/native_aggregate_function_test.cpp) 另外执行真实原生 strlen 常量和 grouping key 调用，并验证输入类型改写失效。[catalyst_nary_callable](../../modules/engine/duckdb/tests/nary_callable_test.cpp)连接真实 ResolveFunctions / FunctionResolution / SessionCatalog builder、Apply 节点及原生 compiler；覆盖 pi 零参、greatest 多参混合类型、pow 参数槽次序、参数类型/数量改写失效、错误参数/常量依赖绑定拒绝及生产实例销毁后的独立实例 NULL/重复输入批次。native random 仅核 volatile 元数据，不代替 Spark Rand 种子/分区合同。固定 Spark/DuckDB 实现仅作为节点和绑定合同的来源，不移植 JVM 行求值。PullOutNondeterministic 的实际消费者断言仍由上述具名测试维护。
 
-**原 owner 待办：** 完整输入/结果 annotations 和 BindingEnvironment/UDF 身份仍须补齐并验证跨实例环境不一致拒绝；常量依赖函数需独立合格 provider，不能扩大 type-only 入口。Analyzer.ResolveBinaryArithmetic / BinaryArithmeticWithDatetimeResolver 的固定源码已核读，[日期天数分派](catalyst-rules.md#resolve-binary-arithmetic)已另行迁入 DateAdd/Sub；其他日期/时间间隔分支仍未迁入，多参接缝自身不代表日期算术已支持。完成条件是原 helper 各必要分支、native 语义资格及分析真实交接；非阻塞类型分支可继续显式拒绝，默认 Resolution 仍拒绝组装。
+**原 owner 待办：** 完整输入/结果 annotations 和 BindingEnvironment/UDF 身份仍须补齐并验证跨实例环境不一致拒绝；常量依赖函数需独立合格 provider，不能扩大 type-only 入口。Analyzer.ResolveBinaryArithmetic / BinaryArithmeticWithDatetimeResolver 的固定源码已核读，[日期天数分派](catalyst-rules.md#resolve-binary-arithmetic)已另行迁入 DateAdd/Sub；其他日期/时间间隔分支仍未迁入，多参接缝自身不代表日期算术已支持。完成条件是原 helper 各必要分支、native 语义资格及分析真实交接；非阻塞类型分支可继续显式拒绝。
 
 collation 的关系适配归[原生分组键与代表值](planning-kernel.md#native-grouping-keys)，不能用标量节点本身替代完整关系正确性。
 
@@ -1039,7 +1055,7 @@ UnresolvedFunction七字段未解析描述、ExpressionInfo说明元信息和Fun
 
 类型采用DuckDB语义：绝对current_timestamp/now为TIMESTAMPTZ，本地无时区localtimestamp为TIMESTAMP，current_date为DATE，current_timezone为VARCHAR。zone_id_for_type对无时区TIMESTAMP返回UTC，其余使用已指定时区；具体时区合法性和换算由原生后端负责，不复制JVM ZoneId/SHORT_IDS规则。当前cache identity采用显式native时区ID文本，不承诺跨不同别名的Literal对象去重；常用IANA及错误域的验证范围见[规则owner](catalyst-rules.md#compute-current-time)。Java短ID/offset域的完整等价与后端规范化能力留为expressions/native适配待办，不以猜测别名或固定偏移替代引擎。
 
-[ResolveTimeZone与ComputeCurrentTime](catalyst-rules.md#compute-current-time)分别负责设置分析时区和一次改写内的时钟替换。描述节点本身不读取系统时间，缺少必要收尾时原生compiler继续拒绝未消除节点。完整函数注册/PG adapter、默认Analyzer和Optimizer链仍未接通，不能由这些独立节点宣称时间SQL入口已可用。
+[ResolveTimeZone与ComputeCurrentTime](catalyst-rules.md#compute-current-time)分别负责设置分析时区和一次改写内的时钟替换。描述节点本身不读取系统时间，缺少必要收尾时原生compiler继续拒绝未消除节点。ResolveTimeZone 在 Resolution 内运行，ComputeCurrentTime 在 [FinishAnalysis](catalyst-rules.md#finish-analysis-pipeline) 中运行。具体时间函数还须逐项核对前端映射和绑定。
 
 
 <a id="current-context"></a>
@@ -1134,7 +1150,7 @@ bind_native_ranking_window保存既有NativeExpressionSnapshot（仅原生定义
 |---|---|
 | optimizer / LimitPushDownThroughWindow | [原Rule及六规则组合](catalyst-rules.md#limit-push-down-through-window)已迁，消费本节真实具体节点/native出口；生产查询TopK配置安装与完整默认operator组仍未接 |
 | execution / WindowExec与Task | 新出口已在真实DuckDB LogicalWindow夹具运行，尚无生产WindowExec/Task region调用；按原PP字段/分布/排序与native child布局接线，普通算子间不增加导出/导入或物化。更大数据、跨批次/并行、spill及取消/恢复仍未验证 |
-| analysis / 生产函数解析与会话 | 原Frame/Order/Extract组件已有真实节点证据；PG adapter、FunctionResolution registry/默认Analyzer与生产Session安装仍未接，不据此开放生产排名SQL |
+| analysis / 生产函数解析与会话 | 读会话安装 ResolveWindowOrder、ResolveWindowFrame 和 ExtractWindowExpressions。PG 排名窗口的已接入范围见[规划入口](planning-kernel.md#native-pg-ranking-window)，不能推广到全部窗口函数。 |
 | expressions / 其它窗口族及配置 | PercentRank/CumeDist/NTile、其它offset/Python和native frame形状（NthValue限定范围见[原owner](#nth-value)）留各原owner；不得按RankLike/RowNumberLike名字放行Limit下推。binding环境设置组合、所有ORDER类型/错误、复杂多key与Task环境仍待核证 |
 
 
@@ -1182,7 +1198,7 @@ NamePlaceholder 为 unresolved、不可空、不可fold的 Unevaluable 叶子，
 <a id="date-days"></a>
 ## DateAdd / DateSub
 
-[永久节点](../../modules/query/catalyst/include/lemo/catalyst/expressions/datetime_expressions.hpp)及[实现](../../modules/query/catalyst/src/expressions/datetime_expressions.cpp)对应固定 Spark 4.0.1 `datetimeExpressions.scala:314–339,353–378`：BinaryExpression + ExpectsInputTypes，startDate/days 字段，DATE 结果、nullIntolerant=true、默认双孩子 foldable/nullable 组合、date_add/date_sub 显示名及无额外参数的复制身份。day 输入保持 INTEGER/SMALLINT/TINYINT；BIGINT、String、Interval 不静默截断或当作天数。原 ExpectsInputTypes 不等于 ImplicitCastInputTypes；NULL/String/Timestamp 的分析 coercion 由源独立规则负责，当前未因此声称该函数完整 SQL 入口可用；[两个原 DateTimeOperations 规则](catalyst-rules.md#datetime-operations-coercion)已补起始值转换域，其余coercion和默认组合仍缺。
+[永久节点](../../modules/query/catalyst/include/lemo/catalyst/expressions/datetime_expressions.hpp)及[实现](../../modules/query/catalyst/src/expressions/datetime_expressions.cpp)对应固定 Spark 4.0.1 `datetimeExpressions.scala:314–339,353–378`：BinaryExpression + ExpectsInputTypes，startDate/days 字段，DATE 结果、nullIntolerant=true、默认双孩子 foldable/nullable 组合、date_add/date_sub 显示名及无额外参数的复制身份。day 输入保持 INTEGER/SMALLINT/TINYINT；BIGINT、String、Interval 不静默截断或当作天数。原 ExpectsInputTypes 不等于 ImplicitCastInputTypes；NULL/String/Timestamp 的分析 coercion 由源独立规则负责，当前未因此声称该函数完整 SQL 入口可用；[两个原 DateTimeOperations 规则](catalyst-rules.md#datetime-operations-coercion)已补起始值转换域，普通与 ANSI 组合的对应位置见[类型转换顺序](catalyst-rules.md#native-read-type-coercion)。
 
 [原 native 算术适配](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)从固定 OperatorAddFun/OperatorSubtractFun 定义经原生 FunctionBinder 组装 DATE±INTEGER（小整数的原生隐式 cast 保留），不走可被目录同名函数替换的查找；compiler 在编译完整孩子后组合原生表达式，检查节点输入域与实际 DATE/NULL 传播。没有 C++ epoch-day 运算、函数求值、行 codec 或普通算子间物化。永久描述不持有旧连接，可在新实例重新绑定；不把此表达式能力写成完整 Task 恢复。
 
@@ -1212,7 +1228,7 @@ NULL 裁剪、两 read/类型探针和旧快照不支持的 DECIMAL fallback 拒
 
 [ANSI独立字符串提升](catalyst-rules.md#ansi-string-promotion-type-coercion)已按原BinaryOperator/unary/DateAddSub分派接当前永久节点；Abs新建与Minus复制分开，Native arithmetic参数签名查询不等于发布执行定义。共享literal-aware probe保留Cast/转发语义，由原owner列明实际消费者与未迁范围；缺失专用日期节点、完整类型序列/环境资格仍待补。
 
-普通DateAdd/Sub的可折叠字符串天数已接[独立StringLiteralCoercion](catalyst-rules.md#string-literal-type-coercion)：分析期由DuckDB严格转换/求值后生成INTEGER Literal，不能与ANSI保留运行期Cast的分支混同。非foldable字符串列保持原式，NULL结果和未核资格明确拒绝；完整默认Analyzer/生产接线仍缺，细节及待办归原规则owner。
+普通DateAdd/Sub的可折叠字符串天数已接[独立StringLiteralCoercion](catalyst-rules.md#string-literal-type-coercion)：分析期由DuckDB严格转换/求值后生成INTEGER Literal，不能与ANSI保留运行期Cast的分支混同。非foldable字符串列保持原式，NULL结果和未核资格明确拒绝；[默认读工厂](catalyst-rules.md#native-read-type-coercion)没有设置 string_literal 服务，不能把独立规则的结果当作读路径的自动转换。
 
 <a id="like-family"></a>
 ## NullIf：标准 replacement 包装（仅源码）

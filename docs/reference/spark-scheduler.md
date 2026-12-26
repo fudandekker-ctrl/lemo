@@ -2,6 +2,8 @@
 
 本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久Stage节点/工厂/attempt](#stage-core)已迁入；native Result Job已沿[明确输入适配](#native-result-job-handoff)接入现唯一DAG的生产登记与围栏后清理；完整源DAGScheduler/application宿主及mapJob仍未接入。
 
+查询执行时，先看[真实 RDD 如何确定父 Stage](rdd-core.md#native-rdd-stage-handoff)，再看[登记与结果发布](#native-result-job-handoff)及[FetchFailed 后的补算](#native-fetch-recovery)。
+
 ## Stage主干逐项对应
 
 | 固定源码实际读取 | 当前结构 / 必要适配 / 下一步 |
@@ -17,7 +19,7 @@
 
 ## StageInfo、RDDInfo和TaskLocation
 
-[StageInfo](../../modules/query/scheduler/include/lemo/scheduler/stage_info.hpp)与[TaskLocation](../../modules/query/scheduler/include/lemo/scheduler/task_location.hpp)归标准库`lemo_scheduler_core`，只依赖`lemo_rdd`；[RDDInfo](../../modules/query/rdd/include/lemo/rdd/rdd_info.hpp)及[DeterministicLevel枚举](../../modules/query/rdd/include/lemo/rdd/deterministic_level.hpp)归`lemo_rdd`。源码/CMake禁止这些库引入全局规划、角色或DuckDB执行依赖。TaskMetrics/AccumulableInfo已有真实永久类型；[CallSite与RDDOperationScope值结构](rdd-core.md#rdd-provenance)已迁入；[创建捕获及RDDInfo工厂](rdd-core.md#rdd-info-factory)已接，JSON及生产来源/provider仍未接，不创建虚假对象填充缺失实现。
+[StageInfo](../../modules/query/scheduler/include/lemo/scheduler/stage_info.hpp)与[TaskLocation](../../modules/query/scheduler/include/lemo/scheduler/task_location.hpp)归标准库`lemo_scheduler_core`，只依赖`lemo_rdd`；[RDDInfo](../../modules/query/rdd/include/lemo/rdd/rdd_info.hpp)及[DeterministicLevel枚举](../../modules/query/rdd/include/lemo/rdd/deterministic_level.hpp)归`lemo_rdd`。源码/CMake禁止这些库引入全局规划、角色或DuckDB执行依赖。TaskMetrics/AccumulableInfo已有真实永久类型；[CallSite与RDDOperationScope值结构](rdd-core.md#rdd-provenance)已迁入；[创建捕获及RDDInfo工厂](rdd-core.md#rdd-info-factory)已接，[原生 Job 编译](#native-result-job-handoff)已读取真实来源，scope JSON 仍单独受限。
 
 | 源码 / 已接合同 | 保留差异与未接边界 |
 |---|---|
@@ -34,13 +36,13 @@ C++构造的默认可选字段位于必需resourceProfileId之前时，调用方
 
 以下为 Stage 节点移植阶段记录的待办。后续生产登记与终态清理进展见 [Native Result Job 接缝](#native-result-job-handoff)。
 
-- **主干阻塞：** [RDDInfo.fromRdd](rdd-core.md#rdd-info-factory)已消费真实构造来源、存储/性质getter及当前环境配置；scope JSON和未安装来源/类名/配置角色仍拒绝。[StageInfo.fromStage和真实Stage/Job节点、attempt已接](#stage-core)。下一主干是DAGScheduler真实登记/正常cleanup和已确认的终态围栏/清理；tracker接口已有read角色，生产唯一OutputTracker视图及per-map接纳尚未安装，不能把节点测试当运行宿主完成。
+- **节点与宿主的分工** [RDDInfo.fromRdd](rdd-core.md#rdd-info-factory)已消费真实构造来源、存储/性质getter及当前环境配置；scope JSON和未安装来源/类名/配置角色仍拒绝。[StageInfo.fromStage和真实Stage/Job节点、attempt已接](#stage-core)。原生 Job 已在既有 DAG 登记并读取 OutputTracker 的选中分区。该视图不改变[旧轮次事件的接纳条件](#native-fetch-recovery)。
 - **运行图寿命：** Stage↔ActiveJob继续受[本页退出门槛](#runtime-job-lifetime)约束，规划图则仍归[原门槛](spark-aqe.md#planning-graph-lifetime)。不能随意改weak、把停服通知当作拆环或默认引入collector；未确认的方案不启用。
 - **非阻塞细节：** RDDInfo.toString所需固定Utils.bytesToString formatter未核实/移植，当前明确抛错；归runtime元数据展示，完成须核对源formatter及边界oracle。Source Event/JSON编码、额外metrics显示等归原模块，不要求本批补齐；不得把显示字段当持久恢复协议。
 
-RDDInfo工厂所需的barrier与基类确定性传播已具备[独立源码合同](rdd-core.md#rdd-properties)；[构造捕获、擦除存储视图与配置/工厂](rdd-core.md#rdd-info-factory)已接；scope JSON和生产provider仍未安装。不要将记录构造默认值与真实RDD资格混用。
+RDDInfo工厂所需的barrier与基类确定性传播已具备[独立源码合同](rdd-core.md#rdd-properties)；[构造捕获、擦除存储视图与配置/工厂](rdd-core.md#rdd-info-factory)已接。原生 Job 记录实际 RDD 及窄祖先，不能用记录构造的默认值代替 RDD 属性。
 
-Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)和[TaskMetrics完整指标结构/注册](rdd-core.md#task-metrics)已具备独立源码合同；native传输、实际采集及scheduler接纳仍未接入，[Stage.makeNewStageAttempt](#stage-core)已接真实注册；生产配置/采集与调度接纳仍未接。
+Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)和[TaskMetrics完整指标结构/注册](rdd-core.md#task-metrics)已具备独立源码合同。[Stage.makeNewStageAttempt](#stage-core) 已接真实注册。对携带指标的原生结果，[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 调用 NativeJobExecution::prepare_task_metrics，按来源 Stage 类型交给已安装的适配器。注册成功本身不能证明每项 Worker 指标都已采集。
 
 
 <a id="runtime-job-lifetime"></a>
@@ -64,7 +66,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 
 ### 已确认适配方向与可观察差异
 
-采用由**既有运行scheduler**负责终态持有清理的方向；用户已明确接受停服后旧Stage回链被移除。规划图仍单独评估，不能把运行对象直接交给尚未采纳的PlanningHeap。生产双向登记启用必须成批包括Stage/ResultStage/ShuffleMapStage/ActiveJob的真实引用、登记索引与全部正常/失败/停止出口；节点结构可先迁入但回链写入口仅留给尚未接入的调度owner，不先开放一个会成环、等后续模块来回收的半成品运行图。
+采用由**既有运行scheduler**负责终态持有清理的方向；用户已明确接受停服后旧Stage回链被移除。规划图仍单独评估，不能把运行对象直接交给尚未采纳的PlanningHeap。生产双向登记及解绑由 [NativeJobExecution](#native-result-job-handoff) 统一管理，外部保留的 Job 和 Stage 仍可持有其正向引用。
 
 1. 活跃期、共享Stage、正常cleanup及no-kill取消保持上述固定源语义；OutputTracker、Attempt选择、DuckDB内存/IO与Shuffle物化职责不变。
 2. 进入最终停服时，先禁止新登记/调度，围栏并等待相关异步访问达到可释放边界；event thread内发起停止不得join自身。具体运行设施、late callback及队列释放必须沿已有owner实现，不新增第二份执行有效性状态。
@@ -80,30 +82,22 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 <a id="native-result-job-接缝b已确认实现待验证"></a>
 ### Native Result Job 接缝
 
-本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且产品构建prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。新增派发前取消排空、LocalFile末端fetch恢复及publication后重入取消已有独立实证；Remote retain故障已有后继独立实证；Worker运行中取消与完整application宿主仍未验，不能称全部运行合同闭合。
+原生 Result Job 采用方案 B，由编译器提取静态信息，运行时使用当前计划。方案 A 要求执行期间持有完整 RDD，可能延长规划服务和私有 DuckDB 数据库的寿命。现有适配保留真实依赖、分区和来源信息，同时允许编译结束后释放规划图。
 
-当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator持有的lemo::DAGScheduler。CompiledQuery通过native_job附件携带真实RDD导出的source Stage映射和不可变provenance，不保留完整RDD图；query-owned NativeJobExecution在原DAG的准备/派发与发布边界接入源Stage/ResultStage/ShuffleMapStage/ActiveJob登记和清理。现DAG仍是唯一Stage推进/Attempt/恢复权威，该适配不等于完整Spark DAGScheduler应用宿主已经移植，也不建立第二份物化或输出权威。
+从 `NativeReadPlanningApplication::compile` 经 `lower_native_rdd_execution` 和 selector 生成 `CompiledQuery`。[Job 编译器](../../modules/query/integration/src/native_job_compilation.cpp)沿实际 Shuffle 依赖核对最终 Exchange 的生产者。`CompiledQuery` 和 `QueryExecutionDefinition` 通过私有附件传递 Stage 映射与来源信息，不将附件编码进 Task 或执行计划的传输协议。SQLExecutionRDD 在构造时深拷贝 LocalProperties。
 
-关键差异是结果成功边界：现Coordinator在最后TaskSet选中manifest、OutputTracker commit且Stage Completed之后，还会prepare_result_files/download/retain；获取失败仍沿dag.output_lost补算。固定DAGScheduler.scala:1963–2000的Result完成则更新finished(outputId)，最后一项先cleanup/JobEnd再listener.taskSucceeded；3102–3109的map Job先listener.taskSucceeded(stats)后cleanup。这两种源通知顺序不能混用，manifest selected也不能直接当本项目Result Job已成功。候选方案保原Stage完成及输出权威，下载/retain成功还只表示已准备结果，只有原terminal publication围栏提交交付对象后才结算Result Job；receipt按原query/snapshot/Stage round/selected Attempt认证。listener在terminal_mutex外调用，其异常作为action/listener结果交付，不能撤销已发布execution结果或触发重算。固定源同样区分JobEnd与后续listener/JobWaiter resultHandler失败（DAGScheduler.scala:1993–2001、JobWaiter.scala:63–76）；本适配须明确保留哪一层错误，不吞异常，也不把它混为输出状态。发布后的消费故障继续归原结果服务，未发布的获取失败继续归原DAG恢复。
+[NativeStage 输入](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp)区分真实 RDD 与原生描述。编译时保存 RDD ID、创建位置、确定性、窄依赖祖先信息和实际默认资源配置 ID。跨 Context、Barrier、已设置缓存存储级别、已物化检查点及自定义资源配置均不在该路径支持范围内。`Stage.rdd()` 只适用于真实 RDD。
 
-源运行时RDD读用于依赖/Shuffle边界、分区/任务序列化、locality/cache、determinism/barrier/profile和StageInfo/metrics。当前受支持静态native域，前三项的静态部分已有fixed EP/native Task基体/selector，未发现必须重读完整RDD才能派发的事实；缓存/checkpoint/Barrier等未支持域不能填默认值伪装。当前源Stage类的强RDD字段与StageInfo工厂属于具体接口约束，不等于必须延长私有planning DB寿命的证明。
+[NetworkCoordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 持有 DAG 和 [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp)。Stage 推进、Attempt 分配和恢复始终由原调度路径负责。登记和结果交付按以下顺序进行。
 
-| 待选适配 | 收益与影响 | 必须保留的事实 |
-|---|---|---|
-| A：运行期持有真实RDD | 少改源Stage工厂，但改变当前编译owner可早释放的合同；需审真实region/services/规划图退出，不能预判无环 | 原对象身份、真实依赖/profile/partition、所有持有根及释放围栏；不将整图随语句结束强制清除 |
-| B：显式native Stage输入合同（建议方向） | 编译时从actual RDD导出真实静态描述，运行持不可变native描述；须适配源Stage/StageInfo工厂/方法，明确与原RDD执行对象的差异 | 原Shuffle身份到EP exchange/producer Stage/port、Result outputId到当前Task/partition的显式映射；profile/determinism来自实际输入，选中输出/generation/缺失与AQE任务域仍从现权威读取 |
+1. **确定当前任务范围**　`DAGScheduler::submit_ready` 先准备并安装允许的 AQE 变更，再从同一计划快照构造 Task 工厂和 Stage 输入。安装中途失败按[原查询失败及排空规则](../design/master.md)退出，诊断可能看到已完成的步骤。初始计划不能替代当前快照，例如历史用例 `native_aqe_rdd_execution` 将 4 个分区合并为 1 个。
+2. **派发前登记**　`before_begin` 核对快照及缺失任务集合，源 Stage 只观察 DAG 即将开始的轮次和缺失数。准备 Exchange 与广播构建分别登记相应 Job。纯 `ExchangePreparation` 到此返回。常规结果 Stage 首次派发须覆盖完整任务域，此时才创建编号 0 的最终 ActiveJob。补算时清除借用的准备结果，沿用已登记 Job 和冻结编号。即使 Task ID 为 `[0, 3]`，完成标志仍按输出声明顺序使用连续的 outputId。
+3. **准备与发布**　Stage 完成且 manifest 已选中后，还需下载或保留结果。发布前获取失败可沿 `dag.output_lost` 补算。准备结果时核对查询、快照、轮次和选中 Attempt。本地结果在暂存文件上计算摘要，随后在终态锁内改名、保存回执并提交。只有发布成功才结算文件结果 Job。监听器在锁外调用，异常单独记录为 action 失败，不撤销已发布结果，也不触发补算。发布后的读取故障由结果服务处理。表写入交接见下节。
+4. **关闭查询**　取消请求、`dag.abort` 或 future 就绪都不能证明异步工作已经退出。查询持有运行图直至 `TaskSchedulerQuery::detach` 排空访问，随后 `close` 先解除全部剩余 Job 的登记和回链，再通知失败监听器。一次查询结束不会停止共享 TaskScheduler。
 
-B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能给Stage或Job复制一个执行状态机。初始EP也不能永远充当当前域：既有AQE真实4→1已由native_aqe_rdd_execution的selected Attempt证明，而源ActiveJob.num_partitions/finished及Stage任务数固定。当前DAGScheduler::submit_ready在同一TaskSchedulerQuery状态锁下先callbacks.prepare，核验candidate/Task bases资格，沿commit_revision→dag.replace_unstarted_tasks→输出/布局→DAG/current snapshot在同一串行回合依次安装；全部成功后才从同一current plan建立domain/factory，最后begin/submit_tasks。安装异常按[原设计](../design/master.md)允许诊断看到已完成步骤，但不继续执行，沿原查询失败/排空出口处理，不宣称事务原子性。候选注册点为首次begin前、同一串行回合内，从与Task factory相同的current snapshot构造具体native ResultStage/ActiveJob；round==0/Waiting/无task_set的原限制在begin后封定域，不新建“冻结有效性”状态。准备/安装/factory失败不发布对象，submit失败走同一query失败/排空出口。
+固定 Spark 的 Result 路径先记录 `finished(outputId)`，最后一项先 cleanup 和 JobEnd，再通知 listener。map Job 则先通知统计结果再 cleanup（DAGScheduler.scala:1963–2000、3102–3109）。JobEnd 与后续 listener 或 resultHandler 失败分开处理（DAGScheduler.scala:1993–2001、JobWaiter.scala:63–76）。本项目保留这层错误区分，文件结果还需满足上述发布条件。
 
-这是“延迟具体化Result Job”的native适配：最初map准备/执行仍归现query/DAG，不宣称源ActiveJob从query最初提交时已承载全查询。coalesce可保旧Task anchor形成[0,3]等不连续ID，因此finished只按当前输出声明顺序的dense outputId索引，独立映射current Task ID及完整execution partition/ranges，原partition_id仅作provenance。补算保持已冻结编号、替换合法Attempt/generation；Source Stage attempt/StageInfo仅观察原DAG round，不成为第二个轮次分配器。现NativeShuffleQueryStageBinding提供部分真实Shuffle→最终EP身份认证办法，不能当作全部Stage映射已存在。
-
-必要provider已只读核清：现NativeSparkContext尚无resource_profile_manager安装，不能据get_resource_profile()为空就填profile ID 0。现ResourceProfile::get_or_create_default_profile可从真实SparkConf构造默认对象并赋源默认身份；首域可限定非Barrier/无custom profile，但须先接清真实host配置来源、进程级首次默认profile配置的权威，不能逐query清缓存。若选择通过完整ResourceProfileManager取值，非空LiveListenerBus、真实SystemProvider及启动/退出才是对应必要依赖，不能用mock bus或未绑定lookup；不因此自动迁整个application bus。TaskMetrics::register_with_context/AccumulatorContext可复用，现NativeSparkContext的已安装Shuffle host可提供真实cleaner角色（显式空cleaner合法）；这只证明注册，Worker指标采集仍缺。StageInfo初始metrics=null合法，不用假指标填补。当前已读CMake闭包未发现master→scheduler_core回环，实施仍须核实际头暴露和模块检查。
-
-无论A/B，图根不能继续仅靠execute栈局部析构，因为异常时先离栈、后进入外层cleanup/detach。候选由原query owner持有至关闭图访问准入和TaskSchedulerQuery::detach真正排空后，再解除所有仍登记Job的原finalStage回链；不清外部Job.finalStage/Stage.parents/RDD，不停共享TaskScheduler。现晚到通知只持inbox/身份的证明不能覆盖新增捕获Stage/Job的闭包，新增边须逐项围栏。取消请求、dag.abort或future ready不等于排空。
-
-待确认范围须成批覆盖正常执行、结果download/hold失败后补算且编号稳定、真实AQE4→1及非连续Task ID、prepare/install/factory/submit失败不留回链、begin后拒绝改域、no-kill后正常完成、取消/异常实际排空、publication与listener异常竞态（含重入取消）、两类listener源顺序、共享登记不误删另一Job、外部保留旧Stage/Job时原回链解除和最后有效根释放。应用级submitMapStage/共享Job宿主本批尚无生产消费者；不拿登记算法UT冒充已接。固定源登记/cleanup/stop/no-kill及共享suite依据归前节，未运行新增测试。B已确认，当前按本范围收尾，不继续扩应用级宿主；运行结论须以本批实际报告为准。
-
-当前源码落点：scheduler/native_stage_input.hpp及Stage/StageInfo双typed输入保留actual RDD旧路径，native路径只接受immutable provenance＋current snapshot Domain，source native attempt只观察原DAG round；entry/native_job_compilation沿actual Shuffle依赖和最终EP exchange owner建立独立source Stage图，不保RDD/services/planningDB，Source LocalProperties在SQLExecutionRDD构造时深快照。master/native_job.cpp按原源对象登记/共享membership/解绑，Source Map availability委托原OutputTracker/Shuffle scope；现DAG在prepare/factory后begin前认证注册，accepted commit传原round，Coordinator持图至detach后关闭。CompiledQuery与QueryExecutionDefinition同传private附件，不编码进Task/EP/wire。local receipt在staged文件上发布前求摘要，原terminal mutex内rename/保存receipt/提交，listener在锁外结算，错误单独交action failure且不逆publication。
+历史验收覆盖范围按各报告区分。登记与生命周期核对项包括共享 Stage、no-kill、准备及提交异常、外部保留旧引用时的解绑、补算编号和监听器重入。登记单测不能证明完整应用级 submitMapStage、跨 Job 共享宿主或停服行为。
 
 Native Job 的登记由 master 的 NativeJobExecution 统一处理。每个活动 Job 的登记项保存原 Job 和实际访问的 Stage 列表。列表同时用于遍历父节点和解绑，Stage.job_ids 去重并保留共享关系。登记先记录 Stage，再写入成员关系，分配失败时可沿已记录的列表回滚。正常结束和关闭也只删除本 Job 的成员关系，并解除最终 Stage 的回链。列表借用的 Stage 由 Job 的最终 Stage 和不可变父节点链保活。查询级 Stage 和输出仍按原有的恢复及退出规则管理。
 
@@ -111,8 +105,21 @@ Native Shuffle 的 `ShuffleMapStage` 在每次读取可用数或缺失分区前�
 
 同一执行 Stage 的多个来源共享一个冻结的 Domain。master 在首次构造 Domain 时对照保留的计划快照核对任务和读取范围，换图时仍对照新快照检查已冻结的 Stage。各来源的 NativeStageInput 在构造时检查任务 ID 唯一性并保存分区数，读取分区数时只检查绑定是否仍有效。来源各自保留 Stage、轮次和指标。创建 Stage 时检查一次绑定，观察新轮次时在注册指标前和生成 StageInfo 时分别检查，避免为已失效的绑定注册指标，也避免在注册期间失效后发布新轮次。输出是否可用仍由原输出跟踪器判断。
 
-本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；此前交接时测试未运行；用户现已恢复推进，当前运行证据与剩余边界见本节末尾。原交接记录见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
+NativeSparkContext 以 SparkConf(false) 通过默认 ResourceProfile 工厂取得实际配置。StageInfo 的指标工厂向真实 Context 注册累加器，cleaner 可按宿主配置为空。原生 Stage 不能通过 make_new_stage_attempt、skip 或 get_next 自行分配轮次。退休后仍可读静态来源信息，动态输出查询受原作用域限制。
 
+历史记录包括产品构建 prepared（57.5s）、中断后恢复的独立源码审查、15 项主验和两项补验。native_job 单测覆盖元数据，原 AQE 网络用例观察实际 Job 和回执。派发前取消排空、LocalFile 末端读取恢复、发布后重入取消、Remote retain 故障及 [Worker 运行中取消](#native-worker-cancel-evidence)各有独立记录。参见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)与页末具名报告。
+
+<a id="native-fetch-recovery"></a>
+### FetchFailed 后哪些分区需要补算
+
+[Worker 的传输重试](../design/execution/shuffle.md#shuffle-retry-budgets)结束后，Master 按失败轮次、生产者身份和下游依赖决定补算范围。
+
+1. **核对失败轮次**　[DAGScheduler::handle_events](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 只接纳与运行中 Stage、TaskSet 和轮次匹配的终态，忽略已被 AQE 淘汰的事件。先收集已成功的部分结果，缓存分区不可用走独立错误路径。有效 FetchFailed 达到[连续失败上限](../design/master.md#stage-retry-budgets)时 Stage 失败，否则转回等待。同一失败 TaskSet 和轮次的 `FetchFailureNotice` 仍可补报丢块，不再结算一次终态或扣减预算。
+2. **核对丢失的输出**　[StageOutputTracker::input_lost](../../modules/query/runtime/master/src/query/stage_outputs.cpp) 根据输入定位父 Stage。共享读取核对快照、查询、端口、桶范围、map 序号、生产 Attempt 和 Worker incarnation，普通文件输入比对原 key 与 owner。已被替换的选择和紧凑空块不会触发撤销。输出已缺失时只返回父 Stage，缺少生产者谱系的外部输入无法由 DAG 补算。
+3. **确定失效范围**　[OutputTracker::invalidate](../../modules/query/runtime/master/src/query/output_tracker.cpp) 只撤销仍匹配的 TaskIdentity，废弃相关物化状态。通常只需补算缺失分区，已完整选中的下游结果可以保留。若生产 Stage 涉及版本化扫描依赖、被多个 Stage 消费，或任一生产 Task 有多个输出端口，`output_lost` 会先停用所有传递下游的执行轮次，再撤销其选择并置回等待，避免混用两代结果。
+4. **重新提交**　首个有效失败开启[共享的 200 ms 窗口](../design/master.md#fetch-failure-coalescing)，后续通知不延长截止时间。到期后从结果或准备中的 Exchange 反查仍需执行的 Stage，只提交缺失任务。遇到已完成或仍在运行的消费者就停止向上追溯，因为它可能已经读完输入。若执行期间又丢失分区，收集现有结果后仍须检查完整性，只有完整提交才清零连续失败轮次。
+
+对应断言见[丢块恢复用例](../../modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp)、[Stage 预算与成功后重置](../../modules/query/runtime/master/tests/control_test.cpp)和[输出撤销状态](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp)。
 ### Native 表 action 的完成边界
 
 查询发布和表写入交接分别校验成功条件，再由 NativeJobExecution 统一按计划中的任务顺序标记分区完成。查询物化清单及统计均按任务 ID 排序，准备回执时优先核对同一位置，顺序不同时按 ID 二分定位，并与输出跟踪器核对完整 Attempt 身份。最后一个分区回调前解除登记，空结果直接解除登记。分区回调抛错时将原异常交给失败监听器，后续回调仍继续执行，保留首个 action 错误。查询结果观察者在全部分区回调结束后收到发布回执和错误。
@@ -139,29 +146,29 @@ Native Shuffle 的 `ShuffleMapStage` 在每次读取可用数或缺失分区前�
 
 [event_loop](../../modules/query/rdd/tests/event_loop_test.cpp)覆盖源FIFO 1..100、5生产者各100与各自顺序、生命周期与重复stop、onStart/onReceive/onError自停、原错误身份、错误回调再失败后继续、中断/致命分类、最后执行引用释放，以及并发stop回调、start发布、同步post错误回调的退出等待和队列引用释放。测试只证明这个工具合同，不证明实际DAGScheduler/远程RPC停止或Stage拆环。
 
-**剩余主干门槛：** 宿主仍须禁止新登记并独立围栏RPC/future/Task等EventLoop外异步访问，再调用这里的退出边界，最后清理全部Stage/Job回链与索引；该宿主、Stage/Job生产登记及终态清理尚未接入，已有[节点合同](#stage-core)不开放无owner的生产回链写入口。不得把await覆盖post调用误称为覆盖生产者整个任务，也不得用队列清空替代异步围栏。非阻塞的线程命名/JVM诊断分类/Logging细节归runtime工具适配，完成条件为固定源映射和边界用例；不阻塞后续Stage结构移植，实际阻塞宿主等待的操作则必须先提供协作唤醒。
+**剩余主干门槛：** 宿主仍须禁止新登记并独立围栏RPC/future/Task等EventLoop外异步访问，再调用这里的退出边界，最后清理全部Stage/Job回链与索引；完整应用宿主仍有待接入，[原生 Job](#native-result-job-handoff) 已通过查询级 detach 和 close 完成清理。已有[节点合同](#stage-core)不开放无owner的生产回链写入口。不得把await覆盖post调用误称为覆盖生产者整个任务，也不得用队列清空替代异步围栏。非阻塞的线程命名/JVM诊断分类/Logging细节归runtime工具适配，完成条件为固定源映射和边界用例；不阻塞后续Stage结构移植，实际阻塞宿主等待的操作则必须先提供协作唤醒。
 
 
 <a id="native-scheduler-host"></a>
 ## 既有宿主对应：取消、排空与终态清理的接线边界
 
-**状态：源码对应已核查，永久Stage/Job宿主及清理尚未接入。** 以下为当前C++链与固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的对应，不把现有类名或局部停止函数当作框架移植完成。实际核读上游DAGScheduler.scala的updateJobIdStageIdMaps/cleanupStateForJobAndIndependentStages、doCancelAllJobs、stop、onStop/onError及merge-finalize异步段；Stage/ActiveJob和EventLoop源合同见本页前文。当前源码范围包括下列宿主、TaskSet future、WorkerReply/pool完成通知及其实际捕获；未运行新调度实验。
+**状态：源码对应已核查，查询级登记和清理已接入，完整应用宿主仍待接入。** 以下为当前C++链与固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的对应，不把现有类名或局部停止函数当作框架移植完成。实际核读上游DAGScheduler.scala的updateJobIdStageIdMaps/cleanupStateForJobAndIndependentStages、doCancelAllJobs、stop、onStop/onError及merge-finalize异步段；Stage/ActiveJob和EventLoop源合同见本页前文。当前源码范围包括下列宿主、TaskSet future、WorkerReply/pool完成通知及其实际捕获；未运行新调度实验。
 
 | 固定Spark职责 | 当前结构与实际行为 | 接入永久结构时的最小适配 / 验收 |
 |---|---|---|
-| DAGScheduler单事件线程拥有Stage/Job登记、共享Stage和正常cleanup；Stage/ActiveJob为原对象引用 | [现有DAG](../../modules/query/runtime/master/include/lemo/master/dag_scheduler.hpp)的Stage只是私有值记录，保存parent/task IDs、round/state/task_set；[run/abort](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)由调用线程串行执行。Coordinator execute内栈构造DAG，DAG callbacks借用该栈。abort仅封Waiting/Running状态并清task_set，不排空异步工作 | 永久Stage/ActiveJob和源登记/cleanup归源DAGScheduler；不得用此私有Stage替代，或将借用execute栈的回调原样移入EventLoop。正常单Job完成不能detach仍服务其它Job的宿主 |
-| cancel/stop请求与实际任务退出分开，no-kill不提前清理活跃Job | [TaskSchedulerQuery](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)的abandon:210–217关闭发送准入、撤ready并取消读取，不等待future；detach:593–615先在query锁内标detached、关status/send准入、取消result token/waiter，再放开状态锁drain_work，最后清TaskSets及attempt索引 | 复用真实detach排空职责，不拿abandon/abort或清TaskSets作为原Stage/Job回链已清的证明。不得将“请求取消”直接映射成获准的终态拆环 |
-| 退出前处理所有已接纳异步工作 | drain_work:571–590等待background RPC/work和每个task的producing、starting、submitting、reading、validating、reading_result、reading_task_result、retiring；starting.get取出的嵌套submit future继续等待。[TaskSetManager](../../modules/query/runtime/master/include/lemo/master/task_set_manager.hpp)拥有这些句柄及request/snapshot | 后续生产者接入必须登记其真实句柄与所访问对象；不得只等发起RPC的sender future。native Task内计算/取消仍归DuckDB，detach不证明远端物理任务停止 |
-| stop不是所有RPC/future回调均已退出的通用保证 | [WorkerReply.finish](../../modules/cluster/worker/src/client.cpp):366–373先set promise再执行completed；[AsyncWorkPool.submit](../../modules/query/runtime/master/include/lemo/master/async_work.hpp):35–47先执行packaged_task再completed。因此future就绪与完成通知返回是不同边界 | 现有尾部completion可安全晚到，是因为[TaskSetManager.completion](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp):186–191只持shared inbox/index/attempt/wake；wake又只持shared signal/ready。不能将此证明泛化到任何捕获Stage/Job并访问字段/回链的闭包。纯持有对象并投递事件与实际访问可变运行图须逐项区分 |
-| 原调度状态与输出事实各自唯一 | [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)装配的prepare/validate/admit/read/confirm callbacks捕获Impl；confirm还可返回持Impl并访问outputs的selected闭包。构造失败和析构:235–248先detach；cleanup:876起先detach，再retire/release outputs。延迟task factory另持immutable plan snapshot、共享输出视图和token | 保留现有OutputTracker/Registry的接纳与未确认占用事实，不为移植增第二份输出账本。拆原Stage/Job回链前必须证明这些实际访问结束，不能依赖shared_ptr计数或提前销毁callback owner |
-| DAGScheduler.stop与更外层应用停服有各自职责 | 源stop:3112–3125关闭message/merge调度器、停EventLoop、停TaskScheduler。当前[TaskSchedulerImpl析构](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp):624–633才停control并detach queries；[QueryService.shutdown](../../modules/query/runtime/master/src/query/query_service.cpp):277–306停止接纳、取消并join caller等线程后关闭pools。查询结果[retain/renew](../../modules/query/runtime/master/src/query/result_retention.hpp):33–47另有同步栈RAII drain，不属于TaskSchedulerQuery.drain_work | 应用停服、query排空、EventLoop退出按真实拥有者接线；当前没有永久DAGScheduler可调用的完整显式停服合同。不能为一次Job cleanup销毁共享TaskScheduler，也不能遗漏TaskSet之外的retain/renew、caller或后续merge RPC持有 |
+| DAGScheduler单事件线程拥有Stage/Job登记、共享Stage和正常cleanup；Stage/ActiveJob为原对象引用 | [现有DAG](../../modules/query/runtime/master/include/lemo/master/dag_scheduler.hpp)的Stage只是私有值记录，保存parent/task IDs、round/state/task_set；[run/abort](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)由调用线程串行执行。Coordinator 通过 dag_graph 持有 DAG，查询退出时先 detach，再关闭 Native Job 并释放 DAG。abort仅封Waiting/Running状态并清task_set，不排空异步工作 | 永久Stage/ActiveJob和源登记/cleanup归源DAGScheduler；不得用此私有Stage替代，或将借用execute栈的回调原样移入EventLoop。正常单Job完成不能detach仍服务其它Job的宿主 |
+| cancel/stop请求与实际任务退出分开，no-kill不提前清理活跃Job | [TaskSchedulerQuery](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)的abandon 关闭发送准入、撤ready并取消读取，不等待future；detach 先在query锁内标detached、关status/send准入、取消result token/waiter，再放开状态锁drain_work，最后清TaskSets及attempt索引 | 复用真实detach排空职责，不拿abandon/abort或清TaskSets作为原Stage/Job回链已清的证明。不得将“请求取消”直接映射成获准的终态拆环 |
+| 退出前处理所有已接纳异步工作 | drain_work 等待background RPC/work和每个task的producing、starting、submitting、reading、validating、reading_result、reading_task_result、retiring；starting.get取出的嵌套submit future继续等待。[TaskSetManager](../../modules/query/runtime/master/include/lemo/master/task_set_manager.hpp)拥有这些句柄及request/snapshot | 后续生产者接入必须登记其真实句柄与所访问对象；不得只等发起RPC的sender future。native Task内计算/取消仍归DuckDB，detach不证明远端物理任务停止 |
+| stop不是所有RPC/future回调均已退出的通用保证 | [WorkerReply.finish](../../modules/cluster/worker/src/client.cpp) 先set promise再执行completed；[AsyncWorkPool.submit](../../modules/query/runtime/master/include/lemo/master/async_work.hpp) 先执行packaged_task再completed。因此future就绪与完成通知返回是不同边界 | 现有尾部completion可安全晚到，是因为[TaskSetManager.completion](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp) 只持shared inbox/index/attempt/wake；wake又只持shared signal/ready。不能将此证明泛化到任何捕获Stage/Job并访问字段/回链的闭包。纯持有对象并投递事件与实际访问可变运行图须逐项区分 |
+| 原调度状态与输出事实各自唯一 | [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)装配的prepare/validate/admit/read/confirm callbacks捕获Impl；confirm还可返回持Impl并访问outputs的selected闭包。构造失败时先 detach。析构与 cleanup 在 detach 后关闭 Native Job，成功的准备 Job 可为仍开放的查询域保留输出。延迟task factory另持immutable plan snapshot、共享输出视图和token | 保留现有OutputTracker/Registry的接纳与未确认占用事实，不为移植增第二份输出账本。拆原Stage/Job回链前必须证明这些实际访问结束，不能依赖shared_ptr计数或提前销毁callback owner |
+| DAGScheduler.stop与更外层应用停服有各自职责 | 源stop:3112–3125关闭message/merge调度器、停EventLoop、停TaskScheduler。当前[TaskSchedulerImpl析构](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp)才停control并detach queries；[QueryService.shutdown](../../modules/query/runtime/master/src/query/query_service.cpp) 停止接纳、取消并join caller等线程后关闭pools。查询结果[retain/renew](../../modules/query/runtime/master/src/query/result_retention.hpp) 另有同步栈RAII drain，不属于TaskSchedulerQuery.drain_work | 应用停服、query排空、EventLoop退出按真实拥有者接线；当前没有永久DAGScheduler可调用的完整显式停服合同。不能为一次Job cleanup销毁共享TaskScheduler，也不能遗漏TaskSet之外的retain/renew、caller或后续merge RPC持有 |
 
 ### 永久接口与实施顺序
 
 这里确定职责和接入条件，不预造简化scheduler或替代Job状态：
 
 1. **先闭合Stage的真实元数据依赖。** [构造期来源捕获、CallSite、擦除storageLevel与RDDInfo.fromRdd已接](rdd-core.md#rdd-info-factory)；scope属性缺失可用，存在时仍受未安装JSON映射的明确拒绝约束，生产属性/配置及native类名角色仍须实际绑定。这些前置已由[真实Stage/StageInfo工厂](#stage-core)消费；缺能力路径继续拒绝。缺失环境配置/来源不得用默认假快照补齐。formatter、额外展示及未支持重载可按原待办拒绝，不阻断结构依赖已满足的后继。
-2. **Stage/Job成批建立真实引用及退出路径。** 源Stage/ResultStage/ShuffleMapStage/ActiveJob、JobListener与StageInfo工厂节点已迁入；后续生产启用将登记索引、正常cleanup、用户已确认的终态清理及回链写入口接线同批完成，回链建立不能先于可执行的退出机制。保留每map输出查询委托既有唯一OutputTracker，不复制源JVM数据面。未接的Task提交/后端路径明确拒绝，不伪造Job成功。
+2. **Stage/Job成批建立真实引用及退出路径。** 源Stage/ResultStage/ShuffleMapStage/ActiveJob、JobListener与StageInfo工厂节点已迁入；原生查询的登记索引、正常解绑和终态清理见[当前接缝](#native-result-job-handoff)。各 map 的可用性委托既有 OutputTracker。扩展到应用级宿主时仍须同时提供退出机制。
 3. **终态宿主按已确认方向接线。** 原DAGScheduler停止接纳；正常源通知/取消与no-kill状态保留；独立宿主等待EventLoop的start/post/stop/事件回调退出及所登记外部工作达到可释放边界，再从全部真实登记/Stage回链取得Job并清理原对象回链与索引，最后释放队列持有。自停转交非自身等待者。listener失败不能跳过其它清理；围栏失败不能假报可释放。具体跨宿主接口应随真实对象接入闭合，不先加入无消费者的公共stop门面或第二份关闭权威。
 
 **核读的现有断言与剩余验证：** [scheduler_event_contracts](../../modules/query/runtime/master/tests/scheduler_event_contracts.cpp)的cancellation_and_stop区分取消与停服唤醒；[dispatch_pipeline_contracts](../../modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp)的cancelled_pipeline_preparation用门闩证明detach等待已接纳producer且取消后不reserve/send；[result_progress_probe](../../modules/query/runtime/master/tests/result_progress_probe.cpp)的cleanup_boundaries检查retire/cancel/detach移除确认等待者。这些是实际读取的现有断言，本轮未执行，不代表永久Stage/Job验收。新增验收仍须包括共享map Jobs、no-kill后完成、listener失败、外部旧Stage/Job、future就绪但访问图的回调未退出、迟到纯通知及最后有效根释放。未核实所有transport底层线程、table observer闭包或真实engine终止，不据本次静态对应宣称这些边界完成。
@@ -170,19 +177,19 @@ Native Shuffle 的 `ShuffleMapStage` 在每次读取可用数或缺失分区前�
 <a id="dag-registration-dependencies"></a>
 ## DAGScheduler登记与清理的必要依赖
 
-**状态：2026-11-22固定源码与当前入口核对；尚未移植以下DAGScheduler主链。** 对照同一固定提交的DAGScheduler.scala、DAGSchedulerEvent.scala全文事件定义、JobWaiter.scala全文及下列DAGSchedulerSuite断言。这里限定下一批的源码合同和前置，不另建进度或待办台账；模块状态归[唯一总表](../development/roadmap.md#spark-module-progress)。
+**2026-11-22 核查记录**　表中的缺口描述当时的移植范围。后续原生 Job 已接入[查询级登记、输出视图与清理](#native-result-job-handoff)。 对照同一固定提交的DAGScheduler.scala、DAGSchedulerEvent.scala全文事件定义、JobWaiter.scala全文及下列DAGSchedulerSuite断言。模块状态归[唯一总表](../development/roadmap.md#spark-module-progress)。
 
 | 固定源范围 | 必须保留的机制与当前接缝 |
 |---|---|
-| DAGScheduler.scala:147–171、838–911 | job/stage/shuffle索引和waiting/running/failed/active集合归同一DAGScheduler；update只写Stage.jobIds与jobIdToStageIds，不创建Stage或ActiveJob。cleanup按原Stage移除本Job，仍被其它Job使用的Stage保留；不取消Task、不通知listener、不删除tracker已选输出。当前只有Stage节点及旧master调度器，没有永久scheduler的这些索引消费者 |
-| 470–491、516–545、646–735；Suite:2884–2905、3847–3882 | 按shuffleId复用原Stage；手工栈收集祖先并重查避免重复创建；同Stage依赖遍历沿窄边走，到Shuffle边停止，收集该窄域ResourceProfiles；Stage创建先写索引再登记Job。当前RDDNode已有真实依赖/分区及[资源描述/关联与manager登记角色](rdd-core.md#resource-profile)，[真实资源manager内部机制](rdd-core.md#resource-profile-manager)已接RDD夹具，DAGScheduler收集及生产Context安装仍未接，不能以常数0冒充来源；资源合并、Barrier检查的未支持分支须明确拒绝 |
-| 516–545、764–803 | 新map Stage还调用tracker.containsShuffle/registerShuffle；缺失父Stage判断消费真实cache locations、输出可用性与merge finalized，复用完整输出才推进首次skip attempt。当前MapOutputTrackerMaster只有可用数/缺失域读角色；注册、统计和生产provider未接。既有OutputTracker按既定ExecutionPlan/选中Attempt持有事实，不能向标准库scheduler另复制一份选中输出表；cache与资源来源也不能以空值伪装已接 |
+| DAGScheduler.scala:147–171、838–911 | job/stage/shuffle索引和waiting/running/failed/active集合归同一DAGScheduler；update只写Stage.jobIds与jobIdToStageIds，不创建Stage或ActiveJob。cleanup按原Stage移除本Job，仍被其它Job使用的Stage保留；不取消Task、不通知listener、不删除tracker已选输出。当时只有 Stage 节点和原 Master 调度器，后续 NativeJobExecution 已负责查询内的 Job 登记与解绑 |
+| 470–491、516–545、646–735；Suite:2884–2905、3847–3882 | 按shuffleId复用原Stage；手工栈收集祖先并重查避免重复创建；同Stage依赖遍历沿窄边走，到Shuffle边停止，收集该窄域ResourceProfiles；Stage创建先写索引再登记Job。当前RDDNode已有真实依赖/分区及[资源描述/关联与manager登记角色](rdd-core.md#resource-profile)，[真实资源manager内部机制](rdd-core.md#resource-profile-manager)已接RDD夹具，原生编译取真实 Context 的默认配置。资源合并、Barrier检查的未支持分支须明确拒绝 |
+| 516–545、764–803 | 新map Stage还调用tracker.containsShuffle/registerShuffle；缺失父Stage判断消费真实cache locations、输出可用性与merge finalized，复用完整输出才推进首次skip attempt。通用 MapOutputTrackerMaster 的读取接口只覆盖可用数和缺失分区。原生 Job 已从运行时查询这些信息。既有OutputTracker按既定ExecutionPlan/选中Attempt持有事实，不能向标准库scheduler另复制一份选中输出表；cache与资源来源也不能以空值伪装已接 |
 | 930–973、1068–1097、1320–1449；DAGSchedulerEvent.scala:37–56 | 外部submit校验分区并在事件线程外求值RDD祖先分区，分配Job ID、克隆属性并投真实JobSubmitted/MapStageSubmitted；事件内创建Stage成功后才建ActiveJob、清cache locations、写两份active索引与原Stage回链、投JobStart、submitStage。JobWaiter保留原scheduler并异步cancel。当前JobListener与完整listener bus内部组合已迁入；[DAGSchedulerEvent节点字段/引用](#dag-events)已接，JobWaiter及真实事件生产/处理与生产提交尚未接；ResourceProfileAdded已通过真实manager→异步bus内部消费，未证明生产Context/任务接入；不能用回调立即成功代替 |
 | 1212–1215、1451–1482、1693–1738 | 选择仍active的最小jobId驱动Stage，父Stage未齐则等待；生成真实ShuffleMapTask/ResultTask并提交TaskSet。ResultTask的outputId与RDD partition ID分别保留。Task运行、native计划/metrics、既有TaskScheduler接线属必要前置，不由节点字段存在证明 |
-| 1963–2001、2693–2699、2960–3006、3102–3109；Suite:928–985、2585–2752 | Result最后output先cleanup/JobEnd后回调；map先回调再cleanup，不能合成无差别通知helper。no-kill拒绝后不提前cleanup或jobFailed，允许正常完成。真正通知/取消消费者尚未接；普通cleanup与已确认终态清理必须分别验证 |
+| 1963–2001、2693–2699、2960–3006、3102–3109；Suite:928–985、2585–2752 | Result最后output先cleanup/JobEnd后回调；map先回调再cleanup，不能合成无差别通知helper。no-kill拒绝后不提前cleanup或jobFailed，允许正常完成。原生 Job 的发布与取消见[运行记录](#native-worker-cancel-evidence)。普通cleanup与已确认终态清理必须分别验证 |
 | 1298–1314、3112–3127、3222–3234；现有宿主见[上一节](#native-scheduler-host) | 原EventLoop stop/onError不等于全部原对象拆环。生产回链启用须同时接禁止新登记、真实异步访问围栏、全部登记Job回链与索引清理；失败不可跳过其它清理项或假报可释放。当前EventLoop工具和旧TaskSchedulerQuery.detach可作为接缝依据，不构成永久scheduler宿主已闭合 |
 
-**实施边界：** 下一批沿原DAGScheduler类及上述入口移植，不抽出只承载登记/清理helper的临时scheduler，也不把旧私有Stage值记录当作永久节点。可分步迁入内部结构和必要依赖，生产回链写口仍受[完整退出门槛](#runtime-job-lifetime)约束。直接重复提交同一final map Stage的源入口差异在启用该路径前定向核实；若首批暂不支持，应在写入ActiveJob/回链前明确拒绝，而非事后吞索引错误或自行补成另一种登记机制。未核实submitMissingTasks全部构造/序列化、completion/FetchFailed/abort全集及资源profile全家族；本节不是DAGScheduler模块闭合证明。
+**实施边界：** 该阶段按原 DAGScheduler 类及上述入口划定移植范围，不抽出只承载登记/清理helper的临时scheduler，也不把旧私有Stage值记录当作永久节点。可分步迁入内部结构和必要依赖，生产回链写口仍受[完整退出门槛](#runtime-job-lifetime)约束。直接重复提交同一final map Stage的源入口差异在启用该路径前定向核实；若首批暂不支持，应在写入ActiveJob/回链前明确拒绝，而非事后吞索引错误或自行补成另一种登记机制。未核实submitMissingTasks全部构造/序列化、completion/FetchFailed/abort全集及资源profile全家族；本节不是DAGScheduler模块闭合证明。
 
 <a id="stage-core"></a>
 ## 永久Stage节点、StageInfo工厂与attempt
@@ -206,7 +213,7 @@ Spark根pom固定Scala 2.13.16。实际核读该版本[官方Constructors.scala:
 
 [stage_core_test](../../modules/query/rdd/tests/stage_core_test.cpp)验证非连续result分区[2,5]的output索引、真实ActiveJob域与初始状态、同jobId对象身份、map列表顺序/重复与移除、tracker None/Some(empty)/缺失域和pending独立、初始map shuffleId、Stage id相等、窄祖先求值/返回顺序、真实37项metrics注册、首次skip、注册失败和工厂失败的发布顺序、每attempt新对象及RDD不确定性。节点回链测试仅通过测试probe和RAII显式解除；不模拟DAGScheduler通知/取消/停服，也不声称已证明生产图回收。
 
-**下一主干：** 源DAGScheduler登记、共享Stage正常cleanup、no-kill/通知异常与全部终态清理，以及既有宿主/EventLoop/外部访问围栏接线；私有写入口到那一批才进入生产。Task函数执行、JobWaiter、tracker生产视图、JobArtifactSet和实际TaskMetrics采集/传输仍未接。原TaskMetrics测试专用第38指标的runtime testing模式桥接尚未安装，归metrics配置待办；完成须验证Stage新attempt的37/38模式与同对象注册，不阻塞当前生产形状的节点结构。不得用本批UT替代完整runtime-scheduler或AQE完成。
+**节点测试的边界**　后续[原生 Job](#native-result-job-handoff) 已接入登记、按分区读取输出及关闭清理。节点用例本身不覆盖通用 Task 函数执行、JobWaiter、JobArtifactSet、应用级停服或全链路指标采集。原TaskMetrics测试专用第38指标的runtime testing模式桥接尚未安装，归metrics配置待办；完成须验证Stage新attempt的37/38模式与同对象注册，不阻塞当前生产形状的节点结构。不得用本批UT替代完整runtime-scheduler或AQE完成。
 
 **头文件一致性：** TaskInfo接入同一个AccumulableInfo时，已将`stage_info.hpp`的前置声明对齐为struct；不改变布局或运行语义。相关增量构建与Stage元数据/模块边界证据见下方Task元数据节，不从原Clang警告推断其它ABI已经失败。
 
@@ -583,6 +590,7 @@ Native Job B恢复运行记录：17main集中15main及documentation通过，两�
 
 325beb50完整四文件固定快照独立复审确认测试/报告范围成立，未发现可操作测试缺陷；残留Remote未验状态P3已原位修正。该故障是retain准备期源文件不可用，不涵盖发布后lease过期/续租失败；释放接口确认不外推物理回收。
 
+<a id="native-worker-cancel-evidence"></a>
 ### Native Result Job 在实际 Worker 输出流中的取消见证
 
 新增独立 running-cancel 网络测试已接入源码，集中r2中native_aqe_rdd_execution通过，隔离独立审查未发现剩余可操作问题；运行中取消证据来自本报告，不追溯扩大前述历史报告。它保留原AQE八场景/重放、generation恢复、两项lifecycle及Local/Remote retain恢复，另增加一次独立执行，不混合原selected计数。

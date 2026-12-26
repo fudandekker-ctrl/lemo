@@ -17,7 +17,7 @@
 
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|
-| 基础映射 | 公共19种类型；PG OID/typmod与Worker原生LogicalType分别映射；5种窄/无符号整数在扫描边界显式无损拓宽，PG后续使用较宽域；Catalog保留原始来源Schema；Iceberg读取映射仅5种 | 默认保持精确值域；分别审计参数、结果、每种格式读写与操作能力，缺项拒绝，不把enum存在当端到端支持 |
+| 基础映射 | [公共表类型](../design/types.md#当前实现与公共-schema)包含 19 种标量。扫描时的[五种整数的无损拓宽](../../modules/foundation/common/src/schema.cpp)与表格式的存储映射分开处理。[Iceberg Schema 读取](../../modules/catalog/metastore/src/iceberg/provider.cpp)识别 13 种存储类型，再按[受管字段注释](../../modules/catalog/model/include/lemo/catalog/managed_types.hpp)恢复逻辑类型，未知的保留注释或与存储类型不符的标记会被拒绝。 | 存储类型识别不保证每种格式的读写、PG 参数和结果都可用，应按入口核对值域和转换。 |
 | `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG采用原生结果；整数SUM按下述公开 checked CAST 保留有界兼容例外；旧助手及旧保存计划保持可识别的既有含义 |
 | Decimal/NUMERIC | 上限38；无约束NUMERIC参数有限制；比较可封顶共同宽度并检查CAST，UNION要求精确共同表示 | 与固定原生推导逐入口核对，不将PG无约束NUMERIC冒充有界Decimal；哪些限制解除需真实参数/精度/Describe证据 |
 | PG折叠/CAST | 常量可能先按PG规则折叠或报错；数值CAST和ROUND存在签名相关行为 | 对常量/列/参数建立差分矩阵，选择折叠前规范化或受限准入；ROUND的PG兼容行为迁移须决定，不能只替换Worker函数 |
@@ -40,7 +40,7 @@
 | SUM(INTEGER) | BIGINT | HUGEINT | 既有 lemo 公共边界保留 DECIMAL(38,0)：原生分析及计算仍为 HUGEINT，仅当最终公开 target 包含整数 SUM 且 Analyzer 实际 kernel 类型为 HUGEINT 时，才加显式 checked CAST，超 38 位报错；其他 HUGEINT 不映为公共类型 |
 | SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 整数 SUM 按上述公开 checked CAST 承接；DECIMAL SUM 保持 DuckDB DECIMAL(38,s)。存在溢出上限，不宣称支持 PG 无约束 NUMERIC |
 | DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 默认及兼容描述构造器均调用固定 DuckDB Binder 定型；旧声明与内核不符时在 Worker 绑定拒绝 |
-| CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | CASE/COALESCE、CAST 和共同结果类型由原生 Binder 决定；来源 Schema 不变，PG I/O CAST 与公共域仍按能力矩阵准入 |
+| CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | [CASE 与 COALESCE](catalyst-expressions.md#conditional-result-binding) 按原生共同类型对齐结果，必要时插入[显式 Cast](catalyst-expressions.md#bound-cast-admission)；来源 Schema 不变，PG I/O CAST 与公共域仍按能力矩阵准入 |
 
 本次实测例子（使用固定安装，不来自记忆）：
 

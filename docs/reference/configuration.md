@@ -212,21 +212,21 @@ runtime-filter  distributed-topn  window-group-limit  merge-count-branches
 
 ## Worker 资源
 
-常用环境配置。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[memory_admission.hpp](../../modules/cluster/worker/src/memory_admission.hpp)、[registration.cpp](../../modules/cluster/worker/src/registration.cpp)。
+环境变量名称以[名称表](../../modules/foundation/common/include/lemo/common/parameter_names.h)为准。标为“沿用”的名称仍有效，只有明确列出的旧名已退役。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[memory_admission.hpp](../../modules/cluster/worker/src/memory_admission.hpp)、[registration.cpp](../../modules/cluster/worker/src/registration.cpp)。
 
-| 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
+| 环境变量（沿用或迁移） | 规范语义名 | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| 无旧名 | `worker_task_activity_enabled` | 默认关闭，布尔 | Worker 首次执行片段时读取进程设置。未开启会话追踪时单独记录 [DuckDB 任务活动](../testing/benchmarking.md)，不启用 RPC 追踪 |
-| `LEMO_WORKER_RESOURCE_MODE` | `worker_resource_mode` | shared；其他模式拒绝 | 一个共享常驻实例 |
-| `LEMO_WORKER_SLOTS` | `worker_slots` | 2；1..64 | Task 接纳槽位 |
-| `LEMO_WORKER_THREADS` | `worker_engine_threads` | 4；1..INT32_MAX | DuckDB 实例线程预算 |
-| `LEMO_WORKER_MEMORY_BYTES` | `worker_engine_memory_bytes` | 512000000；1..INT64_MAX | DuckDB 实例内存预算，非 RSS 硬限制 |
-| `LEMO_WORKER_MAX_TEMP_BYTES` | `worker_engine_max_temp_bytes` | 未设置保留内核默认；0..INT64_MAX | 共享 spill 上限，0 禁止 spill |
-| `LEMO_WORKER_PROCESS_PARTIAL` | `worker_engine_process_partial_enabled` | 0；0/1 | DuckDB 实例内分段调度，允许未完成的局部任务重新排队 |
-| `LEMO_WORKER_PROCESS_MEMORY_BYTES` | `worker_process_memory_bytes` | 未设置按可见 Linux cgroup；否则无有限限制 | 正整数字节；显式值不覆盖更小 OS 上限 |
-| `LEMO_WORKER_HEARTBEAT_MAX_FAILURES` | `worker_heartbeat_max_failures` | 60；1..100000 | 连续心跳失败阈值 |
+| `LEMO_WORKER_TASK_ACTIVITY_ENABLED`（无旧名） | `worker_task_activity_enabled` | 默认关闭，布尔 | Worker 首次执行片段时读取进程设置。未开启会话追踪时单独记录 [DuckDB 任务活动](../testing/benchmarking.md)，不启用 RPC 追踪 |
+| 沿用 `LEMO_WORKER_RESOURCE_MODE` | `worker_resource_mode` | shared；其他模式拒绝 | 一个共享常驻实例 |
+| 沿用 `LEMO_WORKER_SLOTS` | `worker_slots` | 2；1..64 | Task 接纳槽位 |
+| `LEMO_WORKER_THREADS` → `LEMO_WORKER_ENGINE_THREADS` | `worker_engine_threads` | 4；1..INT32_MAX | DuckDB 实例线程预算 |
+| `LEMO_WORKER_MEMORY_BYTES` → `LEMO_WORKER_ENGINE_MEMORY_BYTES` | `worker_engine_memory_bytes` | 512000000；1..INT64_MAX | DuckDB 实例内存预算，非 RSS 硬限制 |
+| `LEMO_WORKER_MAX_TEMP_BYTES` → `LEMO_WORKER_ENGINE_MAX_TEMP_BYTES` | `worker_engine_max_temp_bytes` | 未设置保留内核默认；0..INT64_MAX | 仅限制 DuckDB 临时盘溢写，0 禁止该类溢写。[已编码输出](#worker-shuffle-与缓存)单独计费 |
+| `LEMO_WORKER_PROCESS_PARTIAL` → `LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED` | `worker_engine_process_partial_enabled` | 默认关闭，布尔 | DuckDB 实例内分段调度，允许未完成的局部任务重新排队 |
+| 沿用 `LEMO_WORKER_PROCESS_MEMORY_BYTES` | `worker_process_memory_bytes` | 未设置时取可见的 Linux cgroup 有限上限，显式值为 1..INT64_MAX | 两者都有时取较小值。两者都无时不启用 [RSS 准入保护](../design/worker.md#worker-process-memory-admission) |
+| 沿用 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES` | `worker_heartbeat_max_failures` | 60；1..100000 | 连续心跳失败阈值 |
 
-在线管理仍是位置参数，未新增上述目标名字的管理选项：
+在线管理使用以下位置参数，`PROCESS_PARTIAL` 取 0 或 1。
 
 ```text
 lemo worker-resources ENDPOINT
@@ -317,11 +317,11 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_NATIVE_SHUFFLE_COPY` | `worker_shuffle_native_copy_enabled` | 精确 1 开启；默认关闭 | 适用的 Hash/sparse 单结果 COPY 路径 |
-| `LEMO_NATIVE_SHUFFLE_STORAGE` | `worker_shuffle_native_storage_enabled` | 精确 1 开启；默认关闭 | 适用的原生 DuckDB 文件路径 |
+| `LEMO_NATIVE_SHUFFLE_COPY` | `worker_shuffle_native_copy_enabled` | 默认关闭，布尔 | 适用的 Hash/sparse 单结果 COPY 路径 |
+| `LEMO_NATIVE_SHUFFLE_STORAGE` | `worker_shuffle_native_storage_enabled` | 默认关闭，布尔 | 适用的原生 DuckDB 文件路径 |
 | `LEMO_SHUFFLE_PARQUET_EXPERIMENT` | `worker_shuffle_parquet_experiment` | baseline / no-bloom / no-dictionary / no-statistics；默认 baseline | Parquet 编码对照；非 baseline 要求 query trace |
 
-原生 COPY/storage 仍要求原适用形状和 `LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES=9223372036854775807` 的显式未封顶磁盘配置；改名不移除该门禁。不要把实验项放进首次部署的推荐配置。
+两个开关均按[环境布尔值](../../modules/foundation/common/include/lemo/common/environment_lookup.h)读取，接受 `true/false`、`on/off` 和 `1/0`。符合布局条件时须显式设置 `LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES=9223372036854775807`。适用范围和协议要求见[实验写出路径](../design/execution/shuffle.md#native-shuffle-writers)。首次部署保留默认关闭。
 
 ## PG 会话参数
 

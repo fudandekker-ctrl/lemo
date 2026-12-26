@@ -2,6 +2,8 @@
 
 本文维护固定 DuckDB 的接入位置、来源代理、字段/原生对象、片段 codec、实例及模块适配；规划决策权与阶段交接归[规划总览](../design/planning.md)，物理合同归[物理计划](../design/physical-plan.md)。保留既有固定源码对照及未核实边界，不据文档重组声明重新审计上游或运行通过。
 
+按查询路径查阅[前端交接](#3-pg-入口及多前端)、[全局规划入口](#41-采用的入口)、[字段与切分](#52-字段与切分)及[原生片段传输](#7-原生片段传输)。核对单个表达式时，先查 [PG 与 LP 覆盖表](#bound-pg-lp-coverage)，再按条目查绑定限制及历史验证。
+
 ## PG 与 Binder 接入
 
 ### 自有 LP 的局部语义绑定基础
@@ -277,6 +279,7 @@ evaluate_constant 先执行同一编译，再复用独立语义服务的 foldabl
 <a id="3-pg-入口及多前端"></a>
 ### PG 入口及多前端
 
+PG 和 [Spark CLI](../../modules/frontend/spark_sql/src/cli.cpp) 分别完成前端解析与授权检查，以 NativeQuery 交接查询语义。Spark CLI 取得来源绑定后调用 bind_query，读请求通过 submit_plan 提交，写入、描述与 EXPLAIN 各走对应入口。下文的 rewrite、PlannedStmt 和 Portal 只涉及 PG。
 <a id="31-主要接入点"></a>
 ### 主要接入点
 
@@ -310,21 +313,11 @@ PG analyze 已折叠或拒绝的原表达式。
 <a id="33-adapter-输出与进程边界"></a>
 ### adapter 输出与进程边界
 
-语义目标是 **DuckDB 原生查询结构**，再由原生 Binder 完成分析。
-PG 的已绑定字段按作用域及位置转成唯一内部别名/引用，保留显式 CAST、
-关联层级、CTE 身份、聚合/FILTER、窗口及排序/截断，不重新用展示名猜绑定。
-原始名称、错误位置和 PG 权限身份作为映射信息保留，不把 OID 当公共函数 ID。
+PG 通过专用 C 描述与 RPC 交接已改写的查询。字段引用保留作用域和位置，关联层级、CTE 身份、显式 CAST、聚合 FILTER、窗口及排序截断按各自支持的形状传递。展示名不用于重新推断绑定，PG OID 不充当公共函数 ID。版本、大小、深度及作用域校验见 [frontend–master 协议](protocols/frontend-master.md)。
 
-使用 DuckDB 的 adapter builder 归 master 的规划桥接模块；PG backend
-继续经窄 C 描述和 RPC 交接，不加载 DuckDB 计算运行时。C 描述是 PG 专用的传输适配，
-只覆盖准确翻译所需结构，不发展成另一套通用 AST/关系优化体系。
-wire 必须具备版本、深度/大小上限和作用域校验；字段由[frontend–master 协议](protocols/frontend-master.md)维护。
-其他前端各自构造同一 DuckDB 查询结构，不先翻译成 PG Query，也不重新解析生成的业务 SQL。
+Master 从 NativeQuery 构造 Catalyst LogicalPlan，局部类型与表达式绑定调用 DuckDB 语义服务。PG backend 无需加载 DuckDB 计算运行时，其他前端也无需构造 PG Query。进程间不传递 Binder、ClientContext 或 PG 运行句柄，不重新解析拼接的业务 SQL。
 
-DuckDB `QueryNode` 已有 Serialize/Deserialize，但 `SQLStatement` 不提供同样的通用
-基类序列化接口；不能只写“序列化任意 SQLStatement”就认为入口已解决。
-是否复用 QueryNode codec，取决于 builder 放置和 statement 种类，须用实际入口证明。
-旧 BoundPlan 不作为新入口的长期中转，避免先手写完整逻辑计划再绑定到 DuckDB。
+早期入口选型曾考察 DuckDB 的 QueryNode 序列化。QueryNode 提供 Serialize/Deserialize，SQLStatement 基类没有同等的通用接口。前端交接使用上述查询描述，Task 内局部计划另见[原生片段传输](#7-原生片段传输)。
 
 <a id="34-语义与权限"></a>
 ### 语义与权限
@@ -342,23 +335,15 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 <a id="4-规划接管的精确位置"></a>
 ### 规划接管的精确位置
 
+全局规划由 C++ Spark 框架负责。以下区分读查询的实际入口和固定 DuckDB 接口的适用范围。
 <a id="41-采用的入口"></a>
 ### 采用的入口
 
-源码中的 `ClientContext::CreatePreparedStatementInternal` 依次执行：
+1. [查询准备](../../modules/query/integration/src/query_preparation.cpp)按请求固定来源。[读规划](../../modules/query/integration/src/native_read_planning.cpp)将目录、分片策略和统计输入交给 make_native_fixed_read_builder。
+2. 普通路径调用 [build_catalyst_query](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 构造逻辑计划。若有可恢复的结果配方，先在本次 NativeReadSession 中尝试 bind_result_recipe，成功就复用并提前返回，未命中才构造逻辑计划。
+3. NativeReadSession 持有此次 SQLConf 和 NativeSparkPlanRDDBackend。execute_plan 创建 QueryExecution，入口检查优化前的逻辑计划，后续按需分析、优化和物理规划。常规路径通过 to_rdd 交接，已固定的终端计划直接绑定后端并执行。
 
-1. 创建 `Planner`，调用 `CreatePlan(statement)`；
-2. 参数具备条件时调用 `Planner::Optimize()`；
-3. 把逻辑计划交给 `PhysicalPlanGenerator::Plan()`。
-
-分布式规划应接在 **优化完成之后、本地物理生成及位置绑定之前**。
-桥接模块保留 Binder、ClientContext、Catalog/事务及必要资源的生命周期，
-直到计划完成切分和序列化；不让上下文指针逃逸到 Task 或缓存协议。
-精确入口采用固定内部接口封装，先证明官方库导出符号和对象生命周期；如确需补丁，
-只增加窄的逻辑计划取得/提交接口，不先 fork 优化器。
-
-`OptimizerExtension` 提供前/后置回调，是候选接管点，但回调不等于“停止自动生成本地
-物理计划”；且扩展调用受优化开关影响。不能把必需的分布式编译只挂到可跳过的回调上。
+**DuckDB 接口对照。** 固定源码中 ClientContext::CreatePreparedStatementInternal 先调用 Planner::CreatePlan，参数就绪时调用 Planner::Optimize，再由 PhysicalPlanGenerator::Plan 生成单机物理计划。OptimizerExtension 的前后回调受优化开关影响，且不会自动停止后续物理生成，因此不能承担必需的分布式编译。
 
 <a id="42-不直接使用-extractplan"></a>
 ### 不直接使用 ExtractPlan
@@ -375,17 +360,11 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 <a id="43-优化分阶段"></a>
 ### 优化分阶段
 
-先运行 DuckDB 原生关系优化，再按[分布式物理计划设计](../design/physical-plan.md)生成具体物理节点、
-Exchange 和输入输出合同，首期采用确定性规则，不增加复杂分布式成本搜索或 Join 重排。
-已有已启用策略保留；后续若有网络成本证据需要扩展搜索，应沿原生图演进，
-不转换回自有关系图另跑一套长期 RBO。不承诺单机关系优化结果的网络成本最优。
+- **全局关系优化**由 [ReadOptimizer](catalyst-rules.md#native-read-optimizer) 执行。启发式 Join 重排和[成本重排](catalyst-rules.md#cost-based-join-reorder)受查询配置、输入形状和统计条件限制。关闭可选规则时仍保留必要的分析收尾和语义降低。
+- **分布式物理规划**由 SparkPlanner 选择物理节点，准备阶段落实分布与排序要求。Exchange 和输入输出约束见[分布式物理计划](../design/physical-plan.md)，Task 边界见[编译合同](../design/planning/compilation.md)。
+- **Task 内计算**由 DuckDB 承担。[片段恢复](../../modules/query/native_fragment/src/task_region_restore.cpp)在局部上下文中重建输入和绑定。局部优化不得跨越 Exchange、改变已固定的来源或发布未经认证的访问能力。固定 DuckDB 的 Planner::Optimize 在关闭可选优化时仍须保留必需的聚合降低。
 
-逐项审核优化器对输入域和执行环境的假设，重点包括 JoinOrder、partial aggregate、
-TopN、row-group pruning、late materialization、partitioned execution 和运行时 Join filter。
-元信息代理无法支持的访问能力不得发布。全局规划阶段和 Worker 局部阶段分别定义
-优化配置；局部优化只能改变固定片段内部，不穿过 Exchange 或换成 latest 来源。
-不要先禁用全部优化；存在具体不兼容时才保留子树、调整对应规则或补最小接口。
-`Planner::Optimize` 中关闭可选优化仍执行的必须聚合降低也须保留。
+评估 partial aggregate、TopN、row-group pruning、late materialization、partitioned execution 和运行时 Join filter 时，应分别检查全局计划的输入要求与局部引擎可用的元信息。单机优化结果不能证明分布式网络成本最优。
 
 
 <a id="native-local-relation-data"></a>
@@ -399,7 +378,7 @@ for_each_chunk 使用独立 DuckDB scan state，回调只借用当前只读批�
 
 DuckDB ResultEquals 不适合作为计划等价：它会 GetRows，使用近似结果比较，并包含无序比较分支；本接口不复用该测试比较函数。原生列集合本身是 LocalRelation 数据边界的必要存储，不用于普通 Task 算子之间的强制物化；这不是新的通用 Task I/O、Shuffle 格式或跨实例 bind data 恢复协议。
 
-[duckdb_local_relation_data](../../modules/engine/duckdb/tests/local_relation_data_test.cpp)只链接独立语义库，用真实 DuckDB 生成批次、存储和比较，覆盖类型/列数拒绝、typed empty、零列 tuple、输入选择向量与批次释放、重复/顺序、近似浮点反例、NULL/NaN/正负零、字符串 collation、嵌套 struct/list/map/decimal、5001 行尾批次、四线程读取、回调失败及 owner 销毁。测试使用 SQL 生成夹具，生产实现不接收 SQL。正式 [LocalRelation/统计与 newInstance](catalyst-logical-plan.md#local-relation) 已接入永久规划库的只读数据合同；[catalyst_local_relation.cpp](../../modules/query/native_planning/src/catalyst_binding/catalyst_local_relation.cpp)归 lemo_catalyst_duckdb，单向组合规划库和原生数据服务并独立验证；本数据测试本身不证明其 LP 行为。[空关系传播的当前类型分支](catalyst-rules.md#propagate-empty)已另行接入；完整批次/Task 执行尚未接入，也未生成 wire 数据或真实 Shuffle/表输出。
+[duckdb_local_relation_data](../../modules/engine/duckdb/tests/local_relation_data_test.cpp)只链接独立语义库，用真实 DuckDB 生成批次、存储和比较，覆盖类型/列数拒绝、typed empty、零列 tuple、输入选择向量与批次释放、重复/顺序、近似浮点反例、NULL/NaN/正负零、字符串 collation、嵌套 struct/list/map/decimal、5001 行尾批次、四线程读取、回调失败及 owner 销毁。测试使用 SQL 生成夹具，生产实现不接收 SQL。正式 [LocalRelation/统计与 newInstance](catalyst-logical-plan.md#local-relation) 已接入永久规划库的只读数据合同；[catalyst_local_relation.cpp](../../modules/query/native_planning/src/catalyst_binding/catalyst_local_relation.cpp)归 lemo_catalyst_duckdb，单向组合规划库和原生数据服务并独立验证；本数据测试本身不证明其 LP 行为。[空关系传播的当前类型分支](catalyst-rules.md#propagate-empty)已另行接入；该数据夹具未验证[默认批次](catalyst-rules.md#optimizer-framework)或 Task 执行，也未生成 wire 数据或真实 Shuffle/表输出。
 
 ## 来源、字段与执行片段
 
@@ -427,18 +406,11 @@ Source bind data 只引用固定来源合同；Worker 的读取端口再映射�
 <a id="52-字段与切分"></a>
 ### 字段与切分
 
-全局优化结束后读取原生 `GetColumnBindings`，建立该计划修订内的绑定与现有稳定 field ID
-映射；DuckDB 的 table/column index 不被视为跨查询、跨优化或持久 Catalog 身份。
-Exchange 端口保存输出顺序、原生类型、NULL 合同和消费映射，消费者按其新的本地
-scan binding 重写全部引用。记录逻辑、片段及执行端口的关联供 explain/AQE 使用。
+[构图时的字段绑定](../../modules/query/integration/src/rdd_graph/column_binding.cpp)在当前输入作用域内按 ExprId 查找实际生产者。透传字段缺少来源时直接拒绝。投影会追踪 Alias 下的引用，并检查输出身份是否遮蔽另一输入表达式。排序键还须核对实际输入序号、类型、collation 和绑定。字段名不能补足这些证明。
 
-每个 Worker 片段只在实际输入绑定完成后运行本地 ColumnBindingResolver。
-切分、裁列或重绑定之后不沿用旧 position reference；类型和字段映射必须重验。
+[片段与端口组装](../../modules/query/integration/src/rdd_graph/attachments.cpp)沿物理图交接输入输出。Exchange 两端须保持输出顺序、类型、NULL 约束和消费映射。Worker 在本地绑定输入后才解析位置引用，切分、裁列或重绑后必须重新核对位置和类型。
 
-分布式图采用“原生逻辑子树/片段 + lemo 分布式边和属性”的组合，
-不复制 Filter/Project/Join 表达式成为第二套通用节点。Exchange 优先放在外层，
-Worker 只见合法本地 scan。只有外层图不能表达实际需求时，才评估 LogicalExtensionOperator；
-其存在不证明所有 DuckDB 规则都支持任意自定义节点。
+DuckDB 的 GetColumnBindings 只描述局部算子的输出。table/column index 在本地计划内有效，不能充当跨查询或持久 Catalog 身份。分布式边由外层物理图表达。DuckDB 提供 LogicalExtensionOperator，但该接口本身不保证每个优化规则都支持任意自定义节点。
 
 <a id="7-原生片段传输"></a>
 ### 原生片段传输
@@ -468,7 +440,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 <a id="72-查询描述与执行片段的边界"></a>
 ### 查询描述与执行片段的边界
 
-NativeQuery 表达前端交接语义，SourceBinding 固定来源，原生片段表达 Task 内计算。三者各自校验身份和版本，不相互替代。每次明确选择的查询请求只走一条规划链，不经第二套关系图重建语义或以另一planner/解析SQL作为失败后备；迁移期显式spark与默认旧链的适用范围见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。Worker-local factory 只持有局部上下文，不直接序列化对象或运行句柄。
+NativeQuery 表达前端查询语义，SourceBinding 固定来源，原生片段表达 Task 内计算。三者各自校验身份和版本。[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)统一使用 C++ Spark 规划，失败时不切换规划器或重解析 SQL。Worker 的局部工厂不序列化对象指针或运行句柄。
 
 ## 规划实例与共享身份
 
@@ -547,7 +519,7 @@ Worker 的 [native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 
 <a id="catalyst-query-ingress"></a>
 ## PG owned描述直接进入永久Catalyst LP
 
-[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)归独立backend adapter库lemo_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。SELECT 和写入输入查询统一消费此入口。写入 action 的当前交接见[受管写入设计](../design/managed-tables.md#与前端计算的交接)，限定 read 的既有真实 PG/Worker 验证见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
+[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)归独立backend adapter库lemo_catalyst_ingress：消费前端交接的 NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。SELECT 和写入输入查询统一消费此入口。写入 action 的当前交接见[受管写入设计](../design/managed-tables.md#与前端计算的交接)，限定 read 的既有真实 PG/Worker 验证见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 
@@ -561,7 +533,7 @@ PG 的 NUMERIC 加、减、乘运算节点没有结果 typmod。Catalyst ingress
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。固定输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；派生输入按已绑定query边递归构造独立作用域，再按输出位置接父级occurrence/fieldID；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
-NativeQueryTable通过已有Column::create直接提供永久Table.columns，再由既有v2_columns_to_struct_type提供schema，不依赖尚未移植的反向默认helper；保存输入BoundRelation的source name/schema/可选SourceSnapshot；全局来源ID不是catalog身份，未凭其构造Identifier。NativeQuery本来禁止物理文件清单，本adapter不读取/pin文件或获得新权限。NativeQueryTable现实现SupportsRead，默认未安装ReadBuilder时capabilities仍为空，调用读取构造明确拒绝；只有提供query-owned真实ReadBuilder才广告BATCH_READ。build_catalyst_query第三参数向下兼容，ingress只保存协作者，不调用它。后续扫描降低逐occurrence调用new_scan_builder并传原owned BoundRelation及原options，缺/空/实际异常均拒绝或透传；builder/Scan必须拥有晚于Table所需的metadata资源。V2原始关系fallback与列统计的新增源码及未验证范围见[统计owner](optimizer-statistics.md#catalyst-v2-source-statistics)；固定文件选择及生产provider仍需正式entry接入，不把接口存在当可执行扫描。类型解码使用既有DuckDB编码，整数字面量转换由DuckDB Value完成，不增加C++计算内核。
+NativeQueryTable通过已有Column::create直接提供永久Table.columns，再由既有v2_columns_to_struct_type提供schema，不依赖尚未移植的反向默认helper；保存输入BoundRelation的source name/schema/可选SourceSnapshot；全局来源ID不是catalog身份，未凭其构造Identifier。NativeQuery本来禁止物理文件清单，本adapter不读取/pin文件或获得新权限。NativeQueryTable现实现SupportsRead，默认未安装ReadBuilder时capabilities仍为空，调用读取构造明确拒绝；只有提供query-owned真实ReadBuilder才广告BATCH_READ。build_catalyst_query第三参数向下兼容，ingress只保存协作者，不调用它。后续扫描降低逐occurrence调用new_scan_builder并传原owned BoundRelation及原options，缺/空/实际异常均拒绝或透传；builder/Scan必须拥有晚于Table所需的metadata资源。V2原始关系fallback与列统计的新增源码及未验证范围见[统计owner](optimizer-statistics.md#catalyst-v2-source-statistics)；[读规划入口](#41-采用的入口)提供固定目录的 ReadBuilder，实际扫描仍需满足来源与分片条件。类型解码使用既有DuckDB编码，整数字面量转换由DuckDB Value完成，不增加C++计算内核。
 
 [Focused测试](../../modules/query/native_planning/tests/catalyst_query_test.cpp)覆盖真实Project/Filter/DataSourceV2Relation结构、非连续fieldID、全局source ID与局部occurrence分离、跨输入同名列/重复输入/不同构建的ExprId、四类Join及nullable输出、同一global source的selfjoin、无源OneRow/literal、真实native表达式编译消费与非法列/未支持形状拒绝。该测试不打开源文件、不执行PG server、查询Task或生产扫描，不能证明并行任务数或全SQL语义已迁移。
 
@@ -889,6 +861,7 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 
 ### Native read Analyzer 与固定 Scan 的查询装配
 
+[读会话](../../modules/query/integration/src/native_read_session.cpp)创建 ReadAnalyzer，供 [QueryExecution](spark-plan.md#query-execution) 分析查询。规则顺序、固定点限制及计划复用时的检查由[分析器入口](catalyst-rules.md#analyzer-hybrid-entry)维护。前端已绑定的结果与分析器新增的转换分开核对，见 [CASE 与 COALESCE](catalyst-expressions.md#conditional-result-binding) 和[类型转换列表](catalyst-rules.md#native-read-type-coercion)。
 <a id="native-read-analyzer-extensions"></a>
 #### 查询级 Analyzer 扩展供给
 
@@ -896,9 +869,9 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 
 扩展规则不取得新的类型、目录或调度权威，不绕过原生输入资格与 CheckAnalysis。空扩展保持现有默认链；扩展异常沿原分析失败边界传播。实际读取固定 `SparkSessionExtensionSuite.scala:88–104,133–184` 的规则/检查注入及 hint 执行主题，两个上游文件的 SHA256 和 Git blob 均与固定移植索引一致；未运行上游测试。[native_read_session](../../modules/query/execution/tests/native_read_session_test.cpp) 增加真实 Session→QueryExecution→Analyzer 的阶段与注册顺序、空扩展隔离、四阶段失败及作用域恢复、错误扩展输出的资格拒绝、跨 GC 保活及末根释放断言。实现及断言已写入，尚未构建或运行本批测试。完整入口、目录/View、缓存与子查询组合仍按各自 owner 推进，不能以这一供给接口关闭完整 Analyzer 模块。进度关联 `CORE-ANALYZER-EXTENSIONS` / `T20`。
 
-[make_native_read_analyzer_settings](../../modules/query/native_planning/include/lemo/native_planning/catalyst_analyzer_settings.hpp)接收同一真实SQLConf、CatalogManager、hint handler、名称resolver及共享Connection，返回原AnalyzerSettings；不替换Analyzer/Hybrid/CheckAnalysis。RuleExecutor沿真实SQLConf工厂，scope身份及case/ANSI配置漂移强制拒绝。每个native helper闭包各自强持Connection，包括被单独取出的coercion/cast/checker回调；不用无类型owner附件。首read域无time-travel/unresolved source，未提供假timezone；扩该域前须补真实策略。Session激活、namespace/视图与查询缓存仍缺生产owner，不以测试metadata host证明接通。
+[make_native_read_analyzer_settings](../../modules/query/native_planning/include/lemo/native_planning/catalyst_analyzer_settings.hpp)接收同一真实SQLConf、CatalogManager、hint handler、名称resolver及共享Connection，返回原AnalyzerSettings；不替换Analyzer/Hybrid/CheckAnalysis。RuleExecutor沿真实SQLConf工厂，scope身份及case/ANSI配置漂移强制拒绝。每个native helper闭包各自强持Connection，包括被单独取出的coercion/cast/checker回调；不用无类型owner附件。[工厂实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp)提供查询时钟、时间戳转换、目录解析及检查服务。读会话在激活的查询作用域内使用它们。视图查找依赖传入的 lookup，时间戳求值服务本身不能证明任意来源支持时间旅行。
 
-[make_native_fixed_read_builder](../../modules/query/native_planning/include/lemo/native_planning/fixed_scan.hpp)按值取得entry已固定且pin住的TableCatalog，内部共享不可变目录；每个occurrence独立builder/Scan/Batch，NativeFixedInput/Partition保持该owner及原PhysicalSourcePartition。batch消费分片时先完成原policy和覆盖校验再发布，失败沿BatchScanExec懒初始化重试，成功保持身份；不会提前分配SourceId/ValueId/port、重新发现latest、读取数据或取得read pin。schema/snapshot事实仍只有固定目录一份权威；read pin仍由entry生命周期持有。完整SparkPlan执行构图、Stage/Task调度尚未接通。
+[make_native_fixed_read_builder](../../modules/query/native_planning/include/lemo/native_planning/fixed_scan.hpp)按值取得入口已固定的 TableCatalog，内部共享不可变目录；每个occurrence独立builder/Scan/Batch，NativeFixedInput/Partition保持该owner及原PhysicalSourcePartition。batch消费分片时先完成原policy和覆盖校验再发布，失败沿BatchScanExec懒初始化重试，成功保持身份；不会提前分配SourceId/ValueId/port、重新发现latest、读取数据或取得read pin。schema/snapshot事实仍只有固定目录一份权威；需要 read pin 的来源由入口管理其生命周期。SparkPlan 构图和 Stage/Task 调度在 builder 之外，见[物理计划](spark-plan.md)与[调度](spark-scheduler.md)。
 
 ### NativeQuery grouping sets 的 LP 接入
 
@@ -2063,35 +2036,26 @@ lpad_lp_ingress 覆盖 codec、默认第三项、独立值/原生对照、Unicod
 二/三列、IN/LEAST、标量子查询长度探针、NUL padding、复制失效及 generic/错误方向拒绝。
 RPAD 接线另见 LP-BOUND-70，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
+<a id="trim-binding-contract"></a>
+### TRIM 三种方向的参数与绑定
+
+[物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按方向、参数域和 DialectProfile::trim 选择 DuckDB 的 VARCHAR 重载。判断默认字符集时，先看前端是否已补第二个参数。
+
+| 请求 | 绑定方式 | 裁剪范围 |
+|---|---|---|
+| PG 省略字符集 | 逻辑节点只有 srcStr。Expression 将输入槽 0 与固定空格映射到双参函数。 | 仅 U+0020，保留 NBSP 和 EM SPACE。 |
+| [Spark CLI](../../modules/frontend/spark_sql/src/adapter.cpp) 省略字符集 | 前端补普通空格，进入显式双参路径。 | 仅 U+0020。 |
+| 未标记、Spark 或 SparkRtrim 的原生单参请求 | Template 选择 DuckDB 单参重载。 | Unicode Zs，包括 NBSP 和 EM SPACE，保留制表符与换行。 |
+| 各方言显式传入字符集 | Template 按 srcStr、trimStr 原序绑定双参函数。 | 按 Unicode 码点集合裁剪。空集合保留原值，显式 NULL 返回 NULL，即使源串为空。 |
+
+标准节点保留输入身份、可选参数、方向、类型及 NULL 性，未绑定时不声明 resolved，改变类型须重新绑定。实际参数重绑保留常量 NULL 对另一参数非法日期 CAST 的双向裁剪，无 NULL 时保留转换错误。普通参数沿 PROPAGATE_COLLATIONS 传递，不推导默认排序键。特殊 collated、aliased、extension 或 annotated 参数仍拒绝。比较键开关 `lemo.sql.rtrim.enabled` 独立于三种标量函数。
+
+编译器、分析器、优化器和公共类型探针共用专用 provider，核对完整重载族、签名、回调、属性、参数槽位和结果类型，拒绝同名通用函数或错误方向的定义。探针只使用计算所得的 VARCHAR 槽位。恢复时重建模板并比较 build、dialect 和 payload，再认证内核。跨方言恢复即使后端同为 NONE 也拒绝。三项复用 LP-BOUND-63 已导出的 SDK core string 头及现有表达式执行路径，未新增物理节点或修改 PG 描述版本。
+
 <a id="bound-rtrim"></a>
 ### RTRIM / StringTrimRight（LP-BOUND-68）
 
-本项补已有 rtrim 一/二参白名单，Builder 接标准 StringTrimRight，保 srcStr、
-可选 trimStr、TRAILING 方向、真实子项身份和 TRIM(TRAILING characters FROM source)
-显示。省略字符集、一份显式空集合和 Typed NULL 分别保原形状；未绑定不声明
-resolved，复制保 arity/类型/原生资格。不改 parser/描述版本，不扩 PP。
-
-专用 provider 绑定固定 RtrimFun 的一/二参 VARCHAR overload，认证完整 internal
-family、实际 arity 的签名/callbacks/properties、槽位与结果类型；恢复时重建模板
-比较 build/dialect/payload，再认证恢复内核。compiler、analyzer、optimizer 和
-共同类型探针统一认证；探针仅用计算 VARCHAR slot，不编译真实子查询/聚合输入。
-同名 generic function、BTRIM 和 LTRIM 私有定义都不能冒充 RTRIM，防止同型参数下
-裁剪方向被偷换。SDK 复用既有 core string 头，不新增执行依赖。
-
-[RTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和 `DialectProfile::trim` 生成的方言集合注册。
-PG 单参 `rtrim(x)` 映射到 `main.rtrim(x, ' ')`（Expression），只删除右侧 U+0020。
-逻辑节点仍只有一个输入。此规则依据 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c`
-中 `rtrim1`、`rtrim`、`dotrim` 以及 `src/test/regress/sql/strings.sql` 的 TRAILING 用例。
-未标记、Spark 和 SparkRtrim 的原生单参请求共享 DuckDB 一参重载（Template），
-删除尾部 Unicode Zs 空格，保留制表符和换行符。各方言显式字符集共用双参重载，按 Unicode 码点
-集合裁剪右侧，空集合保原值。左侧空格、Unicode 与 NUL 均保留。显式 NULL 沿用原生严格性，
-实际参数重绑保留另一非法日期 Cast 的双向常量 NULL 裁剪，无 NULL 时保留转换错误。
-
-Spark CLI 为省略的字符集补普通空格。`lemo.sql.rtrim.enabled` 单独控制比较键，
-不会改变标量 `RTRIM` 的参数映射。PG 的单参映射也不会开启尾空格比较策略。
-
-plain 参数沿 PROPAGATE_COLLATIONS，不推默认 collation keys；特殊 collated/
-aliased/extension/annotated 参数资格仍明确拒绝，不称为全 collation 完成。
+StringTrimRight 对应 `TRIM(TRAILING characters FROM source)`，按[共同绑定规则](#trim-binding-contract)只裁右侧，保留左侧空格、Unicode 与 NUL。PG 单参 rtrim(x) 映射为 `main.rtrim(x, ' ')`。依据为 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中的 rtrim1、rtrim、dotrim 及 `src/test/regress/sql/strings.sql` 的 TRAILING 用例。
 
 实际上游证据：Spark 4.0.1 固定提交
 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 String2TrimExpression/StringTrimRight、
@@ -2113,30 +2077,7 @@ rtrim_lp_ingress 断言源码覆盖 codec、一/二参、独立值与原生对�
 <a id="bound-ltrim"></a>
 ### LTRIM / StringTrimLeft（LP-BOUND-67）
 
-本项补已有 ltrim 一/二参白名单，Builder 使用标准 StringTrimLeft，保 srcStr 与
-可选 trimStr、LEADING 方向和真实子项身份。逻辑节点按请求保留参数个数，显式空串/NULL
-各保原子项；SQL 显示为 TRIM(LEADING characters FROM source)。
-未绑定不声明 resolved；复制保 arity/绑定资格，改类型须重新绑定。
-不改变 parser/描述版本，不扩 PP；rtrim 未纳入本项。
-
-专用 provider 只绑定固定 DuckDB LtrimFun 的一/二参 VARCHAR overload：完整
-internal family、实际 arity 的签名/callbacks/properties、槽位与结果类型均认证。
-恢复重建当前模板比较 build/dialect/payload，再认证恢复内核。compiler、analyzer、
-optimizer 和共同类型探针共用该私有资格；探针只用计算 VARCHAR slot，不编译
-真实子查询/聚合输入。generic 同名函数和类型相同的 BTRIM 私有定义都不能冒充
-LTRIM，以免只裁左侧被误换为双侧裁剪。复用既有 SDK core string 头，不增执行依赖。
-
-[LTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和 `DialectProfile::trim` 生成的方言集合注册。
-PG 单参 `ltrim(x)` 使用映射 `main.ltrim(x, ' ')`（Expression），只删除左侧 U+0020。
-依据为 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中的 `ltrim1`、`ltrim` 和
-`dotrim`，以及 `src/test/regress/sql/strings.sql` 的 LEADING 和显式字符集用例。
-未标记、Spark 和 SparkRtrim 的原生单参请求共享 DuckDB 一参重载（Template），
-删除开头 Unicode Zs 空格，包括 NBSP 和 EM SPACE。Spark CLI 在前端为省略的字符集补普通空格。
-显式字符集在所有方言中共享双参重载，按 Unicode 码点集合裁左侧，空集合保原值。
-右侧空格、Unicode 和 NUL 不裁掉。显式 NULL 按原生严格性处理。
-真实参数重绑保另一非法日期 Cast 的常量 NULL 裁剪，无 NULL 则保转换错误。
-plain 参数沿 PROPAGATE_COLLATIONS，不推默认 collation keys；特殊 collated/
-aliased/extension/annotated 参数资格仍明确拒绝，不称为完整 collation 迁移。
+StringTrimLeft 对应 `TRIM(LEADING characters FROM source)`，按[共同绑定规则](#trim-binding-contract)只裁左侧，保留右侧空格、Unicode 与 NUL。PG 单参 ltrim(x) 映射为 `main.ltrim(x, ' ')`。依据为 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中的 ltrim1、ltrim、dotrim 及 `src/test/regress/sql/strings.sql` 的 LEADING 和显式字符集用例。
 
 实际上游证据：Spark 4.0.1 固定提交
 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 String2TrimExpression/StringTrimLeft、
@@ -2156,39 +2097,7 @@ provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的�
 <a id="bound-trim"></a>
 ### BTRIM / StringTrim（LP-BOUND-66）
 
-本项补已有 btrim 一/二参白名单，Builder 使用标准 StringTrim，保 srcStr 与可选
-trimStr 的顺序、子项身份和 BOTH 方向。省略字符集只有一个子项，显式字符集包括
-Typed NULL 则有两个子项。逻辑节点保留请求的参数个数。SQL 显示沿 Spark 的
-TRIM(BOTH characters FROM source) 格式；换子保 arity、类型和原生定义资格。
-不改变 PG parser/描述版本，不新增 PP，执行复用现有表达式 consumer。
-
-专用 provider 分别绑定固定 DuckDB TrimFun 的一/二参 VARCHAR overload；认证
-internal entry 的完整双 overload family、实际 arity 的签名/callbacks/properties、
-槽位与结果类型。标准节点保源字符串类型/annotations 与 children 的 NULL 性，
-未绑定不声明 resolved。compiler、analyzer、optimizer 和共同类型探针统一认证
-私有 provider；同名 generic function 不能冒充。探针只用计算 VARCHAR slot，
-不编译真实子查询/聚合输入。恢复前重建模板比较 build/dialect/payload，再认证恢复内核。
-
-[物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp) 先区分省略字符集和显式字符集。
-单参时按 `DialectProfile::trim` 匹配。PG 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中，
-`btrim1` 向 `dotrim` 传入一个普通空格，相关用例见 `src/test/regress/sql/strings.sql`。
-PG 的 `btrim(x)` 对应逻辑 `TRIM`，选择 `main.trim(x, ' ')`（Expression），仅删除两端 U+0020。
-本次不改变 PG 特殊语法 `TRIM(... FROM ...)` 的准入范围。
-NBSP 和 EM SPACE 会保留。固定空格来自候选的参数映射，逻辑节点仍只有一个输入。
-显式字符集使用原序映射。跨方言恢复即使后端同为 NONE 也拒绝。
-其余原生单参请求继续用 DuckDB UnaryTrimFunction（Template），删除 Unicode Zs。
-Spark CLI 已在前端为省略字符集的调用传入普通空格，走原有双参路径。
-比较键开关、LTRIM 和 RTRIM 不参与此选择。
-
-显式传入字符集时，所有方言共享 `main.trim(x, set)`（Template）。
-二参为 Unicode 码点字符集合，空集合保原值；显式 NULL 按原生严格性返回 NULL，
-即使输入为空也不改为空串。所有字符处理/分配均由 DuckDB 承担。
-
-实际参数重新走已认证 native binder，保常量 NULL 对另一非法日期 Cast 的双向裁剪；
-没有 NULL 则保留原生转换错误。普通参数沿 PROPAGATE_COLLATIONS，不推 default
-collation keys，不新增空 default-collation 门禁；显式 collated/aliased/extension/
-annotated 参数资格仍未覆盖，明确拒绝，不把 plain 域称为全 collation 完成。
-复用 LP-BOUND-63 的已导出 SDK core string 头，不新增引擎或执行依赖。
+StringTrim 对应 `TRIM(BOTH characters FROM source)`，按[共同绑定规则](#trim-binding-contract)裁剪两端。PG 单参 btrim(x) 映射为 `main.trim(x, ' ')`，不扩展 PG 特殊语法 `TRIM(... FROM ...)` 的准入范围。PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中，btrim1 向 dotrim 传入普通空格，相关用例见 `src/test/regress/sql/strings.sql`。
 
 实际上游证据：Spark 4.0.1 固定提交
 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 stringExpressions.scala::String2TrimExpression/
@@ -4473,7 +4382,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-04 | 部分接线；动态 WITH TIES 保留独立后续范围，执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94；动态计数的一次求值/空输入边界见[范围说明](#bound-dynamic-ties-decision) | 当前仅按固定 Spark 翻译 LP，本项不顺带新增语义节点或初始化；保留三处拒绝及 PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | BERNOULLI LP 已接；其它方法与执行未接 | v27/pinned PG 解析回调/标准 Sample 见 LP-BOUND-96；SYSTEM 不冒充行采样 | [来源控制与拒绝边界](#bound-sample-admission)；不扩 PP，运行未验 |
 | LP-BOUND-06 | 部分接线；完整递归域与执行仍缺 | 物化定义见 LP-BOUND-16，无自引用关键字见 LP-BOUND-58，v26 单自引用 ALL/DISTINCT 标准 Loop 接线见 LP-BOUND-95 | 保 SEARCH/CYCLE、多工作表/互递归、相关/类型与执行门禁，不把节点和单域接线当成全域完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 按下表逐项查阅受限分支。[IN 列表](#bound-in-list)见 LP-BOUND-62，文本函数见 LP-BOUND-63–74（含[三种 TRIM](#trim-binding-contract)），[日期](#bound-date-extract)、[时间](#bound-temporal-extract)和 [INTERVAL](#bound-interval-extract) 提取见 LP-BOUND-76、80、91，数值 [TRUNC](#bound-numeric-trunc) 和 [MOD](#bound-remainder) 见 LP-BOUND-77、78。INTERVAL 的原生 LP 绑定不覆盖 PG。仍缺完整类型、时区、组合及 PG 节点清单。 | 逐项核查 provider、类型和求值语义。IN 的风险候选明确拒绝，已有 Builder 分支不能证明执行覆盖。 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航安全常量控制见 LP-BOUND-108，一般帧偏移初始化仍未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；固定 additive 日历树见 LP-BOUND-109，其余日历树仍未承接；现已准入帧的 EXCLUDE 后继见 LP-BOUND-106 | 保留初始化求值/错误、剩余 GROUPS/日历等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
 | LP-BOUND-92 | 固定 FROM 零步长已接线；标准 Generate 的整数 provider | 三个 traced BIGINT 控制、固定原生 in-out 身份；仅固定 FROM 零步长及单行种子获 After 准入，通过既有 GenerateExec/Task 交接 | PG 聚焦断言覆盖 LIMIT 0、WHERE false、NULL 优先和实际读取报错（含序号）；ProjectSet 见 LP-BOUND-93 |

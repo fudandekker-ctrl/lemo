@@ -578,7 +578,7 @@ Project/Filter 既有静态核对覆盖固定实现、LogicalPlanSuite 中 false
 
 | 上游组成 | 当前 C++ 状态 | 继续实施的依赖 |
 |---|---|---|
-| `AnalysisHelper.scala`：AnalysisHelper 与 companion object | [analysis_helper.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/analysis_helper.hpp)、[作用域实现](../../modules/query/catalyst/src/plans/logical/analysis_helper.cpp)已移植分析标记、resolve 系列、误用保护及 clone 合同 | 已在正式 LogicalPlan 中组合；实际 Analyzer/CheckAnalysis 消费尚未接通 |
+| `AnalysisHelper.scala`：AnalysisHelper 与 companion object | [analysis_helper.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/analysis_helper.hpp)、[作用域实现](../../modules/query/catalyst/src/plans/logical/analysis_helper.cpp)已移植分析标记、resolve 系列、误用保护及 clone 合同 | 已在正式 LogicalPlan 中组合；[Analyzer 入口](catalyst-rules.md#analyzer-hybrid-entry)使用分析标记与上下文保护 |
 | `expressions/subquery.scala`：SubqueryExpression 抽象 | [subquery_expression.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/subquery_expression.hpp)已有 plan/outerAttrs/exprId/joinCond/hint、children/references/resolved、withNew* 和 hasSubquery/hasCorrelatedSubquery 合同 | 完整 ResolveSubquery 与具体 List/Exists/Lateral 节点及真实分析规则仍待移植；HintInfo 值对象见下文 |
 | `joinTypes.scala` | [join_types.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/join_types.hpp)及[实现](../../modules/query/catalyst/src/plans/join_types.cpp)已有完整类型家族、描述解析与合法性校验 | 由正式 Join/Lateral/AsOf 节点及分析/物理规划规则消费，不能直接作为当前 runtime Join 类型替代 |
 | `hints.scala` 的值对象与回调 | [hints.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/hints.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/hints.cpp)已有 HintInfo/JoinHint、策略和错误回调合同 | UnresolvedHint/ResolvedHint 与 EliminateResolvedHint 已接入；完整 ResolveHints、Optimizer 批次及物理策略消费仍待移植 |
@@ -851,7 +851,7 @@ Intersect 输出取左侧身份并使用左右 nullable 的 AND，Except 完整�
 
 [hint_nodes.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/hint_nodes.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/hint_nodes.cpp)保留固定 hints.scala 的两个 UnaryNode；原 HintInfo/JoinHint 值对象仍在 hints.hpp。UnresolvedHint 持有 name/parameters/child，resolved 只看孩子，让未解析的提示参数不阻止其余分析；模式为 UNRESOLVED_HINT。ResolvedHint 持有 child/HintInfo，规范化直接剥到孩子 canonicalized；不额外发明排序/行界透传。两者输出为孩子输出，普通表达式和子节点改写保留原字段。
 
-消费规则归[EliminateResolvedHint](catalyst-rules.md#首个逻辑规则eliminateresolvedhint)。节点与规则均未接入生产 Analyzer/Optimizer，UnresolvedHint.resolved 的特殊规则不代表提示名称/作用域已匹配；完整 ResolveHints 与真实策略选择仍待完成。
+消费规则归[EliminateResolvedHint](catalyst-rules.md#首个逻辑规则eliminateresolvedhint)。[Analyzer 的 Hints 批次](catalyst-rules.md#resolve-hints)负责提示解析，优化器在 [FinishAnalysis](catalyst-rules.md#finish-analysis-pipeline) 消费已解析提示。UnresolvedHint.resolved 的特殊规则不代表名称或作用域匹配，策略选择另见 [JoinSelection](spark-plan.md#join-selection)。
 
 
 ## AliasIdentifier 与 SubqueryAlias
@@ -873,7 +873,7 @@ Distinct 按固定 basicLogicalOperators.scala 保留 UnaryNode、原输出、�
 
 [basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)和[union.cpp](../../modules/query/catalyst/src/plans/logical/union.cpp)直接移植固定 basicLogicalOperators.scala 的 UnionBase / Union 及 companion.mergeChildOutputs。UnionBase 是多子 LogicalPlan 的共同抽象，Union 保留任意数量 children、byName、allowMissingCol，后者只能在 byName=true 时启用。[UnionLoop/CTE 永久节点](#cte-operators)已接入；递归 CTE 分析与执行尚未闭合，不把普通 UNION ALL 当作递归执行策略。
 
-输出按位置合并：保留首分支的 name、ExprId、qualifier、metadata 与类型，nullable 取各分支 OR；metadataOutput 为空，不提供 outputOrdering。SetOperationOptions.lazy_output 沿同一查询配置快照默认 true，关闭则重新读取孩子；异常不发布部分输出，后续可重试。DuckDB LogicalType 没有 Spark StructField/Array/Map 内嵌 NULL 性；现按固定 unionLikeMerge 的位置合同递归 OR struct 字段/数组元素/Map 值的 NULL 事实，保留首分支字段名字及 metadata；未知附件保守保留，未复制其计算类型表。类型或 collation 不一致等待显式分析定型；[WidenSetOperationTypes](catalyst-rules.md#widen-set-operation-types)已独立接入原生集合共同类型查询、Project/Cast 和父引用映射，完整 Analyzer 尚未接线。读取无法合并的输出仍拒绝，而不在节点 getter 隐式扩大类型、选择 Gather 或退回旧全局 Planner。按名重排/补 NULL 由 [ResolveUnion](catalyst-rules.md#resolve-union) 承担，已接入完整递归独立验证。
+输出按位置合并：保留首分支的 name、ExprId、qualifier、metadata 与类型，nullable 取各分支 OR；metadataOutput 为空，不提供 outputOrdering。SetOperationOptions.lazy_output 沿同一查询配置快照默认 true，关闭则重新读取孩子；异常不发布部分输出，后续可重试。DuckDB LogicalType 没有 Spark StructField/Array/Map 内嵌 NULL 性；现按固定 unionLikeMerge 的位置合同递归 OR struct 字段/数组元素/Map 值的 NULL 事实，保留首分支字段名字及 metadata；未知附件保守保留，未复制其计算类型表。类型或 collation 不一致等待显式分析定型；[WidenSetOperationTypes](catalyst-rules.md#widen-set-operation-types)已独立接入原生集合共同类型查询、Project/Cast 和父引用映射，[原生读工厂](catalyst-rules.md#native-read-type-coercion)未提供该规则的 set_operation_type 服务。读取无法合并的输出仍拒绝，而不在节点 getter 隐式扩大类型、选择 Gather 或退回旧全局 Planner。按名重排/补 NULL 由 [ResolveUnion](catalyst-rules.md#resolve-union) 承担，已接入完整递归独立验证。
 
 resolved 保持源码判断顺序：至少两个输入、byName/allowMissingCol 均关闭、所有孩子已解析、列数相同、对应原生类型含 collation 相同。duplicateResolved 是独立方法，比较各孩子 outputSet 大小之和与全集大小；相同 ExprId 出现在不同分支会返回 false，但不会直接使 Union.resolved=false；分支内部重复投影列不按原始列数重复计数。身份使用完整 ExprId，包含进程 UUID。maxRows 与 maxRowsPerPartition 分别按对应孩子上限求和，未知或超过 int64 范围时立即返回未知，避免继续读后续分支；分区界只是源码规划性质，尚无物理 Union 消费证明。
 
@@ -1043,7 +1043,7 @@ validateOptimizedPlan 的 lightweight 分支仅拒绝 previous.resolved=true 到
 
 实际核读 PlanHelper.scala、ExprUtils.assertValidAggregation、LogicalPlanIntegrity 全文、Optimizer full/lightweight 覆盖点、BaseEvalPythonUDTF 抽象、AnyValue 的诊断构造与 QueryCompilationErrors.columnNotInGroupByClauseError/error-conditions.json。对应测试依据为 LogicalPlanIntegritySuite 的身份主题、AnalysisErrorSuite 的嵌套聚合/相关标量主题和 AnalysisSuite 的 CollectMetrics 位置背景；C++ 其他次序/停止边界场景从实现推导，未运行 JVM suites。后端实际核读固定 DuckDB 2.0.0 的 bind_select_node.cpp 分组 collation 分支、VectorOperations.Hash/HashTypeSwitch 和既有比较绑定入口。
 
-[catalyst_plan_integrity](../../modules/query/catalyst/tests/plan_integrity_test.cpp)覆盖分析条件/SQLSTATE/Origin、参数及分组合法性、错误优先级、源作用域与 collectFirst 边界、UDTF/Generate/Window/Lateral 位置、原生能力失败传播、实际 VARIANT 分组，并通过真实 RuleExecutor 测试 full/lightweight 输入及逐规则错误交付。聚合函数和 Generator 夹具仅提供描述，不声称执行这些函数。生产 Optimizer/catalog/规则批次及 CheckAnalysis 尚未接线，现有生产规划入口仍未切换。
+[catalyst_plan_integrity](../../modules/query/catalyst/tests/plan_integrity_test.cpp)覆盖分析条件/SQLSTATE/Origin、参数及分组合法性、错误优先级、源作用域与 collectFirst 边界、UDTF/Generate/Window/Lateral 位置、原生能力失败传播、实际 VARIANT 分组，并通过真实 RuleExecutor 测试 full/lightweight 输入及逐规则错误交付。聚合函数和 Generator 夹具仅提供描述，不声称执行这些函数。生产读会话的配置与执行次序另见[分析批次](catalyst-rules.md#analyzer-default-batches)及[优化器装配](catalyst-rules.md#native-read-optimizer)。
 
 <a id="unpivot-node"></a>
 ## Unpivot 与未解析节点基础
@@ -1285,7 +1285,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 
 [估算器验证](../../modules/query/catalyst/tests/filter_estimation_test.cpp)使用真实原生比较绑定和受控统计叶，比较直接 estimate 与实际 stats 入口，覆盖源等值/反向比较、AND/OR/NOT/NULL、IN 上界、原始字符串集合、两列部分/完全/无重叠、leaf 限制、均匀/倾斜直方图、未知行数与列统计、runtime/零行清空，以及等值更新后 None、AND 零概率仍访问右侧。还覆盖 Boolean/Date/Decimal/毫秒 Timestamp、NaN 错误路径、400位计数、十进制上下文与二进制 halfway、单列 Double NDV 与行数十进制乘法的可观察差别，并让 AggregateEstimation 实际消费过滤后的行数/列统计。源基础和直方图断言来自实际核读的 FilterEstimationSuite（含零行用例不检查列统计的局限）；新增边界是本地源码衍生断言，JVM suites 未运行。
 
-[Filter 合同](../../modules/engine/duckdb/tests/filter_test.cpp)同步验证已知行数的 conservative CBO 与既有缓存/size-only 行为，[Sample 统计](../../modules/query/catalyst/tests/sample_statistics_test.cpp)复验共享计数原语；已有区间/覆盖层/直方图测试仍分别承担依赖合同。静态独立复核不代替运行结果。这一增量是统计模块及既有访客接线，不是正式 SQL/统计采集或生产 CBO 验收；[JoinEstimation](#join-estimation)已接入；完整默认 Optimizer/BindingEnvironment/配置及生产入口、Stage/AQE/恢复仍未闭合。
+[Filter 合同](../../modules/engine/duckdb/tests/filter_test.cpp)同步验证已知行数的 conservative CBO 与既有缓存/size-only 行为，[Sample 统计](../../modules/query/catalyst/tests/sample_statistics_test.cpp)复验共享计数原语；已有区间/覆盖层/直方图测试仍分别承担依赖合同。静态独立复核不代替运行结果。这一增量是统计模块及既有访客接线，不是正式 SQL/统计采集或生产 CBO 验收；[JoinEstimation](#join-estimation)已接入。当前配置和消费条件见[成本重排](catalyst-rules.md#cost-based-join-reorder)，上述夹具未验证 Stage、AQE 或恢复。
 
 
 <a id="join-estimation"></a>
@@ -1354,7 +1354,7 @@ CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 default
 
 实际核读 cteOperators.scala、MultiInstanceRelation、QueryPlan expressions 提取、AttributeMap 和三个访客对应分支；另读 ResolveRecursiveCTESuite 两个完整输入/预期树与 InlineCTESuite 的 SPARK-48307。它们是节点消费者与后续规则的测试依据，没有把 Analyzer/InlineCTE suite 的运行结果归给本节点移植。[catalyst_cte_operators](../../modules/query/catalyst/tests/cte_operators_test.cpp)验证重复 ExprId、两类 newInstance、全部字段复制/结构比较、历史 tuple 隔离、自引用检测、线程并发 id、WithCTE 孩子顺序/主查询统计与边界、非法孩子类型、UnresolvedWith 内外遍历以及 CTEInChildren 组合。
 
-没有运行上游 JVM suite，[InlineCTE规则及检查准备](catalyst-rules.md#inline-cte)已接入独立合同验证；CTESubstitution及Substitution批次部件已有独立合同；[ResolveWithCTE独立规则](catalyst-rules.md#resolve-with-cte)已有，包括输出传播、四种递归计划降低及数量/位置检查；完整默认Analyzer与CheckAnalysis接线、CTE predicate pushdown、复用/Exchange和递归loop执行仍未完成，PG SQL链路尚未验证。节点存在不能作为这些机制已迁移的证明。
+没有运行上游 JVM suite，[InlineCTE规则及检查准备](catalyst-rules.md#inline-cte)已接入独立合同验证；CTESubstitution及Substitution批次部件已有独立合同；[ResolveWithCTE独立规则](catalyst-rules.md#resolve-with-cte)已有，包括输出传播、四种递归计划降低及数量/位置检查。默认优化器已装配 [CTE 谓词下推与列裁剪](catalyst-rules.md#cte-predicate-column-pushdown)，执行层末批见 [CTE 引用替换](catalyst-rules.md#replace-cte-ref-with-repartition)。本节独立测试未覆盖完整分析、Exchange 复用、递归执行或 PG SQL。
 
 
 <a id="merge-rows"></a>
@@ -1434,7 +1434,7 @@ DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关
 <a id="resolved-inline-table"></a>
 ## ResolvedInlineTable
 
-按固定Spark 4.0.1 `analysis/unresolved.scala:183–195`保留LeafNode、表达式行、输出Attribute及INLINE_TABLE_EVAL模式，尚不是物化后的LocalRelation；行和输出均参与统一表达式遍历、结构相等及不可变复制。[求值规则、原生边界和剩余分析合同](catalyst-rules.md#eval-inline-tables)拥有实现/验证范围，不在节点中实现类型统一或计算。[UnresolvedInlineTable与独立fixed-point规则](catalyst-rules.md#resolve-inline-tables)已有；默认Analyzer与single-pass分派尚未接通。
+按固定Spark 4.0.1 `analysis/unresolved.scala:183–195`保留LeafNode、表达式行、输出Attribute及INLINE_TABLE_EVAL模式，尚不是物化后的LocalRelation；行和输出均参与统一表达式遍历、结构相等及不可变复制。[求值规则、原生边界和剩余分析合同](catalyst-rules.md#eval-inline-tables)拥有实现/验证范围，不在节点中实现类型统一或计算。[UnresolvedInlineTable与独立fixed-point规则](catalyst-rules.md#resolve-inline-tables)已有；读会话的默认工厂未提供该规则要求的两项服务，单遍解析也未在该路径启用。
 
 
 <a id="unresolved-inline-table"></a>

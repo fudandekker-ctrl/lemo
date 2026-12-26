@@ -204,8 +204,8 @@ flowchart TD
 | [execute_task](../../modules/cluster/worker/src/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
 | [execute_fragment](../../modules/cluster/worker/src/fragment_execution.cpp) | 为输出端口准备各自的写出路径；合法多输出 Region 通过按端口绑定的 sink 消费同一原生执行图的批次。各端口完成后汇总候选文件 |
 | [原生片段执行](../../modules/cluster/worker/src/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
-| [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
-| [DuckDBShuffleWriter](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+| [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 通过 Submit 和 QueryResultStream 执行原生计划。Worker 的 query 回调只借用当前 DataChunk，返回 false 会请求取消并抛出 Cancelled。独立的 [NativeQueryStream](../reference/spark-plan.md#native-query-stream) 拉取接口随批次保留执行器，关闭查询后仍可读取已交付的批次 |
+| [DuckDBShuffleWriter](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 常规 Writer 使用同实例的独立 sink 连接。Single 和单桶直接写出，多桶 Hash、Range 和 RoundRobin 使用[受管批次](execution/shuffle.md#shuffle-writer-evolution)。启用稀疏输出的多桶 Shuffle 对空桶只登记[显式空块](../reference/protocols/task.md#task57空-shuffle-块)，非稀疏路径保留带 Schema 的空 Parquet |
 
 Parquet 扩展的加载状态由当前 DuckDB 实例管理。每个 Writer 在独立 sink 连接上检查 `DatabaseInstance::ExtensionIsLoaded`。尚未加载时执行 `LOAD parquet`，由 DuckDB 处理并发加载和失败；已加载时保留 DuckDB 2.0.0 `PhysicalLoad` 的连接搜索路径刷新，省去重复提交 SQL。两个路径都为本次写出单独开启事务、查找并校验 COPY 回调、按输出 Schema 绑定。
 
@@ -217,7 +217,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 查询接口仍用于配置和辅助读取；旧 computed 临时表物化仅保留在输出基准测试中，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
 
-任务支持多个独立布局的输出端口，每个端口可发布多个Hash/Range逻辑块（旧文件或受管字节）；所有端口共同构成一个候选 Attempt，任一输出失败或取消均不得部分发布。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得所需磁盘暂存额度，并发预取；文件打开等待对应块完整验证，Task 发布前所有选中输入必须成功。原生绑定可能预检多个 footer，保留重复文件、NULL 和跨文件计算语义。
+任务支持多个独立布局的输出端口，每个端口可发布多个 Hash/Range 逻辑块（文件或受管字节）；所有端口共同构成一个候选 Attempt，任一输出失败或取消均不得部分发布。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得所需磁盘暂存额度，并发预取；文件打开等待对应块完整验证，Task 发布前所有选中输入必须成功。原生绑定可能预检多个 footer，保留重复文件、NULL 和跨文件计算语义。
 
 计算和 Writer 结束后，execute_task 验收布局、写 manifest 并 rename 候选目录；调用者提供的计算连接此时可以仍然存活。WorkerServer 再读取完整结果、调用配置的原生表/存储适配并按 Direct/Consolidated 生成物理块，最后在状态锁内批量登记 artifact 并设 succeeded。连接释放和 active 清除在执行线程收尾，文件消费持有及查询关闭仍可继续存在。
 
@@ -358,7 +358,7 @@ Task 运行时通过状态锁内的排空谓词与线程增长入口交接；Wor
 
 上游边界核对采用 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoarseGrainedExecutorBackend.scala`（RegisteredExecutor、LaunchTask、Shutdown）及同版本 `CoarseGrainedExecutorBackendSuite.scala` 的资源解析和不足拒绝测试：服务接入、Task 执行和资源描述分别交接，退出不能在 RPC 回调内等待自身传输关闭。上述源码没有被用来宣称已迁移在线配置事务；本切片保留 lemo 原配置回执、版本和回滚机制，不引入 Spark 进程布局或资源插件。DuckDB 配置继续沿既有 WorkerNode→DuckDBInstance 路径，未修改其局部线程、内存、spill 或计算机制。另核对固定 DuckDB v2.0.0 源码归档中的 `src/parallel/task_scheduler.cpp` 的 `SetThreads/SetThreadsInternal` 及 `test/sql/settings/setting_threads.test`，确认线程设置继续由引擎入口处理；不将这些设置测试当作 lemo 配置事务或回滚的证明。未执行上游套件。
 
-本节定义目标设计，不代表两种策略、配置更新接口或在线调整已经实现；当前实现与使用见[Worker 说明](../guides/deployment/worker.md#资源策略与在线管理)。资源管理面向 master 已分配的 Task/Attempt，不决定 SQL 能力、Stage 划分或 Shuffle 分区与写出算法。
+[资源配置校验](../../modules/cluster/protocol/src/worker_resources.cpp)只接受 `shared`。当前支持在线修改槽位、线程、实例内存、临时磁盘上限和分段调度。单实例 Task 固定份额仍是设计目标，旧多实例 `fixed` 模式已退役。配置方法见[Worker 说明](../guides/deployment/worker.md#资源策略与在线管理)。Worker 管理本地 Attempt 的资源，不决定 SQL 能力、Stage 划分或 Shuffle 分区。
 
 Worker 持有本地资源策略、实例/槽位归属、配置版本和 Attempt 资源租约；master 的集群模块继续拥有跨查询的槽位预留账本。两者分别检查本地可执行性和全局可派发容量，不能增加一个独立的查询调度权威。执行槽位是 Attempt 准入单位，不等于一个 CPU 核；原生共享模式的一个 Attempt 可以利用实例的多个执行线程。
 
@@ -373,9 +373,14 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 `LEMO_WORKER_PROCESS_MEMORY_BYTES` 是可选的启动期进程保护上限，要求正整数字节；Linux 默认读取可见 cgroup v1/v2 有限上限，并取显式值与可见限制的较小值。未取得有限 cgroup 上限且没有显式值时，不把整机物理内存当成独占预算，进程准入保护不启用；实例与存储额度仍生效。进程上限不改变原 DuckDB 预算或 OS 限额，不随在线实例配置更新自动变化。
 
-新请求在原 Worker 状态锁下将当前 RSS 及下一批编码目标所需余量纳入现有 TaskRuntime 准入：RSS 达到进程上限的90%时暂停新 Task，回落至80%才恢复；准入还为下一批次留出当前实例预算1/8的目标余量。这是保守的未来准备空间，不是已发生的额外内存消费或 Task 固定份额。RSS 已包含原生内存和输出页，不能再次叠加这两者的已用量。观测不可用时，对已启用的保护拒绝新工作。已登记 Attempt 的精确重放和预取消仍按原合同处理，不重复计费或入队。配置版本、有效槽位、Master 预留及 inventory 的 resource_ready 含义不变；内存暂缺通过原 WorkerBusy 交接，不是 TaskError/FetchFailed。
+[WorkerServer](../../modules/cluster/worker/src/server.cpp) 在状态锁外采样 RSS，在锁内用 [MemoryAdmission::allow](../../modules/cluster/worker/src/memory_admission.hpp) 做两项检查。
 
-原100ms维护循环在状态锁外读取RSS，并在原生预算达到80%或进程压力时通知已有输出维护线程迁移；不增加执行调度器。保护仅暂停接纳，不终止已经接纳的排队/在跑 Attempt，不清理已发布输出，不把资源压力冒充用户取消或上游丢块。用户取消、原生 OOM、磁盘不足与执行退出继续原失败/清理流程。请求spill不代表完成，allocator保留、编码临时对象、输入/网络、其他进程共用cgroup和突发分配仍可导致OOM；这是协作保护，不是RSS硬准入或全部分配拦截。OS/cgroup仍负责最终硬隔离，本轮未实现每Task固定份额。
+- 启用进程保护后，RSS 达到上限的 90% 或采样失败时暂停新任务。后续采样降到 80% 及以下才解除暂停。
+- 每次提交还要求从当前 RSS 到 90% 阈值之间的剩余空间至少为有效实例内存预算的 1/8。余量不足可以单独拒绝此次提交，无须等 RSS 达到 90%。这项检查不预扣内存，不能把已计入 RSS 的实例内存与输出驻留页再加一次。
+
+[TaskRuntime](../../modules/cluster/worker/src/task_runtime.cpp) 把检查结果与资源配置就绪状态、有效槽位一起用于新 Attempt 准入。精确重放和预取消沿用原合同。进程压力不会改写 inventory 的 `resource_ready` 或 Master 的预留账本。返回 WorkerBusy 后，Master 按[派发结果是否确定](master.md#busy-target-reservation)决定能否释放预留和重选节点。
+
+维护循环等待通知或 100 ms 超时后，在状态锁外采样。若 DuckDB 已用内存达到实例预算的 80%，[WorkerNode](../../modules/cluster/worker/src/worker.cpp) 会请求迁移已驻留的 Shuffle 输出页。进程准入暂停或提交时余量不足也会触发迁移请求。这些请求不会终止已接纳的 Attempt，也不保证立即释放内存。编码临时对象、输入与网络缓冲、分配器保留页以及共享 cgroup 的其他进程仍可能造成 OOM。进程硬隔离由 OS 或 cgroup 提供。
 
 固定 DuckDB 2.0.0 的 `StandardBufferManager::ReserveMemory` 把外部预留计入 EXTENSION，回收需要调用方归还。已编码的 Shuffle 页已有自身驻留上限和迁移机制，因此由存储层独立核算，进程压力仍用 RSS 判断。
 
@@ -403,7 +408,7 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 例如 S=12、T=24、M=96 GiB、D=120 GiB 时，每份为 2 个执行线程、8 GiB DuckDB 管理内存、10 GiB spill；仅一个 Task 运行也保持该上限。该例不表示整机只需这些资源，不包含尚未划定预算的公共/外围开销，也不承诺磁盘/网络带宽、绑核或 OS CPU/RSS 硬隔离。
 
-固定份额的在线调整及与 shared 的切换另行设计，不能直接继承[配置更新边界](#配置更新与动态生效边界)历史多实例 fixed 的更新机制；实施前必须明确在途 Attempt 的额度稳定性和配置生效边界。本需求不改变当前 shared 默认值，不把历史 fixed 重新标记为单实例实现。
+固定份额的在线调整及与 shared 的切换另行设计，[当前更新接口](#配置更新与动态生效边界)只处理 shared 配置，历史多实例 fixed 的更新机制不能直接沿用；实施前必须明确在途 Attempt 的额度稳定性和配置生效边界。本需求不改变当前 shared 默认值，不把历史 fixed 重新标记为单实例实现。
 
 #### 当前实现与差距
 
@@ -434,17 +439,17 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 ### 配置更新与动态生效边界
 
-当前配置更新分为参数在线更新和槽位容量调整。DuckDB 支持 SET 的参数按其原生作用域与失败语义更新，不统一要求 drain、重建实例或重启 Worker。当前不支持模式切换；单实例固定份额的更新机制尚未设计。
+资源更新采用完整目标配置。[ResourceConfiguration::update](../../modules/cluster/worker/src/resource_configuration.cpp) 比较目标线程数和有效线程数，决定是否等待排空。两种更新期间都暂停新任务准入，已接纳的任务继续执行。只有线程数变化时进入 `draining`，其余更新进入 `applying`。[DuckDBInstance::configure](../../modules/engine/executor/src/executor.cpp) 在现有实例上应用变更。
 
 | 更新内容 | 生效方式 | 对运行中 Attempt 的边界 |
 |---|---|---|
 | `memory_limit` | 在线更新实例 Buffer Pool 上限；升额与降额分别校验 | 全实例共享变化，不保留每 Task 旧额度；降额尝试驱逐，不能回收足够内存时拒绝，不杀任务强行兑现 |
-| `max_temp_directory_size` | 在线设置实际 swap 上限 | 不删除在用 spill；低于当前磁盘占用时拒绝，不能报告已生效 |
+| `max_temp_directory_size` | 显式上限执行 SET，恢复默认执行 RESET。两者均核对配置记录。显式上限还会在实际 swap 限额可读时比对数值 | 不删除在用 spill。设置失败尝试恢复旧值，恢复默认不会给出固定字节数承诺 |
 | `threads` | 实际实例线程数变化时先停止新接纳，等已接收任务退出，再 SET 并核对实际线程数 | 报告 draining，保留状态查询、心跳与取消；不为应用更新强行终止任务，不重建实例或重启 Worker |
 | `scheduler_process_partial` | 在线修改实例全局调度参数 | 后续调度读取新设置；已进入长算子或 PROCESS_ALL 的内部工作不被立即抢占，不声称只影响新查询 |
-| 执行槽位数 | 更新本地接纳容量、执行线程及 master 资源账本 | 降容停止超额新接纳，等受影响槽位退出后回收；不取消运行任务。固定模式增减槽位还须核对实例总预算与重新分配额度 |
-| 固定配额/原生共享模式切换 | 停止新接纳，drain 后销毁旧 DuckDB 实例并建立新组织 | 不迁移在途连接、算子树或中间内存；已发布文件与网络服务保留 |
-| 实例创建时限定的参数或隔离结构变更 | 按具体能力在空闲实例边界重建，不能在线 SET 的明确拒绝在线请求 | 仅对受影响实例等待安全边界，不自动扩大为整个 Worker 重启 |
+| 执行槽位数 | 调整本地接纳上限，按需增加调用线程。Master 通过成员上报更新容量 | 降容允许活动数暂时超过新上限。超出新范围的线程停止取新任务，不取消已接纳的工作 |
+
+当前接口拒绝模式切换。未来若需重建实例或改变隔离结构，还须满足下文的退出和重建条件。
 
 DuckDB 2.0.0 的 `threads` SET 先记录请求线程数，清理路径再调用 RelaunchThreads；增减都会 join 旧后台线程。Worker 因此仅在线程数确实变化时等待任务排空，不在持有 node/instance 管理锁时等长任务退出；不涉及线程数的内存、spill、分段调度参数更新继续在线应用。应分别报告请求线程数和实际调度线程数，不能只读 current_setting 就宣称实际并行度已下降。查询调用线程、已启动 Pipeline 和 OS 调度边界仍见[资源归属](#资源管理的范围与状态归属)及[原生共享策略](#duckdb-原生共享策略)。管理连接更新过程可能阻塞，不给接口承诺固定生效时延，也不在持有 master 全局资源锁时执行 DuckDB 调用。
 
@@ -452,29 +457,31 @@ DuckDB 2.0.0 的 `threads` SET 先记录请求线程数，清理路径再调用 
 
 更新请求须有目标 Worker、期望配置版本与幂等身份，串行校验并记录目标版本；过期请求拒绝，一个 Worker 首期只保留一个待完成请求。参数集采用有边界的契约，未知参数或不合法预算拒绝，不开放任意 SQL。配置与应用记录须持久化，响应丢失后按同一请求核对；请求目标、实例实际值、Worker 汇总值和 master 已确认值分别报告。
 
-共享模式的在线设置作用于现有实例，因此运行中的 Task 也可能受影响。Attempt 保留接纳时的配置版本用于追溯，同时记录执行期间适用的后续变更；不能把接纳版本当成终身独占资源保证。
+Attempt 在接纳时保存配置版本。执行线程打开连接后才读取实例参数用于诊断，这两个时点之间可能已有在线更新。运行中的任务也受共享实例设置影响，接纳版本只能用于追溯。
 
 多参数更新不是 DuckDB 提供的原子事务。应用前校验完整目标；部分 SET 成功、部分失败时恢复实例到上一完整配置，核对成功才报告失败并保留旧版；无法核对恢复则报告 unavailable 和最后确认配置，停止新接纳，不能把旧配置对象当作全局回滚。恢复一致前暂停新接纳，不强行终止在途工作。
 
-master 的 incarnation/registration 继续围栏成员与 Attempt；在线配置另用资源配置版本交接，不通过伪造 Worker 重启来更新容量。必须扩展当前 inventory/heartbeat 的资源版本契约及检查逻辑：同一 incarnation 的合法配置变更按期望版本核对，未授权跳变仍拒绝。master 按已确认的有效槽位准入；缩容与预留在同一账本边界协调，仍可能执行、正在取消或派发结果未知的 Attempt 不提前释放。参数 SET 不改 Task 工作定义、Attempt 身份或已有输出选择。
+配置更新不改变 Worker 的 incarnation、registration、Attempt 身份、Task 定义或已选输出。Master 根据[成员上报的有效版本](../reference/protocols/cluster.md#注册与资源围栏)调整可预留槽位。仍可能执行、正在取消或派发结果未知的 Attempt 继续占用原账本，缩容不会提前释放它们。
 
-线程预算变化由 Worker 围栏新接纳，待 master 通过成员交接确认更新状态并停止新预留后，再等待已接收工作排空并应用；核对排队、运行、取消中和结果未知的 Attempt，不能只看运行线程为零。当前只有 shared，不重建或迁移实例。
+托管 Worker 改变线程数时，需先收到与当前更新请求对应的心跳上报确认，再等本地活动 Attempt 集合清空。独立 Worker 只等待本地排空。Master 对结果未知派发的预留另行核对。Worker 本地发布 `applied` 后，托管模式的 `confirmed_revision` 仍可能落后于 `revision`。见[集群资源与派发契约](master.md#集群资源与派发契约)。
 
-所有相关计算与辅助连接、I/O、回调及实例拥有的对象退出后，才销毁旧实例并重建新实例组织，避免双倍预算；网络服务、Worker incarnation、已有输出文件和表发布恢复证据保留。实例无引用不代表输出文件无人引用，切换不能删除仍被下游消费的数据，不能把未确认发布当成功。若实现选择重启进程而非原地重建，还须额外满足网络输出继续可读或现有恢复契约，不能把进程重启当作模式切换的必要条件。
+**未来重建实例的条件**
 
-新实例初始化、设置核对或 master 配置确认失败时保留真实生效/部分生效状态并停止不符合契约的新接纳；不存在可用旧实例时保持不可用。未达到边界时报告应用中或等待 drain，不因超时自行杀任务、触发重算或删除恢复证据。强制中断是另一个明确操作。只有实例实际配置和 master 的相关容量视图核对后，才能报告整个更新已生效；单项在线更新不需要等待所有业务任务完成。
+若新策略需要重建，所有相关计算与辅助连接、I/O、回调及实例拥有的对象退出后，才销毁旧实例并重建新实例组织，避免双倍预算；网络服务、Worker incarnation、已有输出文件和表发布恢复证据保留。实例无引用不代表输出文件无人引用，切换不能删除仍被下游消费的数据，不能把未确认发布当成功。若实现选择重启进程而非原地重建，还须额外满足网络输出继续可读或现有恢复契约，不能把进程重启当作模式切换的必要条件。
+
+新实例初始化、设置核对或 master 配置确认失败时保留真实生效/部分生效状态并停止不符合契约的新接纳；不存在可用旧实例时保持不可用。未达到边界时报告应用中或等待 drain，不因超时自行杀任务、触发重算或删除恢复证据。强制中断是另一个明确操作。只有实例实际配置和 master 的相关容量视图核对后，才能报告整个更新已生效。
 
 ### 策略扩展与任务生命周期
 
 资源策略放在 Worker 内部，执行器继续只管理一个实例及其连接。策略接口按职责提供配置校验/规范化、实例组织、取得与释放 Attempt 执行租约、能力和生效配置报告；它不解释业务计划，不接管 SQL 算子调度，也不决定全局 Worker 选择。Task 计划不硬编码策略分支，frontend、表适配和 Shuffle 不按策略分别实现一套计算路径。
 
-扩展策略使用稳定标识与有边界的参数契约，显式声明支持的隔离等级、实例共享范围和参数生效边界。当前只注册原生共享实现；单实例固定份额尚未注册，不预设插件动态装载或稳定 ABI，不开放任意 SET/SQL 注入配置。策略切换对计划及结果语义透明；不支持的模式或保证明确拒绝。
+扩展策略使用稳定标识与有边界的参数契约，显式声明支持的隔离等级、实例共享范围和参数生效边界。当前配置校验只允许原生共享，单实例固定份额仍待设计，不预设插件动态装载或稳定 ABI，不开放任意 SET/SQL 注入配置。未来的策略切换须保持计划及结果语义；不支持的模式或保证明确拒绝。
 
-资源租约从本地接纳起关联完整 Attempt 身份、实例归属和接纳配置版本，实例在线更新按[配置更新边界](#配置更新与动态生效边界)记录后续生效版本。取消先定位该 Attempt 的计算及辅助连接/I/O，等待执行与回调退出，再释放槽位；取消已请求、客户端超时或派发响应丢失均不等于资源已释放。共享策略不关闭整个实例来取消单个 Task；固定配额也不在仍有辅助连接时复用或销毁槽位实例。失败、取消和正常完成均不得删除其他槽位或其他任务的 spill 和输出。
+资源租约从本地接纳起关联完整 Attempt 身份、实例归属和接纳配置版本，实例在线更新按[配置更新边界](#配置更新与动态生效边界)记录后续生效版本。取消先定位该 Attempt 的计算及辅助连接/I/O，等待执行与回调退出，再释放槽位；取消已请求、客户端超时或派发响应丢失均不等于资源已释放。共享策略不关闭整个实例来取消单个 Task；未来的隔离策略也须等待辅助连接退出后再回收资源。失败、取消和正常完成均不得删除其他槽位或其他任务的 spill 和输出。
 
 实例全局初始化按所属实例管理。单实例固定份额目标中的 Task 私有资源与实例共享初始化必须区分。单次 Task 结束不销毁长驻实例；可恢复 OOM 后是否可复用按错误及现有生命周期核对，fatal/internal 错误不能当作已与其他槽位完成硬故障隔离。
 
-master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位，不依据待生效配置派发。资源报告需让 master 和运维区分 Worker 总预算、固定模式每槽位额度、原生共享实例额度及配置版本；旧 inventory 的线程/内存字段不能在不同模式下无说明地改换含义。不能识别新策略契约的成员不应被视为已具备相应能力。
+master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位，不依据待生效配置派发。当前报告区分 Worker 槽位、共享实例预算和配置版本。若未来提供固定份额，还须单独表达每个 Task 的额度。旧 inventory 的线程/内存字段不能在不同模式下无说明地改换含义。不能识别新策略契约的成员不应被视为已具备相应能力。
 
 <a id="56-验证边界"></a>
 ### 验证边界
@@ -491,6 +498,8 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 |---|---|
 | 组件、调用链与状态归属 | [执行架构](#task-execution-architecture)的源码表；构建归属见[模块参考](../reference/modules.md) |
 | 原生计划、批次输出与版本适配 | [直接输出记录](../work-items/worker-direct-output.md)、[DuckDB 2.0.0 审计](../work-items/duckdb-2-upgrade-audit.md) |
+| 实例配置与准入的断言 | [更新、回滚与重启](../../modules/cluster/worker/tests/resource_configuration_contracts.cpp)、[RSS 与余量](../../modules/cluster/worker/tests/memory_admission_test.cpp)、[实例与输出独立计费](../../modules/cluster/worker/tests/memory_budget_test.cpp) |
+| 批次与输出的断言 | [拉取批次生命周期](../../modules/engine/executor/tests/native_query_stream_test.cpp)、[多桶写出与 spill](../../modules/engine/executor/tests/partitioned_output_test.cpp)、[稀疏空桶](../../modules/cluster/worker/tests/execution_shuffle_contracts.cpp) |
 | 固定份额目标与已读上游路径 | [当前实现与差距](#当前实现与差距)；历史多实例 fixed 不证明单实例目标 |
 
 采用固定 DuckDB 2.0.0 的原生计划提交、批次消费、Parquet copy 回调和实例资源管理；上表记录版本适配和既有源码审计。lemo 调用链核对不代替 DuckDB 优化器、物理算子、spill 及完整故障恢复审计。

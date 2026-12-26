@@ -250,7 +250,7 @@ Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模
 
 Worker 先借用同进程输出、预留远端内存，再为剩余磁盘私有输入一次预留有界窗口；总输入可超过窗口，但单块必须能完整放入。小工作集可预取，大工作集按原生读取需求获取与淘汰；打开 DuckDB 执行器后仍须等待实际读取块完整验证。网络许可随对应下载/校验退出释放；内存和本地输出读者覆盖原生读取，磁盘额度在删除确认后归还。单块超出磁盘暂存上限仍会在计算前拒绝；原生绑定/元信息预检仍可能阻塞读取，需按计划测量实际重叠。跨层获取与等待关系见[Worker 资源设计](../worker.md#跨层资源获取与等待关系)。
 
-当前 Reader 在带选中摘要时校验完整块；主地址失败可读取同一摘要的备用位置，不重新选择生产者。两个地址均失败保留输入索引交给 FetchFailed；取消优先，不能把校验失败改成空输入。多路下载失败先停止并等待其余读取退出，再把错误交回 Task，防止清理与在途写入竞态。
+当前 Reader 在带选中摘要时校验完整块；主地址失败可读取同一摘要的备用位置，不重新选择生产者。没有可用地址或确认输出已撤销时，保留原输入索引上报 FetchFailed；取消优先，不能把校验失败改成空输入。多路下载失败先停止并等待其余读取退出，再把错误交回 Task，防止清理与在途写入竞态。
 
 窗口暂存和网络并发分别准入：单块超出窗口上限明确失败，容量暂时不足可响应取消地等待。普通来源无摘要时只有原读取检查，不能冒充选中 Shuffle 输出的内容证明。各模式与当前限制由[集群协议](../../reference/protocols/cluster.md)维护；跨 Worker 缓存、任意段读取和传输中的 exactly-once 均不能由这些本地持有规则推导。
 
@@ -300,7 +300,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 <a id="shuffle-materialization"></a>
 ### 物化输出：逻辑块与物理容器
 
-默认启用[受管块存储](#shuffle-block-storage)。将受管输出内存预算设为 0 后，文件路径默认采用 Direct，保留 Task 直接生成的桶文件。文件路径显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。旧文件路径的Single及单桶输出、所有表输出保留普通文件；中间 Shuffle 空桶遵循[显式空块合同](../../reference/protocols/task.md#task57空-shuffle-块)。
+默认启用[受管块存储](#shuffle-block-storage)。将受管输出内存预算设为 0 后，文件路径默认采用 Direct，保留 Task 直接生成的桶文件。文件路径显式选择 Consolidated 时，多桶 Hash、Range 和 RoundRobin 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。旧文件路径的Single及单桶输出、所有表输出保留普通文件；中间 Shuffle 空桶遵循[显式空块合同](../../reference/protocols/task.md#task57空-shuffle-块)。
 
 `MaterializedShuffleBlock` 保存原逻辑长度、SHA256 及共享不可变段索引 `(logical_offset, physical_offset, bytes)`；段索引留在当前 Worker 进程代内，不进入任务或下载协议，不用于重启恢复。每个容器最多一百万段，连续物理写合并索引项；索引持有内存有成本，不把它描述为零开销。
 
@@ -319,13 +319,19 @@ Consolidated 的发布顺序为：
 
 后续 Writer 的机制对照固定为 Spark v4.0.1 的 [BypassMergeSortShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/BypassMergeSortShuffleWriter.java)、[UnsafeShuffleWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/UnsafeShuffleWriter.java)、[ShuffleExternalSorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleExternalSorter.java) 和 [LocalDiskSingleSpillMapOutputWriter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/io/LocalDiskSingleSpillMapOutputWriter.java)。Bypass 自身也先写各分区再合并，适用性受 map-side combine 和分区数条件限制；它不能证明事后复制在本项目总有收益。Unsafe 路径先在受管内存中组织记录，按分区号写出运行文件，内存不足时 spill；只有一个运行文件且后端支持时直接接管，多文件才选择合并。`UnsafeShuffleWriterSuite` 的无 spill、强制 spill、压缩/加密合并及失败清理分别提供边界反例；本项目当前未迁移这套完整 Writer。
 
-原生分区写入候选路径通过 `LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED=1` 在 Master 和 Worker 同时启用，调度要求 Worker Remote v13。单输出、稀疏、多桶 Hash、Direct Shuffle 可将列批次路由与固定 DuckDB 的 `LogicalCopyToFile` 接在同一计算管线。DuckDB 持有写入、背压和文件轮转。Worker 校验原生文件收据，将同一桶的多个完整 Parquet 文件按稳定顺序拼接成一个受摘要校验的逻辑块，元数据保留各文件长度。读端用各自的只读文件视图交给 Parquet，保留已有选中 Attempt、下载完整性和目录清理。候选在 Attempt 私有目录暂存，须显式配置 `LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES=9223372036854775807`；验证集群保留宿主机磁盘余量保护。已启用候选且符合布局条件的任务遇到有限或未配置的磁盘额度时，在写入前拒绝。未启用候选的任务仍使用现有 Writer。Range、非 Direct、多个输出、最终结果和表写沿用原路径。
+<a id="native-shuffle-writers"></a>
+**实验写出路径**　[Worker 片段执行](../../../modules/cluster/worker/src/fragment_execution.cpp)只在单结果、单输出端口、非表写、稀疏、多桶 Hash 且采用 Direct 布局时选择以下路径。开关默认关闭，Master 和 Worker 应保持一致。符合条件且启用实验路径时，必须显式设置 `LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES=9223372036854775807`，否则在写入前拒绝。暂存使用 Attempt 私有目录，验证集群仍需保留宿主机磁盘余量保护。
+
+- `LEMO_WORKER_SHUFFLE_NATIVE_STORAGE_ENABLED` 优先。Worker 在 `staging.duckdb` 中暂存分桶结果，按桶统计行数，为非空桶生成独立 DuckDB 文件。封存后确认没有遗留 WAL，再计算摘要。
+- `LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED` 把分区路由和 DuckDB 的 `LogicalCopyToFile` 放进同一管线。DuckDB 负责写入、背压和文件轮转。Worker 核验文件收据，按稳定顺序把同桶的完整 Parquet 文件拼接为一个逻辑块，保留各文件长度供读端分别打开。选中 Attempt、下载校验和清理规则不变。
+
+[Master 调度器](../../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)在选择 Worker 时另行检查 Remote 协议。启用原生存储或请求包含 DuckDB 格式文件时要求至少 v14。其余请求若启用原生 COPY 或含分段 Parquet 文件清单，则要求至少 v13。调度端按开关与输入判断协议要求，实际写出还要满足上述布局条件。
 
 已编码的 Worker Shuffle 输出页受独立存储上限约束，DuckDB 实例预算覆盖原生计算和编码缓冲。两类驻留均计入进程 RSS，见[Worker内存保护](../worker.md#worker-process-memory-admission)。
 
-常规 Writer 的多桶 Hash/Range Shuffle 在 Direct 和 Consolidated 下共用可 spill 的原生批次路径，Worker 无可关闭此保护的设置。Single、单桶及非 Shuffle 的 Immediate 表输出沿用原生 sink。分桶后，带类型的数据追加到每桶的有界 DuckDB `ColumnDataCollection`，使用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算。临时追加状态在每次追加后释放 pins，使 BufferManager 能在内存压力下驱逐各桶的块。
+常规 Writer 的多桶 Hash、Range 和 RoundRobin Shuffle 在 Direct 和 Consolidated 下共用可 spill 的原生批次路径，Worker 无可关闭此保护的设置。Single、单桶及非 Shuffle 的 Immediate 表输出沿用原生 sink。分桶后，带类型的数据追加到每桶的有界 DuckDB `ColumnDataCollection`，使用 `BUFFER_MANAGER_ALLOCATOR`，与计算连接共享实例内存及临时磁盘预算。临时追加状态在每次追加后释放 pins，使 BufferManager 能在内存压力下驱逐各桶的块。
 
-批次按 Parquet `desired_batch_size`、`CopyFunctionBatchAnalyzer` 和 `CopyBatchSlicer` 选择行数及字节范围，字节目标取 DuckDB 实例内存预算的 1/8。达到目标或 finish 收尾时，串行 sink 将原集合直接交给 `prepare_batch`，再由 `flush_batch` 写出行组并释放编码状态。各桶只保留尾批。字节目标约束单次准备的输入，编码临时对象、受管输出、网络及其他并发 Task 的开销仍由 Worker 层统筹。最低工作集或临时磁盘额度不足时，写出可失败且候选不会发布。
+批次按 Parquet `desired_batch_size`、`CopyFunctionBatchAnalyzer` 和 `CopyBatchSlicer` 选择行数及字节范围，[Writer](../../../modules/engine/executor/src/output_writer.cpp) 在构造时取 DuckDB 实例内存预算的 1/8 作为字节目标，最小为 1 字节。达到目标或 finish 收尾时，串行 sink 将原集合直接交给 `prepare_batch`，再由 `flush_batch` 写出行组并释放编码状态。各桶只保留尾批。字节目标约束单次准备的输入，编码临时对象、受管输出、网络及其他并发 Task 的开销仍由 Worker 层统筹。最低工作集或临时磁盘额度不足时，写出可失败且候选不会发布。
 
 固定 DuckDB **v2.0.0** 的 `modules/foundation/common/src/types/column/{column_data_collection,column_data_allocator,column_data_collection_segment}.cpp` 和 `modules/storage/files/src/standard_buffer_manager.cpp` 提供块持有、字符串重定位和临时块读写。批次交接沿用 `PhysicalCopyToFile::PrepareBatch/PrepareAndFlushBatch`、`CopyFunctionBatchAnalyzer`、`CopyBatchSlicer` 和 Parquet 的 `ParquetWriteDesiredBatchSize/PrepareBatch/FlushBatch`，直接转移列集合。源码对照覆盖 `test_capi_v2_column_data_collection.cpp` 的扫描生命周期、`failed_spill_keeps_block_evictable.test` 与 `temp_file_truncation.test` 的 spill 失败和容量释放，以及 `parquet_verify_row_group_size.test_slow` 与 `row_group_size_bytes_wide.test` 的行组边界。未执行上游测试。
 
@@ -366,7 +372,7 @@ Parquet payload 继续采用固定 DuckDB **v2.0.0**：核对 [ParquetWriter::Fi
 
 ## 文件读取的完整性与备用副本
 
-所有正常 Exchange 输入都携带选中输出摘要，独立于广播缓存资格。文件 Reader 先下载并核对字节数/摘要，验证成功才接受该地址。主地址的传输失败或摘要不符均可沿已有 fallback 地址读取，仍要求同一选中输出摘要；失败地址释放读取许可后再申请备用地址许可。两个地址均失败保留原输入索引的 FetchFailed，交给原 DAG 恢复，不选择其他 Attempt 或改变输出权威。取消优先于备用读取。普通来源无选中输出摘要时保持既有传输检查，不因此获得选中 Shuffle 块证明。详见[摘要回退修复](../../work-items/shuffle-digest-fallback.md)。
+所有正常 Exchange 输入都携带选中输出摘要，独立于广播缓存资格。文件 Reader 先下载并核对字节数/摘要，验证成功才接受该地址。主地址的传输失败或摘要不符均可沿已有 fallback 地址读取，仍要求同一选中输出摘要；失败地址释放读取许可后再申请备用地址许可。主备地址都失败或无备用地址且[传输重试](#shuffle-retry-budgets)结束时，携原输入索引上报 FetchFailed，交给原 DAG 恢复，不选择其他 Attempt 或改变输出权威。取消优先于备用读取。普通来源无选中输出摘要时保持既有传输检查，不因此获得选中 Shuffle 块证明。详见[摘要回退修复](../../work-items/shuffle-digest-fallback.md)。
 
 <a id="shuffle-evidence"></a>
 ## 实现与证据索引
@@ -413,9 +419,14 @@ Attempt 的进程内取消 token 随输入准备传递；Prefetch、Window 和�
 
 源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 Lemo 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。定向量测报告 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`：10,000 次驻留 4 KiB 读取，句柄打开 10,000→1、约 104→38 ms；4 MiB 回环传输始终 64 个消息，三种读缓冲的样本中位耗时约 7.15/7.45/6.30 ms。它们只证明该样本的调用与时延，不能外推集群吞吐；未运行上游测试。
 
+<a id="shuffle-retry-budgets"></a>
 #### Shuffle 传输重试与恢复计数
 
-传输重试保持同一份选中输出的身份、地址、长度与摘要，不创建新 Task。到达传输预算或不可恢复错误后才上报 FetchFailed；Master 校验输出身份后按既有依赖失效规则重算，不引入存在性探测或第二份输出权威。Task Attempt 编号跨 Stage 轮次单调分配，仅用于围栏；真实 Task 执行/Executor 丢失失败独立计数，成功选择输出后清零，取消旧轮次不消耗该失败预算。FetchFailed 按有效 Stage 失败轮次去重计数，仍使用原 max_attempts 预算；成功完成 Stage 后清零连续失败轮次，迟到事件不增加次数。
+[Worker 读取器](../../../modules/cluster/worker/src/shuffle_io.cpp)在同一 Task 内重读同一份选中输出。每个地址首次请求后，`WorkerBusy` 与 `RetryableNetworkError` 共用最多 3 次传输重试。次数用尽或遇到其他 `NetworkError` 时，有备用地址就切换一次并重新计数，仍校验原长度和摘要。没有可用地址时，保留原输入索引上报 FetchFailed。取消优先。
+
+主地址发生 `RetryableNetworkError`、请求带有 `output_check` 且没有备用地址时，Worker 会向 Master 查询选中输出的状态。[ShuffleMetadataRegistry::check_output](../../../modules/query/runtime/master/include/lemo/master/shuffle_metadata.hpp) 核对生产者身份及块范围。只有明确返回 `Revoked` 才提前结束重试并上报失败。`Selected`、`Unknown`、查询忙或通信失败均沿用原重试规则。该查询只确认 Master 的选择状态，不能证明文件仍存在，也不能改选其他 Attempt。
+
+Master 分别计算 Task 失败和 Stage 失败。`max_attempts` 约束 Task 尝试、累计失败及 TaskSet 执行期限。跨轮次递增的 Attempt 编号用于识别旧事件。FetchFailed 按不同失败轮次计入 `max_consecutive_stage_attempts`，完整提交 Stage 后清零。总轮次受 `max_stage_attempts` 和连续上限共同约束，成功后仍累计。详见 [Master 的独立预算](../master.md#stage-retry-budgets)、[200 ms 恢复窗口](../master.md#fetch-failure-coalescing)和[调度器如何处理输出失效](../../reference/spark-scheduler.md#native-fetch-recovery)。
 
 固定依据为 Spark v4.0.1 `RetryingBlockTransferor`、`TransportChannelHandler`、`TaskSetManager` 和 `DAGScheduler`，以及 `RetryingBlockTransferorSuite` 的已完成块不重试/次数耗尽，`RequestTimeoutIntegrationSuite` 的空闲失败，`DAGSchedulerSuite` 的连续失败轮次和迟到 FetchFailed 断言。采用分层失败预算、同块重试与旧代次围栏；保留 gRPC 每流计时及现有有界共享执行器，不照搬 Netty 连接级 120 秒默认值或 JVM 重试线程池。上游源码固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；未运行上游测试。
 

@@ -976,13 +976,14 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 Result 创建严格要求 newStages 为空且全部子阶段已物化。已有 Result 在同 action 后续轮次原样返回状态；重复 action 的 firstRun 为相同 optimizedPlan/新 handler 分配新 Result，不再次优化该计划。newQueryStage/newResultQueryStage 保留 optimize→post-stage rules→真实 typed Stage 构造→递增 ID→设 logical link 的顺序，并检查自定义规则没有将 Shuffle/Broadcast 根改成其它角色。新逻辑回链依次选当前 TEMP tag、当前 logicalLink、深度优先子树中首个 TEMP/logicalLink；沿用 SparkPlan 现有 LogicalQueryStage 回链拒绝门槛，不放开生产图寿命限制。
 
-**依赖与保留差异。** `optimize_query_stage` 已由[分区合并切片](#aqe-shuffle-coalescing-translation)翻译其原执行/校验逻辑；完整默认 queryStageOptimizerRules 已按[阶段优化组](#adaptive-stage-optimizer-dpp)装配；`apply_post_stage_creation_rules` 及真实 Shuffle/Broadcast runtime/outcome 适配仍为必需的 protected 抽象依赖，无 production identity/空规则实现，无可实例化默认 controller，也未增加事件循环或第二份调度/输出账本。默认 queryStageOptimizerRules 已接下述阶段优化组；列式 transitions/codegen、TableCache 与生产 preparations/事件/重规划安装仍须按其源模块继续完成，不能把本轮抽象方法计为整个 AdaptiveSparkPlanExec 迁完。仅夹具提供明确的 identity 规则依赖，用于核查算法调用顺序，不代表默认规则已迁入。运行时 binding 只提供已受审 native provider/outcome；Stage 构造、canonical 来源和逻辑 link 由本体持有。`QueryStageIdGenerator.current_id` 为同一原计数器增加只读观察，使构造失败不消耗 ID，构造成功后在 logical link 断言前递增；保原 no-wrap 界限，未另设 ID 权威。新增原 SQLConf `spark.sql.exchange.reuse`（internal、2.0.0、默认 true），每次原判断点读取实际 context Session 配置。
+**阶段创建切片的历史范围。** `optimize_query_stage` 已由[分区合并切片](#aqe-shuffle-coalescing-translation)翻译其原执行/校验逻辑；完整默认 queryStageOptimizerRules 已按[阶段优化组](#adaptive-stage-optimizer-dpp)装配；`apply_post_stage_creation_rules` 及真实 Shuffle/Broadcast runtime/outcome 适配仍为必需的 protected 抽象依赖，无 production identity/空规则实现，无可实例化默认 controller，也未增加事件循环或第二份调度/输出账本。列式 transitions/codegen、TableCache 与生产 preparations/事件/重规划安装仍须按其源模块继续完成，不能把本轮抽象方法计为整个 AdaptiveSparkPlanExec 迁完。仅夹具提供明确的 identity 规则依赖，用于核查算法调用顺序，不代表默认规则已迁入。运行时 binding 只提供已受审 native provider/outcome；Stage 构造、canonical 来源和逻辑 link 由本体持有。`QueryStageIdGenerator.current_id` 为同一原计数器增加只读观察，使构造失败不消耗 ID，构造成功后在 logical link 断言前递增；保原 no-wrap 界限，未另设 ID 权威。新增原 SQLConf `spark.sql.exchange.reuse`（internal、2.0.0、默认 true），每次原判断点读取实际 context Session 配置。
 
 **验收条件与状态。** [原 spark_query_stage 夹具](../../modules/query/execution/tests/query_stage_test.cpp)增加嵌套 Shuffle 的 child publication 门禁、ready future 与 published Stage 区分、Result 最后创建/重复 action、不重复优化、根角色变更拒绝、ID 构造/回链失败顺序、TEMP link 优先、typed failure、快缓存绕过失败子树、reuse 关闭、第二次 cache 插入竞争、已完成复用同轮创建 Result、Broadcast 和 generic sibling 顺序。生产 DAG、Attempt、OutputTracker、Worker、恢复、默认 Result factory 接线均未改变。按用户要求未编译、未跑测试或 runner 检查；源码静态检查和固定完整 Git tree 的独立审查不等于夹具运行通过。后续获准验证时沿正式 prepare_dev.py / run_tests.py，并须另补跨 frame/GC、异常 scope、取消/真实物化和默认 PG/QueryService 接线证据。
 
 
 <a id="aqe-shuffle-coalescing-translation"></a>
-### Shuffle 分区合并链（规则与属性已翻译，默认控制器/RDD 未安装、未验证）
+<a id="shuffle-分区合并链规则与属性已翻译默认控制器rdd-未安装未验证"></a>
+### Shuffle 分区合并链与属性
 
 本切片从 `37d9a0644` 开始，保护本轮修改后 fetch / fast-forward 并恢复至最新核对的 `origin/develop-spark` / `eedd8b12ac686cb5c2346c0a1c703f082f56a069`。固定上游仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 [AQEShuffleReadExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AQEShuffleReadExec.scala)、AQEShuffleReadRule.scala、ShuffledRowRDD.scala 的四种 PartitionSpec、[CoalesceShufflePartitions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala)、ShufflePartitionsUtil.scala 的 coalescePartitions 调用闭包、SQLConf 对应配置及 AdaptiveSparkPlanExec.scala:166–197。测试依据实际读取 ShufflePartitionsUtilSuite.scala 的单/多 Shuffle、零大小、最小并行度、skew 保留及反例，CoalesceShufflePartitionsSuite.scala 的独立分组/Union/exploding join、显式重分区等场景；未执行 JVM suite。
 
@@ -998,11 +999,12 @@ Result 创建严格要求 newStages 为空且全部子阶段已物化。已有 R
 
 **验收与证据状态。** 新[数值夹具](../../modules/query/execution/tests/shuffle_partitions_util_test.cpp)注册正式 runner `spark_shuffle_partitions_util`，按原测试独立列出边界、大小和保留 skew 预期；[原阶段夹具](../../modules/query/execution/tests/query_stage_test.cpp)补读节点约束/属性、复制/canonical、local reuse、关闭/Origin/Single/混合叶子反例、Union 分组、exploding advisory、testing 与 production 夹取、显式 minimum/缺 defaultParallelism、最终阶段过滤和分布拒绝。source-free None、更多 group 权重、完整 join 组合、跨 frame/GC 和实际 RDD/默认 PG 调用仍需补验，不能把静态夹具记为运行通过。按用户要求未编译、不运行测试（包括 --list、文档/模块检查器）；仅源码对照、git diff 静态检查和完整 Git tree 独立审查。后续获准验证仍用正式 prepare_dev.py / run_tests.py。
 
-**剩余推进顺序。** [OptimizeShuffleWithLocalRead](#local-shuffle-read-translation)已完成下节限定规则/计数适配；仍须补原 queryStageOptimizerRules 其它依赖、source requiredDistribution/native defaultParallelism 与实际 getShuffleRDD 接线及列式/codegen 后处理；TableCache 仍未迁入。随后再接显式完成/失败事件与 Broadcast 优先提交、逻辑 Stage 替换/统计失效、重规划及成本比较安装、失败取消终态。涉及新公共协议、核心权威或恢复语义的扩大必须先讨论，不能以规则翻译授权覆盖。
+**后续接线。** [OptimizeShuffleWithLocalRead](#local-shuffle-read-translation) 与合并规则现已进入[阶段优化组](#adaptive-stage-optimizer-dpp)。原切片未验证 requiredDistribution、native defaultParallelism、实际 getShuffleRDD、列式和 codegen 后处理、TableCache、阶段事件与重新规划、失败和取消终态。
 
 
 <a id="local-shuffle-read-translation"></a>
-### OptimizeShuffleWithLocalRead（规则与计数适配已翻译，默认/RDD 未安装、未验证）
+<a id="optimizeshufflewithlocalread规则与计数适配已翻译默认rdd-未安装未验证"></a>
+### OptimizeShuffleWithLocalRead 与分区计数
 
 本轮开始工作区干净，从 `08ecb5c5f` 同步到 `aaaf54212`；期间保护本轮修改后再 fetch / fast-forward 并恢复至最新核对的 `origin/develop-spark` / `5330204c0e0427785510fedff8c0309444e8f032`。固定上游为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 [OptimizeShuffleWithLocalRead.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala)、ShuffleExchangeExec.scala 的 numMappers/numPartitions/getShuffleRDD 角色及实际 getter、SQLConf.scala 对应配置，以及 AdaptiveQueryExecSuite.scala:193–207、258–312 的已有 coalesced 并行度/缺省 reducer 并行度与 preferredLocations 断言。没有运行 JVM suite，也没有将其非空 preferredLocations 断言算成本项目的物理本地读取证据。
 
@@ -1016,11 +1018,12 @@ getPartitionSpecs 保留 numMappers→正值断言→实际 numPartitions→advi
 
 **验收条件及边界。** [原 spark_query_stage 夹具](../../modules/query/execution/tests/query_stage_test.cpp)补显式 RDD/partitioner 计数 provider、2 map/5 reducer 的 4 个顺序切片、沿用 coalesced 1/2/3 并行度、mapper 多于 reducer、empty local slices、Int.MaxValue/单 bucket、实际 reducer 少于 Range 请求数、None/pending/零 mapper/缺 provider、全部排除 Origin、直读与 wrapped REBALANCE 区别、SinglePartition、开关短路、左右 BHJ probe 及残余参数保留、错误 build 侧/嵌套一般节点反例、最终 requiredDistribution 回退和 final-stage 开关。还用显式夹具规则序列执行原 Coalesce→LocalRead→ValidateRequirements 方法链的断言代码；这不是默认规则组安装。实际 native producer getter 经过哪一次真实执行仍待验证；未用夹具计数值证明生产事实来源已跑通。
 
-按用户要求，未编译、不跑任何测试（包括 --list、文档/模块检查器）；仅源码对照、git diff 静态检查及固定完整 Git tree 独立审查。完整默认 queryStageOptimizerRules、actual getShuffleRDD/Block preferredLocations 与 scheduler 的 locality 消费、UI metrics、default controller/PG 和完成/失败事件重规划仍未安装或验收，不计为完整 AQE 或实际本地 IO 已完成。Task 内计算仍交 DuckDB；后续验证仍用正式 prepare_dev.py / run_tests.py，不能将旧受限 coalesce/恢复结果外推到本规则。
+该切片只做源码对照、git diff 静态检查及固定完整 Git tree 独立审查，未编译或运行测试。[阶段优化组](#adaptive-stage-optimizer-dpp)已包含本规则。实际 getShuffleRDD、Block preferredLocations 与调度器的 locality 消费、UI metrics、PG 和阶段事件重规划都超出该次验证。Task 内计算仍由 DuckDB 承担。
 
 
 <a id="rebalance-skew-translation"></a>
-### OptimizeSkewInRebalancePartitions（规则与派生数值接线已翻译，默认/RDD 未安装、未验证）
+<a id="optimizeskewinrebalancepartitions规则与派生数值接线已翻译默认rdd-未安装未验证"></a>
+### OptimizeSkewInRebalancePartitions 与派生数值
 
 本切片起点为 `d9048a02c`，保护全部本轮未提交修改后 fast-forward 到核对的 `origin/develop-spark` / `b66bf7835c7b4bd718581957a2fb293ac72dc114` 并恢复。固定上游仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 [OptimizeSkewInRebalancePartitions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewInRebalancePartitions.scala)、[ShufflePartitionsUtil.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ShufflePartitionsUtil.scala) 的 splitSizeListByTargetSize/createSkewPartitionSpecs/getMapSizesForReduceId，以及 SQLConf.scala 两项声明。测试依据为 [ShufflePartitionsUtilSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ShufflePartitionsUtilSuite.scala) 的八组切分数值与缺失 map 反例，及 AdaptiveQueryExecSuite.scala 的 SPARK-35725、SPARK-37063、SPARK-37357；未执行 JVM suite。
 
@@ -1032,11 +1035,12 @@ native Submission 不保存 manifest、文件、租约、外来 shared owner 或
 
 **验收条件与证据缺口。** 已补原数值夹具、spark_query_stage 的开关/Origin/SinglePartition、缺统计/pending/缺 provider/缺 map、advisory 与 small factor、非根节点、最终分布拒绝和显式 Skew→Coalesce→LocalRead 组合断言；[native 数值夹具](../../modules/query/integration/tests/native_shuffle_map_sizes_test.cpp)已注册正式 CMake/CTest，覆盖原布局顺序、缺 map、foreign/missing block 及解除 manifest owner 后数值稳定。compact-empty、实际 observer 换代撤销/关闭和生产 RDD 切分读取尚无运行证据。测试代码存在不表示通过；该阶段只保留源码核对，没有编译、测试或静态检查运行证据。只做源码对照、diff 检查和固定完整 Git tree 独立静态审查；运行验收仍须后续获准使用 prepare_dev.py / run_tests.py。
 
-**剩余范围。** 本规则尚未加入生产默认 queryStageOptimizerRules，实际 getShuffleRDD 和切分后的原生读取仍未接。完整默认规则组、requiredDistribution 与 native defaultParallelism、TableCache、完成/失败事件及 Broadcast 优先提交、逻辑 Stage 替换与统计失效、重规划/成本比较/安装和失败取消终态仍沿原 owner 推进。本切片不改变 Result 默认入口的既有安装缺口，不计完整 AQE 完成。
+**验证范围。** 本规则已进入[阶段优化组](#adaptive-stage-optimizer-dpp)。原切片未验证实际 getShuffleRDD 与切分后的原生读取、分布约束与运行时并行度、TableCache、事件和广播提交顺序、逻辑替换与统计失效、重规划、成本比较、失败或取消终态。
 
 
 <a id="adaptive-subquery-reuse-translation"></a>
-### ReuseAdaptiveSubquery（规则与共享缓存消费者已翻译，默认未安装、未验证）
+<a id="reuseadaptivesubquery规则与共享缓存消费者已翻译默认未安装未验证"></a>
+### ReuseAdaptiveSubquery 与共享缓存
 
 本切片起点为 `294c7b923`，开始时工作区干净，先同步核对的 `origin/develop-spark` / `3e08db32b2092961aa59597245d5e625c1122178`，期间保护本轮修改后同步并恢复。固定上游 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际核读 [ReuseAdaptiveSubquery.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ReuseAdaptiveSubquery.scala) 全文、AdaptiveSparkPlanExec.scala 的默认规则顺序和 AdaptiveExecutionContext.subqueryCache、SQLConf.scala 的 SUBQUERY_REUSE_ENABLED 声明/getter，以及 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala):579–598 的 Subquery reuse 与 3027–3041 的 SPARK-43376。未执行 JVM suite；表缓存场景只作为上游共享缓存语义依据，不计本项目 TableCache 已支持。
 
@@ -1046,7 +1050,7 @@ native Submission 不保存 manifest、文件、租约、外来 shared owner 或
 
 **验收条件与现有证据。** [既有 spark_reuse_exchange_and_subquery 夹具](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)已补原代表/表达式身份、不同对象 canonical 相等、同一 Context 跨规则实例/调用复用、查询隔离、不等 canonical、开关关闭不写缓存、物理 child 表达式遍历、保留子查询内部不递归、已有 Reused 包装及跨 frame/GC 保活断言；未新增数据后端。新 cpp 已纳入原 lemo_spark_execution，沿用原正式 CMake/CTest 注册。按用户要求不编译、不跑测试（包括 --list、文档/模块检查器），夹具存在不是通过证据。交付仅含源码对照、diff 检查与固定完整 Git tree 独立静态审查；后续获准验证仍须使用 prepare_dev.py / run_tests.py。没有本轮运行报告。
 
-**剩余范围。** 此规则可显式构造并消费原 Context 缓存，尚未安装进生产默认 queryStageOptimizerRules；PlanAdaptiveDynamicPruningFilters、完整默认规则组与共享控制器、真实子查询结果计算/收集、TableCache、阶段事件/逻辑替换/重规划安装仍未完成。默认 Result action 安装与真实跨子查询控制器共享寿命的原缺口仍保留，不计为完整 AQE 或生产子查询复用已验收。
+**验证范围。** [阶段优化组](#adaptive-stage-optimizer-dpp)已将本规则放在 PlanAdaptiveDynamicPruningFilters 之后并传入共享 context。规则的独立验证未覆盖生产子查询的结果计算和收集、跨控制器共享寿命、TableCache、阶段事件、逻辑替换、重规划或默认 Result action。
 
 
 <a id="adaptive-broadcast-subquery-placeholder"></a>
@@ -1232,7 +1236,9 @@ CoalesceBucketsInJoin 与 DisableUnnecessaryBucketedScan 仅消费已删除的 F
 <a id="adaptive-stage-optimizer-dpp"></a>
 ### 阶段优化组与 PlanAdaptiveDynamicPruningFilters
 
-独立 DPP 回退按 Spark 4.0.1 的三参数 `prepareExecutedPlan` 契约保留现有查询上下文。该入口通过普通 `InsertAdaptiveSparkPlan.apply` 使用物理属性判定 AQE 资格，回退验收要求控制器类型和上下文身份，控制器可以沿用普通插入的标志。测试使用要求按键聚集的物理聚合，覆盖广播复用关闭且允许独立计算的分支。生产 `NativeReadSession` 尚未提供这一专用子查询准备入口，独立子查询的生产物化和结果验收仍待接入。
+独立 DPP 回退按 Spark 4.0.1 的三参数 `prepareExecutedPlan` 契约保留现有查询上下文。该入口通过普通 `InsertAdaptiveSparkPlan.apply` 使用物理属性判定 AQE 资格，回退验收要求控制器类型和上下文身份，控制器可以沿用普通插入的标志。测试使用要求按键聚集的物理聚合，覆盖广播复用关闭且允许独立计算的分支。
+
+[读规划入口](../../modules/query/integration/src/native_read_planning.cpp)在首次创建自适应上下文时检查独立 DPP 的条件。需要启用准备阶段的 AQE、具备 Stage ID 分配器、打开 AQE 和动态分区裁剪、关闭 Exchange 复用，并允许在不能复用广播时独立计算。[NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 绑定 PrepareIndependentPruningSubquery，只向同一查询上下文返回该规则。固定快照下的 PG 和双 Worker 验证见[生产消费者](#dpp-与缓存-querystage-的生产消费者)。
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取 PlanAdaptiveDynamicPruningFilters.scala 全文、AdaptiveSparkPlanHelper.find/allChildren、AdaptiveSparkPlanExec.queryStageOptimizerRules、QueryExecution.prepareExecutedPlan 三参数版本、SubqueryBroadcastExec.scala 全文、basicPhysicalOperators.scala 的 SubqueryExec、subquery.scala 的 InSubqueryExec 默认参数、HashJoin.rewriteKeyExpr/extractKeyExprAt 和 SQLConf 的 DPP 声明。测试依据读取 DynamicPartitionPruningSuite 的可复用广播、only-broadcast/probe/build、SPARK-35568；未执行上游测试。
 
@@ -1242,11 +1248,11 @@ CoalesceBucketsInJoin 与 DisableUnnecessaryBucketedScan 仅消费已删除的 F
 2. 无法复用且 onlyInBroadcast 时返回仍包在 DynamicPruningExpression 内的 true。
 3. 否则按 indices 创建 Alias，并将同一 Alias 列表同时用于逻辑 Aggregate 的 grouping/output；通过实际 Session planner 与共享 context 准备独立自适应子查询，再创建普通 SubqueryExec。prepareExecutedPlan 直接 clone→createSparkPlan→完整子查询 preparations→fold，不额外调用 Analyzer/Optimizer。结果必须是使用同一 context 的 Adaptive 控制器。新 InSubquery 保留 value/exprId/native runtime，重置为 dynamic=true 且无旧结果/广播。
 
-键布局采用现有 native BHJ 相同的 typed slots；不导入 JVM LongHashedRelation 的积分键打包/解包，也不创建 C++ hash table。两种 [Subquery 节点](../../modules/query/execution/include/lemo/execution/subquery_exec.hpp)提供源字段、copy/canonical 和输出属性。Broadcast 节点按 indices 报告原键类型/NULL 和 NamedExpression/Cast 名称，规范名 dpp；普通节点规范名 Subquery，支持可选最大行数。实际收集通过既有 SparkPlanRDDBackend 的提交和 completed-result 方法适配：prepare 只提交，execute_collect 只取得已完成 native collection，校验列数/类型/最大行数并用 Member 保留结果；缺 backend、未完成、失败不能当作空结果，canonicalized 收集明确拒绝。外部 backend 仍须实际执行普通 collect/take、广播键投影及必要 DISTINCT，拥有真实异步工作和失败结果；当前没有生产实现或数据执行证明。JVM 线程池、UnsafeRow、指标/UI 不迁入，不新增结果/Attempt 选择权威或数据 codec。
+键布局采用现有 native BHJ 相同的 typed slots；不导入 JVM LongHashedRelation 的积分键打包/解包，也不创建 C++ hash table。两种 [Subquery 节点](../../modules/query/execution/include/lemo/execution/subquery_exec.hpp)提供源字段、copy/canonical 和输出属性。Broadcast 节点按 indices 报告原键类型/NULL 和 NamedExpression/Cast 名称，规范名 dpp；普通节点规范名 Subquery，支持可选最大行数。实际收集通过既有 SparkPlanRDDBackend 的提交和 completed-result 方法适配：prepare 只提交，execute_collect 只取得已完成 native collection，校验列数/类型/最大行数并用 Member 保留结果；缺 backend、未完成、失败不能当作空结果，canonicalized 收集明确拒绝。外部 backend 仍须实际执行普通 collect/take、广播键投影及必要 DISTINCT，拥有真实异步工作和失败结果；此处的节点夹具未执行真实数据，独立 DPP 的限定验证见[生产消费者](#dpp-与缓存-querystage-的生产消费者)。JVM 线程池、UnsafeRow、指标/UI 不迁入，不新增结果/Attempt 选择权威或数据 codec。
 
-默认 controller 按源保留 DPP → ReuseAdaptiveSubquery(shared context) → OptimizeSkewInRebalancePartitions → CoalesceShufflePartitions(actual Session) → OptimizeShuffleWithLocalRead，最后追加该 Session stage optimizer 扩展。合并规则的 defaultParallelism 通过受管 closure 延迟读取同 Session 的实际运行时参数，仅原配置 fallback 需要时访问，不猜常数；默认 provider 缺失明确拒绝。controller 与其 DPP 规则的互相引用均经 Member/Trace。最终 Stage 关闭 shuffle 优化时仍沿既有规则类型过滤和分布校验逻辑，不屏蔽 DPP/子查询复用。
+[AdaptiveSparkPlanExec::query_stage_optimizer_rules](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp) 按源保留 DPP → ReuseAdaptiveSubquery(shared context) → OptimizeSkewInRebalancePartitions → CoalesceShufflePartitions(actual Session) → OptimizeShuffleWithLocalRead，最后追加该 Session stage optimizer 扩展。合并规则的 defaultParallelism 通过受管 closure 延迟读取同 Session 的实际运行时参数，仅原配置 fallback 需要时访问，不猜常数；默认 provider 缺失明确拒绝。controller 与其 DPP 规则的互相引用均经 Member/Trace。最终 Stage 关闭 shuffle 优化时仍沿既有规则类型过滤和分布校验逻辑，不屏蔽 DPP/子查询复用。
 
-具体 controller 的 copy_with_input_plan、Session 的 adaptive_subquery_preparations(context)、defaultParallelism 和 collection backend 为必要内部适配依赖，默认缺失 throws；没有用空/缩减准备组代替尚缺的 InsertAdaptiveSparkPlan。copy 包装核对新身份、输入/初始 executedPlan、共享 context、isSubquery、columnar 和无活动/最终 action 状态。具体 controller copy 现见后文 native factory；Aggregate 规划和子查询包装仍仅夹具提供，不能据此宣称生产 controller 或完整 AQE 已安装。后续仍须补完整入口/预处理/post-stage/native provider 以及真实完成回调与 EP revision 交接。
+具体 controller 的 copy_with_input_plan、Session 的 adaptive_subquery_preparations(context)、defaultParallelism 和 collection backend 为必要内部适配依赖，默认缺失 throws；没有用空/缩减准备组代替尚缺的 InsertAdaptiveSparkPlan。copy 包装核对新身份、输入/初始 executedPlan、共享 context、isSubquery、columnar 和无活动/最终 action 状态。具体 controller copy 现见后文 native factory；原验证使用夹具提供的 Aggregate 规划和子查询包装，未验证完整入口、后处理、真实完成回调与 EP revision 交接。
 
 spark_query_stage 夹具补三分支、开关、同 context、新 predicate 状态、缺执行 backend 拒绝、五规则与扩展顺序/实例保留及跨 frame GC；reuse_exchange_and_subquery 夹具补具体节点提交一次/完成结果保留、row limit、广播输出/结果形状、canonical 名称及 native backing 的最后根释放。它们只提供明确 fixture provider，不冒称真实广播提取或子查询计算。定向 `spark_adaptive_dpp_planning` 已验证三分支、共享 context 和无执行 backend 的拒绝，`spark_data_source_v2_scan` 已验证扫描计划与运行时过滤夹具。全量 `spark_query_stage` 尚有其他失败，生产独立子查询与性能仍待验证。
 
@@ -1365,7 +1371,7 @@ native_aqe_rdd_execution 增写实际 no-Shuffle NativeReadSession→QE→loweri
 
 HiveTableRelation 保五字段、data/partition schema 断言、规范化与 ExprId/newInstance，以及 catalogStats→tableStats→明确失败的原序；CatalogTablePartition 为六字段元信息，不引入 Hive 读取引擎。V2 named-ref 复用公共 V2ExpressionUtils，不复制解析器。JVM 字节方法的 StaticInvoke 没有本项目 producer，选择性资格使用现有 typed 原生字符串谓词；native 默认 Literal 和统计解析仍遵守各自真实 provider 能力。
 
-SparkOptimizer 已按源用实际 PartitionPruning → RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) 组装完整 PartitionPruning batch，后者源码状态见下方 owner；Cleanup 批次已按源由 CleanupDynamicPruningFilters/BooleanSimplification/PruneFilters 组装。完整默认优化器还缺其他模块，生产 Join/DPP/扫描后端未据此放行。本包仅源码，未编译、测试、增加 tests 或 review，不将上游测试阅读当成执行证据。
+SparkOptimizer 已按源用实际 PartitionPruning → RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) 组装完整 PartitionPruning batch，后者源码状态见下方 owner；Cleanup 批次已按源由 CleanupDynamicPruningFilters/BooleanSimplification/PruneFilters 组装。[SparkOptimizer 的批次装配](catalyst-rules.md#spark-optimizer)与生产 Join、DPP 及扫描后端的实际执行分别核验。本包仅源码，未编译、测试、增加 tests 或 review，不将上游测试阅读当成执行证据。
 
 固定源码实读 PartitionPruning/CleanupDynamicPruningFilters 全文、predicates.scala 117–150/291–302、SupportsRuntimeV2Filtering 全文以及 Hive/catalog 上述源段；前两规则和 DynamicPartitionPruningSuite 摘要已对固定清单。测试源码实读 DynamicPartitionPruningSuite 286–333、361–418、455–486、1118–1154、1621–1689 的禁用、收益、ExprId、非确定过滤、Union 常量键及 streaming 主题，未运行。原生分区选择与重装、DPP Task 消费、完整广播/子查询 runtime、HiveCatalog/serde 和 CatalogTablePartition.toRow 不在本源码包的运行实现声明中。
 
@@ -1487,7 +1493,7 @@ registry 按 consumer Stage → input Exchange 记录已安装域，保持最新
 
 规则按实际同一 Scan 身份遍历 query；从 RowLevelOperationTable 取原表构造普通 batch relation。DELETE 保原条件，UPDATE 先按真实 resolver 重映射各 UNION 分支 ExprId，MERGE 先交实际 RewritePredicateSubquery。随后只 clone 当前关系 occurrence，生成 fresh ExprId 并通过 transformUpWithNewOutput 传播。filterAttributes 分别解析到匹配子查询与原扫描，保源 Attribute 要求；构造 Aggregate(buildKeys) → ListQuery → InSubquery → DynamicPruningExpression → Filter，再由拥有本优化器的真实 OptimizeSubqueries 继续优化 query。无映射保 `_LEGACY_ERROR_TEMP_3075`；不按表名共享扫描，不复用冲突属性。
 
-SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实规则，受管 Member/Trace 保 owning optimizer 和 predicate rewrite 服务寿命。这里不调用 scan.filter、不执行物化、不发布 ready 或改动调度/AQE 状态权威；实际 subquery collection、native runtime scan 与行级写提交仍是后续集成依赖，源码 batch 可组装不表示完整默认优化器或 DML 生产链已闭合。固定测试源码核读 GroupBasedDeleteFromTableSuite 的 IN、subquery 及 DPP/AQE 开关场景；本包仅写代码，未编译、测试、新增测试或独立 review。
+SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实规则，受管 Member/Trace 保 owning optimizer 和 predicate rewrite 服务寿命。这里不调用 scan.filter、不执行物化、不发布 ready 或改动调度/AQE 状态权威；实际 subquery collection、native runtime scan 与行级写提交仍是后续集成依赖，[批次装配](catalyst-rules.md#spark-optimizer)不证明 DML 生产链已闭合。固定测试源码核读 GroupBasedDeleteFromTableSuite 的 IN、subquery 及 DPP/AQE 开关场景；本包仅写代码，未编译、测试、新增测试或独立 review。
 
 两级末端 coalescing 本批另补静态断言：元数据夹具覆盖 installed/rejected 回执、待准入 outer 失效后旧候选拒绝与重新准入、未安装候选交接拒绝；网络夹具分别保留保守矩阵并新增末端合并矩阵，核对两个 producer 的完整执行契约未变，按已安装 EP 的实际 consumer 输入删除精确选中块，覆盖直接/级联丢失、预算耗尽、取消及提交前历史上游恢复。沿用 Spark 4.0.1 CoalesceShufflePartitions.apply 与 ShufflePartitionsUtilSuite 的完整连续区间依据；未接上游 Stage 内 coalescing、partial-map 或联合修订。证据限于静态差异检查与独立源码审查，尚无编译、测试或检查器的运行报告。
 

@@ -580,11 +580,17 @@ SparkPlanner.collectPlaceholders 沿物理普通树 collect 所有 PlanLater，�
 
 SparkStrategies.plan 先调用通用规划，再对候选的 next 懒执行 setLogicalLink。普通根链接原 LP；ReturnAnswer 根链接其 child。子计划自己的直接链接先建立，随后祖先的继承标签不越过该边界；hasNext 只判断可用性，不提前写逻辑链接。所需 [ReturnAnswer 正式 LP](catalyst-logical-plan.md#returnanswer-规划根标记)已按 basicLogicalOperators.scala 接入。
 
-SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBackend`及`ExperimentalMethods`具体构造。原扩展优先级为extraStrategies→extraPlanningStrategies→已迁默认策略；当前默认相对顺序固定为DataSourceV2Strategy、SpecialLimits、Aggregation、Window、WindowGroupLimit、JoinSelection、BasicOperators。后端只提供聚合节点构造、键归一及Join资格/提示协作者，不能替换整个默认列表或退回DuckDB全局规划。保留protected默认构造供原测试/派生策略扩展，未配置的基类settings/默认策略访问明确拒绝。
+[SparkPlanner](../../modules/query/execution/src/spark_planner.cpp) 从 SparkPlannerSettings、SparkPlannerBackend 和 ExperimentalMethods 构造。strategies() 先取 extra_strategies，再取 extra_planning_strategies，最后按以下顺序尝试内置策略。
 
-`prune_filter_project`按固定SparkPlanner.scala:87–114保留原project/filter引用集合、reduceLeftOption(And)顺序及列裁剪：纯属性覆盖过滤引用时沿原投影列顺序扫描；其余扫描完整引用集合并保留Project，Alias不可悄悄改变公开输出身份。ScanBuilder是本helper的扫描节点构造协作者，不负责优化、Task或数据读取。原`numPartitions`由快照提供；正式SQLConf映射仍属于后续Session装配。
+1. LogicalQueryStageStrategy → NativeFunctionEvals → DataSourceV2Strategy
+2. SpecialLimits → Aggregation → Window → WindowGroupLimit
+3. JoinSelection → InMemoryScans → BasicOperators
 
-这是七项已迁策略域的装配，V2普通批扫描角色已在原位置接入（本包待验证）；尚未安装LogicalQueryStage、V1/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper已通过本批七项C++/模块检查；同报告documentation因新worktree未带入历史证据单独失败，未将其记为全绿。独立固定源码审查未发现Planner代码缺陷，旧文档同步问题已修正。
+[NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 创建后端并传入查询设置。后端提供聚合、键和 Join 相关服务，不能替换整个策略列表。未配置的测试基类访问默认策略或设置时明确拒绝。
+
+`prune_filter_project`按固定SparkPlanner.scala:87–114保留原project/filter引用集合、reduceLeftOption(And)顺序及列裁剪：纯属性覆盖过滤引用时沿原投影列顺序扫描；其余扫描完整引用集合并保留Project，Alias不可悄悄改变公开输出身份。ScanBuilder是本helper的扫描节点构造协作者，不负责优化、Task或数据读取。num_partitions() 从 JoinSelection 的 num_shuffle_partitions 读取分区数，[读规划入口](../../modules/query/integration/src/native_read_planning.cpp)将本次分区预算写入该字段。
+
+早期七项策略的夹具未覆盖后来加入的 LogicalQueryStageStrategy、NativeFunctionEvals 和 InMemoryScans，当时 V2 批扫描尚待验证。新增装配/helper已通过本批七项C++/模块检查；同报告documentation因新worktree未带入历史证据单独失败，未将其记为全绿。独立固定源码审查未发现Planner代码缺陷，旧文档同步问题已修正。
 
 [spark_planner](../../modules/query/execution/tests/spark_planner_test.cpp)使用测试策略子类和拒绝数据 compute 的真实 SparkPlan 夹具，消费上述真实公共路径：ReturnAnswer 委托、PlanLater 表达式/孩子边界、相等与身份、root/重复占位收集、不可执行拒绝、递归 Project/Filter/OneRow LP 替换、next 时逻辑链接与子树边界、候选策略延迟/顺序、不支持子计划及策略错误传播、共享 planner 的 cursor 生命周期。固定 QueryPlanner.scala 与 SparkPlanner/SparkStrategies 入口决定这些断言；检索固定 PlannerSuite 没有找到专门的 planLater/collectPlaceholders 独立测试，不冒称移植完整 PlannerSuite。该段历史验证未执行真实SQL、原生Task、默认策略集合、生产入口或上游JVM suites；新增已迁策略集合的测试与待验证状态见上段。
 
@@ -918,7 +924,7 @@ LeftSingle 对应 native SINGLE，完整 ON 仍在 JoinCondition 内。固定 `H
 
 带条件 Cartesian 现沿同一 M×N 域传入完整 ON。固定 Spark `CartesianProductExec.scala:85–100` 在配对分区中对 joined row 判断条件，`JoinSuite.scala` 的 cartesian product join 覆盖 NULL 数据及不等式；这里不迁入其 JVM Predicate evaluator。已有 `compile_native_cartesian_product` 校验 resolved BOOLEAN、完整绑定左右槽并保留 ON，随后 DuckDB 2.0.0 `src/planner/binder/tableref/plan_joinref.cpp` 的 CreateJoin overload 选择原生 Any/Comparison Join；`physical_blockwise_nl_join.cpp:126–175` 在原生候选块上执行 SelectExpression。核读上游 `test/sql/join/inner/test_lt_join.test` 与 `test_join_filter_precedence.test`，采用其不等式及完整布尔条件语义，不在 C++ 分离等值键或计算谓词。FALSE/UNKNOWN 不产出匹配、重复行袋、空数据侧均归 DuckDB；不改变分区配对覆盖、输入端口或 Shuffle 所有权。原 serializer 与 Worker 恢复继续重证 `nested_loop_contract` 的纯 binary Inner/Any/Cross 图，拒绝有副作用/易变表达式及其它未认证能力；删除“无条件”入口限制不放宽这些 codec 资格。
 
-该实现尚无编译或运行证据。已有分区身份、窄依赖、三 Stage、逐 map 读取及缺失配对拒绝的测试源码；新增双 Worker 条件行袋源码覆盖不等式、AND/OR、TRUE/FALSE/NULL、重复、空数据 RHS、上方投影、同 EP 重放及非 BOOLEAN ON 拒绝。Worker 行袋、空数据、重试/取消/恢复、完整条件、零分区父与默认生产入口尚未本批运行验证；JoinSelection CBO/其余统计依赖与默认生产安装仍未完成。Unspecified 是输入要求，不证明应把全部数据交给一个 Task，也不证明跨分区执行已经接通。
+该实现尚无编译或运行证据。已有分区身份、窄依赖、三 Stage、逐 map 读取及缺失配对拒绝的测试源码；新增双 Worker 条件行袋源码覆盖不等式、AND/OR、TRUE/FALSE/NULL、重复、空数据 RHS、上方投影、同 EP 重放及非 BOOLEAN ON 拒绝。Worker 行袋、空数据、重试/取消/恢复、完整条件、零分区父与默认生产入口尚未本批运行验证；该批也未验证 JoinSelection 的统计依赖与生产配置。Unspecified 是输入要求，不证明应把全部数据交给一个 Task，也不证明跨分区执行已经接通。
 
 原生输入的完整 statement properties 也属于未闭合的 Task 执行依赖：本轮 nextval 输入夹具在直接 LogicalPlanStatement 路径暴露了只读事务与序列写属性未交接的问题。不能把该夹具登记为 Cartesian 算法失败，或通过放宽事务约束掩盖；完整执行 owner 需传递 native Binder 的语句依赖/写属性和对应事务要求。本轮最终非确定性夹具采用原生 random()，不宣称已支持该序列写入路径。该缺口与完整 BindingEnvironment/Task 执行上下文一并处理，不能据本地查询跑通关闭生产读写验收。
 
@@ -1027,9 +1033,9 @@ RightOuter BuildLeft 增量沿上述 Identity 广播路径，`do_execute`、QE �
 
 非等值分支先按 JoinType/大小计算 desiredBuildSide，随后按 hinted Broadcast NL、hinted Cartesian、普通 Broadcast NL、普通 Cartesian、最终 Broadcast NL 的源流程选型；NO_BROADCAST_AND_REPLICATION 的两侧排除及 requiredBuildSide 复用 helper。Spark 在只有一侧符合广播条件时直接采用该侧。其 BroadcastNestedLoopJoinExec.defaultJoin 对广播保留侧的单侧外连接跨分区合并匹配位图。NativeReadPlannerBackend 不具备该能力，自动按大小选择时跳过这种候选，沿原有最终回退让保留侧流式执行。显式策略及提示仍按原规则选型和校验。所选 BNLJ 的全局匹配协调/局部执行资格仍以[BNLJ 合同](#broadcast-nested-loop)为准；选型存在不代表该执行分支已经接入。
 
-JoinSelectionConfig 保存 JoinSelectionOptions、BHJ 展开配置和 shuffled requireAllClusterKeys 的查询配置快照；尚无全局 session/config 权威。Spark UnsafeRowUtils 的 hash 稳定性与 RowOrdering.isOrderable 分别由必需的 HashKeySupport(key)、OrderableKeys(keys) 后端事实接口替代；Literal.default 沿既有显式原生工厂，不能在 planner 中计算值或假定所有 native 类型可哈希/排序。默认原生能力工厂及完整 BindingEnvironment 未安装。提供者缺失在构造时拒绝，提供者/统计异常传播，不吞异常伪装成普通 fallback。左右统计的读取及分支短路按源保留：等值单侧显式 hint 可避免大小读取，双侧 hint 需选较小侧；非等值 desiredBuildSide 仍按源提前求值。
+JoinSelectionConfig 保存 JoinSelectionOptions、BHJ 展开配置和 shuffled requireAllClusterKeys 的查询配置快照。[NativeReadSession](../../modules/query/integration/src/native_read_session.cpp)读取查询配置中显式设置的普通和自适应广播阈值，并限制原生广播输出的分区属性扩展。Spark UnsafeRowUtils 的 hash 稳定性与 RowOrdering.isOrderable 分别由必需的 HashKeySupport(key)、OrderableKeys(keys) 后端事实接口替代；Literal.default 沿既有显式原生工厂，不能在 planner 中计算值或假定所有 native 类型可哈希/排序。读会话通过 make_native_read_planner_backend 创建规划后端，具体类型仍需后端确认。提供者缺失在构造时拒绝，提供者/统计异常传播，不吞异常伪装成普通 fallback。左右统计的读取及分支短路按源保留：等值单侧显式 hint 可避免大小读取，双侧 hint 需选较小侧；非等值 desiredBuildSide 仍按源提前求值。
 
-hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报告对应左/右提示；hash 不支持则按源跳过该 build-side 诊断；非等值 Merge/ShuffleHash/PreferShuffleHash 报告 no equi-join keys，选择 leftHint.orElse(rightHint) 的源优先级。QueryPlanner 继续拥有候选展开、占位替换和逻辑链接；默认 SparkPlanner 策略序列、Analyzer/Optimizer 前置与生产入口仍未安装。 固定 `SparkStrategies.scala:177–199` 的 joinType.sql 在真正匹配的非法 hint 诊断函数内才求值；无关算法的空候选不能提前读取内部 ExistenceJoin 的 SQL 名称。[选型回归](../../modules/query/execution/tests/join_selection_test.cpp)覆盖合法 SHUFFLE_HASH/MERGE 不触发无关诊断，以及实际非法 BROADCAST 仍传播源错误。
+hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报告对应左/右提示；hash 不支持则按源跳过该 build-side 诊断；非等值 Merge/ShuffleHash/PreferShuffleHash 报告 no equi-join keys，选择 leftHint.orElse(rightHint) 的源优先级。QueryPlanner 继续拥有候选展开、占位替换和逻辑链接；JoinSelection 已进入默认策略序列，调用时机见 [QueryExecution](#query-execution)。 固定 `SparkStrategies.scala:177–199` 的 joinType.sql 在真正匹配的非法 hint 诊断函数内才求值；无关算法的空候选不能提前读取内部 ExistenceJoin 的 SQL 名称。[选型回归](../../modules/query/execution/tests/join_selection_test.cpp)覆盖合法 SHUFFLE_HASH/MERGE 不触发无关诊断，以及实际非法 BROADCAST 仍传播源错误。
 
 实际核读固定 `JoinHintSuite.scala:437–467,605–633,694–707` 的优先级、不适用 hint 回退、非法 build side 单次诊断、非等值诊断；`JoinSuite.scala:153–204,1222–1258` 的普通节点选择与 NAAJ 模式。源 unsortable 测试在 200–204 是注释，不能作为有效覆盖；hash/orderable 同时不合格的回退以源码分支衍生的能力夹具验证，不冒称来自已运行上游测试。上游 JVM suites 未运行。
 
@@ -1041,7 +1047,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 <a id="query-execution"></a>
 ## QueryExecution：阶段权威与准备交接
 
-[永久接口](../../modules/query/execution/include/lemo/execution/query_execution.hpp)与[实现](../../modules/query/execution/src/query_execution.cpp)按固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:61–280,492–517,569–594,660–681` 接入阶段链。该类归既有 `lemo_spark_execution`，调用真实 Analyzer、Optimizer 和 SparkPlanner；不是旧 DuckDB 全局规划器的包装，也未切换生产入口。完整默认 Analyzer/Optimizer、默认物理准备及 RDD/backend 仍未完成。
+[永久接口](../../modules/query/execution/include/lemo/execution/query_execution.hpp)与[实现](../../modules/query/execution/src/query_execution.cpp)按固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:61–280,492–517,569–594,660–681` 接入阶段链。该类归既有 `lemo_spark_execution`，调用真实 Analyzer、Optimizer 和 SparkPlanner。[读规划入口](planning-kernel.md#41-采用的入口)通过 NativeReadSession 创建 QueryExecution，使用[查询级优化器](catalyst-rules.md#native-read-optimizer)及 NativeSparkPlanRDDBackend。下表逐阶段说明调用条件，测试范围在各节单列。
 
 | 源码合同 | 当前C++交接 |
 |---|---|
@@ -1363,7 +1369,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 | 所属模块 / 待办或真实阻塞 | 影响与完成条件 |
 |---|---|
-| SparkStrategies / 默认策略及准备安装 | BasicOperators与SpecialLimits已具备独立规划合同；完整默认strategy序列、会话配置及preparations尚未接通。不能以可展开ReturnAnswer代替真实QueryExecution执行入口验收 |
+| SparkStrategies / 默认策略及准备安装 | BasicOperators 和 SpecialLimits 都在默认策略序列中。ReturnAnswer 的展开测试只覆盖规划，实际阶段交接见 [QueryExecution](#query-execution)。 |
 | frontend/analysis与SparkStrategies / 计数类型资格 | 沿用IntegerLiteral，非NULL精确INTEGER literal才匹配。BIGINT（即使值可表示）、NULL和非literal均不被隐式cast/eval或改成Gather；PG适配/分析层须按DuckDB计数规则明确归一化或扩展计数接口并验收，当前不宣称这些输入已支持。真实构造错误与溢出导致的非法物理sentinel继续传播，不伪装为策略不适用 |
 | execution / CollectLimit、CollectTail、TakeOrderedAndProject | 三个永久节点与SpecialLimits规划已接入；执行缺口及完成条件统一见[顶层选择](#special-limits)，不以GlobalLimit或单Task排序冒充完整TopK。计数资格沿用本节限制 |
 | QueryExecution / 默认preparations与AQE | 本批规则处于EnsureRequirements之后、ReplaceHashWithSortAgg之前；独立调用不放行完整默认准备。WholeStageCodegen由完整DuckDB Task机制适配，Python执行域仍未表示。具体ShuffleQueryStage类型、真实输入顺序与AQE logical-link重优化尚未验证，生命周期公共合同仍待确认 |

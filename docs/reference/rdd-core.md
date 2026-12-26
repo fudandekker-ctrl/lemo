@@ -2,6 +2,8 @@
 
 固定底稿为 Spark 4.0.1，提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e。来源与完整模块入口见 [runtime-rdd 清单](spark-porting.md#runtime-rdd)。RDD 的数据计算由完整 DuckDB Task backend 承担，本文不定义 C++ 行计算器。
 
+查生产执行链时，从 [RDD 到 Stage 的交接](#native-rdd-stage-handoff)进入，再看 [Native Job 登记](spark-scheduler.md#native-result-job-handoff)与[输出失效和补算](spark-scheduler.md#native-fetch-recovery)。下文按移植阶段保留的源码对照和夹具记录，只说明各自验证过的范围。
+
 ## Partition 与窄依赖
 
 | 固定源码/类 | C++ 实现 | 关键合同 |
@@ -18,7 +20,7 @@
 
 ## RDD 主类的源码状态对照
 
-以下对应 RDD.scala 的身份、分区/依赖/lineage 方法及 RDDCheckpointData.scala 全文，已移植其元数据与检查点状态生命周期。数据缓存、iterator/compute 的原生后端和具体存储仍未实现；字段、分支和状态不使用 SparkPlan 的执行缓存代替。
+以下对应 RDD.scala 的身份、分区/依赖/lineage 方法及 RDDCheckpointData.scala 全文，已移植其元数据与检查点状态生命周期。这部分只描述元数据，缓存存储和原生 Task 执行另有生命周期。字段、分支和状态不使用 SparkPlan 的执行缓存代替。
 
 | 固定方法/字段 | 必须保留的合同 | 当前结构/必要适配与剩余实施 |
 |---|---|---|
@@ -26,14 +28,14 @@
 | dependencies/dependencies_/getDependencies | 无检查点时受 stateLock 保护缓存，空序列是已初始化值；检查点存在时返回到 checkpoint RDD 的新 OneToOneDependency | [rdd.cpp](../../modules/query/rdd/src/rdd.cpp)用不可变 shared 快照、原子读写与可重入 stateLock；空序列是成功缓存，getter 抛错不发布成功；检查点路径每次创建新的真实 OneToOneDependency[T] |
 | partitions/partitions_/getPartitions | 检查点优先；普通 getter 在锁下发布并检查每个 partition.index==ordinal；getNumPartitions 使用该入口 | 已实现零分区、稳定快照和源赋缓存后检查索引的顺序；getter 抛错可重试，返回非法数组时首次报错而后续读已赋缓存。没有把未知/空域改成单分区；非法子类不等于合法计划能力 |
 | preferredLocations | 有检查点时调用 checkpoint RDD 的 getPreferredLocations；无检查点调用本身 getter | 已按源码委托 checkpoint RDD 的原始 getter，不由未知 locality 推导 Gather；尚未接入实际 Task 放置 |
-| getNarrowAncestors | 只沿 NarrowDependency DFS、按对象去重，循环输入时不返回 root；Shuffle 不属于该遍历 | 已使用窄依赖擦除标记按对象身份 DFS，保留跨上下文相同 id 的不同 RDD，去重并排除循环 root；非窄依赖阻断遍历。ShuffleDependency控制注册已接；按真实依赖形成生产Stage边界仍未接入 |
+| getNarrowAncestors | 只沿 NarrowDependency DFS、按对象去重，循环输入时不返回 root；Shuffle 不属于该遍历 | 已使用窄依赖擦除标记按对象身份 DFS，保留跨上下文相同 id 的不同 RDD，去重并排除循环 root；非窄依赖阻断遍历。生产编译另沿实际依赖提取[直接父 Stage](#native-rdd-stage-handoff) |
 | iterator / computeOrReadCheckpoint / getOrCompute | storageLevel 决定缓存路径；已物化检查点委托 firstParent.iterator，否则 compute；缓存命中指标与 InterruptibleIterator 独立处理 | compute 对接原生完整 Task；不把每个普通物理算子都编译成整图作业，缓存数据与内存/IO 的所有权仍由原生引擎/既有对应设施承接；非缓存/已物化检查点选择已按[选择合同](#rdd-iterator-selection)接入；getOrCompute仍明确拒绝未接后端 |
 | markCheckpointed/clearDependencies/internalDependencies | 保留旧依赖弱引用，清除原依赖/分区缓存及构造 parent 引用，再由检查点路径提供 lineage；子类必须释放自己持有的父引用 | 已实现弱 legacy 快照、虚拟 clearDependencies、原始缓存/构造父依赖释放；外部消费者保留快照时 legacy 可见，最后释放后父引用可回收。原生恢复/Attempt 仍须独立接线 |
 | RDDCheckpointData | 全局检查点锁：Initialized→CheckpointingInProgress；锁外 doCheckpoint；成功后 cpRDD、Checkpointed，再 markCheckpointed；doCheckpoint 抛错不会自动恢复 Initialized | [RDDCheckpointData[T]/CheckpointDataState](../../modules/query/rdd/include/lemo/rdd/checkpoint.hpp)已实现同一跨类型全局锁与源状态转换；失败停在进行中，不自动重试。CheckpointRDD[T]/CheckpointRDDPartition 是真实抽象类/分区类；存储与动作 API 仍未实现 |
 
-旧 [plan/rdd.hpp](../../modules/query/plan/include/lemo/plan/rdd.hpp) 与 [physical_rdd.cpp](../../modules/query/plan/src/physical_rdd.cpp)按端口图派生读域：Narrow 分别处理普通、Union、Cartesian 输入域；Exchange/Gather/Broadcast 具有明确读域校验。这些是当前生产设施，不证明新的 RDD 类、Checkpoint 或 Spark 调度机制已迁完；本次没有改动其行为。
+[plan/rdd.hpp](../../modules/query/plan/include/lemo/plan/rdd.hpp) 与 [physical_rdd.cpp](../../modules/query/plan/src/physical_rdd.cpp)按端口图派生读域：Narrow 分别处理普通、Union、Cartesian 输入域；Exchange/Gather/Broadcast 具有明确读域校验。这些读域校验与从实际 RDD 提取 Stage 父依赖分别进行。
 
-ShuffleDependency 的注册句柄接线、清理、push-merge 状态/代数，以及Hash/Range/defaultPartitioner、缓存/检查点存储、生产compute provider 和 Stage/Task 消费仍待按固定源码继续；非缓存/已物化检查点iterator选择已按[选择合同](#rdd-iterator-selection)接入；Partitioner基础与SQL直通/常量实现及抽象ShuffleHandle见下节。TaskContext 已移植下述生命周期部分，指标对象及来源查询委托已接，完整Task runner尚未接通。当前不能登记整个 runtime-rdd 模块完成，也没有新增 Task wire、数据 codec 或生产入口切换。
+非缓存与已物化检查点的 iterator 分支见[选择合同](#rdd-iterator-selection)。下文分别记录 Partitioner、ShuffleHandle、TaskContext、指标与来源查询委托的移植范围。生产 SQL 已使用 [NativeShuffledRDD](#native-single-shuffled-rdd) 和原生 Task 路径，仍需单独判断通用 RDD 的 compute、缓存、检查点存储和 Spark Task runner 各自支持的组合。
 
 
 ## C++ 生命周期接缝与验证
@@ -81,7 +83,7 @@ TaskContextImpl的getMetricsSources已委托实际[MetricsSystem来源查询](sp
 <a id="shuffle-dependency-port-map"></a>
 ## ShuffleDependency注册、Stage交接与永久接口对应
 
-**状态：固定源码与职责对应、ShuffleDependency控制注册工厂及运行角色接口已接入；实际native backend、默认绑定与Stage消费仍未接通。** 不把现有同名ShuffleManager或已运行的旧Stage执行链认定为移植完成。本批源码底稿仍为Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；下列文件均来自固定归档。新增范围外依赖已登记[逐文件索引](spark-porting-inventory.json)并逐项核对固定Git tree blob及SHA256；索引声明导航不等于全文机制审阅。
+**生产范围**　ShuffleDependency 已注册到原生声明宿主，编译器也会消费真实依赖。通用 serializer 和 writer processor 的默认绑定另见下文。固定底稿为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；下列文件均来自固定归档。新增范围外依赖已登记[逐文件索引](spark-porting-inventory.json)并逐项核对固定Git tree blob及SHA256；索引声明导航不等于全文机制审阅。
 
 ### 固定结构、当前结构与必要适配
 
@@ -90,39 +92,41 @@ TaskContextImpl的getMetricsSources已委托实际[MetricsSystem来源查询](sp
 | `Dependency.scala:79–227`，ShuffleDependency[K,V,C]全文 | 七个构造角色：父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine、shuffleWriterProcessor；combine要求aggregator存在。context分配shuffleId后由env.shuffleManager注册handle，再初始化输入分区/merge状态，最后登记cleaner和driver components | [shuffle_dependency.hpp](../../modules/query/rdd/include/lemo/rdd/shuffle_dependency.hpp)已加入七角色及控制注册工厂；[SparkContext](../../modules/query/rdd/include/lemo/rdd/rdd_base.hpp)增加源运行角色接缝，未提供真实实现时明确抛错。工厂在共享对象构造后注册同一对象，避免构造器内shared_from_this；不是两次注册或另一套ID权威 |
 | `SparkContext.scala:2883–2890`、`ShuffleManager.scala:38–99`及`ShuffleHandle.scala`全文 | shuffle身份由context产生；manager拥有register/getWriter/getReader/unregister/stop后端角色；handle是跨Task传递的不透明描述，不是输出位置事实 | [旧ShuffleManager](../../modules/query/runtime/master/include/lemo/master/shuffle_manager.hpp)只登记整份ExecutionPlan的布局。新源角色应位于对应shuffle命名空间并通过后端适配消费既有设施，不能只因同名就合并职责；分配域需映射到query/Exchange复合身份，不能用局部同号当同一shuffle |
 | `SortShuffleManager.scala:90–109,179–191`及`BaseShuffleHandle.scala`全文 | 注册按实际能力选择handle；BaseShuffleHandle保留同一个dependency；unregister负责后端数据移除而非自行发布/撤销MapStatus | 不照搬JVM逐行序列化/外部排序/聚合内核。serializer角色必须绑定既有Shuffle原生批次传输格式；aggregator角色由DuckDB原生聚合定义承担，不能加入通用row/value codec或C++聚合状态。未支持组合明确拒绝，不能改成Gather |
-| `ShuffleExchangeExec.scala:334–481` | SQL先产生合法bucket id，再创建以PartitionIdPassthrough(part.numPartitions)为partitioner的ShuffleDependency；Hash直接消费partitionIdExpression，Range先采样，RoundRobin保留源顺序敏感性标志 | [新ShuffleExchangeExec描述](spark-plan.md#shuffle-exchange-plan)已存在；尚无源prepareShuffleDependency到新RDD的数据交接。计算键由DuckDB，Shuffle消费原生批次执行路由；不能套Java key.hashCode或C++值计算，更不能在普通算子间导出/导入 |
-| `DAGScheduler.scala:470–491,516–544,715–736` | 只沿窄链寻找直接Shuffle父依赖，遇Shuffle停止该方向；按shuffleId复用map stage；创建Stage时登记numMaps/numReduces到MapOutputTracker | [旧RDD构造](../../modules/query/lowering/physical/src/physical_rdd.cpp)与[读域派生](../../modules/query/plan/src/physical_rdd.cpp)是两条不同职责；新RDD不能仅封装旧图而宣称完成。旧DAGScheduler从PlanTask.inputs取父Stage，新结构还需从真实ShuffleDependency接线 |
+| `ShuffleExchangeExec.scala:334–481` | SQL先产生合法bucket id，再创建以PartitionIdPassthrough(part.numPartitions)为partitioner的ShuffleDependency；Hash直接消费partitionIdExpression，Range先采样，RoundRobin保留源顺序敏感性标志 | [ShuffleExchangeExec](spark-plan.md#shuffle-exchange-plan) 支持的组合已生成[原生 Shuffle 依赖](#native-single-shuffled-rdd)。计算键由DuckDB，Shuffle消费原生批次执行路由；不能套Java key.hashCode或C++值计算，更不能在普通算子间导出/导入 |
+| `DAGScheduler.scala:470–491,516–544,715–736` | 只沿窄链寻找直接Shuffle父依赖，遇Shuffle停止该方向；按shuffleId复用map stage；创建Stage时登记numMaps/numReduces到MapOutputTracker | [旧RDD构造](../../modules/query/lowering/physical/src/physical_rdd.cpp)与[读域派生](../../modules/query/plan/src/physical_rdd.cpp)各有职责。原生 Job 编译从真实 RDD 提取[直接父依赖](#native-rdd-stage-handoff)，再核对执行计划的生产 Stage |
 | `MapOutputTracker.scala:817–853,927–932`；`DAGScheduler.scala:2007–2038` | tracker登记map状态并在失效时推进epoch；scheduler验证stage确定性和executor failure epoch后发布。shuffle注册与map输出发布是两个时机 | [OutputTracker](../../modules/query/runtime/master/include/lemo/master/output_tracker.hpp)继续保存唯一已选输出事实；新MapOutputTracker角色须消费其受控视图/适配，不另建一个能选择或替换Attempt的账本 |
 | `ShuffleMapTask.scala:82–111`；`ShuffleWriteProcessor.scala`全文 | Task取得完整输入计算，再由processor取得writer、write、stop(true)得到MapStatus；失败时stop(false)，清理错误不替代原始错误。push启动在成功输出之后 | Task输入为完整DuckDB原生计划/批次，不移植JVM InternalRow迭代计算。当前Task-local编译接口不代表ShuffleMapTask或writer生命周期已接通；不得省略成功/失败终态或提前发布位置 |
 | `ContextCleaner.scala:161–185,234–250`；`ShuffleDriverComponents.java`及`LocalDiskShuffleDriverComponents.java`全文 | cleaner登记弱可达性清理任务；有tracker登记时先removeShuffle数据，再unregister tracker；显式清理后源RDD可重算 | 当前是Query关闭Worker的清理边界，不是逐shuffle GC清理。必须保留读租约/缓存/异步任务寿命与源清理顺序，不能把query结束直接当shuffle最后引用消失 |
 
 `Dependency.scala:108–208`的push-merge字段属于原对象合同：allowed与locations共同决定enabled；未启用时finalized为true；newShuffleMergeState清finalized/locations/finalizeTask/completed-map集合并推进mergeId；重复mapIndex只计一次。本批已迁入控制字段和转换，输入配置启用实际push backend时仍明确拒绝；控制字段不证明已有merge结果、IO终态或恢复能力。 源RoaringBitmap在本批以标准库原始int32集合保留去重、基数和重置语义；未移植压缩布局，不宣称相同内存成本或规模性能。
 
+<a id="native-rdd-stage-handoff"></a>
 ### 当前生产设施：唯一事实来源与未对齐点
 
-下列记录说明该次核查所见的选中输出与清理边界。当前生产调度源码入口见[模块归属](modules.md#当前保留的实现形态)，后续 Result Job 登记见[调度参考](spark-scheduler.md#native-result-job-handoff)。
+从 RDD 到运行时需要区分三种身份。源码归属见[模块说明](modules.md#当前保留的实现形态)。
 
-- `lowering/physical/src/physical_stages.cpp::ComputationContext`分配Exchange id，普通/fused/Range路径写stage.exchanges；`master/query/shuffle_manager.cpp:18–25`只登记id与(stage,port)布局，不选Attempt。
-- `Coordinator::confirm_result`（`coordinator.cpp:221–231`）准备候选及selection回调；`TaskSetManager`（`task_set_manager.cpp:914–935`）先经过registration/selection fence，再执行回调。`StageOutputTracker`暂存pending，`DAGScheduler`（`dag_scheduler.cpp:265–279`）只消费当前task_set/round的Completed事件，再collect/commit；`OutputTracker::register_selected`（`output_tracker.cpp:126–148`）校验已选身份与布局，重复相同选择幂等，不允许替换仍有效的选择。
-- `OutputTracker::invalidate`与`DAGScheduler::output_lost`处理精确TaskIdentity及依赖失效；`ShuffleMetadataRegistry`从已选InputSnapshot发布绑定Attempt/incarnation/digest的不可变读取租约，weak索引不选择更新一代输出。新接口必须继续消费同一事实，不能用shuffleId单独撤销不匹配的新Attempt。
-- `Coordinator::cleanup`（`coordinator.cpp:876–932`）detach scheduler、retire Shuffle后关闭已参与Worker，再释放本地输出；当前没有ContextCleaner的逐shuffle注册入口。Worker磁盘删除内部过程、本轮生产运行及完整恢复未审，不据此声称清理机制迁移完成。
+1. **依赖对象和 shuffle ID**　[NativeSparkContext](../../modules/query/rdd/src/native_spark_context.cpp) 安装声明宿主后，注册工厂为实际依赖创建句柄。[NativeShuffleHandle::validate](../../modules/query/rdd/src/native_shuffle_host.cpp) 核对所属 Context、弱引用指向的依赖、ID、已发布句柄与分区信息。句柄不保存可替换的输出位置。
+2. **Exchange 和直接父 Stage**　[原生 RDD 计划转换](../../modules/query/integration/src/native_rdd_lowering.cpp)交给 [Native Job 编译器](../../modules/query/integration/src/native_job_compilation.cpp)核对。一个 SQL 的 ID 空间绑定同一 Context。编译器沿窄依赖遍历，遇到 Shuffle 就停止该方向，同时匹配 ID 与依赖对象。广播构建的父 Stage 由实际 build RDD 确定。每个 Shuffle 必须对应唯一生产者，并匹配 Hash、Range、RoundRobin 或 Gather 类型、端口和桶数。自依赖和不可达的多余 Shuffle 会被拒绝。
+3. **选中的生产 Attempt**　[ShuffleManager::register_layouts](../../modules/query/runtime/master/src/query/shuffle_manager.cpp) 登记 Exchange、Stage、端口、桶和生产 Task 的布局。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的结果确认回调给出候选，[Stage 输出处理](../../modules/query/runtime/master/src/query/stage_outputs.cpp)收集已接纳的结果，再由 [OutputTracker](../../modules/query/runtime/master/src/query/output_tracker.cpp) 校验身份与布局。重复登记同一选择幂等，仍有效的选择不能被另一 Attempt 覆盖。读取快照绑定 Attempt、Worker incarnation 和摘要，撤销时必须匹配原选择。
 
-**已确认的机制差距，不是本轮确认的结果错误：** 固定Spark DAGScheduler对determinate stage允许接纳合格的旧stage attempt成功输出，对indeterminate旧attempt及失效executor epoch另行拒绝；当前旧DAGScheduler直接忽略旧round的TaskSet终态。固定`DAGSchedulerSuite`的SPARK-5259测试也明确，等待新一轮全部完成可以正确但更保守。因此本批不把差异直接报告成数据错误；移植仍须明确per-map接纳、stage round、task attempt、registration fence和worker incarnation的映射，不能无依据放宽现有fence，亦不能宣称旧机制与Spark一致。
+[Result Job 关闭](spark-scheduler.md#native-result-job-handoff)时先脱离调度器。成功的准备 Job 若仍处在开放的查询域内，后续 Job 可以继续使用选中输出、Worker 作用域、Attempt 分配器和跟踪状态。查询域结束时另行释放这些资源。这一生命周期不能等同于 Spark ContextCleaner 按引用回收单个 Shuffle。
+
+**旧轮次事件的处理差异**　固定 Spark DAGScheduler对determinate stage允许接纳合格的旧stage attempt成功输出，对indeterminate旧attempt及失效executor epoch另行拒绝；本项目的 DAGScheduler 直接忽略旧round的TaskSet终态。固定`DAGSchedulerSuite`的SPARK-5259测试也明确，等待新一轮全部完成可以正确但更保守。[同轮迟到的丢块通知](spark-scheduler.md#native-fetch-recovery)可补充失效信息，不能据此接纳旧轮次的成功输出。
 
 ### 生命周期门槛与实施顺序
 
 `ShuffleDependency.shuffleHandle → BaseShuffleHandle.dependency → 同一ShuffleDependency`是固定源码的另一类强互持环；尚未在新C++中建立。若移植BaseShuffleHandle，不能把两条边直接变成shared_ptr或仅weak化其中一条。该证据归现有[图寿命门槛](spark-aqe.md#planning-graph-lifetime)，不另建collector，也不默认规划候选heap可管理运行对象。
 
-**该环不阻塞所有后端注册。** 固定`ShuffleHandle.scala:23–28`只要求不透明handle和shuffleId；`ShuffleManager.scala:43–45,48–52`将handle的实现留给后端。`ShuffleWriteProcessor.write(inputs,dep,...)`另持完整dependency，不能反推每种handle必须回指它。既定架构复用原生Shuffle而非移植JVM SortShuffleWriter，因此最小兼容路径是原生后端handle只拥有必要的不可变格式/布局/绑定描述及注册租约，不保存dependency/RDD反向引用；Dependency和Task按源分别保留其实际需要的对象。该方案保留源抽象注册/读写/失败机制，是后端适配，不把BaseShuffleHandle伪装成已移植。实施前仍须闭合描述字段、独立持有handle时的有效期、失败/注销/读取租约及跨实例恢复；不能因避免了该环便宣称其它AQE规划环或运行寿命已解决。
+**该环不阻塞所有后端注册。** 固定`ShuffleHandle.scala:23–28`只要求不透明handle和shuffleId；`ShuffleManager.scala:43–45,48–52`将handle的实现留给后端。`ShuffleWriteProcessor.write(inputs,dep,...)`另持完整dependency，不能反推每种handle必须回指它。既定架构复用原生Shuffle而非移植JVM SortShuffleWriter，[原生句柄](../../modules/query/rdd/src/native_shuffle_host.cpp)仅弱引用实际依赖并校验注册身份。持有句柄不会延长 RDD 图的寿命，也不授予读取租约。通用 BaseShuffleHandle 若需持有完整依赖，仍须单独解决图回收。
 
 | 实施批次 / 所属模块 | 完成条件、非阻塞项与验收 |
 |---|---|
-| context / dependency / shuffle公共角色 | 先明确分配域、七字段、原生格式/聚合描述和manager/handle角色；闭合源注册顺序与后端handle租约，正常/构造失败不发布假成功。优先原生后端handle最小适配；BaseShuffleHandle的图回收是其具体实现门槛，不是其它后端的统一前置条件 |
-| Stage依赖与map-output适配 | 从真实窄依赖/ShuffleDependency提取直接父Stage；单一OutputTracker事实下验证注册/状态发布/旧轮次/fetch失效/Worker重生，保留原Spark确定性规则与现有受控接纳。若需改变公共事件/恢复合同，先列具体影响与最小适配再讨论 |
+| Context / Dependency / Shuffle 公共角色 | 原生声明宿主已经接入。控制注册须返回与同一依赖匹配的句柄，构造失败不能发布假成功。通用 BaseShuffleHandle 的图回收单独评估 |
+| Stage 依赖与 map 输出 | [直接父依赖](#native-rdd-stage-handoff)已接入，运行时复用 OutputTracker 的选择。旧轮次、读取失败和 Worker 重生按[调度恢复边界](spark-scheduler.md#native-fetch-recovery)核对 |
 | Task writer / native batch交接 | 实际DuckDB完整Task输出交给既有Shuffle，成功/失败关闭、输出发布和重算可验证；所有局部计算/聚合/内存/spill仍属DuckDB。上层永不靠类型不支持转whole-query单Task |
 | 非阻塞后续 | JVM类名改为原生绑定身份、具体可选格式/聚合重载、push后端及其配置逐项归原模块；未支持入口拒绝。完成条件为原生定义跨实例恢复、能力门禁与源状态转换/失败测试，不以所有组合补齐阻挡其它独立主干 |
 
-**已读测试及证据限制：** `ShuffleDependencySuite.scala`全文的key/value/optional combiner身份；`SortShuffleManagerSuite.scala:60–99`支持格式资格；`DAGSchedulerSuite.scala:1839–1924`（SPARK-5259，含保守等待说明）及`2884–2905`直接Shuffle父依赖；`ContextCleanerSuite.scala:132–143,173–190`显式清理重算、保活与失去引用后清理。另检索了重复Stage、fetch failure、push merge等测试入口，未逐项全文审阅；没有运行JVM suites、集群或恢复测试。对应核查不代表数据执行完成；本批新增控制注册工厂的范围见下节，Stage适配、实际清理与IO仍未闭合。
+**已读测试及证据限制：** `ShuffleDependencySuite.scala`全文的key/value/optional combiner身份；`SortShuffleManagerSuite.scala:60–99`支持格式资格；`DAGSchedulerSuite.scala:1839–1924`（SPARK-5259，含保守等待说明）及`2884–2905`直接Shuffle父依赖；`ContextCleanerSuite.scala:132–143,173–190`显式清理重算、保活与失去引用后清理。另检索了重复Stage、fetch failure、push merge等测试入口，未逐项全文审阅；没有运行JVM suites、集群或恢复测试。这组上游测试记录只覆盖当时的核查范围。下节记录控制注册工厂，生产交接见[当前实现](#native-rdd-stage-handoff)。
 
 
 <a id="partitioner-control"></a>
@@ -162,11 +166,11 @@ NULL及错误类型的语言适配另核对Spark固定`pom.xml`的Scala **2.13.1
 
 [shuffle_dependency测试](../../modules/query/rdd/tests/shuffle_dependency_test.cpp)以编译期断言验证运行对象不可值复制/移动，并以不计算数据的真实RDD元数据对象和明确control-only服务夹具验证同对象桥、注册顺序、无cleaner分支、mapCombine缺aggregator、manager/partitions/cleaner/driver失败、空/错ID handle、缺省绑定拒绝、ID消耗与对象释放、merge字段独立性和重复push计数。显式null serializer/processor仅测试源构造参数与顺序，reader/writer/resolver均明确抛错；不以此宣称native格式或完整Shuffle已运行。固定ShuffleDependencySuite的类身份主题及Dependency.scala字段/转换为断言依据，未运行JVM suites。
 
-**下一主干及完成条件：** 实际native serializer与writer processor provider、已选输出/读租约到backend handle、Stage直接父依赖与per-map接纳仍是注册链通往真实执行的阻塞；须保持唯一OutputTracker事实、受控Attempt接纳及writer成功/失败关闭。BlockManagerId/metrics具体类型、可选ClassTag/格式重载、push实现与压缩bitmap内存资格归现有runtime/shuffle各owner，不能因这些非阻塞细节要求当前补齐全部组合，也不能静默转whole-query单Task。
+**通用接口边界**　原生 SQL 可显式传入空 serializer 和 writer processor 角色，由 DuckDB 计算、[Worker writer](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) 写出候选，Master 按[选中输出合同](#native-rdd-stage-handoff)接纳。该路径没有为任意 RDD 安装默认的通用写入实现。BlockManagerId、指标类型、可选 ClassTag 和格式重载、push 与压缩 bitmap 的支持范围分别核对。
 
-完整Task到现有Parquet writer的[跨模块真实批次交接验证](spark-plan.md#native-task-shuffle-handoff)单独限定为本地执行与候选收据证据；运行角色接口和native provider尚未安装，不因该IT组合就宣布ShuffleDependency默认backend或Stage已可执行。
+完整Task到现有Parquet writer的[跨模块真实批次交接验证](spark-plan.md#native-task-shuffle-handoff)单独限定为本地执行与候选收据证据。该 IT 未单独验证默认绑定和 Stage 结果接纳。
 
-Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过独立[NativeTaskIterator](spark-plan.md#native-task-iterator)接到Iterator<DataChunk>及Task完成清理；已由RDD.iterator夹具接入完整Task provider，生产compute/default provider及Stage/per-map接纳尚未安装。writer processor控制链见下一节，不能把native reader当成缓存/检查点或Task runner的替代。
+Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过独立[NativeTaskIterator](spark-plan.md#native-task-iterator)接到Iterator<DataChunk>及Task完成清理；已由RDD.iterator夹具接入完整Task provider，该夹具不能证明任意 RDD 都有生产 compute provider。writer processor 控制链见下一节，生产 Stage 的输出接纳见[调度参考](spark-scheduler.md#native-result-job-handoff)。
 
 
 <a id="shuffle-write-processor"></a>
@@ -187,7 +191,7 @@ Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过
 
 [shuffle_write_processor](../../modules/query/rdd/tests/shuffle_write_processor_test.cpp)直接调用生产processor，验证成功顺序、原始handle/mapId/context/custom reporter身份、write/stop(true)/None失败的stop(false)、清理再次失败保留原异常、取得writer前的环境/reporter/get失败不误停、reporter清理寿命、默认reporter同一指标对象、缺失TaskMetrics与push副作用前拒绝。它不执行DuckDB或磁盘，不替代[原生Task真实IO](spark-plan.md#native-task-shuffle-handoff)。
 
-**所属待办 / 完成条件：** [TaskMetrics/累加器结构及默认reporter映射](#task-metrics)已接，实际采集/原生回传和driver接纳仍缺；native backend需实现typed批次writer/MapStatus候选和handle读取租约，并以真实文件/错误/取消验证，随后接Stage/per-map验收到唯一OutputTracker事实。push的tracker/conf/resolver/pusher与压缩MapStatus实现归runtime shuffle/scheduler后续模块，启用前须补完整状态转换/读取和恢复验证。日志格式、具体压缩布局等细节不要求本轮补齐；当前控制链完成不等于默认provider或正式执行可用。
+**所属待办 / 完成条件：** [TaskMetrics/累加器结构及默认reporter映射](#task-metrics)已接。控制链验证不涵盖指标从采集到 driver 接纳的全过程，也不能证明默认 writer provider、push 的 tracker/conf/resolver/pusher 或压缩 MapStatus 可用。生产路径的输出选择与读取租约见[运行时交接](#native-rdd-stage-handoff)。
 
 
 <a id="rdd-iterator-selection"></a>
@@ -251,7 +255,7 @@ C++通过每个RDD独立的recursive properties_lock_与optional字段发布源l
 
 [accumulator](../../modules/query/rdd/tests/accumulator_test.cpp)采用AccumulatorV2Suite:24–54固定数值oracle，另从源码导出注册顺序/失败、弱表过期槽、同ID/名称回查、Some(null)与None、sum/count回绕、copy元数据隔离及对象hook断言；8线程登记800原对象验证ID与弱表。Task fixture仅观察对象回调，不伪造TaskMetrics；hook测试明确不是wire往返。
 
-**所属待办 / 完成条件：** [runtime-scheduler的TaskMetrics结构/注册/合并及TaskContext/default reporter](#task-metrics)已接；Stage真实metrics注册尚未接入。CollectionAccumulator已按源用于block观察记录，DoubleAccumulator仍归同模块后续，当前未定义该具体类，不用Long假充；JVM Product/toString、Some(0/-1)对象驻留及告警适配为非阻塞细节。原生Task codec必须保留metadata/side、driver重置与任务登记，独立实例实际验证后才能启用传送；driver合并/heartbeat/失败值接纳仍由scheduler及唯一Attempt事实负责，不在本批提前累计候选结果。现有Storage/Task/Stage主干缺口仍未因弱表可用而闭合。
+**所属待办 / 完成条件：** [runtime-scheduler的TaskMetrics结构/注册/合并及TaskContext/default reporter](#task-metrics)已接；[Stage 新轮次](spark-scheduler.md#stage-core)也已注册真实指标。CollectionAccumulator已按源用于block观察记录，DoubleAccumulator仍归同模块后续，当前未定义该具体类，不用Long假充；JVM Product/toString、Some(0/-1)对象驻留及告警适配为非阻塞细节。原生Task codec必须保留metadata/side、driver重置与任务登记，独立实例实际验证后才能启用传送；driver合并/heartbeat/失败值接纳仍由scheduler及唯一Attempt事实负责，不在本批提前累计候选结果。现有Storage/Task/Stage主干缺口仍未因弱表可用而闭合。
 
 
 <a id="task-metrics"></a>
@@ -273,7 +277,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [task_metrics](../../modules/query/rdd/tests/task_metrics_test.cpp)核对37项literal名称顺序、三种注册/部分失败、nonZero例外、源数值oracle、Collection拷贝/自合并、17项临时读指标及重复合并/后续增长、两种重建及损坏类型、TaskContext真实委托、读锁重入/双读者与写者隔离。[shuffle_write_processor](../../modules/query/rdd/tests/shuffle_write_processor_test.cpp)增加真实TaskMetrics默认reporter到writer控制角色的同一对象交接，原异常与push拒绝测试保留。没有执行JVM suite、真实block IO、独立实例codec、生产heartbeat或driver调度接纳。
 
-**待办 / 完成条件：** runtime-scheduler继续接Stage.makeNewStageAttempt的new→register→info替换→attempt递增及Job生命周期；先满足既有Stage/Job引用图寿命门槛，不能因metrics可构造就绕过。runtime native provider需采集引擎/Shuffle真实指标、配置test属性presence、按独立实例metadata/side codec回传及scheduler已选Attempt接纳；以实际结果/失败/重算验证后才声称生产统计可用。BlockId/BlockStatus及block manager、SQL双写reporter、DoubleAccumulator和展示属于各owner后续，不阻塞本批永久结构，不启用未支持路径或建立第二份输出权威。
+**验证边界**　[Stage.makeNewStageAttempt](spark-scheduler.md#stage-core) 已按创建、注册、替换 StageInfo、递增轮次的顺序接入。原生 Stage 观察现有 DAG 轮次，Job 生命周期见[调度参考](spark-scheduler.md#native-result-job-handoff)。指标注册不能单独证明引擎和 Shuffle 的实际采集、测试配置、跨实例回传或选中 Attempt 的接纳，需要分别核对成功、失败和重算路径。BlockId/BlockStatus及block manager、SQL双写reporter、DoubleAccumulator和展示属于各owner后续，不阻塞本批永久结构，不启用未支持路径或建立第二份输出权威。
 
 
 <a id="rdd-provenance"></a>
