@@ -62,8 +62,8 @@ duckdb::ScalarFunctionSet single_function_family() {
     return duckdb::ScalarFunctionSet(Factory());
 }
 
-// Type conversions stay visible in the plan. Only CONCAT_WS has native
-// bind data here. Its variadic slots must all be materialized as VARCHAR.
+// CONCAT_WS and REGEXP_FULL_MATCH carry native bind data. Compare
+// the restored template with a fresh binding in the frozen environment.
 enum class ScalarBindData { None, CompareNative };
 struct MappedScalar {
     decltype(&duckdb::TrimFun::GetFunctions) family;
@@ -366,15 +366,13 @@ using binding_detail::ScalarId;
 using Id = ScalarId;
 using K = NativeScalarKernel;
 using Domain = udf::Domain;
-using Type = duckdb::LogicalTypeId;
 using TemplateBinder = decltype(&round_template);
 using ExpressionBinder = decltype(&codepoint_reverse_template);
-struct CatalogResult { Type type; };
 using MappedOverloads = binding_detail::ScalarOverloads<MappedScalar>;
 using binding_detail::ScalarMatch;
 struct ScalarProvider {
     const char *name;
-    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, CatalogResult, ExpressionBinder, MappedOverloads> binder;
+    std::variant<TemplateBinder, catalyst::BinaryArithmeticKind, LambdaIndexAdapter, ExpressionBinder, MappedOverloads> binder;
     K kernel = K::Template;
     constexpr bool valid_for(Id) const {
         if (!name || !*name) return false;
@@ -383,6 +381,7 @@ struct ScalarProvider {
                 if (!entry.family || !entry.behavior.valid()) return false;
             return overloads->distinct_targets();
         }
+        if (kernel == K::Catalog) return false;
         if (auto fn = std::get_if<TemplateBinder>(&binder)) return *fn != nullptr;
         if (auto fn = std::get_if<ExpressionBinder>(&binder)) return *fn != nullptr;
         return true;
@@ -412,9 +411,9 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::DecodeUtf8, "DECODE_UTF8", 1, 1},
     {Id::Hex, "HEX", 1, 1},
     {Id::Bin, "BIN", 1, 1},
-    {Id::MakeDate, "MAKE_DATE", 3, 3, udf::domains(Domain::Int64)},
+    {Id::MakeDate, "MAKE_DATE", 3, 3},
     {Id::Unhex, "UNHEX", 1, 1},
-    {Id::FullMatch, "REGEXP_FULL_MATCH", 2, 2, udf::domains(Domain::Text)},
+    {Id::FullMatch, "REGEXP_FULL_MATCH", 2, 2},
     {Id::ReverseCodepoints, "REVERSE_CODEPOINTS", 1, 1},
     {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
     {Id::FormatDate, "FORMAT_SPARK_DATE", 1, 1},
@@ -424,10 +423,10 @@ using Param = ScalarParameter;
 constexpr ScalarSignature unary_text{{Param::PlainText}, ScalarResult::PlainText};
 constexpr ScalarSignature binary_text{{Param::PlainText, Param::PlainText}, ScalarResult::PlainText};
 constexpr binding_detail::ScalarArgument space_trim[] = {binding_detail::InputSlot{0}, binding_detail::FixedText{" "}};
-constexpr binding_detail::ScalarBehavior strict_text{
+constexpr binding_detail::ScalarBehavior strict_infallible{
     duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
     duckdb::FunctionErrors::CANNOT_ERROR, binding_detail::ScalarFolding::ConstantInputs};
-constexpr binding_detail::ScalarBehavior fallible_text{
+constexpr binding_detail::ScalarBehavior strict_fallible{
     duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
     duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs};
 constexpr ScalarSignature pattern_signature{
@@ -439,58 +438,66 @@ constexpr MappedScalar not_like_overloads[] = {
 constexpr MappedScalar substring_overloads[] = {
     {duckdb::SubstringFun::GetFunctions,
         {{Param::PlainText, Param::IntegralAsBigInt, Param::IntegralAsBigInt}, ScalarResult::PlainText},
-        fallible_text, {}, true}};
+        strict_fallible, {}, true}};
 constexpr MappedScalar concat_ws_overloads[] = {
     {single_function_family<duckdb::ConcatWsFun::GetFunction>,
         {{Param::PlainText, Param::ScalarTextValues}, ScalarResult::PlainText},
         {duckdb::FunctionNullHandling::SPECIAL_HANDLING, duckdb::FunctionStability::CONSISTENT,
             duckdb::FunctionErrors::CANNOT_ERROR, binding_detail::ScalarFolding::ConstantInputs},
         {}, false, ScalarBindData::CompareNative}};
-constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text, strict_text}};
+constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_text, strict_infallible}};
 constexpr MappedScalar trim_space[] = {
-    {duckdb::TrimFun::GetFunctions, unary_text, strict_text, ScalarArgumentMap::from<space_trim>()}};
-constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text, strict_text}};
+    {duckdb::TrimFun::GetFunctions, unary_text, strict_infallible, ScalarArgumentMap::from<space_trim>()}};
+constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text, strict_infallible}};
 constexpr MappedScalar ltrim_overloads[] = {
-    {duckdb::LtrimFun::GetFunctions, unary_text, strict_text},
-    {duckdb::LtrimFun::GetFunctions, binary_text, strict_text}};
+    {duckdb::LtrimFun::GetFunctions, unary_text, strict_infallible},
+    {duckdb::LtrimFun::GetFunctions, binary_text, strict_infallible}};
 constexpr MappedScalar rtrim_overloads[] = {
-    {duckdb::RtrimFun::GetFunctions, unary_text, strict_text},
-    {duckdb::RtrimFun::GetFunctions, binary_text, strict_text}};
+    {duckdb::RtrimFun::GetFunctions, unary_text, strict_infallible},
+    {duckdb::RtrimFun::GetFunctions, binary_text, strict_infallible}};
 constexpr MappedScalar repeat_overloads[] = {
-    {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}, fallible_text}};
+    {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}, strict_fallible}};
 constexpr MappedScalar instr_overloads[] = {
-    {single_function_family<duckdb::InstrFun::GetFunction>, binding_detail::position_signature, strict_text, {}, true}};
+    {single_function_family<duckdb::InstrFun::GetFunction>, binding_detail::position_signature, strict_infallible, {}, true}};
 constexpr ScalarSignature slice_text{{Param::PlainText, Param::ImplicitBigInt}, ScalarResult::PlainText};
 constexpr ScalarSignature pad_text{{Param::PlainText, Param::ImplicitInteger, Param::PlainText}, ScalarResult::PlainText};
 constexpr MappedScalar left_overloads[] = {
-    {single_function_family<duckdb::LeftFun::GetFunction>, slice_text, fallible_text}};
+    {single_function_family<duckdb::LeftFun::GetFunction>, slice_text, strict_fallible}};
 constexpr MappedScalar right_overloads[] = {
-    {single_function_family<duckdb::RightFun::GetFunction>, slice_text, fallible_text}};
+    {single_function_family<duckdb::RightFun::GetFunction>, slice_text, strict_fallible}};
 constexpr MappedScalar lpad_overloads[] = {
-    {single_function_family<duckdb::LpadFun::GetFunction>, pad_text, fallible_text}};
+    {single_function_family<duckdb::LpadFun::GetFunction>, pad_text, strict_fallible}};
 constexpr MappedScalar rpad_overloads[] = {
-    {single_function_family<duckdb::RpadFun::GetFunction>, pad_text, fallible_text}};
+    {single_function_family<duckdb::RpadFun::GetFunction>, pad_text, strict_fallible}};
 constexpr MappedScalar replace_overloads[] = {
     {single_function_family<duckdb::ReplaceFun::GetFunction>,
-        {{Param::PlainText, Param::PlainText, Param::PlainText}, ScalarResult::PlainText}, strict_text}};
+        {{Param::PlainText, Param::PlainText, Param::PlainText}, ScalarResult::PlainText}, strict_infallible}};
 constexpr MappedScalar reverse_overloads[] = {
-    {single_function_family<duckdb::ReverseFun::GetFunction>, unary_text, strict_text}};
+    {single_function_family<duckdb::ReverseFun::GetFunction>, unary_text, strict_infallible}};
 constexpr ScalarSignature text_to_blob{{Param::PlainText}, ScalarResult::PlainBlob};
 constexpr ScalarSignature blob_to_text{{Param::PlainBlob}, ScalarResult::PlainText};
 constexpr ScalarSignature bigint_to_text{{Param::PlainBigInt}, ScalarResult::PlainText};
 constexpr MappedScalar encode_utf8_overloads[] = {
-    {single_function_family<duckdb::EncodeFun::GetFunction>, text_to_blob, strict_text}};
+    {single_function_family<duckdb::EncodeFun::GetFunction>, text_to_blob, strict_infallible}};
 constexpr MappedScalar decode_utf8_overloads[] = {
-    {duckdb::DecodeFun::GetFunctions, blob_to_text, fallible_text}};
+    {duckdb::DecodeFun::GetFunctions, blob_to_text, strict_fallible}};
 constexpr MappedScalar hex_overloads[] = {
-    {duckdb::HexFun::GetFunctions, unary_text, strict_text},
-    {duckdb::HexFun::GetFunctions, blob_to_text, strict_text},
-    {duckdb::HexFun::GetFunctions, bigint_to_text, strict_text},
+    {duckdb::HexFun::GetFunctions, unary_text, strict_infallible},
+    {duckdb::HexFun::GetFunctions, blob_to_text, strict_infallible},
+    {duckdb::HexFun::GetFunctions, bigint_to_text, strict_infallible},
 };
 constexpr MappedScalar bin_overloads[] = {
-    {duckdb::BinFun::GetFunctions, bigint_to_text, strict_text}};
+    {duckdb::BinFun::GetFunctions, bigint_to_text, strict_infallible}};
 constexpr MappedScalar unhex_overloads[] = {
-    {single_function_family<duckdb::UnhexFun::GetFunction>, text_to_blob, fallible_text}};
+    {single_function_family<duckdb::UnhexFun::GetFunction>, text_to_blob, strict_fallible}};
+constexpr MappedScalar make_date_overloads[] = {
+    {duckdb::MakeDateFun::GetFunctions,
+        {{Param::PlainBigInt, Param::PlainBigInt, Param::PlainBigInt}, ScalarResult::PlainDate}, strict_fallible}};
+constexpr MappedScalar full_match_overloads[] = {
+    {duckdb::RegexpFun::GetFunctions, {{Param::PlainText, Param::PlainText}, ScalarResult::PlainBoolean},
+        {duckdb::FunctionNullHandling::SPECIAL_HANDLING, duckdb::FunctionStability::CONSISTENT,
+            duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs},
+        {}, false, ScalarBindData::CompareNative}};
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", MappedOverloads{like_overloads}}},
     {Id::NotLike, {"not_like_escape", MappedOverloads{not_like_overloads}}},
@@ -522,9 +529,9 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::DecodeUtf8, {"decode", MappedOverloads{decode_utf8_overloads}, K::Catalog}},
     {Id::Hex, {"hex", MappedOverloads{hex_overloads}, K::Catalog}},
     {Id::Bin, {"bin", MappedOverloads{bin_overloads}, K::Catalog}},
-    {Id::MakeDate, {"make_date", CatalogResult{Type::DATE}, K::Catalog}, {Domain::Int64}},
+    {Id::MakeDate, {"make_date", MappedOverloads{make_date_overloads}, K::Catalog}},
     {Id::Unhex, {"unhex", MappedOverloads{unhex_overloads}, K::Catalog}},
-    {Id::FullMatch, {"regexp_full_match", CatalogResult{Type::BOOLEAN}, K::Catalog}, {Domain::Text}},
+    {Id::FullMatch, {"regexp_full_match", MappedOverloads{full_match_overloads}, K::Catalog}},
     {Id::ReverseCodepoints, {"reverse_codepoints", codepoint_reverse_template, K::Expression}},
     {Id::NormalizeDate, {"normalize_date_text", date_text_normalization_template, K::Expression}},
     {Id::FormatDate, {"format_spark_date", spark_date_format_template, K::Expression}},
@@ -545,23 +552,6 @@ const ScalarProvider &select_scalar_provider(duckdb::Connection &connection, con
         duckdb::Settings::Get<duckdb::IeeeFloatingPointOpsSetting>(*connection.context),
         duckdb::Settings::Get<duckdb::ErrorOnDivisionByZeroSetting>(*connection.context)};
     return udf::select(logical, arity, facts, physical_udfs);
-}
-Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
-    switch (id) {
-    case Id::MakeDate: case Id::FullMatch: case Id::LambdaIndex:
-        if (!types.empty()) {
-            const auto &first = types.front().native_type;
-            for (const auto &type : types)
-                if (type.annotations || !type.native_type.EqualsIncludingCollation(first) ||
-                    type.native_type.HasAlias() || type.native_type.HasExtensionInfo())
-                    throw std::invalid_argument("native UDF requires plain homogeneous slots");
-            if (first.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR)) return Domain::Text;
-            if (first == duckdb::LogicalType::BLOB) return Domain::Binary;
-            if (first == duckdb::LogicalType::BIGINT) return Domain::Int64;
-        }
-        throw std::invalid_argument("unsupported native UDF input domain");
-    default: return scalar_arity_domain(id, types.size());
-    }
 }
 constexpr bool valid_argument_maps() {
     for (const auto &candidate : physical_udfs) {
@@ -622,13 +612,16 @@ struct BoundScalar {
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
     const auto &logical = logical_udf(id);
-    auto domain = scalar_domain(id, arguments);
+    auto domain = scalar_arity_domain(id, arguments.size());
     // The index supplied by DuckDB is a backend capability, independent
     // of the SQL profile (including unmarked sessions with explicit SET).
     std::optional<NativeLambdaIndex> index;
-    if (id == Id::LambdaIndex && domain == Domain::Int64) {
+    if (id == Id::LambdaIndex) {
+        if (arguments.size() != 1 || arguments[0].annotations || arguments[0].native_type.HasAlias() ||
+                arguments[0].native_type.HasExtensionInfo() || arguments[0].native_type != duckdb::LogicalType::BIGINT)
+            throw std::invalid_argument("native lambda index requires a plain BIGINT slot");
         index = resolve_native_zero_based_lambda_index(connection, 0);
-        if (index->adapter == LambdaIndexAdapter::Direct) domain = Domain::ZeroBasedIndex;
+        domain = index->adapter == LambdaIndexAdapter::Direct ? Domain::ZeroBasedIndex : Domain::Int64;
     }
     const auto &provider = select_scalar_provider(connection, logical, arguments.size(), domain);
     if (auto *adapter = std::get_if<LambdaIndexAdapter>(&provider.binder)) {
@@ -647,21 +640,6 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
     }
     if (auto *bind = std::get_if<TemplateBinder>(&provider.binder))
         return {(*bind)(connection, arguments), provider.kernel, qualified};
-    if (auto *result = std::get_if<CatalogResult>(&provider.binder)) {
-        duckdb::unique_ptr<duckdb::Expression> native;
-        connection.context->RunFunctionInTransaction([&] {
-            auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-                duckdb::QualifiedName("system", "main", duckdb::Identifier(name)));
-            if (!entry.internal) throw std::invalid_argument("query UDF requires the native system catalog");
-            duckdb::FunctionBinder binder(*connection.context);
-            duckdb::ErrorData error;
-            native = binder.BindScalarFunction(entry, scalar_inputs(arguments), error);
-            if (!native) error.Throw();
-        });
-        if (!native->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType(result->type)))
-            throw std::invalid_argument("native UDF result type changed");
-        return {std::move(native), provider.kernel, qualified};
-    }
     auto numeric = binding_detail::resolve_numeric_udf(connection,
         std::get<catalyst::BinaryArithmeticKind>(provider.binder), name, scalar_inputs(arguments));
     return {std::move(numeric.expression), numeric.kernel, qualified};
@@ -1052,19 +1030,11 @@ bool is_native_spark_date_format(const catalyst::NativeScalarFunction &function)
 }
 
 bool is_native_make_date_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    const catalyst::AnnotatedType integer(duckdb::LogicalType::BIGINT);
-    return native && native->implementation() == ScalarId::MakeDate &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{integer, integer, integer} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::DATE);
+    return is_mapped_catalog_function(function, Id::MakeDate);
 }
 
 bool is_native_full_match_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
-    return native && native->implementation() == ScalarId::FullMatch &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{text, text} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BOOLEAN);
+    return is_mapped_catalog_function(function, Id::FullMatch);
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(duckdb::Connection &connection,
@@ -1389,7 +1359,6 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Snapshot:
         case ScalarId::Count:
             throw std::invalid_argument("invalid persisted scalar UDF identity");
-        case ScalarId::MakeDate: case ScalarId::FullMatch:
         case ScalarId::ReverseCodepoints: case ScalarId::NormalizeDate: case ScalarId::FormatDate:
             // Rebuilt from the typed provider and compared with the complete
             // original snapshot above, including dialect, children and result.
@@ -1408,6 +1377,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Lpad: case ScalarId::Rpad: case ScalarId::Replace:
         case ScalarId::Repeat: case ScalarId::Instr: case ScalarId::Hex:
         case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8: case ScalarId::Bin: case ScalarId::Unhex:
+        case ScalarId::MakeDate: case ScalarId::FullMatch:
         case ScalarId::Trim: case ScalarId::Ltrim: case ScalarId::Rtrim:
             throw std::invalid_argument("missing scalar argument mapping");
         }

@@ -469,7 +469,20 @@ TEST(NativeLeafContract, QueryBuiltinsRestoreActualSlotsAndComposedExpressions) 
             EXPECT_EQ(call("HEX", {bytes}, {call("UNHEX", {text}, {d::Value("41")})}).ToString(), "41");
             EXPECT_EQ(call("HEX", {number}, {d::Value::BIGINT(15)}).ToString(), "F");
             EXPECT_EQ(call("BIN", {number}, {d::Value::BIGINT(5)}).ToString(), "101");
-            EXPECT_TRUE(call("REGEXP_FULL_MATCH", {text, text}, {d::Value("aa"), d::Value("a+")}).GetValue<bool>());
+            auto match = lemo::bind_native_query_builtin(*session, "REGEXP_FULL_MATCH", {text, text});
+            const auto matches = [&](const char *pattern) {
+                return evaluate(match, {d::Value("aa"), d::Value(pattern)}, "REGEXP_FULL_MATCH",
+                    lemo::NativeScalarKernel::Catalog).GetValue<bool>();
+            };
+            EXPECT_TRUE(matches("a+"));
+            EXPECT_FALSE(matches("a"));
+            const d::Value null_text(d::LogicalType::VARCHAR);
+            EXPECT_TRUE(evaluate(match, {null_text, d::Value("a")}, "REGEXP_FULL_MATCH",
+                lemo::NativeScalarKernel::Catalog).IsNull());
+            EXPECT_TRUE(evaluate(match, {d::Value("a"), null_text}, "REGEXP_FULL_MATCH",
+                lemo::NativeScalarKernel::Catalog).IsNull());
+            EXPECT_THROW(matches("["), d::InvalidInputException);
+            EXPECT_TRUE(matches("a{2}"));
             EXPECT_THROW(lemo::bind_native_query_builtin(*session, "MAKE_DATE", {number, text, number}), std::invalid_argument);
             auto date = call("MAKE_DATE", {number, number, number}, {d::Value::BIGINT(2024), one, one});
             constexpr auto composed = lemo::NativeScalarKernel::Expression;

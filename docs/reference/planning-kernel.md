@@ -55,14 +55,14 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
 | [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
-| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。固定签名支持一至三个连续逻辑槽位，编译期拒绝中间缺项。另支持 CONCAT_WS 的可变参数签名和原生绑定数据校验。 |
+| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。固定签名支持一至三个连续逻辑槽位，编译期拒绝中间缺项。支持 CONCAT_WS 的可变参数签名。CONCAT_WS 和 REGEXP_FULL_MATCH 还要校验原生绑定数据。 |
 | [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText`、`PlainBlob` 和 `PlainBoolean` 分别保持 VARCHAR、BLOB 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText`、`PlainBlob`、`PlainDate` 和 `PlainBoolean` 分别保持 VARCHAR、BLOB、DATE 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
 
 LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
 
@@ -72,16 +72,23 @@ SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原
 
 例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
 
-查询内建函数 BIN、UNHEX、ENCODE_UTF8 和 DECODE_UTF8 在默认、PG、Spark 及 Spark RTRIM 环境中共享以下物理实现。绑定和恢复时核对固定 DuckDB 2.0.0 的函数族，再检查选中重载的实际槽位和行为。普通目录中同名的函数不能替代已绑定的查询内建函数。
+查询内建注册表中的 `NativeScalarKernel::Catalog` 候选必须声明 `MappedOverloads`，编译期检查拒绝缺少签名的目录候选。下表七个逻辑函数在默认、PG、Spark 及 Spark RTRIM 环境中共享各自的物理实现。绑定和恢复时核对固定 DuckDB 2.0.0 的函数族，再检查选中重载的实际槽位和行为。普通目录中同名的函数不能替代已绑定的查询内建函数。
 
 | 逻辑函数 | 精确签名 | DuckDB 工厂 | 查询入口行为 |
 |---|---|---|---|
+| HEX | VARCHAR、BLOB 或 BIGINT → VARCHAR | `HexFun::GetFunctions` | 按上文的精确类型选择重载 |
 | BIN | BIGINT → VARCHAR | `BinFun::GetFunctions` | Spark 前端先转换为 BIGINT，查询内建不开放 DuckDB 的字符串重载 |
 | UNHEX | VARCHAR → BLOB | `UnhexFun::GetFunction` | 先用 REGEXP_FULL_MATCH 验证十六进制字符。非法文本返回 BLOB 类型的 NULL，输入表达式本身的错误继续抛出 |
 | ENCODE_UTF8 | VARCHAR → BLOB | `EncodeFun::GetFunction` | 按 UTF-8 字节返回 |
 | DECODE_UTF8 | BLOB → VARCHAR | `DecodeFun::GetFunctions` | 只开放严格单参解码。非法 UTF-8 报错 |
+| MAKE_DATE | BIGINT, BIGINT, BIGINT → DATE | `MakeDateFun::GetFunctions` | 只接受年、月、日三个参数。非法日期按原生规则报错 |
+| REGEXP_FULL_MATCH | VARCHAR, VARCHAR → BOOLEAN | `RegexpFun::GetFunctions` | 数字文本校验和 UNHEX 使用固定模式，未开放查询自定义模式或第三个选项参数 |
 
-对应 DuckDB 的 `extension/core_functions/scalar/string/hex.cpp`、`blob/encode.cpp` 与 `test/sql/function/string/hex.test`、`blob/encode.test`。Spark 4.0.1 的 `mathExpressions.scala`、`MathExpressionsSuite` 提供 BIN 的 LongType 输入和 UNHEX 默认容错对照。`stringExpressions.scala`、`StringExpressionsSuite` 中的字符集选项仅取已有的 UTF-8 路径。`scalar_binary_restore` 覆盖跨连接恢复，`scalar_binary_boundaries` 覆盖错误输入、同名函数和越界重载。
+二进制和 UTF-8 函数对应 DuckDB 的 `extension/core_functions/scalar/string/hex.cpp`、`blob/encode.cpp` 与 `test/sql/function/string/hex.test`、`blob/encode.test`。Spark 4.0.1 的 `mathExpressions.scala`、`MathExpressionsSuite` 提供 BIN 的 LongType 输入和 UNHEX 默认容错对照。`stringExpressions.scala`、`StringExpressionsSuite` 中的字符集选项仅取已有的 UTF-8 路径。`scalar_binary_restore` 覆盖跨连接恢复，`scalar_binary_boundaries` 覆盖错误输入、同名函数和越界重载。
+
+MAKE_DATE 沿用 DuckDB 2.0.0 `extension/core_functions/scalar/date/make_date.cpp` 的三参重载，保留 Spark 前端已有的 INTEGER 到 BIGINT 转换。REGEXP_FULL_MATCH 使用 `src/function/scalar/string/regexp.cpp` 的完整匹配。工厂 `MakeRegexFunction` 声明 `SPECIAL_HANDLING`。双参匹配遇到 NULL 的字串或模式会返回 NULL，优化器仍须保留原生处理，不据此推断严格 NULL 传播。数字文本校验按 `is_integer_text`、`is_fixed_point_text`、`is_floating_point_text` 的名称补入模式字面量，计入计划预算。绑定模板的模式槽是占位引用，恢复时用 `FunctionData::Equals` 对照重绑后的原生数据，再由 Apply 代入实际表达式。模式值仍由逻辑子节点持有。
+
+上游用例见 `test/sql/function/timestamp/make_date.test` 和 `test/sql/function/string/regex_search.test`。`scalar_catalog_date_and_pattern_restore` 核对四种环境下的跨连接恢复，`scalar_catalog_date_and_pattern_boundaries` 检查同名普通函数、类型和参数个数。`QueryBuiltinsRestoreActualSlotsAndComposedExpressions` 还验证同一正则定义换用不同模式、报错后再次执行。
 
 例如 `repeat('X', strpos('a花', '花'))`，内部 INSTR 计算 BIGINT 位置，STRPOS 对外为 INTEGER，REPEAT 将次数转回 BIGINT。两个转换都保留在逻辑计划中。`scalar_type_adaptation_restore` 在另一连接核对原生签名和结果，`scalar_type_adaptation_rejections` 检查跳过转换时的拒绝行为。
 
@@ -91,12 +98,12 @@ SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原
 
 **函数行为和优化资格**
 
-[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用稳定计算并允许在输入全为常量时尝试折叠。除 CONCAT_WS 外均采用严格 NULL 处理。实际参数中的 Cast 等表达式仍可能抛错。
+[物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用稳定计算并允许在输入全为常量时尝试折叠。除 CONCAT_WS 和 REGEXP_FULL_MATCH 外均采用严格 NULL 处理。实际参数中的 Cast 等表达式仍可能抛错。
 
 | DuckDB 内核错误模式 | 逻辑函数 |
 |---|---|
 | `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、BIN、ENCODE_UTF8、REVERSE、REPLACE、CONCAT_WS、LIKE、NOT LIKE |
-| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD、SUBSTRING、UNHEX、DECODE_UTF8 |
+| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD、SUBSTRING、UNHEX、DECODE_UTF8、MAKE_DATE、REGEXP_FULL_MATCH |
 
 DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`，执行时可能因非法转义报错。物理行为通过 `ScalarErrorGuard::MayThrow` 保守标记该风险，禁止优化器因另一个参数为 NULL 提前消除整个调用。该保护只能增加错误约束。见 [LIKE](#bound-like) 和 `scalar_pattern_behavior`。
 

@@ -33,7 +33,7 @@ enum class ScalarParameter {
 // eligibility. The probe is local to selection, never stored in a definition.
 using ScalarCastProbe = std::function<bool(size_t, const duckdb::LogicalType &)>;
 enum class ScalarMatch { AllowDeclaredCasts, Exact };
-enum class ScalarResult { PlainText, PlainBlob, PlainBoolean, BigIntAsInteger };
+enum class ScalarResult { PlainText, PlainBlob, PlainDate, PlainBoolean, BigIntAsInteger };
 struct ScalarSignature {
     static constexpr size_t max_arity = 3;
     std::array<ScalarParameter, max_arity> parameters;
@@ -136,6 +136,7 @@ struct ScalarSignature {
     }
     duckdb::LogicalType native_result() const {
         if (result == ScalarResult::PlainBlob) return duckdb::LogicalType::BLOB;
+        if (result == ScalarResult::PlainDate) return duckdb::LogicalType::DATE;
         if (result == ScalarResult::PlainBoolean) return duckdb::LogicalType::BOOLEAN;
         return result == ScalarResult::BigIntAsInteger ? duckdb::LogicalType::BIGINT : duckdb::LogicalType::VARCHAR;
     }

@@ -9645,6 +9645,73 @@ void register_scalar_contract_cases() {
             }
         });
     });
+    register_ingress("scalar_catalog_date_and_pattern_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using Apply = c::ApplyFunctionExpression;
+            const auto leap_day = cases::call("make_date",
+                {integer_expression(2024), integer_expression(2), integer_expression(29)}, {LogicalTypeId::Date});
+            const auto exponent = cases::call("is_floating_point_text", {cases::text("-2.3e4")}, {LogicalTypeId::Boolean});
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                auto query = scalar_constant_query(leap_day);
+                query.dialect = dialect;
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                const auto verify = [&](const NativeQuery &input, const char *logical, const char *physical,
+                        size_t arity, const d::LogicalType &slot, const d::Value &expected, bool strict, bool bind_data) {
+                    auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(input)));
+                    auto project = planning_cast<const c::Project>(plan);
+                    auto root = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                    auto call = planning_cast<const Apply>(root);
+                    ASSERT_TRUE(call);
+                    cases::bound<Apply>(logical, physical, NativeScalarKernel::Catalog)(*call);
+                    ASSERT_EQ(call->children().size(), arity);
+                    EXPECT_EQ(call->null_intolerant(), strict);
+                    EXPECT_TRUE(call->foldable() && call->deterministic() && call->function()->throwable());
+                    auto restored = restore_native_scalar_function(recovered, *call->function());
+                    const auto &native = restored->Cast<d::BoundFunctionExpression>();
+                    EXPECT_EQ(native.GetReturnType(), expected.type());
+                    ASSERT_EQ(native.GetChildren().size(), arity);
+                    for (const auto &child : native.GetChildren()) EXPECT_EQ(child->GetReturnType(), slot);
+                    ASSERT_EQ(bool(native.BindInfo()), bind_data);
+                    if (bind_data) {
+                        auto original = restore_native_scalar_function(origin, *call->function());
+                        const auto &bound = original->Cast<d::BoundFunctionExpression>();
+                        ASSERT_TRUE(bound.BindInfo() && bound.BindInfo()->Equals(*native.BindInfo()));
+                    }
+                    EXPECT_EQ(compiler.evaluate_constant(root), expected);
+                };
+                verify(query, "MAKE_DATE", "main.make_date", 3, d::LogicalType::BIGINT, d::Value::DATE(2024, 2, 29), true, false);
+                auto pattern = scalar_constant_query(exponent);
+                pattern.dialect = dialect;
+                verify(pattern, "REGEXP_FULL_MATCH", "main.regexp_full_match", 2,
+                    d::LogicalType::VARCHAR, d::Value::BOOLEAN(true), false, true);
+            }
+        });
+    });
+    register_ingress("scalar_catalog_date_and_pattern_boundaries", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            freeze_native_binding_environment(connection);
+            const c::AnnotatedType number{d::LogicalType::BIGINT}, integer{d::LogicalType::INTEGER},
+                text{d::LogicalType::VARCHAR};
+            rejects([&] { (void)bind_native_query_builtin(connection, "MAKE_DATE", {integer}); },
+                "MAKE_DATE invalid UDF argument count");
+            rejects([&] { (void)bind_native_query_builtin(connection, "MAKE_DATE", {number, integer, number}); },
+                "MAKE_DATE no compatible physical UDF");
+            rejects([&] { (void)bind_native_query_builtin(connection, "REGEXP_FULL_MATCH", {text, text, text}); },
+                "REGEXP_FULL_MATCH invalid UDF argument count");
+            rejects([&] { (void)bind_native_query_builtin(connection, "REGEXP_FULL_MATCH", {text, number}); },
+                "REGEXP_FULL_MATCH no compatible physical UDF");
+            auto date = bind_native_scalar_function(connection, "main", "make_date", {number, number, number});
+            auto match = bind_native_scalar_function(connection, "main", "regexp_full_match", {text, text});
+            EXPECT_FALSE(is_native_make_date_function(*date));
+            EXPECT_FALSE(is_native_full_match_function(*match));
+        });
+    });
     register_ingress("scalar_binary_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             const LogicalType text{LogicalTypeId::Varchar}, bytes{LogicalTypeId::Blob};

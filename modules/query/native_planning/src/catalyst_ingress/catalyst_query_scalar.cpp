@@ -480,6 +480,8 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->name == "hex") return Id::Hex;
     if (value->name == "bin") return Id::Bin;
     if (value->name == "unhex") return Id::Unhex;
+    if (value->name == "make_date") return Id::MakeDate;
+    if (numeric_text_validation_pattern(value->name)) return Id::FullMatch;
     if (value->name == "btrim") return Id::Trim;
     if (value->name == "ltrim") return Id::Ltrim;
     if (value->name == "rtrim") return Id::Rtrim;
@@ -889,7 +891,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             types.emplace_back(child->data_type(), child->type_annotations());
             children.push_back(std::move(child));
         }
-        // These defaults are visible logical children and count towards
+        // Defaults and validation patterns are visible children and count towards
         // the plan budget. DuckDB skips a NULL value, not the separator.
         const auto append_literal = [&](d::Value literal) {
             consume_entries(1);
@@ -902,6 +904,12 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             append_literal(d::Value::BIGINT(std::numeric_limits<uint32_t>::max()));
         if (*id == Id::ConcatWs && children.size() == 1)
             append_literal(d::Value(d::LogicalType::VARCHAR));
+        if (*id == Id::FullMatch) {
+            // The public validator takes only the subject. The pattern is
+            // fixed by the spelling, never supplied by the query.
+            require(children.size() == 1, "Catalyst ingress numeric text validation requires one operand");
+            append_literal(d::Value(numeric_text_validation_pattern(value->name)));
+        }
         const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
             [&](size_t slot, const d::LogicalType &target) {
                 return can_implicitly_cast_native_operand(connection_, children[slot], target);
@@ -935,6 +943,8 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             case Id::DecodeUtf8: return apply_catalog("DECODE_UTF8", is_native_utf8_decoding_function);
             case Id::Hex: return apply_catalog("HEX", is_native_hex_function);
             case Id::Bin: return apply_catalog("BIN", is_native_bin_function);
+            case Id::MakeDate: return apply_catalog("MAKE_DATE", is_native_make_date_function);
+            case Id::FullMatch: return apply_catalog("REGEXP_FULL_MATCH", is_native_full_match_function);
             case Id::Unhex: {
                 // Guard decoding so malformed hex yields NULL without masking input errors.
                 const c::AnnotatedType text(d::LogicalType::VARCHAR);
@@ -1074,20 +1084,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(child->data_type().id()==d::LogicalTypeId::VARCHAR,"Catalyst ingress ASCII requires VARCHAR");
         return bind_native_string_unary(connection_,c::NodeFactory<c::Ascii>::make(access,child));
     }
-    if (value->kind == ExpressionKind::Scalar && value->name == "make_date") {
-        require(value->children.size() == 3, "Catalyst ingress MAKE_DATE requires three operands");
-        c::Expression::Children children;
-        const c::AnnotatedType integer(d::LogicalType::BIGINT);
-        for (const auto &argument : value->children) {
-            auto child = scalar(argument, visible);
-            require(c::AnnotatedType(child->data_type(), child->type_annotations()) == integer,
-                "Catalyst ingress MAKE_DATE requires plain BIGINT operands");
-            children.push_back(child);
-        }
-        auto definition = bind_native_query_builtin(connection_, "MAKE_DATE", {integer, integer, integer});
-        require(is_native_make_date_function(*definition), "Catalyst ingress MAKE_DATE requires the native signature");
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
-    }
     if (value->kind == ExpressionKind::Scalar && value->name == "last_day") {
         require(value->children.size() == 1, "Catalyst ingress LAST_DAY requires one operand");
         auto date = scalar(value->children.front(), visible);
@@ -1123,20 +1119,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             "Catalyst ingress date normalization requires plain VARCHAR");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, bind_native_date_text_normalization(connection_),
             c::Expression::Children{child});
-    }
-    const auto *numeric_text_pattern = value->kind == ExpressionKind::Scalar ?
-        numeric_text_validation_pattern(value->name) : nullptr;
-    if (numeric_text_pattern) {
-        require(value->children.size() == 1, "Catalyst ingress numeric text validation requires one operand");
-        auto child = scalar(value->children[0], visible);
-        require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-            "Catalyst ingress numeric text validation requires plain VARCHAR");
-        const c::AnnotatedType text(d::LogicalType::VARCHAR);
-        auto definition = bind_native_query_builtin(connection_, "REGEXP_FULL_MATCH", {text, text});
-        require(is_native_full_match_function(*definition), "Catalyst ingress requires native text validation");
-        consume_entries(1);
-        auto pattern = c::NodeFactory<c::Literal>::make(access, d::Value(numeric_text_pattern));
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child, pattern});
     }
     if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
         require(value->children.size()==1,"Catalyst ingress text length requires one operand");
