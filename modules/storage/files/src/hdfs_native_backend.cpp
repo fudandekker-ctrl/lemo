@@ -57,9 +57,9 @@ class NativeBackend final : public HdfsNativeBackend {
     std::mutex dispatch_, connection_, files_mutex_;
     std::condition_variable range_available_;
     unsigned active_ranges_ = 0;
-    // libhdfspp starts a fresh DataNode connection per PositionRead. Keep
-    // overlap on both I/O workers without issuing a whole scan backlog at once.
-    static constexpr unsigned max_scan_ranges = 4;
+    // Each PositionRead opens a DataNode connection. Serialize ranges within
+    // a scan session while independent Tasks continue to read in parallel.
+    static constexpr unsigned max_scan_ranges = 1;
     class ScanRange {
         NativeBackend &owner_;
     public:

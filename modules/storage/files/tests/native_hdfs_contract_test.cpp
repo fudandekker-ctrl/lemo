@@ -129,16 +129,16 @@ TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsW
     EXPECT_EQ(reader->stats().range_requests, 7u);
     {
         std::unique_lock<std::mutex> lock(fixture.mutex);
-        const auto saturated = [&] { return fixture.pending.size() >= 4; };
+        const auto saturated = [&] { return !fixture.pending.empty(); };
         if (fixture.entered.wait_until(lock, deadline, saturated)) {
-            EXPECT_EQ(fixture.pending.size(), 4u);
+            EXPECT_EQ(fixture.pending.size(), 1u);
             auto fail = std::move(fixture.pending.back());
             fixture.pending.pop_back();
             lock.unlock();
             fail();
             lock.lock();
             EXPECT_TRUE(fixture.entered.wait_until(lock, deadline, saturated));
-            EXPECT_EQ(fixture.pending.size(), 4u);
+            EXPECT_EQ(fixture.pending.size(), 1u);
         } else {
             ADD_FAILURE() << "concurrent scan reads did not reach the limit";
         }
@@ -151,7 +151,7 @@ TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsW
         cancelled += caller.get();
     }
     EXPECT_EQ(cancelled, 5u);
-    EXPECT_EQ(fixture.reads, 6u); // Warmup, four initial reads and one replacement.
+    EXPECT_EQ(fixture.reads, 3u); // Warmup, one failed read and one replacement.
     EXPECT_EQ(reader->stats().range_bytes, 1u);
     EXPECT_EQ(reader->stats().failed_requests, 6u);
 }
