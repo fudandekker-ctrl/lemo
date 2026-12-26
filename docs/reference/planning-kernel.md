@@ -632,7 +632,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 **实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE 已按[词法定义/引用](#bound-materialized-cte-lp)接入 LP，不当普通 FROM 重复展开；共享执行能力仍须下游独立承接；已绑定 Values 沿[集合输入 owner](#bound-values-input)、固定整数序列沿[Range 输入 owner](#bound-integer-range-input)接续；scalar/相关子查询、未资格生成器、ProjectSet 及未资格类型/函数保留实际拒绝域；DISTINCT ON/WITH TIES 的独立 LP 接入见[选行合同](#bound-selection-lp)，不表示其 PP/执行已经开放。
 
-DataWritingCommand 的 query/outputColumns/metrics helper 不提供执行资格。普通 native Analyzer/Optimizer 沿 Catalyst Command 基类拒绝缺少物理消费者的命令，见[命令边界](spark-plan.md#data-writing-command-source-contract)。LogicalRelation 的元数据、统计与工厂也不提供读资格，见[关系合同](spark-plan.md#logical-relation-source-contract)。
+普通 native Analyzer/Optimizer 沿 Catalyst Command 基类拒绝缺少物理消费者的命令，见[命令边界](spark-plan.md#data-writing-command-source-contract)。LogicalRelation 的元数据、统计与工厂也不提供读资格，见[关系合同](spark-plan.md#logical-relation-source-contract)。
 
 普通 native Optimizer Before/After 校验使用显式工作栈访问计划孩子。节点进入时执行家族准入，依次校验孩子后再检查依赖孩子输出的表达式。CTE 定义和关联子查询在各自词法作用域内同步完成检查，单节点错误仍附带实际节点和优化阶段。此边界让深层 Join 或 Filter 计划的逐节点校验不再占用同等深度的线程栈。物理准备的发现过程也使用显式工作栈，仍依次访问物理孩子、表达式子查询，再检查当前节点是否需要准备，找到第一个动作即返回。
 

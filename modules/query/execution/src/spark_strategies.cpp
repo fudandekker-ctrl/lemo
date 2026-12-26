@@ -50,7 +50,6 @@
 #include "lemo/catalyst/expressions/sort_order.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
-#include "lemo/execution/command/data_writing_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command_result_exec.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
@@ -263,11 +262,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     namespace c=catalyst;
     if (auto metrics = access.cast<const c::CollectMetrics>(plan))
         return {c::NodeFactory<CollectMetricsExec>::make(access, metrics->name(), metrics->metrics(), plan_later(metrics->child()))};
-    if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
-        const auto session = QueryExecutionSession::active_session();
-        if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
-        return {c::NodeFactory<command::DataWritingCommandExec>::make(access, writing, plan_later(writing->query()), session)};
-    }
     if (const auto runnable = access.cast<const c::Command>(plan);
             runnable && dynamic_cast<const command::RunnableCommandRole *>(&*runnable)) {
         const auto session = QueryExecutionSession::active_session();

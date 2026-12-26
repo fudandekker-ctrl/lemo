@@ -2660,9 +2660,9 @@ native Analyzer/Optimizer Before/After 对未降低的 TypedFilter 明确抛缺 
 固定 LogicalRelation.scala 的五字段、Leaf/输出表达式、统计配置、metadata lazy/扩展/refresh、newInstance/clone/canonical/两 factory/pattern 已逐项核对。修正配置来源、newInstance tag 和 Relation 显示，补完整 Product 诊断；详细来源、native schema/lookup/诊断适配、准入与未运行边界统一在 [V1 关系 owner](spark-plan.md#logical-relation-source-contract)，不据此开放 V1 扫描执行。
 
 <a id="data-writing-command-source-contract"></a>
-### DataWritingCommand 抽象合同
+### DataWritingCommand（已移除）
 
-固定 Spark DataWritingCommand 的 UnaryCommand/CTEInChildren、query/child、输出列名/重命名、惰性 metrics 和 companion helpers 逐项核对及 native 三阶段明确拒绝，统一记录在 [命令 owner](spark-plan.md#data-writing-command-source-contract)。既有骨架保留，源与原生 Session/存储适配差别、断言源码及未编译/未运行状态分别列明；不把此抽象或其 helper 当完整具体写入完成。
+上游 DataWritingCommand 的抽象定义保留在源码对照清单中。Lemo 已删除该逻辑节点和专用执行器，见[写命令执行边界](spark-plan.md#data-writing-command-source-contract)。
 
 <a id="logical-query-stage-source-contract"></a>
 ### LogicalQueryStage 抽象与 execution 实例

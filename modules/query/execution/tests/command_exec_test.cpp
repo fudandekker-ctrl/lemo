@@ -24,10 +24,9 @@
 #include "lemo/execution/command/table_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_control_commands.hpp"
-// Spark 4.0.1 commands.scala/DataWritingCommand.scala/V2CommandExec.scala.
+// Spark 4.0.1 commands.scala/V2CommandExec.scala.
 // QueryExecutionSuite SPARK-35378 and SPARK-44145 supply eager/result boundaries.
 #include "lemo/execution/command/executed_command_exec.hpp"
-#include "lemo/execution/command/data_writing_command_exec.hpp"
 #include "lemo/execution/command/explain_command.hpp"
 #include "lemo/execution/command/external_command_executor.hpp"
 #include "lemo/cli/native_command_string_result.hpp"
@@ -284,29 +283,6 @@ protected:
     size_t parameter_hash()const override{return std::hash<const void*>{}(&*state());}
 private:cppgc::Member<const State> state_;
 };
-class Write final:public cmd::DataWritingCommand {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;cppgc::Member<const State> state;};
-    friend struct c::NodeFactory<Write>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<State> state,c::LogicalPlan::Ptr query){return {capture_origin(),prepare_children(access,{query}),access.member(state)};}
-public:
-    Write(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:DataWritingCommand(access,std::move(args.origin),std::move(args.children)),state_(args.state){}
-    Borrow<State> state()const{return e::CurrentAccess::get().local(state_);}
-    Attributes output()const override{return state()->output();}
-    std::vector<std::string> output_column_names()const override{return {"renamed"};}
-    e::CollectedPlanResult::Ptr run(e::QueryExecutionSession::Ptr session,e::SparkPlan::Ptr child)const override{return state()->run(session,child);}
-    std::string node_name()const override{return "FixtureWrite";}
-    std::string arg_string(int32_t)const override{return "write-args";}
-    std::string code_arguments()const override{return {};}
-    JsonFields json_fields()const override{return {};}
-    void Trace(cppgc::Visitor *v)const override{DataWritingCommand::Trace(v);v->Trace(state_);}
-protected:
-    Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.size()==1,"write command arity");return make<Write>(state(),children[0]);}
-    Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"write command has no expressions");return copy_with_children({child()});}
-    bool same_parameters(const c::LogicalPlan &other)const override{return state()==static_cast<const Write&>(other).state();}
-    size_t parameter_hash()const override{return std::hash<const void*>{}(&*state());}
-private:cppgc::Member<const State> state_;
-};
 class V2 final:public e::datasources::v2::LeafV2CommandExec {
     struct GCArgs{PreparedOrigin origin;PreparedChildren children;PreparedSession session;cppgc::Member<const State> state;};
     friend struct c::NodeFactory<V2>;
@@ -481,7 +457,7 @@ protected:
 private:
     cppgc::Member<const State> state_;
 };
-void adaptive_write_input(Borrow<e::SparkPlanRDDBackend> backend, e::CollectedPlanResult::Ptr rows) {
+void adaptive_v2_command_input(Borrow<e::SparkPlanRDDBackend> backend, e::CollectedPlanResult::Ptr rows) {
     using Insert = e::adaptive::InsertAdaptiveSparkPlan;
     auto access = e::CurrentAccess::get();
     auto session = make<Session>(backend);
@@ -493,9 +469,8 @@ void adaptive_write_input(Borrow<e::SparkPlanRDDBackend> backend, e::CollectedPl
     auto query = make<c::LocalRelation>(state->output());
     auto input = make<e::EmptyRelationExec>(query);
     input->set_logical_link(query);
-    auto command = make<Write>(state, query);
-    auto writing = make<cmd::DataWritingCommandExec>(command, input, session);
-    writing->set_logical_link(command);
+    auto command = make<ComposedV2<e::UnaryExecNode>>(state, session, e::SparkPlan::Children{input});
+    command->set_logical_link(query);
     auto context = make<e::adaptive::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, query));
     // Stop at the actual controller boundary before execution. A skipped child
     // or a controller for the command itself must fail this check.
@@ -511,9 +486,9 @@ void adaptive_write_input(Borrow<e::SparkPlanRDDBackend> backend, e::CollectedPl
     for (const auto *setting : {"false", "true"}) {
         conf->set_conf_string("spark.sql.optimizer.plannedWrite.enabled", setting);
         bool reached = false;
-        try { rule->apply(writing); }
+        try { rule->apply(command); }
         catch (const InputReached &) { reached = true; }
-        check(reached && state->calls == 0, "AQE visits the write input without executing the command");
+        check(reached && state->calls == 0, "AQE visits the V2 input without executing the command");
     }
 }
 
@@ -5032,67 +5007,13 @@ void contracts(){
     check(unbound->execute_collect() == rows && unbound_state->calls == 1,
         "direct command collection does not require an RDD backend");
     shared_entry_points(executed,state,backend);
-    auto build=make<c::LocalRelation>(logical->output());auto physical=make<e::EmptyRelationExec>(build);
+    auto build=make<c::LocalRelation>(logical->output());
     auto unary=make<UnaryRun>(make<State>(rows),build);
     check(unary->children().size()==1&&unary->child()==build&&unary->clone()->children().size()==1,
         "source UnaryRunnableCommand preserves its actual logical child");
     auto unary_exec=make<cmd::ExecutedCommandExec>(unary,session);
     check(unary_exec->execute_collect()==rows,"executed command supports the source unary runnable trait");
-    adaptive_write_input(backend, rows);
-    auto write_state=make<State>(rows);auto write=make<Write>(write_state,build);auto writing=make<cmd::DataWritingCommandExec>(write,physical,session);
-    auto unbound_write_state = make<State>(rows);
-    auto unbound_write = make<cmd::DataWritingCommandExec>(make<Write>(unbound_write_state, build), physical, session);
-    rejects<std::logic_error>([&] { unbound_write->execute(); });
-    check(unbound_write_state->calls == 0, "missing write RDD backend must reject before effects");
-    check(write->query()==build&&write->output_columns()[0]->name()=="renamed"&&
-        write->output_columns()[0]->expr_id()==build->output()[0]->expr_id()&&writing->arg_string(25)=="write-args","DataWriting retains query/output names and physical display contract");
-    static_assert(std::is_abstract_v<cmd::DataWritingCommand>, "source write command requires concrete names and run");
-    const auto original_attribute = build->output()[0]->with_qualifier({"db", "target"})->with_metadata(
-        c::MetadataBuilder{}.put("write-description", std::string("retained")).build());
-    const auto duplicate_input = make<c::LocalRelation>(c::LogicalPlan::Attributes{original_attribute, original_attribute});
-    const auto renamed = cmd::DataWritingCommand::logical_plan_output_with_names(duplicate_input, {"same", "same"});
-    check(renamed.size() == 2 && renamed[0]->name() == "same" && renamed[1]->name() == "same" &&
-        renamed[0]->expr_id() == original_attribute->expr_id() && renamed[1]->expr_id() == original_attribute->expr_id() &&
-        renamed[0]->qualifier() == original_attribute->qualifier() && renamed[0]->metadata() == original_attribute->metadata() &&
-        renamed[0]->data_type() == original_attribute->data_type() && renamed[0]->nullable() == original_attribute->nullable(),
-        "write output renaming is positional, preserves attributes and does not deduplicate names or identities");
-    check(cmd::DataWritingCommand::logical_plan_output_with_names(make<c::OneRowRelation>(), {}).empty(),
-        "empty analyzed output and empty names stay empty");
-    rejects<std::invalid_argument>([&]{cmd::DataWritingCommand::logical_plan_output_with_names({}, {});});
-    const auto cte_write = e::CurrentAccess::get().cast<const Write>(write->with_cte_defs({}));
-    const auto cte_query = e::CurrentAccess::get().cast<const c::WithCTE>(cte_write->query());
-    check(cte_query && cte_query->plan() == build && cte_write->child() == cte_query &&
-        cte_write->output_column_names() == write->output_column_names(),
-        "CTEInChildren wraps the sole query without replacing the command's name field");
-    const auto metric_attempts = session->spark_context_calls;
-    session->fail_context = true;
-    rejects<std::runtime_error>([&]{(void)write->metrics(session);});
-    session->fail_context = false;
-    auto actual_metrics=write->metrics(session);auto forwarded=writing->metrics();
-    check(session->spark_context_calls == metric_attempts + 2 && write->metrics({}) == actual_metrics,
-        "failed lazy write metric initialization retries; successful cache does not re-read its Session");
-    const auto write_clone = e::CurrentAccess::get().cast<const Write>(write->clone());
-    rejects<std::invalid_argument>([&]{(void)write_clone->metrics({});});
-    check(write_clone->query() != write->query() && write_clone->query()->fast_equals(*write->query()),
-        "ordinary command clone copies its actual child and rebuilds lazy write metrics");
-
-    check(actual_metrics.size()==6&&forwarded==actual_metrics&&write->metrics(session)==actual_metrics,"DataWriting source six registered metrics are shared by command and exec");
-    const std::map<std::string, std::string> expected_types{
-        {"numFiles", "sum"}, {"numOutputBytes", "size"}, {"numOutputRows", "sum"},
-        {"numParts", "sum"}, {"taskCommitTime", "timing"}, {"jobCommitTime", "timing"}};
-    for (const auto &[name, type] : expected_types) {
-        const auto &value = actual_metrics.at(name);
-        check(value->metric_type() == type && value->is_zero() &&
-            lemo::util::AccumulatorContext::get(value->id()) == value,
-            "write metrics retain their registered identity, type and initial value");
-    }
-    actual_metrics.at("numFiles")->add(7);check(writing->metrics().at("numFiles")->value()==7,"physical metrics alias actual logical command accumulators");
-    const auto target = write_clone->metrics(session);
-    check(target.at("numFiles")->is_zero() && target.at("numFiles") != actual_metrics.at("numFiles"),
-        "a cloned command creates independent metrics");
-    cmd::DataWritingCommand::propogate_metrics(session, *write, target);
-    check(target.at("numFiles")->value()==7,"write metric propagation retains the source copy direction");
-    shared_entry_points(writing,write_state,backend);check(write_state->observed_child()==physical,"writing command receives the exact planned physical child");
+    adaptive_v2_command_input(backend, rows);
     auto v2_state=make<State>(rows);auto v2=make<V2>(v2_state,session);check(v2->produced_attributes()==v2->output_set(),"V2 produces its declared output");
     shared_entry_points(v2,v2_state,backend);
     v2_composition_definition(session,rows,backend);
@@ -5106,7 +5027,6 @@ void contracts(){
     auto invalid_state=make<State>(rows);auto invalid=make<cmd::ExecutedCommandExec>(make<Run>(invalid_state),session);
     invalid_state->result(collect(connection,"SELECT 1::DOUBLE"));rejects<std::invalid_argument>([&]{invalid->execute_collect();});
     invalid_state->result(rows);check(invalid->execute_collect()==rows&&invalid_state->calls==2,"failed native schema conversion is not cached as command success");
-    rejects<c::CatalystInternalError>([&]{cmd::DataWritingCommand::logical_plan_output_with_names(build,{});});
     auto empty=lemo::collected_native_plan_result(std::make_shared<lemo::NativeLocalRelationData>(connection,d::vector<d::LogicalType>{}));
     auto empty_exec=make<cmd::ExecutedCommandExec>(make<Run>(make<State>(empty)),session);
     check(empty_exec->execute_collect()->row_count()==0&&empty_exec->output().empty(),"zero-column command has an actual completed empty result");

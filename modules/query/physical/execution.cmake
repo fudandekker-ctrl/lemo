@@ -45,8 +45,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/schema_pruning.cpp
   modules/query/execution/src/datasources/push_variant_into_scan.cpp
   modules/query/execution/src/command/executed_command_exec.cpp
-  modules/query/execution/src/command/data_writing_command.cpp
-  modules/query/execution/src/command/data_writing_command_exec.cpp
   modules/query/execution/src/command/explain_command.cpp
   modules/query/execution/src/command/external_command_executor.cpp
   modules/query/execution/src/datasources/v2/v2_command_exec.cpp

@@ -1338,7 +1338,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 普通非相关子查询准备沿 `cli/native_read_planning`（`lemo_spark_read_application`）驱动真实 SubqueryExec/CollectLimit 的既有 Job，owner 外执行并装配原生完成结果；`spark_task/native_rdd` 在 owner 内持有受管登记与完成结果，`spark_task/completed_subquery` 只将已完成执行表达式转换为原 Literal/InSet。`query/compiled_query` 的 `NativeSubqueryPreparation` 是绑定实际 validation/result Stage 的进程内凭据，由入口认证工厂签发；Master 只核对凭据并沿原准备 Job 生命周期执行，不依赖 execution 规划节点。不增加 Worker wire、阶段类型或模块依赖边；范围和运行证据见 [B01 owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
-`execution/metric/sql_metrics` 和 [DataWritingCommand](../../modules/query/execution/src/command/data_writing_command.cpp) 归 lemo_spark_execution，复用既有 Accumulator 和同一 Context 事件总线。SQLMetricMapLease 剥离调用方 shared_ptr 控制块，只保留封闭工厂的原生 metric handle。Task 使用注册副本。命令指标和表写入职责见[写命令合同](spark-plan.md#data-writing-command-source-contract)。
+`execution/metric/sql_metrics` 归 lemo_spark_execution，复用既有 Accumulator 和同一 Context 事件总线。SQLMetricMapLease 剥离调用方 shared_ptr 控制块，只保留封闭工厂的原生 metric handle。Task 使用注册副本。命令分派与表写入职责见[执行边界](spark-plan.md#data-writing-command-source-contract)。
 
 `cli/native_aqe_shuffle_read.hpp/.cpp` 归 `lemo_aqe_shuffle_read`，组合已有 planning/native Shuffle lineage 和 Master 已认证物化。native RDD 仅持原依赖及 graph-free 分区/选中输入 DTO，planning 视图持 Member；不把 master/entry 引入 spark_task/rdd 底层，不增加 Worker 数据路径或 wire。消费 Task lowering 与未验证范围见[PartitionSpec reader owner](spark-aqe.md#native-partition-spec-reader)。
 

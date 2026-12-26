@@ -19,7 +19,6 @@
 #include "lemo/catalyst/expressions/list_query.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
-#include "lemo/execution/command/data_writing_command_exec.hpp"
 #include "lemo/execution/command_result_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
@@ -101,8 +100,6 @@ InsertAdaptiveSparkPlan::Ptr InsertAdaptiveSparkPlan::apply_internal(Ptr plan, b
         for (auto child : command_plan->children()) children.push_back(apply(child));
         return command_plan->with_new_children(std::move(children));
     }
-    if (auto writing = access.cast<const command::DataWritingCommandExec>(plan))
-        return writing->with_new_children({apply(writing->child())});
     if (!should_apply_aqe(plan, subquery) || !support_adaptive(plan)) return plan;
     try {
         auto queries = build_subquery_map(plan);
