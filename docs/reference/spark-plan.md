@@ -1244,7 +1244,7 @@ FS qualification/listing、并行 listing、glob/时间、partition value infere
 <a id="v2-write-distribution-preparation"></a>
 ## Connector 写入分布与排序协商（已移除）
 
-DistributionAndOrderingUtils 及专属类型规则 provider、Session getter/配置存储已删除。该协商只服务已删除的物理写命令，不再调用 builder 或按 connector Write 要求构造分布／排序计划。普通 Repartition/Sort、共享 connector 元描述及读侧表达式转换继续保留；正式 TableOutput／Worker 写入链未改变。
+原 connector 物理写命令及其分布与排序协商已移除，包括写入要求接口、专用分布描述与工厂、DistributionAndOrderingUtils 和专属 Session 类型规则。写入准备不再按 connector Write 的要求构造分布或排序计划。普通 Repartition/Sort、读侧表达式转换和 TableOutput／Worker 写入链保持原有职责。
 
 <a id="v2-batch-write-preparation"></a>
 ## 文件写准备与 metadata-delete
