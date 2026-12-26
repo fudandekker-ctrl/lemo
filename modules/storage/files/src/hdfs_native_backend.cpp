@@ -7,6 +7,7 @@
 #include <hdfspp/hdfspp.h>
 #include <arpa/inet.h>
 #include <chrono>
+#include <condition_variable>
 #include <future>
 #include <map>
 #include <mutex>
@@ -54,6 +55,32 @@ class NativeBackend final : public HdfsNativeBackend {
     std::unique_ptr<hdfs::FileSystem> filesystem_;
     std::atomic<bool> stopped_{false};
     std::mutex dispatch_, connection_, files_mutex_;
+    std::condition_variable range_available_;
+    unsigned active_ranges_ = 0;
+    // libhdfspp starts a fresh DataNode connection per PositionRead. Keep
+    // overlap on both I/O workers without issuing a whole scan backlog at once.
+    static constexpr unsigned max_scan_ranges = 4;
+    class ScanRange {
+        NativeBackend &owner_;
+    public:
+        explicit ScanRange(NativeBackend &owner) : owner_(owner) {
+            if (owner_.scope_ != HdfsNativeScope::Scan) return;
+            std::unique_lock<std::mutex> lock(owner_.dispatch_);
+            owner_.range_available_.wait(lock, [&] {
+                return owner_.stopped_ || owner_.active_ranges_ < max_scan_ranges;
+            });
+            owner_.check();
+            ++owner_.active_ranges_;
+        }
+        ScanRange(const ScanRange &) = delete;
+        ScanRange &operator=(const ScanRange &) = delete;
+        ~ScanRange() {
+            if (owner_.scope_ != HdfsNativeScope::Scan) return;
+            std::lock_guard<std::mutex> lock(owner_.dispatch_);
+            --owner_.active_ranges_;
+            owner_.range_available_.notify_one();
+        }
+    };
     bool connected_ = false;
     HdfsNativeScope scope_;
     std::map<std::string, std::shared_ptr<File>> files_;
@@ -165,6 +192,7 @@ public:
     void request_stop() noexcept override {
         std::lock_guard<std::mutex> lock(dispatch_);
         if (stopped_.exchange(true)) return;
+        range_available_.notify_all();
         if (filesystem_) filesystem_->CancelPendingConnect();
         std::lock_guard<std::mutex> files_lock(files_mutex_);
         for (auto &file : files_) file.second->handle->CancelOperations();
@@ -198,6 +226,7 @@ public:
                 throw std::invalid_argument("invalid native HDFS range");
             { Interval timing{range_connect_ns_}; connect(); }
             auto file = [&] { Interval timing{range_open_ns_}; return open(uri); }();
+            ScanRange range(*this);
             // Hadoop 3.4.2 permits concurrent PositionRead on one FileHandle.
             // operation() still fences dispatch against stop; each call owns
             // its buffer, completion and shared File until all callbacks finish.

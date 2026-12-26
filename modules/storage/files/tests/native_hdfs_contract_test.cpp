@@ -99,6 +99,62 @@ TEST_F(NativeHdfsContract, CancellationDrainsPendingSdkReadBeforeCallerBufferRet
     EXPECT_EQ(hdfs::fixture->cancel_files,1u);
     EXPECT_THROW(reader->stat("hdfs://warehouse/path"),Cancelled);
 }
+TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsWaiters) {
+    auto reader = native_hdfs_backend("127.0.0.1:8020", "warehouse", "user");
+    const auto uri = "hdfs://warehouse/path";
+    char first;
+    reader->read_range(uri, 0, &first, 1); // Open once before sharing the handle.
+    auto &fixture = *hdfs::fixture;
+    fixture.hold_read = true;
+    std::vector<std::future<bool>> callers;
+    callers.reserve(6);
+    // If a later launch fails, cancel held SDK callbacks before joining.
+    struct StopBeforeJoin {
+        HdfsNativeBackend &reader;
+        ~StopBeforeJoin() { reader.request_stop(); }
+    } stop{*reader};
+    for (int i = 0; i < 6; ++i) {
+        callers.push_back(std::async(std::launch::async, [&] {
+            char byte;
+            try { reader->read_range(uri, 0, &byte, 1); }
+            catch (const Cancelled &) { return true; }
+            catch (const std::runtime_error &) { return false; }
+            ADD_FAILURE() << "held read returned without an SDK completion";
+            return false;
+        }));
+    }
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (reader->stats().range_requests < 7 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(reader->stats().range_requests, 7u);
+    {
+        std::unique_lock<std::mutex> lock(fixture.mutex);
+        const auto saturated = [&] { return fixture.pending.size() >= 4; };
+        if (fixture.entered.wait_until(lock, deadline, saturated)) {
+            EXPECT_EQ(fixture.pending.size(), 4u);
+            auto fail = std::move(fixture.pending.back());
+            fixture.pending.pop_back();
+            lock.unlock();
+            fail();
+            lock.lock();
+            EXPECT_TRUE(fixture.entered.wait_until(lock, deadline, saturated));
+            EXPECT_EQ(fixture.pending.size(), 4u);
+        } else {
+            ADD_FAILURE() << "concurrent scan reads did not reach the limit";
+        }
+    }
+    reader->request_stop();
+    unsigned cancelled = 0;
+    const auto drained = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (auto &caller : callers) {
+        ASSERT_EQ(caller.wait_until(drained), std::future_status::ready);
+        cancelled += caller.get();
+    }
+    EXPECT_EQ(cancelled, 5u);
+    EXPECT_EQ(fixture.reads, 6u); // Warmup, four initial reads and one replacement.
+    EXPECT_EQ(reader->stats().range_bytes, 1u);
+    EXPECT_EQ(reader->stats().failed_requests, 6u);
+}
 TEST_F(NativeHdfsContract, StatReturnsFixedIdentityAndRejectsDirectories) {
     auto reader=native_hdfs_backend("127.0.0.1:8020","warehouse","user");
     const auto info=reader->stat("hdfs://warehouse/path");

@@ -180,6 +180,8 @@ RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port�
 
 每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄；同文件的定点读取按固定 SDK 的 PositionRead 线程约定并发执行，顺序读取游标仍由句柄锁保护，不新增读取线程或修改 DuckDB 的预取策略。原生后端直接填充调用方缓冲区，不再为每个范围申请临时字符串并复制；WebHDFS 后备路径保留原有字符串读取和连接互斥。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 
+原生扫描会话最多允许 4 个 Range 并发进入 DataNode 读取。Hadoop 3.4.2 的 `FileHandleImpl::AsyncPreadSome` 为每次读取建立单独连接。每个会话的两个 I/O 线程仍可重叠处理多个请求，跨块续读沿用同一名额。参考 DuckDB 2.0.0 的 `HTTPClientPool::WaitForAdmission/Close`，仅在本地等待可用名额，成功和异常退出均释放，停止时唤醒所有等待者并按原流程排空已提交回调。这里不复用 HTTP 连接、不保证等待顺序，不改变 DuckDB 预读和内存控制。仓库元数据操作和 WebHDFS 不受此限制。等待时间计入 `range_ns`，不计入 `range_read_ns`。
+
 Worker 的 `hdfs_request_summary` 另提供原生 Range 的累计子段：`range_connect_ns`（含连接锁）、`range_open_ns`（句柄查找/打开）、`range_read_ns`（PositionRead 请求发起至完成，包括提交短锁、SDK等待及跨块循环）。原 `range_lock_ns` 保留为兼容字段，整段读锁移除后为零；历史报告中的锁等待数值不改写。失败/取消退出也累计已进入的子段；WebHDFS 的这些原生字段为零。它们与 `range_ns` 嵌套，并发调用可能重叠，不能相加推算 SQL 墙钟或视为纯网络计时；缓冲分配等仍留在总计中。
 
 同文件并发依据固定 Hadoop 3.4.2 `lib/fs/filehandle.h` 的线程模型：`PositionRead` 明确允许同一句柄并发/重复调用。`filehandle.cc::AsyncPreadSome` 为每次读取创建独立 DataNodeConnection/BlockReader，文件块元信息只读、读取字节计数为 atomic；`readergroup.cc` 用互斥锁登记/取得活跃读取器，`BadDataNodeTracker` 的共享状态也加锁。适配层每个请求拥有独立缓冲、offset/计数和完成 promise，不在等待数据时持有同文件锁；保留 `dispatch_` 短锁，把请求安装与终态取消围栏串行化，保证取消枚举所有已发起的读取器。SDK 的共享游标 `Read/Seek` 不属于这项并发保证，文件系统的顺序游标锁仍保留。未新增线程池、句柄池或放大资源上限。
