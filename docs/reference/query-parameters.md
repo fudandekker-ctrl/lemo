@@ -89,15 +89,15 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 **O12 控制范围**　[降级到执行图时](../../modules/query/integration/src/rdd_graph/attachments.cpp)只为带选择性过滤的广播 Inner Hash Join 寻找行过滤候选。构建侧仅允许固定扫描及确定、不会抛错的过滤和投影，避免重试选出不同键集。探测侧须经一个独占的 Hash Exchange 回溯至扫描，键为同类型的直接 INT 或 BIGINT 列。允许穿过[分组阶段](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)已证明同一键的 LocalKeys 与 GlobalKeys，只追踪直接引用和别名，拒绝聚合函数、共享读取和 LIMIT。复用已有广播，保留分组和最终 Join。[查询准备](../../modules/query/integration/src/query_preparation.cpp)先绑定 DPP，再按开关在剩余预算内绑定行过滤，共最多 16 个。规划日志 `broadcast_scan_preparation` 分别记录开关、候选数、行过滤及分区裁剪绑定数。[键域未及时就绪或超过预算](../../modules/query/runtime_filter/src/program.cpp)时继续原扫描。同阶段扫描不附加行过滤。独立的 [Catalyst Bloom 规则](../../modules/query/catalyst/src/optimizer/inject_runtime_filter.cpp)见 O18。
 
 <a id="optimizer-controls"></a>
-**优化器控制**　[Master](../guides/deployment/cluster.md#cbo-controls) 默认开启 O14、关闭 O15，并将两项设置传入每次查询的 SQLConf。独立原生会话的两项默认值仍为关闭。没有新增 PG 会话参数。
+**优化器控制**　[Master](../guides/deployment/cluster.md#cbo-controls) 默认开启 O14 和 O15，并将两项设置传入每次查询的 SQLConf。独立原生会话的两项默认值仍为关闭。没有新增 PG 会话参数。
 
 **成本重排跟踪**　[查询准备](../../modules/query/integration/src/native_read_planning.cpp)记录 `cbo_policy`。成本规则关闭、被排除或没有匹配区域时可以没有区域事件。每次[评估区域](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)的 `cbo_join_reorder` 记录下列字段。
 
 - `input_relations` 是提取的输入数，`checked_row_counts` 和 `known_row_counts` 分别是已检查和已知行数的输入数。遇到首个未知行数即停止，不读取后续统计。
-- `dp_search` 取 `too_few_inputs`（不足三个输入）、`above_threshold`（超过上限）、`no_conditions`、`missing_row_count`、`single_input_condition`（[单个输入已覆盖某个条件的全部引用](catalyst-rules.md#cost-based-join-reorder)）、`unestimated_branch`（搜索选出的[新分支缺少键统计和唯一性依据](catalyst-rules.md#cost-based-join-reorder)，保留原区域，`join_order_changed=0`）、`wide_unestimated_branch`（[提前携带宽列的代价过高](catalyst-rules.md#cost-based-join-reorder)，保留原区域，`join_order_changed=0`）、`performed` 或 `failed`。错误继续向调用方传播。完成搜索时 `search_ns` 只计动态规划搜索时间，`join_order_changed` 比较有序 Join 树及输入身份，忽略为列裁剪或输出顺序恢复插入的属性投影。
+- `dp_search` 取 `too_few_inputs`（不足三个输入）、`above_threshold`（超过上限）、`no_conditions`、`missing_row_count`、`single_input_condition`（[单个输入已覆盖某个条件的全部引用](catalyst-rules.md#cost-based-join-reorder)）、`unestimated_branch`（限制[缺乏键依据的新分支](catalyst-rules.md#cost-based-join-reorder)后没有可用的新顺序，保留原区域，`join_order_changed=0`）、`wide_unestimated_branch`（[提前携带宽列的代价过高](catalyst-rules.md#cost-based-join-reorder)，保留原区域，`join_order_changed=0`）、`performed` 或 `failed`。错误继续向调用方传播。完成搜索时 `search_ns` 只计动态规划搜索时间，`join_order_changed` 比较有序 Join 树及输入身份，忽略为列裁剪或输出顺序恢复插入的属性投影。
 - 完成搜索时，`join_keys` 统计两端均为直接列引用的普通等号条件数，`join_keys_with_stats` 统计其中两端均有 NDV 和 NULL 计数的条件数。计算表达式和 NULL 安全等号不计入。可选诊断缺失时不按零解释。搜索完成、顺序变化和性能收益须分别验证。
 
-**O14、O15 验收**　Release `20261224T111109Z-9f033e41` 覆盖参数解析、四种配置组合、规则排除、重排前后树形、超阈值与缺行数短路、统计异常传播及双 Worker 结果。[pg_optimizer_next](../../scripts/pg_resident_special_read_cases.py) 检查 Master 默认组合、显式关闭 CBO 和显式双开。此前 Release `20261224T111429Z-fb59bdbc` 中，主程序 `3c69d181aac5` 的 `four_way_cbo` 观察到 4 个已知行数、3 对直接等值键中 0 对具有完整计数统计，搜索完成且 Join 顺序改变，结果与 DuckDB 对照一致。此例不证明其他查询的触发率或性能收益。
+**O14、O15 验收**　Release `20261224T111109Z-9f033e41` 覆盖参数解析、四种配置组合、规则排除、重排前后树形、超阈值与缺行数短路、统计异常传播及双 Worker 结果。[pg_optimizer_next](../../scripts/pg_resident_special_read_cases.py) 现检查 Master 默认双开、单独关闭 CBO 和单独关闭成本重排。此前 Release `20261224T111429Z-fb59bdbc` 中，主程序 `3c69d181aac5` 的 `four_way_cbo` 观察到 4 个已知行数、3 对直接等值键中 0 对具有完整计数统计，搜索完成且 Join 顺序改变，结果与 DuckDB 对照一致。此例不证明其他查询的触发率或性能收益。
 
 **原有验证**　`20261220T165227Z-e03b0963` 的 catalyst_rules、catalyst_optimizer_framework、spark_aqe_optimizer、native_optimizer_read、catalyst_cost_based_join_reorder 与 native_shuffled_join_rdd_execution 均通过。同一[成本重排测试](../../modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp)的 cost_contracts 覆盖行数与字节冲突、权重端点、零成本和大整数，graph_filters_and_star_search 覆盖混合、全星型和非星型图。双 Worker 测试制品 `1184f5281da6`。初始子查询保护复用 `20261220T164105Z-264f7808` 的 native_read_planning。
 
@@ -118,7 +118,7 @@ O01–O12 记录 Master `--query-optimizer-rule NAME=on|off` 的规则，其中 
 |---|---|---|---|---|
 | O13 | `optimizer.maxIterations` | 100 | 已完成 | [终止保护](#optimizer-controls) 普通固定点批次读取会话值，AQE 构造时捕获。保留内部上限。 |
 | O14 | `cbo.enabled` | Master 开，SQLConf 原始值关 | 已完成 | [统计估算](#optimizer-controls) 可独立于成本重排启用。 |
-| O15 | `cbo.joinReorder.enabled` | 关，依赖 O14 | 已完成 | [成本重排](#optimizer-controls) 两项同时开启才搜索，缺行数保留原顺序。普通 ReorderJoin 独立。 |
+| O15 | `cbo.joinReorder.enabled` | Master 开，SQLConf 原始值关，依赖 O14 | 已完成 | [成本重排](#optimizer-controls) 两项同时开启才搜索，缺行数保留原顺序。普通 ReorderJoin 独立。 |
 | O16 | `cbo.joinReorder.dp.threshold` | 12 | 已完成 | [搜索上限](#optimizer-controls) 必须为正，按提取的 Join 输入数计，等于阈值仍可搜索。 |
 | O17 | `optimizer.excludedRules` | 未指定 | 已完成 | [初始优化器排除](#optimizer-controls) 仅供内部使用。保留不可排除清单，O11 复用此入口。 |
 | O18 | `optimizer.runtime.bloomFilter.enabled` | 开 | 已完成 | [内部保留](#bloom-scope) 开关只控制 Catalyst 注入。没有原生后端时原样返回，不影响 O12。 |

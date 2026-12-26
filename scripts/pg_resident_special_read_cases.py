@@ -1444,9 +1444,8 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             assert query(sql)==[[None if value is None else str(value) for value in row] for row in expected]
         if args.subcase in (None, 'four_way_cbo'):
             from unittest.mock import patch
-            options = command + ['--query-cbo-enabled', 'on', '--query-cbo-join-reorder-enabled', 'on']
             with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
-                output = execute_native(root / 'join-order-cbo', options)
+                output = execute_native(root / 'join-order-cbo', command)
             result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                           if line.startswith('result='))
             assert db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall() == expected, output
@@ -1475,6 +1474,8 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
             job=root/('join-order-'+strategy)
             from unittest.mock import patch
             options=command+['--join-strategy',strategy]
+            if strategy=='auto':
+                options.extend(['--query-cbo-join-reorder-enabled', 'off'])
             if strategy=='shuffle':
                 options.extend(['--query-cbo-enabled','off','--auto-broadcast','off','--auto-broadcast-threshold-bytes','4096',
                                 '--non-equi-broadcast-max-rows','18446744073709551615'])
@@ -1482,7 +1483,8 @@ def run_optimizer_next(*, args, binary, db, endpoint, execute_native, explain_na
                 output=execute_native(job,options)
             cbo = planning_events(root, output, 'cbo_policy')
             expected_cbo = 'off' if strategy == 'shuffle' else 'on'
-            assert all(event['cbo_enabled'] == expected_cbo and event['cbo_join_reorder_enabled'] == 'off'
+            expected_reorder = 'on' if strategy == 'shuffle' else 'off'
+            assert all(event['cbo_enabled'] == expected_cbo and event['cbo_join_reorder_enabled'] == expected_reorder
                        for event in cbo), cbo
             policies = planning_events(root, output, 'physical_policy')
             expected_policy=('off','4096','-1',2**64-1) if strategy=='shuffle' else ('on','10485760','10485760',10000)

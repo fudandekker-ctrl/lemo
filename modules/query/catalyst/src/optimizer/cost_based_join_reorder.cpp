@@ -70,13 +70,14 @@ const Join *region_join(const LogicalPlan::Ptr &plan) {
     return joinable(plan);
 }
 
-// Was this input attached to the existing tree by a predicate independent
-// of its proposed partner? A chain A-B-C has no such edge for C without B.
-bool attached_to_rest(const Join &join, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &partner) {
+// A lookup has an independent attachment only if it can still join the
+// earlier subtree without any inputs attached after that subtree.
+bool attached_to(const Join &join, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &subtree) {
+    const auto available = input->output_set().united(subtree->output_set());
     for (const auto &condition : PredicateHelper::split_conjunctive_predicates(*join.condition())) {
         const auto refs = condition->references();
-        if (!refs.intersect(input->output_set()).empty() && !refs.subset_of(input->output_set()) &&
-            refs.intersect(partner->output_set()).empty()) return true;
+        if (refs.subset_of(available) && !refs.intersect(input->output_set()).empty() &&
+            !refs.intersect(subtree->output_set()).empty()) return true;
     }
     return false;
 }
@@ -88,22 +89,78 @@ const Join *attachment(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &inp
     return attachment(join->right(), input);
 }
 
-bool attached_later(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &partner) {
+// Was this input attached to the existing tree by a predicate independent
+// of its proposed partner? A chain A-B-C has no such edge for C without B.
+bool attached_to_rest(const Join &join, const LogicalPlan::Ptr &input, const LogicalPlan::Ptr &partner) {
+    for (const auto &condition : PredicateHelper::split_conjunctive_predicates(*join.condition())) {
+        const auto refs = condition->references();
+        if (!refs.intersect(input->output_set()).empty() && !refs.subset_of(input->output_set()) &&
+            refs.intersect(partner->output_set()).empty()) return true;
+    }
+    return false;
+}
+
+// Only change the search when lookups on opposite sides of an original
+// pair can supply a second key. Two lookups of the same side do not help
+// constrain that pair, even if they are joined to each other.
+bool crosses(const Expression::Ptr &condition, const AttributeSet &left, const AttributeSet &right) {
+    auto access = CurrentAccess::get();
+    const auto eq = access.cast<const EqualTo>(condition);
+    if (!eq) return false;
+    const auto x = access.cast<const AttributeReference>(eq->left());
+    const auto y = access.cast<const AttributeReference>(eq->right());
+    return x && y && ((left.contains(*x) && right.contains(*y)) || (left.contains(*y) && right.contains(*x)));
+}
+
+bool can_add_key(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &subtree,
+        const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions) {
+    const auto *pair = region_join(subtree);
+    if (!pair) return false;
+    const auto a = pair->left(), b = pair->right();
+    if (region_join(a) || region_join(b))
+        return can_add_key(tree, a, items, conditions) || can_add_key(tree, b, items, conditions);
+    AttributeSet left, right;
+    for (const auto &item : items) {
+        if (item == a || item == b) continue;
+        const auto *edge = attachment(tree, item);
+        if (!edge) continue;
+        const bool on_left = attached_to(*edge, item, a), on_right = attached_to(*edge, item, b);
+        if (on_left == on_right) continue;
+        auto &side = on_left ? left : right;
+        side = side.united(item->output_set());
+    }
+    if (left.empty() || right.empty()) return false;
+    for (const auto &condition : conditions.iterator())
+        if (crosses(condition, left, right)) return true;
+    return false;
+}
+
+enum class AttachmentCheck { Original, CommonSubtree, CompoundSubtree };
+
+bool attached_later(const LogicalPlan::Ptr &tree, const LogicalPlan::Ptr &input,
+        const LogicalPlan::Ptr &partner, AttachmentCheck check) {
     const auto *outer = attachment(tree, input);
     if (!outer) return false;
     const auto rest = outer->left() == input ? outer->right() : outer->left();
     const auto *inner = attachment(rest, partner);
-    return inner && attached_to_rest(*outer, input, partner) && attached_to_rest(*inner, partner, input);
+    if (!inner) return false;
+    if (check == AttachmentCheck::Original)
+        return attached_to_rest(*outer, input, partner) && attached_to_rest(*inner, partner, input);
+    const auto common = inner->left() == partner ? inner->right() : inner->left();
+    // When common is a single input (a triangle), both choices may be
+    // symmetric. Keep the original winner check instead of pruning both.
+    return (check != AttachmentCheck::CompoundSubtree || region_join(common)) &&
+        attached_to(*outer, input, common) && attached_to(*inner, partner, common);
 }
 
 bool unestimated_branch(const LogicalPlan::Ptr &before, const LogicalPlan::Ptr &after,
-        const StatisticsOptions &options) {
+        const StatisticsOptions &options, AttachmentCheck check) {
     const auto *join = region_join(after);
     if (!join) return false;
     const auto left = join->left(), right = join->right();
     if (region_join(left) || region_join(right))
-        return unestimated_branch(before, left, options) || unestimated_branch(before, right, options);
-    return (attached_later(before, left, right) || attached_later(before, right, left)) &&
+        return unestimated_branch(before, left, options, check) || unestimated_branch(before, right, options, check);
+    return (attached_later(before, left, right, check) || attached_later(before, right, left, check)) &&
         !JoinEstimation::has_key_evidence(*join, options);
 }
 
@@ -155,6 +212,12 @@ bool widened_pair(const Join &original, const LogicalPlan::Ptr &after,
     const bool a_left = attachment(left, a), b_left = attachment(left, b);
     if (a_left == b_left) return widened_pair(original, a_left ? left : right, options);
     if (!a_left) std::swap(a, b);
+    // A new equi-key supplied by the two lookups can reduce multiplicity
+    // at this join. The payload-only comparison does not account for that.
+    const auto added_left = left->output_set().difference(a->output_set());
+    const auto added_right = right->output_set().difference(b->output_set());
+    for (const auto &condition : PredicateHelper::split_conjunctive_predicates(*join->condition()))
+        if (crosses(condition, added_left, added_right)) return false;
     return !JoinEstimation::has_key_evidence(original, options.statistics) &&
         (excessive_width(a, left, b, options) || excessive_width(b, right, a, options));
 }
@@ -259,7 +322,8 @@ public:
     size_t candidates() const { return candidates_; }
     size_t built() const { return built_; }
     void consider(const JoinPlan &, const JoinPlan &, const CostBasedJoinReorderOptions &,
-        const ExpressionSet &, const AttributeSet &, const std::optional<JoinGraphInfo> &);
+        const ExpressionSet &, const AttributeSet &, const std::optional<JoinGraphInfo> &,
+        const LogicalPlan::Ptr &original, ExpressionSet &deferred);
     const JoinPlan *get(const JoinItemIds &ids) const {
         const auto found = index_.find(ids); return found == index_.end() ? nullptr : &*found->second;
     }
@@ -352,7 +416,7 @@ bool JoinReorderDPFilters::star_join_filter(const JoinItemIds &one, const JoinIt
 }
 void JoinReorderDP::JoinPlanMap::consider(const JoinPlan &one, const JoinPlan &other,
     const CostBasedJoinReorderOptions &options, const ExpressionSet &conditions, const AttributeSet &top_output,
-    const std::optional<JoinGraphInfo> &filters) {
+    const std::optional<JoinGraphInfo> &filters, const LogicalPlan::Ptr &original, ExpressionSet &deferred) {
     if (overlaps(one.item_ids, other.item_ids)) return;
     if (filters && !JoinReorderDPFilters::star_join_filter(one.item_ids, other.item_ids, *filters)) return;
     const auto &one_plan = one.plan; const auto &other_plan = other.plan;
@@ -360,6 +424,12 @@ void JoinReorderDP::JoinPlanMap::consider(const JoinPlan &one, const JoinPlan &o
         .filter_not([&](const auto &e) { return can_evaluate(e, *other_plan); })
         .filter([&](const auto &e) { return e->references().subset_of(one_plan->output_set().united(other_plan->output_set())); });
     if (join_conditions.empty()) return;
+    // A deferred predicate must still be evaluated when its inputs meet,
+    // but cannot be the only reason to join two subplans.
+    if (!deferred.empty()) {
+        const auto edges = join_conditions.iterator();
+        if (std::all_of(edges.begin(), edges.end(), [&](const auto &e) { return deferred.contains(e); })) return;
+    }
     // Spark charges the two child roots, never the proposed parent. Compare
     // only after establishing a legal edge, before allocating Join/Project.
     ++candidates_;
@@ -374,6 +444,15 @@ void JoinReorderDP::JoinPlanMap::consider(const JoinPlan &one, const JoinPlan &o
     const auto left = one.item_ids.size() >= other.item_ids.size() ? one_plan : other_plan;
     const auto right = one.item_ids.size() >= other.item_ids.size() ? other_plan : one_plan;
     const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }(), conjunction(join_conditions), JoinHint::NONE); }();
+    // All leaf pairs are considered before any compound candidates. Identify
+    // risky edges here so another order can still win for the same region.
+    if (original && ids.size() == 2 &&
+        (attached_later(original, left, right, AttachmentCheck::CompoundSubtree) ||
+         attached_later(original, right, left, AttachmentCheck::CompoundSubtree)) &&
+        !JoinEstimation::has_key_evidence(*joined, options.star_schema.statistics)) {
+        deferred = deferred.concat(join_conditions.iterator());
+        return;
+    }
     const auto collected = join_conditions.concat(one.join_conditions.iterator()).concat(other.join_conditions.iterator());
     const auto remaining = conditions.difference(collected.iterator());
     const auto needed_expressions = remaining.flat_map([](const auto &e) {
@@ -390,6 +469,12 @@ void JoinReorderDP::JoinPlanMap::consider(const JoinPlan &one, const JoinPlan &o
 }
 LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &options,
     const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions, const LogicalPlan::Attributes &output) {
+    return search_region(options, items, conditions, output, {});
+}
+LogicalPlan::Ptr JoinReorderDP::search_region(const CostBasedJoinReorderOptions &options,
+    const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions, const LogicalPlan::Attributes &output,
+    const LogicalPlan::Ptr &original) {
+    ExpressionSet deferred;
     options.validate();
     const auto start = std::chrono::steady_clock::now();
     JoinReorderDPFilters::ItemIndex item_index;
@@ -411,7 +496,7 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
                 const auto &other_side = found[level - k].values();
                 auto other = k == level - k ? one : other_side.begin();
                 for (; other != other_side.end(); ++other) {
-                    next.consider(*one, *other, options, conditions, top_output, filters);
+                    next.consider(*one, *other, options, conditions, top_output, filters, original, deferred);
                 }
             }
         }
@@ -429,11 +514,13 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
             std::to_string(candidates) + ", joins built: " + std::to_string(built) + ", number of items: " +
             std::to_string(items.size()) + ", number of plans in memo: " + std::to_string(count));
     }
+    if (!deferred.empty() && found.back().size() == 0) return original;
     if (found.size() != items.size() || found.back().size() != 1) throw std::logic_error("JoinReorderDP final level must contain exactly one plan");
     const auto &winner = found.back().values().front();
     if (!(winner.join_conditions == conditions))
         throw std::logic_error("JoinReorderDP final plan has unconsumed conditions");
     const auto result = winner.plan;
+    if (!deferred.empty() && same_join_order(original, result)) return original;
     const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = result; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (project && dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !same_sequence(project->project_list().to_vector(), output)) {
         if (!(top_output == project->output_set())) throw std::logic_error("JoinReorderDP final Project output set differs");
@@ -497,10 +584,13 @@ LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPla
     }
     using Clock = std::chrono::steady_clock;
     const auto start = trace.observer ? Clock::now() : Clock::time_point{};
-    const auto selected = JoinReorderDP::search(options, extracted.first, extracted.second, output);
+    const bool extra_key = extracted.first.size() >= 4 && can_add_key(plan, plan, extracted.first, extracted.second);
+    const auto selected = JoinReorderDP::search_region(options, extracted.first, extracted.second, output,
+        extra_key ? plan : Ptr{});
     if (trace.observer)
         record.search_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-    if (unestimated_branch(plan, selected, options.star_schema.statistics)) {
+    const auto check = extra_key ? AttachmentCheck::CommonSubtree : AttachmentCheck::Original;
+    if (selected == plan || unestimated_branch(plan, selected, options.star_schema.statistics, check)) {
         if (trace.observer) trace.observe_result(extracted.second, plan, plan);
         return skip("unestimated_branch");
     }

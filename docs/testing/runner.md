@@ -543,7 +543,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 本地 `LEMO_TPCDS_SCALE` 接受 `0.01`（默认）或 `10`。SF10 默认沿用大规模查询的 300 秒语句、任务执行及接纳预算和 360 秒前端 RPC 预算，记录为扩展超时诊断，不作为 60 秒基线。规模记录在观测报告和数据清单中。若 DuckDB 扩展的原版 SQL 摘要与仓库固定清单不一致，生成数据时通过 `LEMO_TPCDS_QUERIES` 指向已验证的全套 99 条原文。在同一规模下复用首轮数据目录以比较开关。本机每张源表使用一个输入 Parquet 文件，导入受管表时指定 16 个分区。单机双 Worker 的观测不代表远端 HDFS nightly。
 
-本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`。未指定的开关沿用 Master 默认值（基础估算开、成本重排关）。观测报告的 `cbo` 和 `cbo_join_reorder` 分别记录显式值或 `master_default`，实际生效值可查 `cbo_policy`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
+本地 99 SQL 对照可用 `LEMO_TPCDS_CBO` 和 `LEMO_TPCDS_CBO_JOIN_REORDER` 指定 [Master 的两个成本优化开关](../guides/deployment/cluster.md#cbo-controls)，均接受 `on`、`off`。未指定的开关沿用 Master 默认值（基础估算和成本重排都开）。观测报告的 `cbo` 和 `cbo_join_reorder` 分别记录显式值或 `master_default`，实际生效值可查 `cbo_policy`。三组对照分别使用 `off/off`、`on/off`、`on/on`，保持数据、AQE 与跟踪配置一致。开启跟踪时将执行请求与另行生成的 EXPLAIN 分开统计。小规模观测不代表 SF10 性能。
 
 比较列统计预热时，设置 `LEMO_TPCDS_NDV_WARMUP=control` 或 `collect`。默认 `off` 保持原流程。两组在导入后分别对每张表发起一次仅投影 BIGINT 列的单行读取，检查首次统计查询均未命中。`collect` 使用真实后台任务，按表 ID 和字段 ID 等待整表 NDV 全部发布，未完成则失败。准备期关闭文件整理，两个单槽 Worker 预留 50% 维护额度，使用 1 秒计费窗口和 100 毫秒重试间隔，行数和文件数上限不变。两组保留 Metadata 和 PG，重新启动关闭采集的 Master 与双 Worker。测量前通过 `cluster-members` 核实两个新 Worker 的端点均匹配、状态为 `alive`、各有一个槽位且无预留或占用。就绪等待记在 `measurement_ready`，不计入 SQL 请求。若未在 60 秒内就绪，夹具报错并停止测量。
 
@@ -711,7 +711,7 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或测试配置时，先释放旧部署，再用第二阶段生成新环境。
 
-完整 nightly 对比[成本连接重排](../guides/deployment/cluster.md#cbo-controls)时，用同一基础包分别安装两次。第一轮在上述 `install_deploy.py` 命令上追加 `--nightly-cbo-join-reorder off`，执行并结束该部署后，第二轮安装时改用 `--nightly-cbo-join-reorder on`。每轮照常用 `run_tests.py --nightly --nightly-deployment` 消费对应部署。两组均显式开启 Master 的 CBO 和 AQE，重排选择记录在 `nightly-config.json` 的 `cbo_join_reorder`、报告流程和独立系列中。未指定此参数时沿用生产默认值和原报告系列。该参数仅用于完整 nightly 的安装阶段。
+完整 nightly 对比[成本连接重排](../guides/deployment/cluster.md#cbo-controls)时，用同一基础包分别安装两次。第一轮在上述 `install_deploy.py` 命令上追加 `--nightly-cbo-join-reorder off`，执行并结束该部署后，第二轮安装时改用 `--nightly-cbo-join-reorder on`。每轮照常用 `run_tests.py --nightly --nightly-deployment` 消费对应部署。两组均显式开启 Master 的 CBO 和 AQE，重排选择记录在 `nightly-config.json` 的 `cbo_join_reorder`、报告流程和独立系列中。未指定此参数时沿用生产默认值和原报告系列。跨版本比较时须核对各自的 Master 默认值。该参数仅用于完整 nightly 的安装阶段。
 
 部署结束后，既有资源登记转交给运行中的本次实例，仍占用相应 CPU、内存及端口；执行阶段领取同一登记，拒绝重复消费或参数冲突。未启动测试时可显式取消：
 

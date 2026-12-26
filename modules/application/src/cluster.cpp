@@ -130,6 +130,7 @@ bool run_cluster_cli(int argc,char **argv) {
         lemo::NativeOptimizerOptions native_optimizer;
         // Only Master opts in by default. Standalone sessions keep the SQLConf default.
         native_optimizer.cbo_enabled = true;
+        native_optimizer.cbo_join_reorder_enabled = true;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         const lemo::NativePlanningOptions defaults;

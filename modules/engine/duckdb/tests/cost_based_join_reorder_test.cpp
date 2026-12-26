@@ -4,6 +4,7 @@
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -404,6 +405,52 @@ TEST(CatalystCostBasedJoinReorder, ProtectIndependentAttachmentsWithoutKeyStats)
             check(top_join(kept)->right() == trunk && std::string(last.outcome) == "performed",
                 "a pre-existing pair is not a new branch");
         }
+    });
+}
+
+TEST(CatalystCostBasedJoinReorder, DeferUnestimatedEdgeAndKeepBothIndependentLookups) {
+    lemo::test::physical::owner_run([] {
+        Fixture f;
+        const auto a = attr("a"), b = attr("b"), x = attr("x"), y = attr("y");
+        const auto left = source(1000, 12000, {{a, {}}});
+        const auto right = source(1000000, 12000000, {{b, {}}});
+        // Each lookup supplies a separate key, like the week obtained from
+        // a date lookup. Its equality is not implied by the other three.
+        const auto x_key = attr("x_key"), y_key = attr("y_key");
+        const auto small = source(2, 32, {{x_key, {}}, {x, {}}});
+        const auto other = source(3, 48, {{y_key, {}}, {y, {}}});
+        const auto ab = f.eq(a, b), ax = f.eq(a, x_key), by = f.eq(b, y_key), xy = f.eq(x, y);
+        const auto original = project({b, a}, join(join(join(left, right, ab), small, ax), other,
+            planning_node<c::And>(by, xy)));
+        // X-Y alone is cheapest (6 rows). Even (A-X)-Y would cost less than
+        // B-Y. Neither should displace the independent A-X and B-Y lookups.
+        const auto result = planning_node<c::CostBasedJoinReorder>(enabled())->apply(original);
+        assert_closed(result, {ab, ax, by, xy}, {b, a});
+        const auto *root = top_join(result);
+        ASSERT_TRUE(root && top_join(root->left()) && top_join(root->right()));
+        const auto conditions = c::PredicateHelper::split_conjunctive_predicates(*root->condition());
+        EXPECT_TRUE(c::ExpressionSet(conditions) == c::ExpressionSet({ab, xy}));
+        EXPECT_TRUE((*top_join(root->left())->condition())->semantic_equals(*ax));
+        EXPECT_TRUE((*top_join(root->right())->condition())->semantic_equals(*by));
+
+        // A residual cannot add a hash key. Nor can two lookups of A
+        // constrain its join with B, even if the lookup keys are equal.
+        const auto residual = planning_node<c::Not>(xy);
+        const auto no_key = project({b, a}, join(join(join(left, right, ab), small, ax), other,
+            planning_node<c::And>(by, residual)));
+        static thread_local c::JoinReorderTrace last;
+        c::JoinReorderTrace::Scope trace([](const auto &record) noexcept { last = record; });
+        const auto kept = planning_node<c::CostBasedJoinReorder>(enabled())->apply(no_key);
+        assert_closed(kept, {ab, ax, by, residual}, {b, a});
+        EXPECT_TRUE(kept->fast_equals(*no_key));
+        EXPECT_EQ(std::string(last.outcome), "unestimated_branch");
+        const auto ay = f.eq(a, y_key);
+        const auto same_side = project({b, a}, join(join(join(left, right, ab), small, ax), other,
+            planning_node<c::And>(ay, xy)));
+        const auto unchanged = planning_node<c::CostBasedJoinReorder>(enabled())->apply(same_side);
+        assert_closed(unchanged, {ab, ax, ay, xy}, {b, a});
+        EXPECT_TRUE(unchanged->fast_equals(*same_side));
+        EXPECT_EQ(std::string(last.outcome), "unestimated_branch");
     });
 }
 
