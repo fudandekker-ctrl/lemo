@@ -1010,7 +1010,7 @@ ExpressionBuilder、BinaryPredicate/StaticInvoke的BLOB描述链及默认函数�
 | Ascii | 绑定原生ascii(VARCHAR)，首个Unicode codepoint、空串0，不仅是ASCII字节；不自造非法UTF-8修复策略 |
 | Chr | 接受原生integral候选，实际重载/隐式cast由binder决定；固定原生重载为INTEGER→VARCHAR。保留完整Unicode codepoint、非法/负数抛错；不复制Spark LONG的负数空串或低8位截断。例353为š、256为Ā，与源结果a/NUL有意不同 |
 
-三个长度节点采用DuckDB BIGINT结果，不套Spark IntegerType或32位溢出。Chr不因Spark LONG合同而在框架中隐式窄化所有BIGINT；绑定失败仍正常报告。已读固定 DuckDB v2.0.0 `src/function/scalar/string/length.cpp:19–138,285–373`、`extension/core_functions/scalar/string/ascii.cpp`/`chr.cpp`、`string_common.hpp:29–41`及utf8proc_wrapper的codepoint校验；字符、字节、NULL、异常均沿原生计算。长度和ascii内核不添加collation trim/lower准备，输入collation仍属于完整原生类型。
+三个长度节点采用 DuckDB BIGINT 结果。查询入口的 INTEGER 转换独立于节点，见[方言和物理签名选择](planning-kernel.md)。Chr不因Spark LONG合同而在框架中隐式窄化所有BIGINT；绑定失败仍正常报告。已读固定 DuckDB v2.0.0 `src/function/scalar/string/length.cpp:19–138,285–373`、`extension/core_functions/scalar/string/ascii.cpp`/`chr.cpp`、`string_common.hpp:29–41`及utf8proc_wrapper的codepoint校验；字符、字节、NULL、异常均沿原生计算。长度和ascii内核不添加collation trim/lower准备，输入collation仍属于完整原生类型。
 
 [0011补丁](../../patches/duckdb/0011-bit-length-blob.patch)仅给原生BitLengthFun增加BLOB签名，复用既有BitLenOperator、BIGINT结果、DEFAULT_NULL_HANDLING与BitLengthPropagateStats；直接读BLOB字节，不转VARCHAR或解释UTF-8。未修改原BIT重载。补丁纳入固定依赖配方，构建身份20；旧只读包不原地修改。
 

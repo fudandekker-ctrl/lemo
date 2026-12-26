@@ -679,10 +679,14 @@ def explain_window_argument(binary, root, settings):
     assert 'udf logical=DIVIDE physical=main./ kernel=GuardedFloatingError' in result.stdout, result.stdout
     for window in ("", " OVER ()"):
         result = run_metadata_sql(binary, settings,
-            f"EXPLAIN SELECT CORR(CAST(amount AS DOUBLE), CAST(amount AS DOUBLE)){window} FROM slice_source")
+            f"EXPLAIN SELECT CORR(CAST(amount AS DOUBLE), CAST(amount AS DOUBLE)){window}, "
+            f"SKEWNESS(CAST(amount AS DOUBLE)){window}, KURTOSIS(CAST(amount AS DOUBLE)){window} FROM slice_source")
         assert result.returncode == 0, (result.stdout, result.stderr)
         expected = 'udf logical=CORR physical=main.corr_null kernel=Aggregate inputs=DOUBLE,DOUBLE'
         assert result.stdout.count(expected) == 1, result.stdout
+        for logical in ("SKEWNESS", "KURTOSIS"):
+            expected = f"udf logical={logical} physical=main.{logical.lower()}_pop kernel=Aggregate inputs=DOUBLE"
+            assert result.stdout.count(expected) == 1, result.stdout
 
 
 def list_reset_config(binary, root, settings):

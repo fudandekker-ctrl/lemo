@@ -20,6 +20,8 @@ NativeScalarSelection describe_catalog(Id id, size_t arity, udf::Dialect dialect
     const auto native = udf::select(op, arity, {dialect, domain}, providers);
     return {op.name, std::string("main.") + native, kernel};
 }
+NativeScalarSelection pattern_selection(udf::Dialect dialect, bool negated);
+std::optional<NativeScalarSelection> like_selection(const catalyst::NativeScalarFunction &);
 std::optional<NativeScalarSelection> string_unary_selection(const catalyst::NativeScalarFunction &);
 std::optional<NativeScalarSelection> string_predicate_selection(const catalyst::NativeScalarFunction &);
 std::optional<NativeScalarSelection> case_conversion_selection(const catalyst::NativeScalarFunction &);

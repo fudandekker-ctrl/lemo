@@ -1,5 +1,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
+#include <algorithm>
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb/execution/expression_executor.hpp>
@@ -198,6 +200,13 @@ void multi_matrix(Fixture &f) {
     for(int kind=0;kind<4;++kind)for(const auto &ps:patterns){
         auto expression=lemo::bind_native_multi_like(f.connection,multi(kind,a,ps));
         check(expression->node_name()==multi(kind,a,ps)->node_name(),"native qualification retains concrete source class");
+        const auto selected = lemo::native_scalar_selection(*expression->function());
+        const char *logical[] = {"LIKE ALL", "NOT LIKE ALL", "LIKE ANY", "NOT LIKE ANY"};
+        std::string physical = "main.list_transform";
+        if (std::any_of(ps.begin(), ps.end(), [](const auto &p) { return p.has_value(); }))
+            physical += kind % 2 ? "+main.not_like_escape" : "+main.like_escape";
+        check(selected && selected->logical_name == logical[kind] && selected->native_name == physical &&
+            selected->kernel == lemo::NativeScalarKernel::Expression, "MultiLike reports only the selected kernels");
         std::string body=kind<2?"true":"false";
         for(const auto &p:ps){std::string term=p?"like_escape(a,"+sql_text(*p)+",chr(92))":"NULL::BOOLEAN";if(kind%2)term="NOT ("+term+")";body="("+body+(kind<2?" AND ":" OR ")+term+")";}
         auto expected=sql_results(f,"SELECT CASE WHEN a IS NULL THEN NULL ELSE "+body+" END FROM (VALUES ('foo'),('bar'),(''),('三重的'),(NULL::VARCHAR)) t(a)");

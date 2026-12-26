@@ -1,10 +1,11 @@
 #pragma once
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/scalar_selection.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 
 namespace lemo::aggregate_detail {
 // Diagnostic only. The caller authenticates the definition before reporting it.
-const char *statistic_logical_name(const catalyst::NativeAggregateFunction &);
+std::optional<NativeScalarSelection> statistic_selection(const catalyst::NativeAggregateFunction &);
 struct AggregateInspection {
     std::string identity;
     bool intrinsic_filter;

@@ -1,4 +1,8 @@
 #include "udf_context.hpp"
+#include "mapped_scalar.hpp"
+#include "../shared/binding_selection.hpp"
+#include <core_functions/scalar/blob_functions.hpp>
+#include <core_functions/scalar/date_functions.hpp>
 #include "native_read_validation_trace.hpp"
 #include <limits>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
@@ -66,21 +70,36 @@ namespace {
 // The existing Catalyst nodes freeze the semantic arguments (including
 // MIME chunking). Only their native expression builders are selected here.
 enum class LocalOp { Base64, LastDay };
+using binding_detail::FixedScalar;
+using binding_detail::ScalarParameter;
+using binding_detail::ScalarResult;
+constexpr FixedScalar base64_kernel{"to_base64",
+    {binding_detail::single_function_family<d::ToBase64Fun::GetFunction>,
+        {{ScalarParameter::PlainBlob}, ScalarResult::PlainText}, binding_detail::strict_infallible}};
+constexpr FixedScalar last_day_kernel{"last_day", {d::LastDayFun::GetFunctions,
+    {{ScalarParameter::PlainDate}, ScalarResult::PlainDate}, binding_detail::strict_fallible, {}, false,
+    binding_detail::ScalarBindData::None, binding_detail::ScalarFamilyCheck::SelectedOverload}};
 struct LocalProvider {
-    const char *name;
+    FixedScalar scalar;
     bool chunked = false;
-    constexpr bool valid_for(LocalOp op) const { return name && *name && (!chunked || op == LocalOp::Base64); }
+    constexpr bool valid_for(LocalOp op) const {
+        return scalar.valid_for(op) && scalar.mapped.signature.arity() == 1 && (!chunked || op == LocalOp::Base64);
+    }
 };
 constexpr udf::LogicalUdf<LocalOp> local_ops[] = {
     {LocalOp::Base64, "BASE64", 1, 1, udf::domains(udf::Domain::Standard, udf::Domain::Chunked)},
     {LocalOp::LastDay, "LAST_DAY", 1, 1},
 };
 constexpr udf::PhysicalUdf<LocalOp, LocalProvider> local_providers[] = {
-    {LocalOp::Base64, {"to_base64"}},
-    {LocalOp::Base64, {"to_base64", true}, {udf::Domain::Chunked}},
-    {LocalOp::LastDay, {"last_day"}},
+    {LocalOp::Base64, {base64_kernel}},
+    {LocalOp::Base64, {base64_kernel, true}, {udf::Domain::Chunked}},
+    {LocalOp::LastDay, {last_day_kernel}},
 };
 static_assert(udf::complete(local_ops, local_providers));
+const LocalProvider &local_provider(d::Connection &connection, LocalOp op, bool chunked = false) {
+    return udf::select(udf::lookup(local_ops, op), 1, {binding_detail::udf_dialect(connection),
+        chunked ? udf::Domain::Chunked : udf::Domain::Standard}, local_providers);
+}
 
 enum class SetOp { FindInSet };
 struct SetProvider {
@@ -93,6 +112,9 @@ constexpr udf::PhysicalUdf<SetOp, SetProvider> set_providers[] = {
     {SetOp::FindInSet, {d::StringSplitFun::GetFunction, d::ListPositionFun::GetFunction}},
 };
 static_assert(udf::complete(set_ops, set_providers));
+const SetProvider &set_provider(d::Connection &connection, size_t arity) {
+    return udf::select(set_ops[0], arity, {binding_detail::udf_dialect(connection)}, set_providers);
+}
 
 d::ExpressionType comparison_operation(const c::BinaryComparison &expression) {
     if (dynamic_cast<const c::EqualTo *>(&expression)) return d::ExpressionType::COMPARE_EQUAL;
@@ -1289,18 +1311,10 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
         if(!base64->resolved() || base64->child()->data_type().HasAlias() ||
             base64->child()->data_type().HasExtensionInfo() || base64->child()->type_annotations())
             throw std::invalid_argument("Base64 native execution requires prepared BLOB input");
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        auto input=compile_child(base64->child());
-        // Bind against a value slot, as for other fixed native intrinsics.
-        // Catalog NULL folding must not turn this computed VARCHAR into a
-        // STRING_LITERAL binding merely because the original input is NULL.
-        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BLOB,0));
-        const auto domain = base64->chunk_base64() ? udf::Domain::Chunked : udf::Domain::Standard;
-        const auto &provider = udf::select(udf::lookup(local_ops, LocalOp::Base64), arguments.size(),
-            {binding_detail::udf_dialect(connection_), domain}, local_providers);
-        auto encoded = bind_native_scalar(connection_, "main", provider.name, std::move(arguments));
-        if(encoded->GetReturnType()!=d::LogicalType::VARCHAR)
-            throw std::logic_error("Base64 native encoding changed its VARCHAR result");
+        auto input = compile_child(base64->child());
+        const auto &provider = local_provider(connection_, LocalOp::Base64, base64->chunk_base64());
+        // Bind a placeholder so that a NULL input still produces a computed VARCHAR.
+        auto encoded = provider.scalar.bind_slots(connection_, {{d::LogicalType::BLOB}});
         if(!provider.chunked)result=std::move(encoded);
         else {
             // MIME output is ASCII. Native regexp chunks it into consecutive
@@ -1338,8 +1352,8 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
         }
         if(!d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())
             throw std::invalid_argument("FindInSet binary native execution requires an empty default collation");
-        const auto &provider = udf::select(set_ops[0], find->children().size(),
-            {binding_detail::udf_dialect(connection_)}, set_providers);
+        const auto &provider = set_provider(connection_, find->children().size());
+
         auto word=compile_child(find->left());
         CompilationScope word_scope;word_scope.parent=&scope;word_scope.slots={d::LogicalType::VARCHAR};
         auto set=compile_bound(find->right(),word_scope);
@@ -1782,13 +1796,8 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_ari
         if (!last->resolved() || type != d::LogicalType::DATE || type.HasAlias() ||
                 type.HasExtensionInfo() || last->child()->type_annotations())
             throw std::invalid_argument("LastDay native execution requires prepared DATE input");
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
-        const auto &provider = udf::select(udf::lookup(local_ops, LocalOp::LastDay), arguments.size(),
-            {binding_detail::udf_dialect(connection_)}, local_providers);
-        auto body = bind_native_scalar(connection_, "main", provider.name, std::move(arguments));
-        if (body->GetReturnType() != d::LogicalType::DATE)
-            throw std::logic_error("LastDay native result differs from DATE");
+        const auto &provider = local_provider(connection_, LocalOp::LastDay);
+        auto body = provider.scalar.bind_slots(connection_, {{d::LogicalType::DATE}});
         result = bind_native_lambda_invoke(connection_, compile_child(last->child()), std::move(body));
         if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
             result = d::ExpressionBarrier::Wrap(std::move(result));
@@ -2248,4 +2257,24 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
     return CompileMatch(std::move(result));
 }
 
+std::optional<NativeScalarSelection> binding_detail::local_selection(d::Connection &connection,
+        const c::Expression &expression) {
+    const auto describe = [&](LocalOp op, bool chunked) {
+        const auto &provider = local_provider(connection, op, chunked);
+        auto selected = provider.scalar.selection(udf::lookup(local_ops, op).name);
+        if (provider.chunked) selected.kernel = NativeScalarKernel::Expression;
+        return selected;
+    };
+    if (const auto *node = dynamic_cast<const c::Base64 *>(&expression))
+        return describe(LocalOp::Base64, node->chunk_base64());
+    if (const auto *node = dynamic_cast<const c::Base64Encode *>(&expression))
+        return describe(LocalOp::Base64, node->chunk_base64());
+    if (dynamic_cast<const c::LastDay *>(&expression)) return describe(LocalOp::LastDay, false);
+    if (dynamic_cast<const c::FindInSet *>(&expression)) {
+        (void)set_provider(connection, expression.children().size());
+        return NativeScalarSelection{set_ops[0].name, std::string("main.") + d::StringSplitFun::Name +
+            "+main." + d::ListPositionFun::Name, NativeScalarKernel::Expression};
+    }
+    return {};
+}
 } // namespace lemo

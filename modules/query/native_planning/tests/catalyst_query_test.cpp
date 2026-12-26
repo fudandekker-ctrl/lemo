@@ -12,6 +12,8 @@
 #include "lemo/duckdb/semantic.hpp"
 #include "lemo/native_planning/query.hpp"
 #include <duckdb/common/enums/dialect_compatibility_mode.hpp>
+#include <duckdb/common/string_util.hpp>
+#include <map>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
@@ -130,10 +132,11 @@ c::LogicalPlan::Ptr build_readable_query(d::Connection &connection,const NativeQ
     auto access=execution::CurrentAccess::get();
     return build_catalyst_query(connection,query,make_native_fixed_read_builder(access,std::move(fixed)));
 }
-c::LogicalPlan::Ptr admitted_scalar_query(d::Connection &connection,const NativeQuery &query) {
+c::LogicalPlan::Ptr admitted_scalar_query(d::Connection &connection, const NativeQuery &query,
+        std::string *bindings = nullptr) {
     auto plan=build_readable_query(connection,query);
     validate_native_analyzer_read_plan(connection,plan);
-    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before, {}, bindings);
     return plan;
 }
 // Keep Filter/Sort/Project intact while supplying already admitted scan slots.
@@ -9642,6 +9645,82 @@ void register_scalar_contract_cases() {
                 verify(change, false);
                 CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
                 EXPECT_EQ(compiler.evaluate_constant(root), d::Value("BACDxx"));
+            }
+        });
+    });
+    register_ingress("scalar_registry_explain_coverage", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection origin(fixture.database);
+            freeze_native_binding_environment(origin);
+            for (const auto &sample : cases::samples()) {
+                SCOPED_TRACE(sample.name);
+                const std::string_view name(sample.name);
+                const auto query = scalar_constant_query(cases::call(sample.name, sample.arguments,
+                    encode_duckdb_type(sample.expected.type())));
+                std::string summary;
+                admitted_scalar_query(origin, decode_native_query(encode_native_query(query)), &summary);
+                // These five spellings lower to Catalyst operators with no UDF.
+                if (name == "not" || name == "in" || name == "not_in" || name == "null_if" || name == "distinct_from") {
+                    EXPECT_TRUE(summary.empty()) << summary;
+                    continue;
+                }
+                // Require the outer operation, even when the sample also
+                // contains another function such as ENCODE_UTF8.
+                static const std::map<std::string_view, std::string> aliases{
+                    {"base64_chunked", "BASE64"}, {"btrim", "TRIM"}, {"ceiling", "CEIL"},
+                    {"char_length", "LENGTH"}, {"concat_operator", "||"}, {"log", "LOG10"},
+                    {"is_fixed_point_text", "REGEXP_FULL_MATCH"}, {"is_integer_text", "REGEXP_FULL_MATCH"},
+                    {"is_floating_point_text", "REGEXP_FULL_MATCH"}, {"mod", "REMAINDER"},
+                    {"not_like", "LIKE"}, {"power", "POW"}, {"round_even", "BROUND"},
+                    {"sign", "SIGNUM"}, {"strpos", "INSTR"}, {"substring", "Substring"}};
+                const auto alias = aliases.find(name);
+                const auto logical = alias == aliases.end() ? d::StringUtil::Upper(std::string(name)) : alias->second;
+                EXPECT_NE(summary.find("udf logical=" + logical + " physical="), std::string::npos) << summary;
+                const auto expect = [&](const char *line) { EXPECT_NE(summary.find(line), std::string::npos) << summary; };
+                if (name == "like" || name == "not_like") expect("logical=LIKE physical=main.like_escape kernel=Template");
+                if (name == "substring") expect("logical=Substring physical=main.substring kernel=Template");
+                if (name == "replace") expect("logical=REPLACE physical=main.replace kernel=Template");
+                if (name == "last_day") expect("logical=LAST_DAY physical=main.last_day kernel=Catalog");
+                if (name == "base64") expect("logical=BASE64 physical=main.to_base64 kernel=Catalog");
+                if (name == "base64_chunked") expect("logical=BASE64 physical=main.to_base64 kernel=Expression");
+                if (name == "find_in_set") expect("logical=FIND_IN_SET physical=main.string_split+main.list_position kernel=Expression");
+                if (name == "least") expect("logical=LEAST physical=main.least kernel=Catalog");
+                if (name == "greatest") expect("logical=GREATEST physical=main.greatest kernel=Catalog");
+            }
+        });
+    });
+    register_ingress("scalar_length_dialect_and_input_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const auto text = cases::text("花");
+            const auto blob = cases::call("encode_utf8", {text}, {LogicalTypeId::Blob});
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                auto query = scalar_constant_query(text);
+                query.dialect = dialect;
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                const auto check = [&](const char *name, const Expression &arg, const char *physical, int expected) {
+                    SCOPED_TRACE(name);
+                    auto input = scalar_constant_query(cases::call(name, {arg}, {LogicalTypeId::Integer}));
+                    input.dialect = dialect;
+                    std::string summary;
+                    const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(input)), &summary);
+                    EXPECT_NE(summary.find(std::string("physical=main.") + physical + " kernel=Catalog inputs=" +
+                        (arg == text ? "VARCHAR" : "BLOB")), std::string::npos) << summary;
+                    const auto project = planning_cast<const c::Project>(plan);
+                    const auto root = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                    EXPECT_EQ(root->data_type(), d::LogicalType::INTEGER);
+                    EXPECT_EQ(compiler.evaluate_constant(root), d::Value::INTEGER(expected));
+                };
+                check("length", text, dialect == NativeQueryDialect::Postgres174V1 ? "char_length" : "length", 1);
+                check("length", blob, "octet_length", 3);
+                check("octet_length", text, "strlen", 3);
+                check("octet_length", blob, "octet_length", 3);
+                check("bit_length", text, "bit_length", 24);
+                check("bit_length", blob, "bit_length", 24);
             }
         });
     });

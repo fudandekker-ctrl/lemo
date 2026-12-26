@@ -1,7 +1,5 @@
 #include "udf_context.hpp"
-#include "scalar_arguments.hpp"
-#include "scalar_behavior.hpp"
-#include "../shared/scalar_signature.hpp"
+#include "mapped_scalar.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
@@ -57,92 +55,147 @@ using binding_detail::ScalarSignature;
 using binding_detail::ScalarParameter;
 using binding_detail::ScalarResult;
 
-template<auto Factory>
-duckdb::ScalarFunctionSet single_function_family() {
-    return duckdb::ScalarFunctionSet(Factory());
+using binding_detail::MappedScalar;
+using binding_detail::ScalarBindData;
+using binding_detail::single_function_family;
+using binding_detail::strict_fallible;
+using binding_detail::strict_infallible;
+} // namespace
+
+namespace binding_detail {
+duckdb::unique_ptr<duckdb::Expression> MappedScalar::bind(duckdb::Connection &connection, const char *name,
+        ScalarInputs inputs) const {
+    auto physical = arguments.apply(std::move(inputs));
+    duckdb::unique_ptr<duckdb::Expression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName("system", "main", duckdb::Identifier(name)));
+        if (require_empty_collation &&
+                !duckdb::Settings::Get<duckdb::DefaultCollationSetting>(*connection.context).empty())
+            throw std::invalid_argument(std::string(name) + " callable requires an empty default collation");
+        const auto expected = family();
+        if (!entry.internal) throw std::invalid_argument("mapped scalar requires a system builtin");
+        duckdb::FunctionBinder binder(*connection.context);
+        duckdb::ErrorData error;
+        const auto check = [&](size_t actual_index, size_t fixed_index) {
+            const auto &actual = entry.functions.GetFunctionByOffset(actual_index);
+            const auto &fixed = expected.GetFunctionByOffset(fixed_index);
+            if (!(actual->GetCallbacks() == fixed->GetCallbacks()) ||
+                    !(actual->GetProperties() == fixed->GetProperties()) ||
+                    !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
+                throw std::invalid_argument("mapped scalar requires the fixed native builtin");
+        };
+        if (family_check == ScalarFamilyCheck::SelectedOverload) {
+            // ICU extends last_day with TIMESTAMPTZ. Authenticate the exact
+            // overload before invoking any catalog bind callback.
+            const auto actual = binder.BindFunction(entry.name, entry.functions, physical, {}, error);
+            if (!actual.IsValid()) error.Throw();
+            const auto fixed = binder.BindFunction(entry.name, expected, physical, {}, error);
+            if (!fixed.IsValid()) error.Throw();
+            check(actual.GetIndex(), fixed.GetIndex());
+        } else {
+            if (entry.functions.Size() != expected.functions.size())
+                throw std::invalid_argument("mapped scalar builtin family changed");
+            for (size_t i = 0; i < expected.functions.size(); ++i) check(i, i);
+        }
+        result = binder.BindScalarFunction(entry, std::move(physical), error);
+        if (!result) error.Throw();
+    });
+    return result;
 }
 
-// CONCAT_WS and REGEXP_FULL_MATCH carry native bind data. Compare
-// the restored template with a fresh binding in the frozen environment.
-enum class ScalarBindData { None, CompareNative };
-struct MappedScalar {
-    decltype(&duckdb::TrimFun::GetFunctions) family;
-    ScalarSignature signature;
-    binding_detail::ScalarBehavior behavior;
-    ScalarArgumentMap arguments = {};
-    bool require_empty_collation = false;
-    ScalarBindData bind_data = ScalarBindData::None;
-
-    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &connection, const char *name,
-            ScalarInputs inputs) const {
-        auto physical = arguments.apply(std::move(inputs));
-        duckdb::unique_ptr<duckdb::Expression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-                duckdb::QualifiedName("system", "main", duckdb::Identifier(name)));
-            if (require_empty_collation &&
-                    !duckdb::Settings::Get<duckdb::DefaultCollationSetting>(*connection.context).empty())
-                throw std::invalid_argument(std::string(name) + " callable requires an empty default collation");
-            const auto expected = family();
-            if (!entry.internal || entry.functions.Size() != expected.functions.size())
-                throw std::invalid_argument("mapped scalar builtin family changed");
-            for (size_t i = 0; i < expected.functions.size(); ++i) {
-                const auto &actual = entry.functions.GetFunctionByOffset(i);
-                const auto &fixed = expected.GetFunctionByOffset(i);
-                if (!(actual->GetCallbacks() == fixed->GetCallbacks()) ||
-                        !(actual->GetProperties() == fixed->GetProperties()) ||
-                        !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                    throw std::invalid_argument("mapped scalar requires the fixed native builtin");
-            }
-            duckdb::FunctionBinder binder(*connection.context);
-            duckdb::ErrorData error;
-            result = binder.BindScalarFunction(entry, std::move(physical), error);
-            if (!result) error.Throw();
-        });
-        return result;
-    }
-
-    void qualify(const duckdb::Expression &expression, size_t arity, bool is_template) const {
-        const auto count = arguments.physical_arity(arity);
-        const auto expected = family();
-        if (!signature.accepts_arity(arity) || !count || !expression.GetReturnType().EqualsIncludingCollation(signature.native_result()))
-            throw std::invalid_argument("mapped scalar result type or arity changed");
-        // Actual arguments can trigger DuckDB's strict NULL folding. The
-        // placeholder template must always retain its authenticated slots.
-        const auto *constant = dynamic_cast<const duckdb::BoundConstantExpression *>(&expression);
-        if (!is_template && behavior.propagates_nulls() && constant && constant->GetValue().IsNull()) return;
-        const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
-        if (!function || function->GetChildren().size() != count ||
-                bool(function->BindInfo()) != (bind_data == ScalarBindData::CompareNative))
-            throw std::invalid_argument("mapped scalar root changed");
-        behavior.qualify(*function);
-        if (is_template && !arguments.matches(function->GetChildren(), arity))
-            throw std::invalid_argument("mapped scalar input slot or literal changed");
-        const auto &actual = function->Function();
-        const auto &overload = actual.GetDefinition()->GetSignature();
-        if ((!signature.variadic() && overload.GetPositionalParameterCount() != count) ||
-                !overload.GetReturnType().EqualsIncludingCollation(signature.native_result()))
-            throw std::invalid_argument("mapped scalar overload shape changed");
-        for (size_t i = 0; i < count; ++i) {
-            const auto source = arguments.source_at(i);
-            const auto *slot = std::get_if<binding_detail::InputSlot>(&source);
-            const auto type = slot ? signature.input_type(slot->index) : duckdb::LogicalType::VARCHAR;
-            // CONCAT_WS declares ANY for the value and tail. Check the full
-            // catalog signature below and the actual post-bind slot here.
-            if ((!signature.variadic() && !overload.GetParameter(i).GetType().EqualsIncludingCollation(type)) ||
-                    !function->GetChildren()[i]->GetReturnType().EqualsIncludingCollation(type))
-                throw std::invalid_argument("mapped scalar input type changed");
+void MappedScalar::qualify(const duckdb::Expression &expression, size_t arity, bool is_template,
+        const std::vector<catalyst::AnnotatedType> *prepared) const {
+    const auto count = arguments.physical_arity(arity);
+    const auto expected = family();
+    if (!signature.accepts_arity(arity) || !count || !(prepared ? expression.GetReturnType() == signature.native_result()
+            : expression.GetReturnType().EqualsIncludingCollation(signature.native_result())))
+        throw std::invalid_argument("mapped scalar result type or arity changed");
+    // Actual arguments can trigger DuckDB's strict NULL folding. The
+    // placeholder template must always retain its authenticated slots.
+    const auto *constant = dynamic_cast<const duckdb::BoundConstantExpression *>(&expression);
+    if (!is_template && behavior.propagates_nulls() && constant && constant->GetValue().IsNull()) return;
+    const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+    if (!function || function->GetChildren().size() != count ||
+            bool(function->BindInfo()) != (bind_data == ScalarBindData::CompareNative))
+        throw std::invalid_argument("mapped scalar root changed");
+    behavior.qualify(*function);
+    if (is_template && !prepared && !arguments.matches(function->GetChildren(), arity))
+        throw std::invalid_argument("mapped scalar input slot or literal changed");
+    const auto &actual = function->Function();
+    const auto &overload = actual.GetDefinition()->GetSignature();
+    if ((!signature.variadic() && overload.GetPositionalParameterCount() != count) ||
+            !overload.GetReturnType().EqualsIncludingCollation(signature.native_result()))
+        throw std::invalid_argument("mapped scalar overload shape changed");
+    for (size_t i = 0; i < count; ++i) {
+        const auto source = arguments.source_at(i);
+        const auto *slot = std::get_if<binding_detail::InputSlot>(&source);
+        const auto type = slot ? signature.input_type(slot->index) : duckdb::LogicalType::VARCHAR;
+        // CONCAT_WS declares ANY for the value and tail. Check the full
+        // catalog signature below and the actual post-bind slot here.
+        if ((!signature.variadic() && !overload.GetParameter(i).GetType().EqualsIncludingCollation(type)) ||
+                !(prepared ? function->GetChildren()[i]->GetReturnType() == type
+                       : function->GetChildren()[i]->GetReturnType().EqualsIncludingCollation(type)))
+            throw std::invalid_argument("mapped scalar input type changed");
+        if (prepared) {
+            // Collation and cast wrappers are native. Each must still
+            // consume exactly its own original reference, once.
+            size_t references = 0;
+            duckdb::ExpressionIterator::VisitExpression<duckdb::BoundReferenceExpression>(
+                *function->GetChildren()[i], [&](const duckdb::BoundReferenceExpression &ref) {
+                    if (ref.Index() != i || !ref.GetReturnType().EqualsIncludingCollation(prepared->at(i).native_type))
+                        throw std::invalid_argument("prepared scalar input reference changed");
+                    ++references;
+                });
+            if (references != 1) throw std::invalid_argument("prepared scalar input multiplicity changed");
         }
-        for (size_t i = 0; i < expected.functions.size(); ++i) {
-            const auto &fixed = expected.GetFunctionByOffset(i);
-            if (overload.IsSameOverload(fixed->GetSignature()) &&
-                    actual.GetCallbacks() == fixed->GetCallbacks() &&
-                    actual.GetProperties() == fixed->GetProperties()) return;
-        }
-        throw std::invalid_argument("mapped scalar differs from the fixed native overload");
     }
-};
+    for (size_t i = 0; i < expected.functions.size(); ++i) {
+        const auto &fixed = expected.GetFunctionByOffset(i);
+        if (overload.IsSameOverload(fixed->GetSignature()) &&
+                actual.GetCallbacks() == fixed->GetCallbacks() &&
+                actual.GetProperties() == fixed->GetProperties()) return;
+    }
+    throw std::invalid_argument("mapped scalar differs from the fixed native overload");
+}
 
+duckdb::unique_ptr<duckdb::Expression> FixedScalar::bind_slots(duckdb::Connection &connection,
+        const std::vector<catalyst::AnnotatedType> &types) const {
+    if (!mapped.signature.accepts_arity(types.size())) throw std::invalid_argument("fixed scalar arity changed");
+    ScalarInputs slots;
+    for (size_t i = 0; i < types.size(); ++i)
+        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(types[i].native_type, i));
+    auto result = mapped.bind(connection, name, std::move(slots));
+    mapped.qualify(*result, types.size(), true, &types);
+    return result;
+}
+
+bool direct_slots(const duckdb::Expression &expression, size_t arity) {
+    const auto *function = dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+    if (!function || function->GetChildren().size() != arity) return false;
+    for (size_t i = 0; i < arity; ++i) {
+        const auto *ref = dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
+        if (!ref || ref->Index() != i) return false;
+    }
+    return true;
+}
+
+duckdb::unique_ptr<duckdb::Expression> restore_fixed_scalar(duckdb::Connection &connection,
+        const FixedScalar &provider, const std::vector<catalyst::AnnotatedType> &types,
+        const NativeExpressionSnapshot &snapshot, bool direct, bool propagates_nulls) {
+    auto current = provider.bind_slots(connection, types);
+    if (direct_slots(*current, types.size()) != direct || current->PropagatesNullValues() != propagates_nulls ||
+            !same_snapshot(snapshot, snapshot_native_expression(connection, *current)))
+        throw std::invalid_argument(std::string(provider.name) + " native binding environment changed");
+    auto restored = restore_native_expression(connection, snapshot);
+    provider.mapped.qualify(*restored, types.size(), true, &types);
+    if (!same_string_kernels(*current, *restored))
+        throw std::invalid_argument(std::string(provider.name) + " native kernel changed");
+    return restored;
+}
+} // namespace binding_detail
+
+namespace {
 enum class ExtractOp { DatePart };
 constexpr udf::LogicalUdf<ExtractOp> extract_ops[] = {{ExtractOp::DatePart, "DATE_EXTRACT", 2, 2}};
 constexpr udf::PhysicalUdf<ExtractOp, const char *> extract_providers[] = {{ExtractOp::DatePart, "date_part"}};
@@ -423,12 +476,6 @@ using Param = ScalarParameter;
 constexpr ScalarSignature unary_text{{Param::PlainText}, ScalarResult::PlainText};
 constexpr ScalarSignature binary_text{{Param::PlainText, Param::PlainText}, ScalarResult::PlainText};
 constexpr binding_detail::ScalarArgument space_trim[] = {binding_detail::InputSlot{0}, binding_detail::FixedText{" "}};
-constexpr binding_detail::ScalarBehavior strict_infallible{
-    duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
-    duckdb::FunctionErrors::CANNOT_ERROR, binding_detail::ScalarFolding::ConstantInputs};
-constexpr binding_detail::ScalarBehavior strict_fallible{
-    duckdb::FunctionNullHandling::DEFAULT_NULL_HANDLING, duckdb::FunctionStability::CONSISTENT,
-    duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs};
 constexpr ScalarSignature pattern_signature{
     {Param::PlainText, Param::PlainText, Param::PlainText}, ScalarResult::PlainBoolean};
 constexpr MappedScalar like_overloads[] = {
@@ -869,6 +916,12 @@ private:
     const Fields fields_;
 };
 }
+NativeScalarSelection binding_detail::pattern_selection(udf::Dialect dialect, bool negated) {
+    const auto &logical = logical_udf(negated ? ScalarId::NotLike : ScalarId::Like);
+    const auto &provider = udf::select(logical, 3, {dialect}, physical_udfs);
+    return {logical.name, std::string("main.") + provider.name, provider.kernel};
+}
+
 duckdb::unique_ptr<duckdb::Expression> binding_detail::bind_pattern_kernel(
         duckdb::Connection &connection, ScalarInputs arguments, bool negated) {
     const auto id = negated ? ScalarId::NotLike : ScalarId::Like;
@@ -924,6 +977,7 @@ std::optional<NativeScalarSelection> native_scalar_selection(const catalyst::Nat
     if (const auto *trunc = dynamic_cast<const TruncDefinition *>(&function)) {
         return NativeScalarSelection{trunc_ops[0].name, "main.trunc", trunc->kernel()};
     }
+    if (auto selected = binding_detail::like_selection(function)) return selected;
     if (auto selected = binding_detail::math_selection(function)) return selected;
     if (auto selected = binding_detail::case_conversion_selection(function)) return selected;
     if (auto selected = binding_detail::string_unary_selection(function)) return selected;

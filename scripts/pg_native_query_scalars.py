@@ -117,16 +117,21 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         )
         def native_scalar_numeric_bag(rows):
             return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
+        explained = {
+            'double_division_as_numeric': 'DIVIDE physical=main./ kernel=GuardedFloatingError',
+            'length_functions': 'LENGTH physical=main.char_length kernel=Catalog',
+            'substring': 'Substring physical=main.substring kernel=Template',
+            'replace_position_reverse': 'REPLACE physical=main.replace kernel=Template',
+        }
         for case_id, (native_scalar_sql, native_scalar_mode) in native_scalar_cases:
             if not selected(case_id, 'distributed_scalar_families'):
                 continue
-            if case_id in ('double_division_as_numeric', 'length_functions'):
+            if case_id in explained:
                 lines, errors, _, _ = client.query("EXPLAIN " + native_scalar_sql)
                 assert not errors, errors
                 plan = '\n'.join(row[0] for row in lines)
                 assert 'udf_policy dialect=postgres_17_4_v1 source=dialect division=error' in plan, plan
-                expected = ('udf logical=DIVIDE physical=main./ kernel=GuardedFloatingError' if case_id == 'double_division_as_numeric'
-                            else 'udf logical=LENGTH physical=main.char_length kernel=Catalog')
+                expected = 'udf logical=' + explained[case_id]
                 assert expected in plan, plan
             native_scalar_oracle=native_scalar_sql
             native_scalar_oracle=native_scalar_oracle.replace('octet_length(', 'strlen(').replace('btrim(', 'trim(')

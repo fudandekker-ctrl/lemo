@@ -1,4 +1,5 @@
 #include "scalar_arguments.hpp"
+#include "udf_context.hpp"
 #include "scalar_behavior.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
@@ -175,6 +176,7 @@ class LikeDefinition final : public c::NativeLikeDefinition {
 public:
     LikeDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeLikeDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeLikeDefinition::Trace(v); fields_.Trace(v); }
+    udf::Dialect dialect() const { return stored_snapshot().sql_dialect; }
     char16_t escape_char() const override { return stored_escape(); }
     Types input_types() const override { return stored_arguments(); }
     const c::AnnotatedType &result_type() const override { return stored_result(); }
@@ -228,6 +230,7 @@ public:
     MultiDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeMultiLikeDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeMultiLikeDefinition::Trace(v); fields_.Trace(v); }
     const Patterns &patterns() const override { return stored_patterns(); }
+    udf::Dialect dialect() const { return stored_snapshot().sql_dialect; }
     bool matches_all() const override { return stored_all(); }
     bool is_not_specified() const override { return stored_negated(); }
     Types input_types() const override { return stored_arguments(); }
@@ -265,6 +268,22 @@ private:
 
 };
 } // namespace
+
+std::optional<NativeScalarSelection> binding_detail::like_selection(const c::NativeScalarFunction &function) {
+    if (const auto *like = dynamic_cast<const LikeDefinition *>(&function))
+        return pattern_selection(like->dialect(), false);
+    const auto *multi = dynamic_cast<const MultiDefinition *>(&function);
+    if (!multi) return {};
+    std::string logical = multi->is_not_specified() ? "NOT LIKE" : "LIKE";
+    logical += multi->matches_all() ? " ALL" : " ANY";
+    std::string native = "main.list_transform";
+    for (const auto &term : multi->patterns()) {
+        if (!term) continue;
+        native += "+" + pattern_selection(multi->dialect(), multi->is_not_specified()).native_name;
+        break;
+    }
+    return NativeScalarSelection{std::move(logical), std::move(native), NativeScalarKernel::Expression};
+}
 
 execution::PlanningBorrow<const c::Like> bind_native_like(d::Connection &connection, const execution::PlanningBorrow<const c::Like> &expression) {
     auto access = execution::CurrentAccess::get();

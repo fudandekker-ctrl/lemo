@@ -26,14 +26,14 @@ enum class ScalarId {
 // Parameter rules are indexed by logical slot, before any physical
 // permutation or literal insertion. Casts stay visible to Catalyst.
 enum class ScalarParameter {
-    Absent, PlainText, PlainBlob, PlainInteger, PlainBigInt, IntegralAsBigInt,
+    Absent, PlainText, PlainBlob, PlainInteger, PlainBigInt, PlainDate, IntegralAsBigInt,
     ImplicitInteger, ImplicitBigInt, ScalarTextValues
 };
 // A literal and a column of the same type can have different native cast
 // eligibility. The probe is local to selection, never stored in a definition.
 using ScalarCastProbe = std::function<bool(size_t, const duckdb::LogicalType &)>;
 enum class ScalarMatch { AllowDeclaredCasts, Exact };
-enum class ScalarResult { PlainText, PlainBlob, PlainDate, PlainBoolean, BigIntAsInteger };
+enum class ScalarResult { PlainText, PlainBlob, PlainDate, PlainBoolean, PlainInteger, PlainBigInt, BigIntAsInteger };
 struct ScalarSignature {
     static constexpr size_t max_arity = 3;
     std::array<ScalarParameter, max_arity> parameters;
@@ -69,6 +69,7 @@ struct ScalarSignature {
         case ScalarParameter::ScalarTextValues:
         case ScalarParameter::PlainText: return Type::VARCHAR;
         case ScalarParameter::PlainBlob: return Type::BLOB;
+        case ScalarParameter::PlainDate: return Type::DATE;
         case ScalarParameter::PlainInteger:
         case ScalarParameter::ImplicitInteger: return Type::INTEGER;
         case ScalarParameter::ImplicitBigInt:
@@ -138,7 +139,10 @@ struct ScalarSignature {
         if (result == ScalarResult::PlainBlob) return duckdb::LogicalType::BLOB;
         if (result == ScalarResult::PlainDate) return duckdb::LogicalType::DATE;
         if (result == ScalarResult::PlainBoolean) return duckdb::LogicalType::BOOLEAN;
-        return result == ScalarResult::BigIntAsInteger ? duckdb::LogicalType::BIGINT : duckdb::LogicalType::VARCHAR;
+        if (result == ScalarResult::PlainInteger) return duckdb::LogicalType::INTEGER;
+        if (result == ScalarResult::PlainBigInt || result == ScalarResult::BigIntAsInteger)
+            return duckdb::LogicalType::BIGINT;
+        return duckdb::LogicalType::VARCHAR;
     }
     duckdb::LogicalType exposed_result() const {
         if (result == ScalarResult::BigIntAsInteger) return duckdb::LogicalType::INTEGER;

@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "../shared/binding_selection.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/duckdb/semantic.hpp"
@@ -102,5 +103,14 @@ d::unique_ptr<d::Expression> restore_native_greatest(d::Connection &connection,c
     if(!(prepared.second==*expression.native_binding()))
         throw std::invalid_argument("Greatest native binding environment changed; rebind expression");
     return std::move(prepared.first);
+}
+std::optional<NativeScalarSelection> binding_detail::extremum_selection(d::Connection &connection,
+        const c::Expression &expression) {
+    const auto *least = dynamic_cast<const c::Least *>(&expression);
+    const auto *greatest = dynamic_cast<const c::Greatest *>(&expression);
+    if (!least && !greatest) return {};
+    const auto &logical = udf::lookup(extrema, least ? Extremum::Least : Extremum::Greatest);
+    const auto &selected = udf::select(logical, expression.children().size(), {udf_dialect(connection)}, providers);
+    return NativeScalarSelection{logical.name, std::string("main.") + selected.name, NativeScalarKernel::Catalog};
 }
 } // namespace lemo

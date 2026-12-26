@@ -131,7 +131,11 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `CacheManager`、`AdaptiveSparkPlanExec`、`TaskSetManager` 和 `InMemoryRelationSuite`、`AdaptiveQueryExecSuite`、`TaskSetManagerSuite`，关注等价复用、会话内重规划、失败后的阶段清理与原任务重新入队。Lemo 的 Result 缓存复用已编译定义，保留本地的快照和尝试归属检查。DuckDB 2.0.0 的 `BindBinaryFloatingPoint` 在 IEEE 模式优先选择原生行为，带标记查询还需保留绑定期的 SQL 保护表达式。
 
-例如，`LENGTH` 对 BLOB 在三个方言下都绑定 `octet_length`，普通文本按上表选择。固定模板、数值、数学、大小写、字符串谓词、拼接、LIKE 与极值等绑定各自保留专用的重载和签名校验。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
+例如，`LENGTH` 对 BLOB 在三个方言下都绑定 `octet_length`，普通文本按上表选择。`OCTET_LENGTH` 对文本选择 `strlen`，对 BLOB 选择 `octet_length`。`BIT_LENGTH` 用同名函数的两个重载。三个长度节点保留原生 BIGINT，查询入口按已有合同转为 INTEGER。
+
+[专用节点的物理声明](../../modules/query/native_planning/src/catalyst_binding/mapped_scalar.hpp)用 `FixedScalar` 复用 `MappedScalar` 的工厂、签名和行为校验，覆盖长度、ASCII、CHR、大小写、字符串谓词、LAST_DAY 和 BASE64。前端和 Catalyst 仍负责逻辑输入检查。这里的签名描述 DuckDB 绑定后的槽位。每个槽位必须恰好使用一次对应的原始引用，允许原生隐式转换和排序规则准备。带快照的节点在恢复时重选候选并核对原生快照、内核、NULL 传播和直接引用条件。LAST_DAY 和 BASE64 则在编译时绑定占位槽，复用原生单次求值。固定 DuckDB 2.0.0 的 `length.cpp`、`caseconvert.cpp`、`contains.cpp`、`suffix.cpp`、`starts_with.cpp`、`ascii.cpp`、`chr.cpp`、`date_part.cpp` 和 `base64.cpp` 提供相应重载。保留本地排序规则准备和 BIT_LENGTH 的 BLOB 补丁。ICU 的 `icu-datepart.cpp` 给 LAST_DAY 追加 TIMESTAMPTZ 重载，因此该项在执行绑定回调前，用相同参数分别解析系统目录和固定工厂，比对选中重载的签名、属性和回调。其余固定标量继续核对完整函数族。
+
+数值、数学、拼接、LIKE 和极值保留专用绑定。查询入口显式指定 ENCODE_UTF8、DECODE_UTF8、HEX、BIN、MAKE_DATE、UNHEX、REGEXP_FULL_MATCH。按码点反转、日期文本规范化和日期格式化保留组合表达式。DATE_EXTRACT 保留冻结字段。Base64 的分块标志、FIND_IN_SET 和 LAST_DAY 随各自的表达式编译，沿用原有参数求值和 NULL 处理。普通目录查询仍保留原生查找和快照恢复，仅凭同名不能取得这些专用资格。
 
 [数值解析](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)沿用固定 DuckDB 2.0.0 的 FunctionBinder。按 DuckDB 标识符规则忽略大小写，对 main 下两个普通数值参数的 `%`、`mod`、`/`、`//`，先核对实际系统目录重载与固定函数集的签名、回调和属性，再绑定选中的原生函数。算术表达式使用同一解析路径，保留 Catalyst 的类型探测、字面量、模式准入和转换要求。通用原生 `//` 可按连接返回 NULL，Catalyst IntegralDivide 仅在 Spark 的非 ANSI 算术策略下允许除零返回 NULL。Spark 和默认模式可共享相同计算回调，冻结环境仍须各自匹配。
 
@@ -141,7 +145,7 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 整数、DECIMAL 及非 IEEE 重载沿用原生检查。若 SQL 的浮点除法或取余匹配 IEEE 重载，未标记查询继续直接使用原生入口。Spark 和 PG 的二元表达式根据已冻结策略选择 `GuardedFloatingError` 或 `GuardedFloatingNull`。复用 DuckDB 的 invoke 和 CASE，先算除数，NULL 或非 ANSI 零值可跳过被除数，严格模式先检查被除数是否为 NULL。严格模式仅在零分支对已求值的参数调用 DuckDB 2.0.0 `arithmetic.cpp` 中走 `BindDivisionByZero` 的浮点 `//` 重载，保留原生报错并避免易变的 `error()` 阻止 `VALUES` 常量折叠。非零分支执行已验证的原生函数。直接原生函数接口仍按 DuckDB 设置绑定。Spark 4.0.1 的 `arithmetic.scala::DivModLike`、`SQLConf.ANSI_ENABLED` 和 `ArithmeticExpressionSuite` 为行为依据。PG 17.4 对照 `float.h::float8_div`、`float8.sql`，这里只接入常规零除数行为，未覆盖 NaN 例外和溢出规则。
 
-EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查识别的优化前绑定。例如关闭 ANSI 后，`EXPLAIN SELECT 7 / 2` 的绑定记录包含 `udf logical=DIVIDE physical=main./ kernel=GuardedFloatingNull inputs=DOUBLE,DOUBLE`。相同记录合并，输入类型最多八个，摘要按 4 KiB 限制并在超限时标记。记录已识别的标量定义和六类统计聚合（含窗口），常量折叠后不保证仍有运行时调用。结果复用保留摘要并计入缓存预算，摘要不进入 Task 或计划身份。
+EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查识别的优化前绑定。例如关闭 ANSI 后，`EXPLAIN SELECT 7 / 2` 的绑定记录包含 `udf logical=DIVIDE physical=main./ kernel=GuardedFloatingNull inputs=DOUBLE,DOUBLE`。相同记录合并，输入类型最多八个，摘要按 4 KiB 限制并在超限时标记。固定 LIKE 与显式 ESCAPE 共用物理注册，NOT 包裹 LIKE 时展示实际的 LIKE。多模式 LIKE 只在有非 NULL 模式时列出模式内核。极值、LAST_DAY、BASE64 和 FIND_IN_SET 按编译器使用的选择表解析。分块 BASE64 标记为 `Expression`。`scalar_registry_explain_coverage` 遍历查询样例，对没有 UDF 的 NOT、IN、NOT IN、NULL IF、DISTINCT FROM 检查空摘要。记录已识别的标量定义和六类统计聚合（含窗口），常量折叠后不保证仍有运行时调用。结果复用保留摘要并计入缓存预算，摘要不进入 Task 或计划身份。
 
 规划阶段可用 `native_scalar_selection`（`scalar_selection.hpp`）读取逻辑名、原生入口和实现类别。它只用于观察，不能取代完整定义做缓存键或执行资格证明。ROUND、TRUNC 区分运行时精度和已冻结精度，精度表达式和值仍由原专用定义持有。未识别的普通函数没有专用选择结果。
 
@@ -153,7 +157,7 @@ EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查
 
 **统计聚合的选择与状态资格**
 
-[统计聚合](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)在绑定时为 CORR、COVAR_SAMP、VAR_SAMP、STDDEV_SAMP、SKEWNESS 和 KURTOSIS 选择原生实现。普通和窗口 CORR 共用同一入口。非 NULL 布尔字面量优先，绑定后只保留两个数据参数。省略策略时，Spark 选择单对返回 NULL 的 `main.corr_null`，PG 和未标记查询沿用单对返回 NaN 的 `main.corr`。内部 C++ 调用省略策略时也按此表选择。Spark CLI 仍显式传 true，保留旧描述符。该选择独立于除零策略，不提供新的统计配置项。EXPLAIN 例如 `udf logical=CORR physical=main.corr_null kernel=Aggregate inputs=DOUBLE,DOUBLE`。
+[统计聚合](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)在绑定时为 CORR、COVAR_SAMP、VAR_SAMP、STDDEV_SAMP、SKEWNESS 和 KURTOSIS 选择原生实现。普通和窗口 CORR 共用同一入口。非 NULL 布尔字面量优先，绑定后只保留两个数据参数。既有描述符如 `skewness_pop` 和 `kurtosis_pop_nan` 在绑定入口解析为逻辑函数和显式策略，保留原参数个数和空输入结果。定义另外保存逻辑函数和策略域，恢复时重选原生入口并校验原有状态身份。诊断从同一选择表取值，不按物理名字反查。省略策略时，Spark 选择单对返回 NULL 的 `main.corr_null`，PG 和未标记查询沿用单对返回 NaN 的 `main.corr`。内部 C++ 调用省略策略时也按此表选择。Spark CLI 仍显式传 true，保留旧描述符。该选择独立于除零策略，不提供新的统计配置项。EXPLAIN 例如 `udf logical=CORR physical=main.corr_null kernel=Aggregate inputs=DOUBLE,DOUBLE`。
 
 分组键沿用原生准备结果。COLLECT_SET 内部按原始值生成成员键，无法应用额外的字符串比较变换。绑定时递归检查字符串叶子，显式排序规则或需要变换的会话默认规则均拒绝。COLLECT_LIST 不做集合去重，不受此限制。
 

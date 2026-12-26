@@ -17,7 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "catalyst_read_checks.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
-#include "lemo/native_planning/scalar_selection.hpp"
+#include "../shared/binding_selection.hpp"
 #include "../catalyst_binding/native_read_validation_trace.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -109,6 +109,7 @@ const char *kernel_name(NativeScalarKernel kernel) {
     case K::LambdaIndexDirect: return "LambdaIndexDirect";
     case K::Catalog: return "Catalog";
     case K::Expression: return "Expression";
+    case K::Aggregate: return "Aggregate";
     }
     return "unknown";
 }
@@ -131,17 +132,17 @@ void append_binding_line(const c::Expression &expression, std::string &summary, 
         else summary += truncated;
     }
 }
+void append_selection(const c::Expression &expression, std::string &summary, const NativeScalarSelection &selected) {
+    append_binding_line(expression, summary, "udf logical=" + selected.logical_name + " physical=" + selected.native_name +
+        " kernel=" + kernel_name(selected.kernel) + " inputs=");
+}
 template<class Node>
 bool append_binding(const c::Expression &expression, std::string &summary) {
     const auto *node = dynamic_cast<const Node *>(&expression);
     if (!node) return false;
     const auto function = node->function();
     if (!function) return true;
-    const auto selected = native_scalar_selection(*function);
-    if (!selected) return true;
-    std::string line = "udf logical=" + selected->logical_name + " physical=" + selected->native_name +
-        " kernel=" + kernel_name(selected->kernel) + " inputs=";
-    append_binding_line(expression, summary, std::move(line));
+    if (const auto selected = native_scalar_selection(*function)) append_selection(expression, summary, *selected);
     return true;
 }
 template<class... Nodes>
@@ -323,9 +324,8 @@ void ReadChecks::check_expand_projections(const c::Expand &expand, duckdb::Conne
 
 void ReadChecks::describe_statistic(const c::NativeAggregateFunction &function) const {
     if (!collecting(summary_)) return;
-    if (const auto *logical = aggregate_detail::statistic_logical_name(function))
-        append_binding_line(function, *summary_, std::string("udf logical=") + logical +
-            " physical=main." + function.definition()->name() + " kernel=Aggregate inputs=");
+    if (const auto selected = aggregate_detail::statistic_selection(function))
+        append_selection(function, *summary_, *selected);
 }
 
 void ReadChecks::check_aggregate(const c::Aggregate &aggregate, const Attributes &visible,
@@ -639,12 +639,18 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
         duckdb::unique_ptr<duckdb::Expression> *compiled_root) const {
     const bool optimizing = stage_ == Stage::Optimization;
     require(bool(expression), optimizing ? "null native optimizer expression" : "null native analysis expression");
-    if (collecting(summary_) && !expression->children().empty())
+    if (collecting(summary_)) {
         describe_binding<c::BinaryArithmetic, c::ApplyFunctionExpression, c::UnaryArithmeticExpression,
+            c::Substring, c::StringReplace, c::Like, c::MultiLikeBase, c::LeafMathExpression, c::Factorial, c::Bin, c::Hex,
             c::Length, c::OctetLength, c::BitLength, c::Ascii, c::Chr, c::CaseConversionExpression,
             c::StringPredicate, c::UnaryMathExpression, c::BinaryMathExpression, c::RoundBase,
             c::Concat, c::ConcatWs, c::Left, c::Right, c::StringLPad, c::StringRPad, c::StringTrim,
             c::StringTrimLeft, c::StringTrimRight, c::StringInstr, c::StringRepeat, c::Reverse>(*expression, *summary_);
+        if (auto local = binding_detail::local_selection(connection, *expression))
+            append_selection(*expression, *summary_, *local);
+        else if (auto extremum = binding_detail::extremum_selection(connection, *expression))
+            append_selection(*expression, *summary_, *extremum);
+    }
     auto access=c::CurrentAccess::get();
     const auto compile_in_scope = [&](const Expr &value) {
         // A lambda body uses its own slots; only its enclosing complete HOF

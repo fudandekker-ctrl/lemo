@@ -2,6 +2,7 @@
 #include <cmath>
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
@@ -576,6 +577,33 @@ TEST(CatalystNativeAggregate, UndefinedStatisticsKeepTheirPolicyAcrossRestore) {
             EXPECT_EQ(implicit->definition()->name(), spark_default ? "corr_null" : "corr");
             EXPECT_EQ(overridden->definition()->name(), spark_default ? "corr" : "corr_null");
             EXPECT_EQ(overridden->children().size(), 2U);
+            for (const auto &choice : {implicit, overridden}) {
+                const auto selected = lemo::aggregate_detail::statistic_selection(*choice);
+                ASSERT_TRUE(selected);
+                EXPECT_EQ(selected->logical_name, "CORR");
+                EXPECT_EQ(selected->native_name, "main." + choice->definition()->name());
+                EXPECT_EQ(selected->kernel, lemo::NativeScalarKernel::Aggregate);
+            }
+            const auto descriptor = [&](const char *name, const char *logical, c::Expression::Children args) {
+                SCOPED_TRACE(name);
+                const auto fn = lemo::bind_native_catalyst_aggregate(*session, name, args);
+                const auto selected = lemo::aggregate_detail::statistic_selection(*fn);
+                ASSERT_TRUE(selected);
+                EXPECT_EQ(selected->logical_name, logical);
+                EXPECT_EQ(selected->native_name, std::string("main.") + name);
+                EXPECT_EQ(fn->definition()->name(), name);
+                EXPECT_FALSE(fn->definition()->default_result());
+                args.push_back(c::Literal::true_literal());
+                EXPECT_THROW(lemo::bind_native_catalyst_aggregate(*session, name, args), std::invalid_argument);
+            };
+            descriptor("skewness_pop", "SKEWNESS", {x});
+            descriptor("skewness_pop_nan", "SKEWNESS", {x});
+            descriptor("kurtosis_pop", "KURTOSIS", {x});
+            descriptor("kurtosis_pop_nan", "KURTOSIS", {x});
+            descriptor("stddev_samp_nan", "STDDEV_SAMP", {x});
+            descriptor("var_samp_nan", "VAR_SAMP", {x});
+            descriptor("covar_samp_nan", "COVAR_SAMP", {x, y});
+            descriptor("corr_null", "CORR", {x, y});
             const auto singleton = "SELECT 0 AS part, 1::DOUBLE AS x, 2::DOUBLE AS y";
             const auto result = execute(*session, implicit, singleton, false, true);
             EXPECT_EQ(result.IsNull(), spark_default);
