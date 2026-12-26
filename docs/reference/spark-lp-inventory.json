@@ -5927,16 +5927,11 @@
       "line": 36,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AnalyzePartitionCommand",
@@ -5950,16 +5945,11 @@
       "line": 43,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AnalyzeTableCommand",
@@ -5973,16 +5963,11 @@
       "line": 27,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AnalyzeTablesCommand",
@@ -6380,16 +6365,11 @@
       "line": 73,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "DropDatabaseCommand",
@@ -6403,16 +6383,11 @@
       "line": 111,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AlterDatabasePropertiesCommand",
@@ -6426,16 +6401,11 @@
       "line": 132,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AlterDatabaseSetLocationCommand",
@@ -6449,16 +6419,11 @@
       "line": 155,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "DescribeDatabaseCommand",
@@ -6472,16 +6437,11 @@
       "line": 177,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "DropTableCommand",
@@ -6936,16 +6896,11 @@
       "line": 83,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/legacy_table_metadata_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T134722Z-46d433cd/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "CreateTableCommand",
@@ -6977,16 +6932,11 @@
       "line": 187,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "AlterTableAddColumnsCommand",
@@ -7036,16 +6986,11 @@
       "line": 460,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "DescribeTableCommand",
@@ -7097,16 +7042,11 @@
       "line": 796,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T132004Z-2e4e3370/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "ShowTablesCommand",
@@ -7120,16 +7060,11 @@
       "line": 907,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T132004Z-2e4e3370/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "ShowTablePropertiesCommand",
@@ -7143,16 +7078,11 @@
       "line": 969,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T132004Z-2e4e3370/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "ShowColumnsCommand",
@@ -7166,16 +7096,11 @@
       "line": 1006,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T132004Z-2e4e3370/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "ShowPartitionsCommand",
@@ -7189,16 +7114,11 @@
       "line": 1037,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T132004Z-2e4e3370/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "ShowCreateTableCommand",
@@ -7250,16 +7170,11 @@
       "line": 1433,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/table_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T131139Z-9f79ef7c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-catalog-path"
     },
     {
       "name": "CreateViewCommand",
@@ -7575,12 +7490,9 @@
         "modules/query/execution/include/lemo/execution/command/database_descriptions.hpp"
       ],
       "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130625Z-fa616142/report.json"
-      }
+      "contract_status": "session-cache-manager-recache-by-path",
+      "verification_status": "not-verified",
+      "physical_admission": "native-read-session-with-shared-cache-and-cache-manager-host"
     },
     {
       "name": "ScanBuilderHolder",

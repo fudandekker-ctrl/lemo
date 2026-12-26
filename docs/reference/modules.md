@@ -1504,9 +1504,7 @@ Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示�
 
 
 `execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp`、`configuration_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
-只组合已有 RunnableCommand/LeafRunnableCommand 与 owned 路径、受管输出属性；
-未增加资源加载、列表/目录/缓存/函数服务或 PP 路由。源 run 仍拒绝，LP-only 字段及准入状态见
-[LogicalPlan owner](catalyst-logical-plan.md#目录控制与清缓存命令-lp-描述)。
+命令的分派与执行资格见 [LogicalPlan 对照](catalyst-logical-plan.md)。其中 [RefreshResource](catalyst-logical-plan.md#数据库统计与资源刷新命令) 复用活动会话的缓存管理器。
 实例合同测试仅 PRIVATE 链接原 execution 库以消费该 owning header，不建立产品
 Catalyst plans→execution 的依赖。
 

@@ -1902,40 +1902,15 @@ void statistics_and_constraints() {
 void database_description_contracts() {
     namespace command = lemo::execution::command;
     namespace datasources = lemo::execution::datasources;
-    std::map<std::string, std::string> props{{"Case", "x"}, {"case", "y"}, {"", ""}};
-    const auto create = make<command::CreateDatabaseCommand>("", true, std::optional<std::string>{""}, std::optional<std::string>{}, props);
-    props.clear();
-    check(create->database_name().empty() && create->if_not_exists() && create->path().has_value() &&
-        create->path()->empty() && !create->comment() &&
-        create->props() == std::map<std::string, std::string>({{"Case", "x"}, {"case", "y"}, {"", ""}}),
-        "create database preserves option presence and case-sensitive owned properties without parsing locations");
-    check(!create->fast_equals(*make<command::CreateDatabaseCommand>("", true, std::optional<std::string>{}, std::optional<std::string>{}, create->props())),
-        "absent database location differs from present empty location");
-    const auto drop = make<command::DropDatabaseCommand>("DB", true, false);
-    const auto properties = make<command::AlterDatabasePropertiesCommand>("DB", create->props());
-    const auto location = make<command::AlterDatabaseSetLocationCommand>("DB", "relative location");
     const auto analyze = make<command::AnalyzeTablesCommand>(std::optional<std::string>{""}, false);
     const auto refresh = make<datasources::RefreshResource>("/path///a with space");
-    check(drop->database_name() == "DB" && drop->if_exists() && !drop->cascade() && properties->props() == create->props() &&
-        location->location() == "relative location" && analyze->database_name().has_value() && !analyze->no_scan() &&
-        refresh->path() == "/path///a with space", "database controls and resource refresh retain literal fields without run-time normalization");
-    const auto attribute = make<c::AttributeReference>("custom", d::LogicalType::INTEGER, true);
-    const auto describe = make<command::DescribeDatabaseCommand>("DB", true, Attrs{attribute});
-    check(describe->database_name() == "DB" && describe->extended() && describe->output() == Attrs{attribute} &&
-        describe->expressions().to_vector() == Exprs{attribute} && describe->clone()->output() == Attrs{attribute},
-        "describe database explicit Product output participates in expressions and retains identity on clone");
-    check(make<command::DescribeDatabaseCommand>("", false, Attrs{})->output().empty(), "describe database does not invent a default output");
-    const auto replacement = make<c::AttributeReference>("replacement", d::LogicalType::VARCHAR, false);
-    const auto rewritten = cast<const command::DescribeDatabaseCommand>(describe->transform_expressions_down(
-        [&](const c::Expression::Ptr &expression) { return expression == attribute ? c::Expression::Ptr(replacement) : expression; }));
-    check(rewritten->output() == Attrs{replacement} && rewritten->database_name() == "DB" && rewritten->extended(),
-        "describe database output expression replacement preserves descriptor fields");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(create), c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(properties),
-            c::LogicalPlan::Ptr(location), c::LogicalPlan::Ptr(analyze), c::LogicalPlan::Ptr(refresh), c::LogicalPlan::Ptr(describe)}) {
+    check(analyze->database_name().has_value() && analyze->database_name()->empty() && !analyze->no_scan() &&
+        refresh->path() == "/path///a with space", "database analysis and resource refresh retain their literal arguments");
+    for (const auto &plan : {Ptr(analyze), Ptr(refresh)}) {
         const auto clone = plan->clone();
         check(plan->children().empty() && plan->resolved() && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
             "database/resource command leaves retain resolved and structural clone contracts");
-        if (plan != describe) check(plan->output().empty() && plan->expressions().empty(), "non-describe command has no output or Product expressions");
+        check(plan->output().empty() && plan->expressions().empty(), "analysis and refresh have no output or Product expressions");
         rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, plan == refresh ? "REFRESH requires the active session cache manager" : "no enabled command consumer");
     }
 }
@@ -2005,40 +1980,19 @@ void table_command_description_contracts() {
     c::TableIdentifier id("T", std::string{}, std::string{"Catalog"});
     const auto expected = id;
     check(command::table_description_detail::json(command::table_description_detail::store_identifier(id)).find(R"({"table":"T")") == 0, "table identifier diagnostics use valid JSON field quoting");
-    const auto table = make<command::AnalyzeTableCommand>(id);
-    const auto columns = make<command::AnalyzeColumnCommand>(id, std::optional<std::vector<std::string>>{}, false);
-    const auto all_and_named = make<command::AnalyzeColumnCommand>(id, std::optional<std::vector<std::string>>{{"C", "C", ""}}, true);
-    std::map<std::string, std::optional<std::string>> spec{{"absent", std::nullopt}, {"empty", ""}};
-    const auto partitions = make<command::AnalyzePartitionCommand>(id, spec);
-    spec.clear(); id.table = "mutated";
-    check(table->table_ident() == expected && table->no_scan() && partitions->table_ident() == expected && partitions->no_scan() &&
-        partitions->partition_spec().size() == 2 && !partitions->partition_spec().at("absent") &&
-        partitions->partition_spec().at("empty")->empty(), "analysis table identifiers and partition option values are owned and preserve default no-scan");
-    check(!columns->column_names() && !columns->all_columns() && all_and_named->all_columns() &&
-        *all_and_named->column_names() == std::vector<std::string>({"C", "C", ""}),
-        "legacy analyze column retains both flag combinations; source mutual-exclusion check belongs to disabled run");
-    const auto drop = make<command::DropTableCommand>(expected, true, true, true);
+    const auto drop = make<command::DropTableCommand>(id, true, true, true);
     const std::map<std::string, std::string> props{{"Case", "x"}, {"case", "y"}};
-    const auto set = make<command::AlterTableSetPropertiesCommand>(expected, props, true);
-    const auto unset = make<command::AlterTableUnsetPropertiesCommand>(expected, std::vector<std::string>{"comment", "comment", ""}, false, true);
-    const c::TableIdentifier other("T2");
-    const auto rename = make<command::AlterTableRenameCommand>(expected, other, true);
-    const auto truncate = make<command::TruncateTableCommand>(expected, std::optional<std::map<std::string, std::string>>{props});
-    const auto refresh = make<command::RefreshTableCommand>(expected);
+    const auto set = make<command::AlterTableSetPropertiesCommand>(id, props, true);
+    const auto unset = make<command::AlterTableUnsetPropertiesCommand>(id, std::vector<std::string>{"comment", "comment", ""}, false, true);
+    id.table = "mutated";
     check(drop->table_name() == expected && drop->if_exists() && drop->is_view() && drop->purge() &&
         set->table_name() == expected && set->properties() == props && set->is_view() &&
-        unset->prop_keys() == std::vector<std::string>({"comment", "comment", ""}) && !unset->if_exists() && unset->is_view() &&
-        rename->old_name() == expected && rename->new_name() == other && rename->is_view() &&
-        truncate->table_name() == expected && *truncate->partition_spec() == props && refresh->table_ident() == expected,
-        "legacy table control descriptors preserve all flags, exact properties, duplicate keys and identifier roles");
-    const auto absent = make<command::TruncateTableCommand>(expected, std::optional<std::map<std::string, std::string>>{});
-    const auto empty = make<command::TruncateTableCommand>(expected, std::optional<std::map<std::string, std::string>>{std::map<std::string, std::string>{}});
-    check(!absent->fast_equals(*empty), "truncate absent partition differs from present empty spec");
+        unset->table_name() == expected && unset->prop_keys() == std::vector<std::string>({"comment", "comment", ""}) &&
+        !unset->if_exists() && unset->is_view(),
+        "table controls own the identifier and preserve flags, exact properties and duplicate keys");
     auto malformed = c::TableIdentifier("x"); malformed.catalog = "no_database";
-    rejects([&] { make<command::RefreshTableCommand>(malformed); }, "catalog requires database");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(table), c::LogicalPlan::Ptr(columns), c::LogicalPlan::Ptr(partitions),
-            c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(set), c::LogicalPlan::Ptr(unset), c::LogicalPlan::Ptr(rename),
-            c::LogicalPlan::Ptr(truncate), c::LogicalPlan::Ptr(refresh)}) {
+    rejects([&] { make<command::DropTableCommand>(malformed, false, false, false); }, "catalog requires database");
+    for (const auto &plan : {Ptr(drop), Ptr(set), Ptr(unset)}) {
         const auto clone = plan->clone();
         check(plan->children().empty() && plan->output().empty() && plan->expressions().empty() && plan->resolved() &&
             plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
@@ -2151,44 +2105,26 @@ void boundary_placeholder_contracts() {
     }
 }
 
-void table_listing_description_contracts() {
+void show_views_description_contracts() {
     namespace command = lemo::execution::command;
-    const c::TableIdentifier id("T", std::string{"DB"});
     const auto attr = make<c::AttributeReference>("custom", d::LogicalType::INTEGER, true);
     const auto replacement = make<c::AttributeReference>("replacement", d::LogicalType::VARCHAR, false);
-    const auto describe = make<command::DescribeColumnCommand>(id, std::vector<std::string>{"nested", "", "nested"}, true, Attrs{attr});
-    const auto tables = make<command::ShowTablesCommand>(std::optional<std::string>{""}, std::optional<std::string>{}, Attrs{attr});
-    const auto properties = make<command::ShowTablePropertiesCommand>(id, std::optional<std::string>{""}, Attrs{attr});
-    const auto columns = make<command::ShowColumnsCommand>(std::optional<std::string>{"different_db"}, id, Attrs{attr});
-    const auto partitions = make<command::ShowPartitionsCommand>(id, Attrs{attr}, std::optional<std::map<std::string, std::string>>{std::map<std::string, std::string>{}});
     const auto views = make<command::ShowViewsCommand>("", std::optional<std::string>{"*"}, Attrs{attr});
-    check(describe->table() == id && describe->is_extended() && describe->col_name_parts() == std::vector<std::string>({"nested", "", "nested"}),
-        "legacy describe column retains multipart order and duplicates without resolving fields");
-    check(tables->database_name().has_value() && tables->database_name()->empty() && !tables->table_identifier_pattern() &&
-        !tables->is_extended() && !tables->partition_spec(), "ShowTables retains source optional fields and trailing false/None defaults");
-    const auto extended = make<command::ShowTablesCommand>(tables->database_name(), tables->table_identifier_pattern(), tables->output(),
-        true, std::optional<std::map<std::string, std::string>>{std::map<std::string, std::string>{}});
-    check(extended->is_extended() && extended->partition_spec().has_value() && extended->partition_spec()->empty() &&
-        !extended->fast_equals(*tables), "SHOW TABLE EXTENDED retains empty partition presence even without pattern; runtime owns restrictions");
-    check(properties->table() == id && properties->property_key().has_value() && properties->property_key()->empty() &&
-        columns->table_name() == id && columns->database_name() == "different_db" && partitions->table_name() == id &&
-        partitions->spec().has_value() && partitions->spec()->empty() && views->database_name().empty() &&
-        views->table_identifier_pattern() == "*", "listing descriptors retain raw identifiers, explicit database, pattern and partition option presence");
-    check(!partitions->fast_equals(*make<command::ShowPartitionsCommand>(id, Attrs{attr}, std::optional<std::map<std::string, std::string>>{})),
-        "SHOW PARTITIONS None differs from Some(emptyMap)");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(describe), c::LogicalPlan::Ptr(tables), c::LogicalPlan::Ptr(properties),
-            c::LogicalPlan::Ptr(columns), c::LogicalPlan::Ptr(partitions), c::LogicalPlan::Ptr(views)}) {
-        const auto clone = plan->clone();
-        check(plan->children().empty() && plan->resolved() && plan->output() == Attrs{attr} && plan->expressions().to_vector() == Exprs{attr} &&
-            clone->output() == Attrs{attr} && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
-            "every legacy listing takes explicit Product output and retains attribute identity on clone");
-        const auto rewritten = plan->transform_expressions_down([&](const c::Expression::Ptr &expr) { return expr == attr ? c::Expression::Ptr(replacement) : expr; });
-        check(rewritten->output() == Attrs{replacement} && !rewritten->fast_equals(*plan), "listing output rewriting requires and retains Attribute replacements");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled table listing consumer");
-    }
-    check(make<command::ShowTablesCommand>(std::optional<std::string>{}, std::optional<std::string>{}, Attrs{})->output().empty() &&
-        make<command::DescribeColumnCommand>(id, std::vector<std::string>{}, false, Attrs{})->output().empty(),
-        "explicit empty outputs are not replaced with invented schemas");
+    check(views->database_name().empty() && views->table_identifier_pattern() == "*",
+        "SHOW VIEWS retains an empty database and explicit pattern");
+    const auto clone = views->clone();
+    check(views->children().empty() && views->resolved() && views->output() == Attrs{attr} &&
+        views->expressions().to_vector() == Exprs{attr} && clone->output() == Attrs{attr} &&
+        views->fast_equals(*clone) && views->hash_code() == clone->hash_code(),
+        "SHOW VIEWS retains its explicit output and attribute identity on clone");
+    const auto rewritten = views->transform_expressions_down([&](const c::Expression::Ptr &expr) {
+        return expr == attr ? c::Expression::Ptr(replacement) : expr;
+    });
+    check(rewritten->output() == Attrs{replacement} && !rewritten->fast_equals(*views),
+        "SHOW VIEWS retains the replacement output attribute");
+    rejects([&] { views->run({}); }, "no enabled table listing consumer");
+    check(make<command::ShowViewsCommand>("", std::nullopt, Attrs{})->output().empty(),
+        "SHOW VIEWS preserves an explicit empty output");
 }
 
 void distribution_and_observation_contracts() {
@@ -2346,7 +2282,7 @@ void cte_description_contracts() {
     }
 }
 
-void legacy_table_metadata_contracts() {
+void drop_temp_view_description_contracts() {
     namespace command = lemo::execution::command;
     const auto identifier = c::Identifier::of({"a", "b"}, "view");
     const auto drop = make<command::DropTempViewCommand>(identifier);
@@ -2354,29 +2290,10 @@ void legacy_table_metadata_contracts() {
         "temp-view LP owns exact identifier value and defers namespace length check to disabled run");
     const auto equivalent = make<command::DropTempViewCommand>(c::Identifier::of({"a", "b"}, "view"));
     check(drop->fast_equals(*equivalent) && drop->hash_code() == equivalent->hash_code(), "temp-view identifier equality is value based");
-    c::CatalogStorageFormat storage;
-    storage.location_uri = "relative path"; storage.input_format = "not.loaded.input"; storage.output_format = "";
-    storage.serde = "not.loaded.serde"; storage.compressed = true; storage.properties = {{"Case", "x"}, {"case", "y"}};
-    const auto expected_storage = storage;
-    c::TableIdentifier target("target", std::string{}), source("source", std::string{"DB"});
-    const auto expected_target = target, expected_source = source;
-    command::CreateTableLikeCommand::Properties properties{{"", ""}};
-    const auto like = make<command::CreateTableLikeCommand>(target, source, storage, std::optional<std::string>{""}, properties, true);
-    storage.properties.clear(); target.table = "changed"; properties.clear();
-    check(like->target_table() == expected_target && like->source_table() == expected_source && like->file_format() == expected_storage &&
-        like->provider().has_value() && like->provider()->empty() && like->properties() == command::CreateTableLikeCommand::Properties({{"", ""}}) && like->if_not_exists(),
-        "CREATE LIKE owns every identifier/storage/property field and preserves present-empty provider");
-    const auto defaults = make<command::CreateTableLikeCommand>(expected_target, expected_source, expected_storage, std::optional<std::string>{}, false);
-    check(defaults->properties().empty() && !defaults->provider() && !defaults->if_not_exists(),
-        "CREATE LIKE default properties overload preserves required existence flag");
-    check(!like->fast_equals(*make<command::CreateTableLikeCommand>(expected_source, expected_target, expected_storage,
-        like->provider(), like->properties(), true)), "CREATE LIKE target/source roles remain distinct");
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(drop), c::LogicalPlan::Ptr(like)}) {
-        const auto clone = plan->clone();
-        check(plan->children().empty() && plan->output().empty() && plan->expressions().empty() && plan->resolved() &&
-            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(), "table metadata descriptions retain leaf/clone/hash contracts");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled table metadata consumer");
-    }
+    const auto clone = drop->clone();
+    check(drop->children().empty() && drop->output().empty() && drop->expressions().empty() && drop->resolved() &&
+        drop->fast_equals(*clone) && drop->hash_code() == clone->hash_code(), "DROP TEMP VIEW retains leaf and clone contracts");
+    rejects([&] { drop->run({}); }, "no enabled table metadata consumer");
 }
 
 void filter_alias_description_contracts() {
@@ -6314,5 +6231,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();distribution_and_observation_contracts();configuration_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();show_views_description_contracts();distribution_and_observation_contracts();configuration_description_contracts();cte_description_contracts();drop_temp_view_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
