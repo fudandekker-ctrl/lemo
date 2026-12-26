@@ -94,6 +94,9 @@ Worker `/proc/PID/io` 差值是整个进程的调用字节/脏页写入计数，
 
 PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = off` / `RESET trace` 关闭，默认关闭；`SET LOCAL trace = on` 遵循 PostgreSQL 的事务提交/回滚恢复规则。不需要重启服务。Frontend 在提交业务 Query/Portal 时捕获采集决定，后续改变 session 设置不追改该查询。异步 helper、Master Query、Worker Task 和后续 RPC 持有各自上下文，并在作用域退出、失败或取消后恢复线程原上下文。不同 session 可并发选择开/关，不使用进程环境变量实现动态配置。`LEMO_QUERY_TRACE_ENABLED=1` 仅保留为非 session 入口及启动诊断的兼容默认值；请求上下文有优先权，服务端不凭环境默认值为未采样请求开启追踪。AQE 策略开关与追踪独立。
 
+
+会话和 RPC 采样沿用 PostgreSQL 17.4 的 `DefineCustomBoolVariable`、assign hook 与 `SET LOCAL` GUC 栈恢复（`src/backend/utils/misc/guc.c`、`src/test/regress/sql/guc.sql`），以及 gRPC 1.76.0 固定提交的 client/server interceptor metadata 钩子和 end-to-end 测试；未改动依赖库或增加数据消息字段。
+
 原生 AQE Result action 在每次执行时捕获当前 RPC 父上下文。规划线程处理准入、阶段完成、重规划和清理时在回调范围内恢复该上下文，空父上下文明确关闭采集，避免每个计时点重新读取进程默认值。非会话入口已启用追踪但没有父上下文时，由本次执行创建追踪根。工厂重放重新捕获，不将追踪身份写入执行图。会话追踪中的 `spark_read.lower_source_replan` 属于 `stage.prepare` 内的重规划工作，不与外层耗时相加。跨版本对照时应单独报告新增采样产生的开销。
 
 统一 gRPC 拦截器为每次调用记录 CLIENT / SERVER span，包括方法、trace ID、span ID、parent span ID、进程实例身份、墙钟/单调时钟开始时间、单调时钟持续时间及 gRPC 终态。上下文使用 W3C `traceparent` 的 `00`、采集标志 `01` 子集，通过 metadata 传递；客户端仅在当前上下文决定采集时新建或派生 trace；服务端只接受合法且带 `01` 采集位的父上下文，无 metadata 或非法值按关闭处理。它不读取 SQL 或业务正文，也不改变业务消息、deadline、重试或错误分类。
@@ -105,6 +108,12 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 Master 结果池在每次读取或确认回调内恢复对应 Attempt 请求中的追踪上下文，退出时还原线程原有状态。可沿查询 trace 关联 `FetchTaskResult` 或回退时的 `OutputMetadata`，并结合 `task_result_confirmation_timing` 分析确认开销。采样关闭或父上下文无效时不沿用其他查询的采样决定。事件数量受采样及日志完整性影响，不能直接代表 RPC 次数的变化。
 
 `rpc_span` 和 `rpc_task_link` 复用现有有界异步运行日志出口。常驻服务在运行日志中输出事件，选定 SQL trace 的 runner 按[专项约定](runner.md#选定-sql-的-rpc-trace-诊断)另行采集并生成报告。队列拒收/写入失败通过既有 logging status 计数观察；强杀或日志丢失可能使 trace 不完整。日志接入方按 ID 关联；不承诺自动全局汇总或跨主机时钟同步。持续时间由各进程单调时钟测量，不能跨主机时间戳相减推导精确网络耗时。
+
+`spark_read.request_capture` 单独记录原 `PlanningRequestContext::capture`，包含 call-site 捕获与线程属性快照；不代表纯属性复制耗时。
+
+`call_site.backtrace` 只覆盖原生栈地址采集；`call_site.symbolize_format` 覆盖后续逐帧 `dladdr` 查询、短/长式文本组装和返回值准备，不是符号查询的独占耗时。这两个 trace 区间嵌套于调用它们的请求捕获；不相加到外层墙钟，也不改变无 trace 时的来源采集。
+
+macOS 原生调用来源的正常记录与显式 trace 展示策略见 [RDD 来源参考](../reference/rdd-core.md#原生调用栈的记录与展示)。因此开启 trace 的符号计时不代表关闭 trace 后仍支付相同成本；端到端收益必须比较匹配条件下的无 trace 样本。
 
 开启查询 trace 时，Master 用 `read_acquisition_shadow` 记录成功返回的表身份、元数据位置和 Schema 的 SHA-256 摘要、revision、snapshot ID、schema ID、请求核对结果及读取模式。用 `scope_id` 关联持久绑定后的 `read_scope_bound`，按同一请求与实际执行 ID 比较各准备 Job 和主读取。同域共享时每个作用域仅首次绑定记录事件。按请求核对准备事件、实际执行 ID、读取身份与 BeginReadTransaction RPC 数，不能用准备 Job 数推算获取次数。缺少绑定、取消、分域回退或不同保护要求不能推断为可共享。事件不参与事务及恢复决策。
 
@@ -189,19 +198,19 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 ## 调度控制面规模 fixture
 
-`scheduler_scale`使用真实TaskSchedulerImpl、FIFO、ClusterRegistry和NetworkSchedulerBackend，轻量NetworkServer测试端只解码请求并返回合成结果。默认在本机执行64/512任务、1/8查询；不运行DuckDB、传输结果文件或验证SQL数据面。它验证选中数和清理后的预留均正确，并记录任务吞吐、从各Query提交到选中的p50/p95、进程CPU、进程累计峰值RSS及控制步骤数。延迟包含积压等待，吞吐不包含最终关闭清理；CPU同样截止全部选中，RSS峰值可能来自前一组，不可当作单组增量内存。
+原 `scheduler_scale` 已退役。当前可用 `--tests master_offer_alignment` 观察[候选身份对齐](../../modules/query/runtime/master/tests/offer_alignment_contracts.cpp)，分别在 1024 和 8192 个合成 Worker 下测量 1、8、32 个查询的组合。按 `OFFER_ALIGNMENT` 的 `warmup` 区分预热和正式样本。`OFFER_INDEX_WIDTH` 只报告表示宽度。跨机 TaskSet 与真实 Worker 数量对照分别见[跨机调度验证](runner.md#显式跨机-taskset-验证)和[远端派发对比](runner.md#显式远端-1001000-worker-派发对比)。三者的计时边界不同。
 
-通过统一 runner 选择准备和运行参数，可用 `python3 scripts/run_tests.py --list --tests scheduler_scale` 预览。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`LEMO_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`LEMO_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
+解读旧 `scheduler_scale` 报告时，区分以下负载。
 
-专用端由已通过runner构建的`scheduler_scale_test --fixture-worker HOST:PORT NEW_DIRECTORY`启动，按隔离部署规则设置容器CPU/内存/PID限制，只读挂载匹配制品及依赖，使用独立目录和端口。停止只针对本次拥有的进程或容器，保留结果和环境记录。使用远端模式运行测试仍经`python3 scripts/run_tests.py --tests scheduler_scale`，不直接执行benchmark分支绕过runner。
-
-单独设置`LEMO_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
-
-此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query的TaskSet资源供给、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。
+- 本机为 64 或 512 个任务、1 或 8 个查询。旧跨机 JSONL 为 1024 或 10000 个任务、1 或 8 个查询，各三轮。单独的 placement 诊断只测 10000 个任务和 8 个查询，附加调用计数和墙钟计时，不并入普通轮次。
+- 调度端使用 TaskSchedulerImpl、FIFO、ClusterRegistry 和 NetworkSchedulerBackend，测试端返回合成结果。检查选中数和清理后的预留。提交到选中的 p50/p95 含积压等待，任务吞吐和进程 CPU 截止全部选中，不含最终关闭清理。峰值 RSS 是进程累计值，可能来自上一个样本。
+- 旧夹具走兼容状态读取路径，未覆盖主动通知批处理、PG 规划、多 Stage、DuckDB 计算和结果文件验收。样本不能证明业务 SQL 吞吐或物理集群容量。
 
 ## 已有分区下的初始 Join 选择对照
 
-`native_join_choice_audit` 是受控诊断入口，通过统一 runner 先 `--list`、再 `--prepare-only` 和执行同名 `--tests`。它使用现有常驻 master 服务和真实 WorkerRegistration 默认注册循环（默认 60 秒成员租约），不是短租约故障夹具；单机双 Worker、三桶和固定生成的实际 Parquet 来源；既有布局来自前置真实 Hash Join，不假设文件天然分桶。固定 LP 连接顺序及 build/probe 顺序，启用 Hash 分区利用，关闭 AQE 和 Exchange 复用；两组只切换 Auto 与强制 Shuffle，保留默认广播阈值。
+旧 `native_join_choice_audit` 已退役。以下内容用于解读既有计划和样本。当前[初始广播 Join 对照](runner.md#初始广播-join-对照)使用 PG 与 Iceberg 左外等值连接，不能据此认定下述四表布局复用断言已恢复。
+
+旧实验使用常驻 Master 和默认 Worker 注册循环（60 秒成员租约），单机双 Worker、三桶和固定生成的 Parquet 来源。既有布局来自前置 Hash Join。固定 LP 连接顺序及 build/probe 顺序，启用 Hash 分区利用，关闭 AQE 和 Exchange 复用。两组只切换 Auto 与强制 Shuffle，保留默认广播阈值。
 
 四表链为 `(大表 l JOIN 大表 r) JOIN 小表 s JOIN 大表 t`，保留最终输入字段，避免列裁剪把大来源意外变成小候选。实际页脚大小必须满足大小侧前提，否则诊断失败；不通过伪造来源统计、修改超时或缩小原有测试获得通过。结果逐轮与独立 DuckDB oracle 比较，耗时不设胜负断言。
 
@@ -209,9 +218,9 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 另以同一真实压缩来源只切换 `data_bytes_known`，做完整页脚统计与仅行数统计的规划对照，不执行这组反事实统计查询。估计口径归[统计参考](../reference/optimizer-statistics.md#广播判断的字节口径)。
 
-成功后在当前 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始请求墙钟样本和逐轮事件日志；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。runner 的通过只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。
+旧夹具成功后在当时 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始请求墙钟样本和逐轮事件日志；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。对通过的历史报告，runner 状态只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。
 
-### 选配 Parquet 内部计时制品
+## 选配 Parquet 内部计时制品
 
 `--duckdb-parquet-diagnostics` 可用于本地准备及远端选定 SQL trace。远端构建、安装和执行参数见 [runner 的三阶段说明](runner.md#跨-stage-多跳过滤对照)。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存已打补丁头文件、配方及实际库摘要。内部计时在 `LEMO_QUERY_TRACE_ENABLED=1` 时开启，观测本身沿用原压缩参数、行组阈值、回调和执行顺序。
 
@@ -219,7 +228,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 Writer 的 `store_append_ns` / `store_seal_ns` 补足受管 sink 调用范围；原 `write_ns` 仍只计原文件系统 Write，不表示受管磁盘零成本。`shuffle_store_timing` 逐块记录前台内存复制 `copy_ns`、页预算/分配 `page_ns`、owner 锁获取 `owner_wait_ns`、磁盘预算/清理 `disk_budget_ns`、打开 `disk_open_ns` 与同步写调用 `disk_write_ns`，以及复制/写出字节数。磁盘写入包含从内存转盘时的旧页；后台迁移不计入该前台记录。页预算和磁盘预算含锁及记账，不能统称纯等待；Write 可能只进入页缓存。外层 store/Parquet 与内层明细存在嵌套和异步重叠，不能把所有数字求和后当 Stage 墙钟。逐批计时有开销，诊断样本不用于宣称无观测性能收益。
 
-#### Shuffle Parquet 单项对照
+### Shuffle Parquet 单项对照
 
 仅选定 SQL trace 可配合诊断库使用 `--trace-shuffle-parquet baseline|no-bloom|no-dictionary|no-statistics`。实验只改变 Hash/Range Shuffle 输出，普通运行、最终结果和表写入保持默认；对照使用同一制品、资源和数据，并申请 `--nightly-exclusive`。第二份固定源码补丁 `0002-shuffle-parquet-options.patch` 提供独立统计选项，默认开启；不扩展序列化 COPY 合同。
 
@@ -229,19 +238,13 @@ Writer 的 `store_append_ns` / `store_seal_ns` 补足受管 sink 调用范围；
 
 ## 独立区域片段编译测量
 
-`python3 scripts/run_tests.py --tests native_region_compile_audit --list` 预览，移除 `--list` 后运行。该夹具只mock固定来源Schema、文件清单及查询形状；不创建/打开Parquet文件，不启动PG/Worker或执行数据，实际绑定、区域请求、片段编码和合同校验仍调用生产实现。准备输入及首次捕获请求不计时；每种形状两轮预热、五轮计时，单独一轮分配观测。报告写入 `runs/region-compile-audit/<单调时钟-PID>/samples.json`，保留原始轮次、片段数、完整输出编码摘要、调用进程CPU和自然时间。该计时覆盖独立片段编译，不包含整个区域融合/最终Task图验证，不能称为Q4原160ms的完整重放。
+旧 `native_region_compile_audit` 已退役。当前查询可通过 [RPC 边界追踪](#rpc-边界追踪)核对 `native_region.*` 分项。`--tests native_region_clone_trace` 只检查[克隆追踪合同](../../modules/query/spark_task/tests/native_region_clone_trace_test.cpp)，包括计数、身份、失败范围及关闭追踪时的行为，不测量整个片段编译。
 
-fixture中的全局 `new` 观察器只计可拦截的C++分配请求次数及请求字节，已用固定4096字节单次请求校准；不覆盖malloc、DuckDB私有分配器、mmap、净存活量或RSS。计时轮关闭计数、分配轮不混入CPU汇总；两侧使用同一观察器和配置。默认本机Debug夹具只证明这些合成形状上的局部成本；集群Release、真实Q4及SQL总时间须另外成对验证，不外推编译阶段占比或整SQL收益。
+旧夹具模拟固定来源 Schema、文件清单及查询形状，不打开 Parquet 或启动 PG、Worker。绑定、区域请求、片段编码和合同校验使用当时的生产实现。每种形状两轮预热、五轮计时、单独一轮分配观测。输入准备和首次请求捕获在计时外。历史 `runs/region-compile-audit/<单调时钟-PID>/samples.json` 记录原始轮次、片段数、完整输出编码摘要、进程 CPU 和墙钟时间。它不含整个区域融合与最终 Task 图验证，不能视为 Q4 原 160 ms 的完整重放。
 
-该 session/RPC 采样适配沿用 PostgreSQL 17.4 的 `DefineCustomBoolVariable`、assign hook 与 `SET LOCAL` GUC 栈恢复（`src/backend/utils/misc/guc.c`、`src/test/regress/sql/guc.sql`），以及 gRPC 1.76.0 固定提交的 client/server interceptor metadata 钩子和 end-to-end 测试；未改动依赖库或增加数据消息字段。
+旧夹具的全局 `new` 观察器只计可拦截的 C++ 分配请求次数及字节数，使用单次 4096 字节请求校准。它不覆盖 malloc、DuckDB 私有分配器、mmap、净存活量或 RSS。计时轮关闭计数，分配轮不混入 CPU 汇总。两侧使用同一观察器和配置。本机 Debug 样本只说明合成输入的局部成本。集群 Release、真实 Q4 和 SQL 总时间需要另行配对测量。
 
-`spark_read.request_capture` 单独记录原 `PlanningRequestContext::capture`，包含 call-site 捕获与线程属性快照；不代表纯属性复制耗时。
-
-`call_site.backtrace` 只覆盖原生栈地址采集；`call_site.symbolize_format` 覆盖后续逐帧 `dladdr` 查询、短/长式文本组装和返回值准备，不是符号查询的独占耗时。这两个 trace 区间嵌套于调用它们的请求捕获；不相加到外层墙钟，也不改变无 trace 时的来源采集。
-
-macOS 原生调用来源的正常记录与显式 trace 展示策略见 [RDD 来源参考](../reference/rdd-core.md#原生调用栈的记录与展示)。因此开启 trace 的符号计时不代表关闭 trace 后仍支付相同成本；端到端收益必须比较匹配条件下的无 trace 样本。
-
-### 同一固定 SQL 的 DuckDB 路径参考
+## 同一固定 SQL 的 DuckDB 路径参考
 
 在已有 `pg_optimizer / money_left_input` 入口启用 `LEMO_ARCHITECTURE_TIMING=1 LEMO_ARCHITECTURE_TIMING_DUCKDB=1`，可与相同 Parquet 文件的 DuckDB 进程内连接交替计时。沿用已有 `LEMO_ARCHITECTURE_TIMING_CASES`、2 轮预热、9 轮正式样本和完整结果 expected；路径先后顺序逐轮交替。DuckDB 连接、视图和配置准备不计入 SQL 时间，`execute + fetchall` 计入，结果文本归一及核对在计时之外；Lemo 沿用 PG 请求到完整结果消费。参考连接由该诊断作用域创建和关闭，固定 4 线程、512000000 字节内存上限，不修改既有 oracle 连接。
 

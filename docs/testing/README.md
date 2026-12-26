@@ -173,7 +173,9 @@ GoogleTest 是新增和迁移 C++ IT 的标准框架；Python IT 使用 pytest�
 
 IT 共享夹具只复用基础输入、oracle 和 Worker，不共享场景的 planning heap、查询或输出目录。场景之间必须确认计算/排队/退休任务已退出、固定输入未变、查询清理没有未确认交接；失败或清理状态未知时停止复用。原 GoogleTest 具名结果、CTest 资源预算和超时继续保留。当前准入及开关见[runner 的 IT 共享夹具](runner.md#aqe-it-shared-fixture)。
 
-IT 夹具复用的逐项决策由[全量台账](it-fixture-reuse.json)维护，包含普通注册、显式专项和辅助工具 IT。每项保留入口、源文件摘要、核查状态、共享/独立/已有复用/无重复准备的决策及理由。`python3 scripts/it_fixture_inventory.py --refresh` 只读取源码注册并刷新库存，不准备环境或运行测试；未变项目保留结论，源码或已登记共享依赖变化标为需复核，入口消失必须显式处理。无参数只显示台账统计。核查、代码完成、独立静态审查与运行验证分开记录；本轮按用户要求不编译、不执行测试。
+IT 夹具复用的逐项决策由[全量台账](it-fixture-reuse.json)维护，包含普通注册、显式专项和辅助工具 IT。每项保留入口、源文件摘要、核查状态、共享/独立/已有复用/无重复准备的决策及理由。`python3 scripts/it_fixture_inventory.py --refresh` 只读取源码注册并刷新库存，不准备环境或运行测试；未变项目保留结论，源码或已登记共享依赖变化标为需复核，入口消失必须显式处理。无参数只显示台账统计。核查、代码完成、独立静态审查与运行验证分开记录。
+
+2026-12-13 的夹具复用记录（`fd214ad4e1`）注明当时未编译或执行测试。核对运行情况时应查对应制品的测试报告。
 
 <a id="it-correctness-review"></a>
 ### IT 逐项符合性核对
@@ -303,9 +305,9 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 | 模块契约 | `native_physical_contract`、`native_query_contract`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics` / `console_ui`、`worker_task_runtime`、`worker_resource_configuration`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_rdd_execution`、`native_aqe_rdd_execution`、`native_batch_execution`、`master_task_handoff`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry`、`task_protocol` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
-| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
-| 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_scan`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
-| 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`、`s3_cancel_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
+| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_iceberg`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
+| 存储/表格式互操作 | `pg_external_iceberg_s3`、`pg_external_iceberg_hdfs`、`pg_hdfs_iceberg`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
+| 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`、`s3_cancel_remote`，以及 [`pg_resident_tpcds_local`](runner.md#本地-tpc-ds-功能观测) | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
 
 `task_protocol` 是混合 IT 入口：除本地 codec/协议合同外，现有场景会启动真实 gRPC peer，经 `NetworkClient` / `NetworkSchedulerBackend` 提交，并调用 Worker `execute_task` 验证结果。保留原具名场景与资源类别；外层超时按 IT 统一规则设为 300 秒，覆盖原注册中的 30 秒局部声明。该入口内的直接协议 case 尚未单独登记为 UT；本次仅修正分层，不代表已经完成 IT 语义核对。
 
@@ -339,10 +341,12 @@ C++ UT 的基本框架是 GoogleTest。新增和迁移的入口为可独立判�
 |---|---|---|
 | 局部开发 | 受影响契约的 UT，加实际改变的 IT/E2E；已有等价证据按第 1 节复用 | 精确入口/场景及其行为范围 |
 | 跨模块或正式入口验收 | 改变的交接、代表产品路径及相关失败边界的并集 | 已观察到的交接和用户行为，不外推无关专项 |
-| 影响无法限定的完整回归 | 无名称过滤的默认 `all`，核对主工程、独立 metadata、辅助项的完整注册 | 默认环境集合；不含必须显式选择的远程检查及手动 case |
+| 影响无法限定的完整回归 | 无名称过滤的默认 `all`，核对主工程、独立 metadata、辅助项的完整注册 | 默认环境集合，不含需按名选择的本地、远程专项及手动 case |
 | 多机、容量、性能与外部环境验收 | 显式选择专项并满足其环境、负载与结果门槛 | 所测配置与规模；不替代默认功能回归 |
 
-`--suite ut`、`--suite it`、`--suite e2e` 分别选择对应层次，`--suite tooling` 选择工程保障。`--tests` 在所选层次内精确过滤，任一名称不属于该层次即失败；不指定 suite 时默认 all，可跨层选择。旧 core/integration/system 标签及 system suite 已撤销，不将 system 作为 E2E 别名；原入口名称保留，可用 `--tests` 精确选择。`suite: all` 与具体名称过滤可以同时出现，报告必须检查 `selection`、`case`、实际结果和环境，不能仅凭 suite 字段或 runner 退出成功声称全仓或全部 SQL 通过。命令与报告字段由[统一入口说明](runner.md)维护。
+按行为层选择 `--suite ut`、`--suite it` 或 `--suite e2e`，工程检查用 `--suite check`。`--suite tooling` 是保留的跨层工程工具选择范围。旧 core、integration、system 标签及 system suite 已撤销。
+
+`--tests` 按精确名称过滤，任一名称超出所选范围即失败。省略 `--suite` 时默认使用 `all`，可以同时选择不同层的入口。判断覆盖范围时，结合 `selection`、`case`、实际结果和环境核对，单凭 `suite: all` 或退出码无法判定全仓或全部 SQL 通过。命令与报告字段见[统一入口说明](runner.md)。
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
@@ -472,7 +476,7 @@ ParameterSpellings 私有头文件提取已获用户确认。类定义原样移�
 
 #### 核心状态矩阵与覆盖率基线
 
-本轮先完成全部测试与 runner 代码，再统一构建、运行和修复。业务实现未修改。新增 1 个 C++ 测试文件，扩展 2 个已有 C++ 测试文件；新增 6 个具名 CTest case，并为可选覆盖率入口增加 2 个 Python 合同 case。项目使用函数式测试入口，本轮新增 C++ 测试 class 为 0，新增生产 class 为 0，不能把文件数写成 class 数。
+2026-12-13 的核心状态矩阵记录（`ff4097af65`）覆盖测试和 runner 改动，业务实现未变。当时先完成代码，再统一构建、运行和修复。新增 1 个 C++ 测试文件，扩展 2 个已有文件，增加 6 个具名 CTest 用例和 2 个可选覆盖率入口的 Python 合同用例。当时采用函数式入口，新增 C++ 测试类和生产类均为 0。
 
 | 主要类/边界 | 本轮补充或复用的矩阵 | 具名入口 |
 |---|---|---|
@@ -525,7 +529,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 #### Catalog 模块 UT 完善目标
 
-状态：本轮直接 UT 完善范围已完成。独立静态复审候选 `e56c18113a5192113e9afb58853c7b83dff78d9bf7e9ea6177ef985186c4a3d0` 未发现新增可操作问题；正式入口统一编译测试报告 `runs/test-runner/20261213T080820Z-411ccf38` 的 33 个入口全部通过（27 个 UT、6 个工程检查）：276 个产品 C++ GoogleTest、6 个既有 standalone UT、9 个 Java 场景，共 291 个直接测试场景；文档检查另有 12 个场景。日常 native/PG 构建报告 `runs/dev-prepare/b685b111233e-build-only/report.json` 通过。范围按 `modules/catalog` 的生产归属，覆盖下表可隔离的值、适配、持久状态和策略边界；只盘点和完善直接 UT，不查看、运行或修复 IT/E2E，不以覆盖率百分比验收。此前四部分的直接断言保留，本轮新增的 186 个具名 C++ UT 和 9 个 Java 适配场景均在上述报告通过。
+2026-12-13 的 Catalog 验收记录（`315e5d7061`）仅覆盖下表所列的直接 UT 范围。独立静态复审候选 `e56c18113a5192113e9afb58853c7b83dff78d9bf7e9ea6177ef985186c4a3d0` 未发现新增可操作问题；正式入口统一编译测试报告 `runs/test-runner/20261213T080820Z-411ccf38` 的 33 个入口全部通过（27 个 UT、6 个工程检查）：276 个产品 C++ GoogleTest、6 个既有 standalone UT、9 个 Java 场景，共 291 个直接测试场景；文档检查另有 12 个场景。日常 native/PG 构建报告 `runs/dev-prepare/b685b111233e-build-only/report.json` 通过。范围按 `modules/catalog` 的生产归属，覆盖下表可隔离的值、适配、持久状态和策略边界；当时未审阅、运行或修复 IT/E2E，验收未设置覆盖率百分比门槛。此前四部分的直接断言保留，当时新增的 186 个具名 C++ UT 和 9 个 Java 适配场景均在上述报告通过。
 
 | 责任 | 直接 UT 入口与本轮断言 |
 |---|---|
@@ -666,7 +670,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
-`hdfs_scan` 沿原生 HDFS 文件系统会话验证扫描、FileIO 与 Task 取消；`hdfs_transport` 保留 WebHDFS 传输、元信息校验及结果兼容路径，`hdfs_native` 显式验证默认 libhdfspp 后端（含未设置、空值及显式选择）。旧本机 HTTP bridge 专属监听/连接取消合同已随公开接口退役，不再将其历史修复作为当前 Task 路径的验证依据；当前范围见 [HDFS 指南](../guides/storage/hdfs.md#http-转接接口退役)。
+在当时的制品上，`hdfs_scan` 沿原生 HDFS 文件系统会话验证扫描、FileIO 与 Task 取消；`hdfs_transport` 保留 WebHDFS 传输、元信息校验及结果兼容路径，`hdfs_native` 显式验证默认 libhdfspp 后端（含未设置、空值及显式选择）。这三个入口均已退役，当前入口与尚未确认迁移的覆盖见[退役测试入口与待核对场景](#退役测试入口与待核对场景)。旧本机 HTTP bridge 专属监听/连接取消合同已随公开接口退役，不再将其历史修复作为当前 Task 路径的验证依据；当前范围见 [HDFS 指南](../guides/storage/hdfs.md#http-转接接口退役)。
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
 
@@ -777,21 +781,21 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 
 | 改动行为 | 直接检查入口 | 条件追加 |
 |---|---|---|
-| PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
+| PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 按网关改动选择 `pg_gateway_contract`、`pg_gateway_runtime` 或 `pg_gateway_transport`。Portal 交接加 `pg_custom_scan` 及相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
 | NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_rdd_execution`、`native_batch_execution`，按契约加 `native_rdd_layout_reuse` / `native_aqe_rdd_execution` / `native_physical_contract` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
-| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract`（结果保留可独立选 `worker_result_store`） / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
+| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract`（结果保留可独立选 `worker_result_store`） / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_task_runtime` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖`network_concurrent_recovery`的运行中失效/补算场景，受管输出再选`network_managed_recovery`的选中spill丢失/重算/目录回收；`network_cluster` 覆盖内存状态与提交回复丢失 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `master_task_handoff` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
-| 深OFFSET候选规模 | `topn_offset_cost`：真实同进程Worker、固定3000行、分区/offset/优化开关矩阵、候选统计及结果算术/原生参考 | 候选字节不等于网络或资源峰值；单次execute耗时不构成性能收益，正式PG及排序合同由原有专项承接 |
-| 多输入Shuffle调用线程参与 | `worker_input_budget`：文件/内存、并发通道、输入身份、取消/回调错误及额度归还；`worker_multi_fetch_cost`：回环小块成本样本 | `worker_shuffle_contract`、`worker_node`、`native_fragment_network` 承接异步预取、广播与真实交接；不等于SQL性能或整体活性证明 |
+| LIMIT / OFFSET 与分布式 Top-N | `pg_distributed_limit_offset` 检查重复行、隐藏列、分组和连接等场景，按排序行为选择 `pg_distributed_topn` 及对应的[边界和消费专项](runner.md#resident-专项的夹具与公共检查) | 旧 `topn_offset_cost` 已不在注册名单中。功能结果无法证明深 OFFSET 的候选规模或性能收益 |
+| 多输入Shuffle调用线程参与 | `worker_input_budget`：文件/内存、并发通道、输入身份、取消/回调错误及额度归还；`worker_multi_fetch_cost`：回环小块成本样本 | 按 Shuffle 和网络交接选择 `worker_shuffle_contract`、`native_fragment_network`；不等于SQL性能或整体活性证明 |
 | 多查询候选身份对齐 | `master_offer_alignment`：真实宿主、合成成员、顺序/注册/可用性/占用断言及无阈值原始时间样本 | `master_control` / `master_control_recovery` 承接共享容量、成员与失败交接；元素宽度仅说明临时表示，不能推导RSS；不等于物理万机或SQL性能验证 |
 | 远端结果发布前租约等待 | `master_result_prepublication`：真实控制链路、合成Worker元信息，固定声明总量、文件数/owner/受控延迟与原始样本 | 不执行payload/SQL或完整ResultStore生命周期，不设性能通过门槛；真实消费交接由 `cluster_service` 等承接 |
-| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `native_insert_contract` | `metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
-| 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |
-| Console/API 展示与服务组合 | `console_diagnostics`，对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
-| 公共协议/类型、通用 transport/common、依赖或全局构建 | 相应 codec/组件及真实消费者；先配置和构建预检 | 消费者及兼容/拒绝/恢复边界无法可靠限定时完整 CTest；独立 metadata 按第 4 节另验 |
+| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `iceberg_store` | `metadata_runtime`、`pg_resident_catalog`、`pg_iceberg` 及受影响的表原生提交场景，按交接选择 |
+| 表格式、存储、外部原生提交 | 对应 `immutable_file` / `storage_s3_contract` / `storage_hdfs_contract`，按[存储合同与迁移边界](#退役测试入口与待核对场景)选专项 | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |
+| Console/API 展示与服务组合 | `console_diagnostics`、`console_ui` 及对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
+| 公共协议、类型、通用 transport、依赖或全局构建 | 相应 codec、组件及真实消费者，由 runner 按选择准备并核验注册 | 消费者及兼容、拒绝、恢复边界无法可靠限定时，按第 1 节做完整回归，覆盖主工程、独立 metadata 和默认辅助入口 |
 
-执行前记录：制品与行为 → 选中入口及原因 → 条件追加/排除原因 → 注册快照 → 结果。具名选择应使用锚定测试名并先预览，避免正则误选；`--no-tests=error` 只防止零匹配，不能检测一个集合中部分入口缺失。需要将期望名单与注册 JSON 逐项比对。`ctest -N` 不会重新配置 CMake，旧 build 的注册不能代表当前源码；先核对依赖 provenance，重新配置成功后再检查 COMMAND/LABELS。
+执行前记录制品、行为、选中入口及增减范围的理由。可用 `--list` 预览源码选择。runner 按实际选择核对构建后的注册信息，交付时将其与运行结果一起核对。源码预览或旧构建的注册快照都不能证明本次制品已通过。
 
 ### 退役入口的断言归属
 
@@ -818,29 +822,29 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 
 | 标签维度 | 值与含义 | 选择入口 |
 |---|---|---|
-| 边界层 | `ut` 模块契约、`it` 真实交接、`e2e` 正式产品行为、`engineering` 工程保障 | `--suite ut/it/e2e/tooling`；各层互斥 |
-| 所属模块 | `master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling` | 可重叠；按调用链选择精确 `--tests`，runner 暂无模块过滤参数 |
+| 行为层与工程检查 | `ut` 模块契约、`it` 真实交接、`e2e` 正式产品行为、`check` 工程检查 | 用对应的 `--suite` 值选择，四类互斥 |
+| 所属模块 | `master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling` | 可重叠。按调用链选择精确 `--tests`。`--suite tooling` 沿用跨层选择名单，runner 暂无通用模块过滤参数 |
 | 专项 | `recovery` 恢复、`capacity` 规模、`interop` 外部互操作 | 可跨层；按具名入口选择，未标记不表示没有任何相关断言 |
 | 资源 | `resource_1`、`resource_2`、`resource_4` 表示既有资源槽位需求 | 由 `cmake/TestResources.cmake` 独立维护；实际占用按 `--jobs` 上限截断 |
 
-分类不按快慢决定。含真实 RPC 或跨模块生产交接的入口归 IT；单模块使用 SQLite、DuckDB、本地文件或子进程不自动归 IT。`catalog` / `catalog_gc` 验 CatalogStore 的持久状态和引用规则，`executor` / `native_plan` 验 DuckDB 执行适配，均归 UT；resident PG 正式链路归 E2E；`pg_custom_scan` 只搭 PG 钩子夹具，归 IT。`console_diagnostics` 使用受控 PG/RPC 替身验证 Console 诊断与生命周期契约，归 UT；`console_resident` 使用真实服务验完整产品流程，归 E2E。文档、runner、部署 helper、来源绑定 helper、oracle 会话管理及离线计量 helper 属于工程保障；它们验证开发/测试工具，不冒充 SQL 产品链路。资源槽位、锁和已有 RUN_SERIAL 不随层级迁移改变。
+分类不按快慢决定。含真实 RPC 或跨模块生产交接的入口归 IT；单模块使用 SQLite、DuckDB、本地文件或子进程不自动归 IT。`catalog` / `catalog_gc` 验 CatalogStore 的持久状态和引用规则，`executor` / `native_plan` 验 DuckDB 执行适配，均归 UT；resident PG 正式链路归 E2E；`pg_custom_scan` 只搭 PG 钩子夹具，归 IT。`console_diagnostics` 使用受控 PG/RPC 替身验证 Console 诊断与生命周期契约，归 UT；`console_resident` 使用真实服务验完整产品流程，归 E2E。工程工具也按行为分类。例如 `documentation` 属于 check，`deployment` 与 `resident_binding` 属于 UT，`runner` 属于 IT。这些结果只证明相应工具行为。资源槽位、锁和已有 RUN_SERIAL 不随层级迁移改变。
 
 数量按入口计，不等于内部断言或 SQL 条数。历史耗时不作为超时阈值或当前制品承诺；将配置/构建、准备、计算/校验和故障等待分开。注册与计时以当前源码及所选运行配置为准；模块标签只是候选定位，不能替代影响分析。
 
 ```sh
-# 先只读预览，再运行该层的精确场景
+# 可选的只读预览与精确运行示例
 python3 scripts/run_tests.py --suite ut --tests native_physical_contract result_batch --list
 python3 scripts/run_tests.py --suite ut --tests native_physical_contract result_batch
 python3 scripts/run_tests.py --suite it --tests master_control cluster_registry task_protocol --list
 python3 scripts/run_tests.py --suite e2e --tests pg_native_query --list
 # 按当前已注册的运行状态/重试行为选择，不调用已退役的查询重启命令
 python3 scripts/run_tests.py --tests network_cluster scheduler_retry
-# 无过滤完整集合，包含独立 metadata 与辅助检查；先准备再统一执行
-python3 scripts/run_tests.py --suite all --prepare-only
+# 无名称过滤的默认回归，包含独立 metadata 与默认辅助入口
+# 只需准备时，在同一选择后加 --prepare-only
 python3 scripts/run_tests.py --suite all
 ```
 
-层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应按行为覆盖 network_cluster、scheduler_retry 与相应契约测试；改变外部原生目录或发布交接应选择 external_catalog。只有文档或局部独立组件改动才可据实际影响排除它们。
+层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应按行为覆盖 network_cluster、scheduler_retry 与相应契约测试；改变外部原生目录或发布交接应选择 external_catalog。是否选入这些入口由受影响的行为及已有证据决定。
 
 测试提速优先删除重复准备或重复计算，并保留断言、异常检测与故障条件；不要用无依据的缩短等待、降低数据量或跳过相关慢场景换取通过。并发由统一入口的资源槽位和 `--jobs / --build-jobs` 控制，保留原 RUN_SERIAL、故障等待与数据规模；依赖复用必须通过版本/源码摘要预检。层级耗时仅用于选择与诊断，不承诺 1～2 分钟完成。
 
@@ -856,9 +860,9 @@ master 退出后未完成查询失败，不支持通过旧目录、持久任务�
 
 ## 4. 环境预检与最终验证
 
-先用统一入口 `--list` 核对源码选择；它不准备环境，也不证明实际 CTest 注册成功。需要构建时使用 `--prepare-only`，对已有准备结果使用 `--check-only` 校验来源、配置及注册快照，不直接调用 CMake、CTest、bootstrap 或 pip 绕过入口。
+本地可用 `--list` 核对源码选择。该模式不准备环境，也不证明实际 CTest 注册成功。正常执行由 runner 统一准备和构建。只需准备时使用 `--prepare-only`，只需校验已有依赖、配置及注册快照时使用 `--check-only`。不直接调用 CMake、CTest、bootstrap 或 pip 绕过入口。
 
-PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录。主工程与独立元信息服务按实际修改分别选择；默认完整 all 包含主测试、独立 metadata 和默认辅助检查；显式远程专项及手动 case 不自动加入。不能利用可选依赖漏注册缩小该默认集合。参数、隔离、资源槽位和报告含义由[统一入口说明](runner.md)维护。
+PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录。主工程与独立元信息服务按实际修改分别选择；默认完整 all 包含主测试、独立 metadata 和默认辅助检查；按名选择的本地和远程专项及手动 case 不自动加入。不能利用可选依赖漏注册缩小该默认集合。参数、隔离、资源槽位和报告含义由[统一入口说明](runner.md)维护。
 
 最终制品只补齐所选集合缺少的证据；影响无法可靠限定才完整回归。环境准备失败与真实测试失败分开，修复后按变化和未解决问题重验。纯文档修改执行 `python3 scripts/run_tests.py --suite tooling --tests documentation` 并核对内容、本地链接和 Git diff。`--list` 可选，仅用于预览选择。自动提示由人工复核，产品行为以对应源码和运行证据核对。
 
@@ -923,7 +927,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 
 生成器与分组扩展的组合由 `pg_grouping_series` 统一维护，覆盖 ROLLUP、CUBE、空输入、重复 grouping sets 和 HAVING，并保留 ROLLUP 的显式编译检查。这五个子用例从 `pg_expression_exists_series_grouping` 迁移到该入口，子用例名保持不变；原表达式入口继续覆盖其余九个聚合与 DISTINCT 场景。
 
-旧的 `pg_sql_udf*` 选择器已移除。使用 `--tests` 时将前缀改为 `pg_native_sql_udf`，后缀和子用例名保持不变。直接调用测试脚本时改用 `--case native-sql-udf`。扩展协议的 Describe 检查由 `pg_native_sql_udf_protocol` 单独覆盖。
+旧的 `pg_sql_udf*` 选择器已移除。使用 `--tests` 时将前缀改为 `pg_native_sql_udf`，后缀和子用例名保持不变。例如用 `--tests pg_native_sql_udf --case strict_input` 选择严格函数的输入场景。`native-sql-udf` 是注册命令传给夹具的内部分组名。扩展协议的 Describe 检查由 `pg_native_sql_udf_protocol` 单独覆盖。
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。
 
@@ -1726,7 +1730,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 | SET NAMES 的无效编码名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 当前编码为 UTF8 或 LATIN1 时均返回 22023，并核对连接仍使用原编码 |
 | 事务内 SET LOCAL NAMES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 切到 LATIN1 后仍能读取数字业务列，COMMIT 和 ROLLBACK 分别恢复 UTF8 并再次核对中文文本 |
 | SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
-| trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
+| trace 与会话最近查询 ID | [脚本内部的 `trace-contract`](../../scripts/test_pg_resident.py)，未在 `pg_resident` 注册为可选 case | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
 | 写入操作 ID 的 SET 与 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 接受 32 位小写十六进制值；空串、长度错误、大写和非十六进制字符返回 22023 并保留旧值，RESET 恢复初始状态 |
 | SHOW lemo.session_last_write_operation | 旧格式专项已退出；受管 Iceberg 对应断言需单独核对 | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
 | 会话最近操作 ID 的只读属性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 最近查询、写入和 DDL 的操作 ID 均可 SHOW，分别断言 SET 赋值、SET TO DEFAULT 和 RESET 返回 55P02 并保留原值 |
@@ -1877,7 +1881,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 
 后端、扫描与表测试通过直接 owned 计划覆盖其合同；SQL 前端专项使用真实 resident PG，二者不能互相代替。普通文件、内部表、Hudi/Iceberg 与独立 oracle 的准备分别归对应夹具，不能为了减少进程而删掉隔离、快照或故障检查。
 
-`pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
+`pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`。权限、Portal 描述、取消与故障恢复分属[不同的 resident 入口](runner.md#resident-专项的夹具与公共检查)。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
 
 `physical_optimizer` 是独立链接的 PP 优化契约入口，广播选择断言从 `native_physical_contract` 迁入，保留阈值/显式策略/未知和关闭反例，并验证 Hash 选择记录及 Window 最小上界规则；后者继续拥有必要准备和物理合同，追加无证明不产生属性、过期/非法 Hash 选择记录拒绝。真实自动广播和 Exchange 复用仍由对应原生物理专项验证，不因独立 UT 通过而省略交接证据。
 
@@ -1954,7 +1958,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 | `native_aggregate_rdd_basic` / `native_aggregate_rdd_grouping_sets` / `native_aggregate_rdd_distinct` | IT：聚合执行、分组集合与去重 | 公开 SQL 的空输入、全 NULL、统计函数和 DISTINCT 组合另见 `pg_distributed_aggregates` |
 | `pg_resident_windows` / `pg_resident_relations` / `pg_resident_values` / `pg_resident_aqe` | E2E：分别拥有窗口、关系组合、值/参数及 live AQE | 从默认大包迁出，独立模块显式接收夹具；原断言、SQL、双 Worker/三分区和超时保留，逐项边界见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_native_query` / `pg_native_query_*` | E2E：基础查询/Explain、标量参数、Join、作用域/集合、窗口、聚合各自拥有原生交接断言 | 各自独立的 fixture 会话，原双 Worker/五分区与 180 秒超时保留；缓存撤权随 Prepared Statement 归属迁移，公共 oracle/Explain helper 不执行其他场景；见[入口说明](runner.md#resident-专项的夹具与公共检查) |
-| `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
+| `pg_resident_protocol`、`pg_resident_protocol_cancellation`、`pg_resident_protocol_recovery` | E2E，分别验证认证与权限、取消与超时、故障恢复 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
 
 `pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_rdd_execution`、`native_rdd_layout_reuse`、`native_batch_execution`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景通过实际请求的 Observe 计划取得 result-stage/task 身份，并等待同一 request_id 的真实派发；Explain 仍核对公开规划入口。
 
@@ -1988,7 +1992,7 @@ Worker 测试链接生产 `lemo_worker`。worker_server_fixture 提供资源与�
 
 cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 使用生产协议续租。活查询输出失效修复与 master 退出后查询失败分别验证。控制台预置数据由 metadata_seed_fixture 准备；传输/provider 单元测试不替代真实 HDFS/S3 服务验收。
 
-原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `LEMO_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
+[本地 TPC-DS 观测](runner.md#本地-tpc-ds-功能观测)使用 `--tests pg_resident_tpcds_local`，AQE 默认开启。默认只要求完成观测。做正确性回归时设置 `LEMO_TPCDS_REQUIRE_MATCH=1`，按 `observation/report.json` 核对所选查询的编译、执行、参考结果与比较状态。
 
 ## 固定测试基线
 
