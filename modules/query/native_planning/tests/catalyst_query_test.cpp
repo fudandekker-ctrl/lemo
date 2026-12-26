@@ -9161,11 +9161,15 @@ void run_on_owner(IngressFixture &fixture) {
 
 template<class Verify>
 void register_scalar_query(const std::string &name, NativeQuery query, Verify verify) {
-    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1, NativeQueryDialect::Postgres174V1}) {
-        query.dialect = dialect;
-        const auto case_name = dialect == NativeQueryDialect::Unspecified ? name :
-            (dialect == NativeQueryDialect::Spark401V1 ? "spark_" : "pg_") + name;
-        register_ingress(case_name.c_str(), [query, verify](IngressFixture &fixture) {
+    for (const auto &profile : dialect_profiles) {
+        query.dialect = static_cast<NativeQueryDialect>(profile.id);
+        // Preserve existing case selectors. New profiles use their unique wire marker.
+        std::string prefix;
+        if (profile.id == SqlDialect::Spark) prefix = "spark_";
+        else if (profile.id == SqlDialect::Postgres) prefix = "pg_";
+        else if (!profile.marker.empty()) prefix = std::string(profile.marker) + "_";
+        const auto case_name = prefix + name;
+        register_ingress(case_name.c_str(), [query, verify, profile](IngressFixture &fixture) {
             fixture.host.invoke([&](Access &) {
                 const auto decoded = decode_native_query(encode_native_query(query));
                 ASSERT_EQ(decoded.dialect, query.dialect);
@@ -9174,10 +9178,8 @@ void register_scalar_query(const std::string &name, NativeQuery query, Verify ve
                 freeze_native_binding_environment(connection);
                 using Mode = d::DialectCompatibilityMode;
                 ASSERT_EQ(static_cast<Mode>(native_expression_dialect(connection)),
-                    query.dialect == NativeQueryDialect::Spark401V1 ? Mode::SPARK : Mode::NONE);
-                ASSERT_EQ(binding_dialect(connection), query.dialect == NativeQueryDialect::Postgres174V1 ?
-                    SqlDialect::Postgres : query.dialect == NativeQueryDialect::Spark401V1 ?
-                    SqlDialect::Spark : SqlDialect::Default);
+                    profile.backend == DialectBackend::Spark ? Mode::SPARK : Mode::NONE);
+                ASSERT_EQ(binding_dialect(connection), profile.id);
                 const auto plan = admitted_scalar_query(connection, decoded);
                 const auto project = planning_cast<const c::Project>(plan);
                 ASSERT_TRUE(project && project->project_list().size() == 1);
@@ -9202,7 +9204,7 @@ void register_scalar_sample(const std::string &name, test::scalar_cases::Sample 
     const auto value = test::scalar_cases::call(sample.name, sample.arguments, encode_duckdb_type(sample.expected.type()));
     register_scalar_query(name, scalar_constant_query(value),
         [sample = std::move(sample)](d::Connection &connection, const c::Project &, const c::Expression::Ptr &expression) {
-            if (binding_dialect(connection) == SqlDialect::Postgres &&
+            if (binding_policy(connection).profile.text_length == TextLengthPolicy::CharLength &&
                 (std::string_view(sample.name) == "length" || std::string_view(sample.name) == "char_length") &&
                 sample.arguments.at(0)->type.kind == LogicalTypeId::Varchar) {
                 namespace cases = lemo::test::scalar_cases;
@@ -9260,14 +9262,13 @@ void register_trim_restore(const char *name, const char *sql, const char *logica
     namespace cases = lemo::test::scalar_cases;
     register_ingress(name, [=](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
-            using Dialect = NativeQueryDialect;
             using Kernel = NativeScalarKernel;
             const LogicalType text{LogicalTypeId::Varchar};
             const auto source = cases::text(" \u00a0x\u2003 ");
-            for (const auto dialect : {Dialect::Unspecified, Dialect::Postgres174V1,
-                    Dialect::Spark401V1, Dialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
                 SCOPED_TRACE(static_cast<int>(dialect));
-                const bool pg = dialect == Dialect::Postgres174V1;
+                const bool ascii_space = profile.trim == TrimPolicy::AsciiSpace;
                 d::Connection origin(fixture.database), recovered(fixture.database);
                 NativeQuery policy;
                 policy.dialect = dialect;
@@ -9276,7 +9277,7 @@ void register_trim_restore(const char *name, const char *sql, const char *logica
                 adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
                 const auto verify = [&](std::vector<Expression> args, const char *expected) {
                     const auto arity = args.size();
-                    const bool fixed_space = pg && arity == 1;
+                    const bool fixed_space = ascii_space && arity == 1;
                     auto query = scalar_constant_query(cases::call(sql, std::move(args), text));
                     query.dialect = dialect;
                     const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
@@ -9304,13 +9305,13 @@ void register_trim_restore(const char *name, const char *sql, const char *logica
                     const auto value = compiler.evaluate_constant(alias->child());
                     ASSERT_EQ(value.IsNull(), expected == nullptr);
                     if (expected) EXPECT_EQ(value.GetValue<std::string>(), expected);
-                    if (pg) {
+                    if (profile.id != SqlDialect::Default) {
                         d::Connection unmarked(fixture.database);
                         rejects([&] { (void)restore_native_scalar_function(unmarked, *trim->function()); },
                             std::string(logical) + " callable binding environment changed");
                     }
                 };
-                verify({source}, pg ? space_only : unicode_spaces);
+                verify({source}, ascii_space ? space_only : unicode_spaces);
                 verify({source, cases::text(" \u00a0\u2003")}, unicode_spaces);
                 verify({source, cases::text("")}, " \u00a0x\u2003 ");
                 verify({source, cases::text(" ")}, space_only);
@@ -9554,8 +9555,9 @@ void register_scalar_contract_cases() {
             const auto substring = cases::call("substring", {cases::text("abc"), start}, text);
             const auto joined = cases::call("concat_ws", {cases::text("|"), substring,
                 null_expression(text), integer_expression(42), cases::text(""), cases::text("tail")}, text);
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 auto query = scalar_constant_query(joined);
                 query.dialect = dialect;
                 d::Connection origin(fixture.database), recovered(fixture.database);
@@ -9667,8 +9669,9 @@ void register_scalar_contract_cases() {
             const auto rpad = cases::call("rpad", {right, integer_expression(4), cases::text("x")}, text);
             const auto reverse = cases::call("reverse", {lpad}, text);
             const auto replace = cases::call("replace", {reverse, cases::text("  "), rpad}, text);
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 auto query = scalar_constant_query(replace);
                 query.dialect = dialect;
                 d::Connection origin(fixture.database), recovered(fixture.database);
@@ -9717,19 +9720,18 @@ void register_scalar_contract_cases() {
     });
     register_ingress("scalar_registry_explain_coverage", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
-            d::Connection origin(fixture.database);
-            freeze_native_binding_environment(origin);
-            for (const auto &sample : cases::samples()) {
+            const auto check = [&](d::Connection &origin, NativeQueryDialect dialect, const cases::Sample &sample) {
                 SCOPED_TRACE(sample.name);
                 const std::string_view name(sample.name);
-                const auto query = scalar_constant_query(cases::call(sample.name, sample.arguments,
+                auto query = scalar_constant_query(cases::call(sample.name, sample.arguments,
                     encode_duckdb_type(sample.expected.type())));
+                query.dialect = dialect;
                 std::string summary;
                 admitted_scalar_query(origin, decode_native_query(encode_native_query(query)), &summary);
                 // These five spellings lower to Catalyst operators with no UDF.
                 if (name == "not" || name == "in" || name == "not_in" || name == "null_if" || name == "distinct_from") {
                     EXPECT_TRUE(summary.empty()) << summary;
-                    continue;
+                    return;
                 }
                 // Require the outer operation, even when the sample also
                 // contains another function such as ENCODE_UTF8.
@@ -9753,6 +9755,15 @@ void register_scalar_contract_cases() {
                 if (name == "find_in_set") expect("logical=FIND_IN_SET physical=main.string_split+main.list_position kernel=Expression");
                 if (name == "least") expect("logical=LEAST physical=main.least kernel=Catalog");
                 if (name == "greatest") expect("logical=GREATEST physical=main.greatest kernel=Catalog");
+            };
+            for (const auto &profile : dialect_profiles) {
+                SCOPED_TRACE(std::string(profile.marker));
+                d::Connection origin(fixture.database);
+                NativeQuery policy;
+                policy.dialect = static_cast<NativeQueryDialect>(profile.id);
+                configure_native_query_dialect(origin, policy);
+                freeze_native_binding_environment(origin);
+                for (const auto &sample : cases::samples()) check(origin, policy.dialect, sample);
             }
         });
     });
@@ -9760,8 +9771,9 @@ void register_scalar_contract_cases() {
         fixture.host.invoke([&](Access &) {
             const auto text = cases::text("花");
             const auto blob = cases::call("encode_utf8", {text}, {LogicalTypeId::Blob});
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 d::Connection origin(fixture.database), recovered(fixture.database);
                 auto query = scalar_constant_query(text);
                 query.dialect = dialect;
@@ -9782,7 +9794,7 @@ void register_scalar_contract_cases() {
                     EXPECT_EQ(root->data_type(), d::LogicalType::INTEGER);
                     EXPECT_EQ(compiler.evaluate_constant(root), d::Value::INTEGER(expected));
                 };
-                check("length", text, dialect == NativeQueryDialect::Postgres174V1 ? "char_length" : "length", 1);
+                check("length", text, profile.text_length == TextLengthPolicy::CharLength ? "char_length" : "length", 1);
                 check("length", blob, "octet_length", 3);
                 check("octet_length", text, "strlen", 3);
                 check("octet_length", blob, "octet_length", 3);
@@ -9797,8 +9809,9 @@ void register_scalar_contract_cases() {
             const auto leap_day = cases::call("make_date",
                 {integer_expression(2024), integer_expression(2), integer_expression(29)}, {LogicalTypeId::Date});
             const auto exponent = cases::call("is_floating_point_text", {cases::text("-2.3e4")}, {LogicalTypeId::Boolean});
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 d::Connection origin(fixture.database), recovered(fixture.database);
                 auto query = scalar_constant_query(leap_day);
                 query.dialect = dialect;
@@ -9865,8 +9878,9 @@ void register_scalar_contract_cases() {
             const auto hex = cases::call("hex", {encode}, text);
             const auto unhex = cases::call("unhex", {hex}, bytes);
             const auto decode = cases::call("decode_utf8", {unhex}, text);
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 d::Connection origin(fixture.database), recovered(fixture.database);
                 auto query = scalar_constant_query(decode);
                 query.dialect = dialect;
@@ -9983,8 +9997,9 @@ void register_scalar_contract_cases() {
         fixture.host.invoke([&](Access &) {
             const auto position = cases::call("strpos", {cases::text("a花"), cases::text("花")}, {LogicalTypeId::Integer});
             const auto repeat = cases::call("repeat", {cases::text("X"), position}, {LogicalTypeId::Varchar});
-            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
-                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+            for (const auto &profile : dialect_profiles) {
+                const auto dialect = static_cast<NativeQueryDialect>(profile.id);
+                SCOPED_TRACE(std::string(profile.marker));
                 auto query = scalar_constant_query(repeat);
                 query.dialect = dialect;
                 d::Connection origin(fixture.database), recovered(fixture.database);
@@ -10060,14 +10075,14 @@ void register_scalar_contract_cases() {
     register_ingress("division_policy_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using K = NativeScalarKernel;
-            using Dialect = NativeQueryDialect;
             BoundExpression divide{ExpressionKind::Divide, {LogicalTypeId::Double}, true};
             divide.children = {cases::real("7"), cases::real("-0.0")};
             auto query = scalar_constant_query(std::make_shared<const BoundExpression>(divide));
-            for (auto dialect : {Dialect::Postgres174V1, Dialect::Spark401V1, Dialect::Unspecified}) {
-                query.dialect = dialect;
+            for (const auto &profile : dialect_profiles) {
+                SCOPED_TRACE(std::string(profile.marker));
+                query.dialect = static_cast<NativeQueryDialect>(profile.id);
                 query.spark_ansi.reset();
-                if (dialect == Dialect::Spark401V1) query.spark_ansi = false;
+                if (profile.supports_spark_ansi()) query.spark_ansi = false;
                 d::Connection origin(fixture.database), recovered(fixture.database);
                 configure_native_query_dialect(origin, query);
                 freeze_native_binding_environment(origin);
@@ -10077,15 +10092,15 @@ void register_scalar_contract_cases() {
                 ASSERT_TRUE(project && project->project_list().size() == 1);
                 const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
                 ASSERT_TRUE(alias);
-                const auto expected = dialect == Dialect::Postgres174V1 ? K::GuardedFloatingError :
-                    dialect == Dialect::Spark401V1 ? K::GuardedFloatingNull : K::FloatingIEEE;
+                const auto expected = profile.arithmetic == DialectArithmetic::Checked ? K::GuardedFloatingError :
+                    profile.supports_spark_ansi() ? K::GuardedFloatingNull : K::FloatingIEEE;
                 cases::bound<c::Divide>("DIVIDE", "main./", expected)(*alias->child());
                 CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
-                if (dialect == Dialect::Postgres174V1) {
+                if (profile.arithmetic == DialectArithmetic::Checked) {
                     rejects([&] { (void)compiler.evaluate_constant(alias->child()); }, "zero");
                 } else {
                     const auto value = compiler.evaluate_constant(alias->child());
-                    if (dialect == Dialect::Spark401V1) EXPECT_TRUE(value.IsNull());
+                    if (profile.supports_spark_ansi()) EXPECT_TRUE(value.IsNull());
                     else EXPECT_EQ(value.GetValue<double>(), -std::numeric_limits<double>::infinity());
                 }
             }

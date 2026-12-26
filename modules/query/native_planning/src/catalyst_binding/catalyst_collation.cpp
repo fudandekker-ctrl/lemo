@@ -44,15 +44,11 @@
 namespace lemo {
 namespace d=duckdb;
 namespace c=catalyst;
-namespace {
-d::unique_ptr<d::Expression> raw_key(d::Connection &connection,const d::LogicalType &type) {
-    if(type.id()!=d::LogicalTypeId::VARCHAR)throw std::invalid_argument("native CollationKey requires VARCHAR");
-    d::unique_ptr<d::Expression> result=d::make_uniq<d::BoundReferenceExpression>(type,0);
-    connection.context->RunFunctionInTransaction([&]{apply_native_comparison_key(*connection.context, result, ComparisonKeyUse::Equality);});
-    return result;
-}
-d::unique_ptr<d::Expression> key_template(d::Connection &connection,const c::AnnotatedType &input) {
-    auto result=raw_key(connection,input.native_type);
+d::unique_ptr<d::Expression> binding_detail::binary_key_template(d::Connection &connection,
+        const d::LogicalType &type, ComparisonKeyUse use) {
+    if (type.id() != d::LogicalTypeId::VARCHAR) throw std::invalid_argument("native CollationKey requires VARCHAR");
+    d::unique_ptr<d::Expression> result = d::make_uniq<d::BoundReferenceExpression>(type, 0);
+    connection.context->RunFunctionInTransaction([&] { apply_native_comparison_key(*connection.context, result, use); });
     if(result->GetReturnType().id()==d::LogicalTypeId::VARCHAR) {
         connection.context->RunFunctionInTransaction([&]{
             auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
@@ -69,6 +65,7 @@ d::unique_ptr<d::Expression> key_template(d::Connection &connection,const c::Ann
         throw std::invalid_argument("native collation key requires deterministic NULL propagation");
     return result;
 }
+namespace {
 class Definition final : public c::NativeScalarFunction {
     using Fields = c::PlanningFields<c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<c::AnnotatedType>, std::string>;
     struct GCArgs { Fields fields; };
@@ -96,7 +93,7 @@ public:
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^stored_input().native_type.Hash()^c::type_annotations_hash(stored_input().annotations); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current=key_template(connection,stored_input());
+        auto current=binding_detail::binary_key_template(connection, stored_input().native_type, ComparisonKeyUse::Equality);
         if(!binding_detail::same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
             throw std::invalid_argument("Native collation binding environment changed; rebind the planned key");
         return restore_native_expression(connection,stored_snapshot());
@@ -114,7 +111,7 @@ execution::PlanningBorrow<const c::CollationKey> bind_native_collation_key(d::Co
     auto access = execution::CurrentAccess::get();
     if(!e || !e->child()->resolved())throw std::invalid_argument("CollationKey binding requires a resolved string input");
     const c::AnnotatedType input(e->child()->data_type(),e->child()->type_annotations());
-    auto key=key_template(connection,input);
+    auto key=binding_detail::binary_key_template(connection, input.native_type, ComparisonKeyUse::Equality);
     auto definition=c::NodeFactory<Definition>::make(access, input,snapshot_native_expression(connection,*key));
     return c::NodeFactory<c::CollationKey>::make(access, e->child(),std::move(definition));
 }

@@ -66,6 +66,21 @@ TEST(NativeQueryDialectContract, SharedAnalysisAndExecutionMarkerPreservesUnmark
     EXPECT_THROW(encode_native_composition(query), std::invalid_argument);
 }
 
+TEST(NativeQueryDialectContract, PublishedTextPoliciesStayVersioned) {
+    // Independent compatibility anchors. The generic execution matrix derives
+    // its cases from the registry, so it cannot by itself catch policy drift.
+    const auto check_text = [](NativeQueryDialect version, TextLengthPolicy length, TrimPolicy trim) {
+        SCOPED_TRACE(static_cast<int>(version));
+        const auto &profile = query_dialect_profile(version);
+        EXPECT_EQ(profile.text_length, length);
+        EXPECT_EQ(profile.trim, trim);
+    };
+    check_text(NativeQueryDialect::Unspecified, TextLengthPolicy::Length, TrimPolicy::UnicodeSpaceSeparator);
+    check_text(NativeQueryDialect::Spark401V1, TextLengthPolicy::Length, TrimPolicy::UnicodeSpaceSeparator);
+    check_text(NativeQueryDialect::Spark401RtrimV1, TextLengthPolicy::Length, TrimPolicy::UnicodeSpaceSeparator);
+    check_text(NativeQueryDialect::Postgres174V1, TextLengthPolicy::CharLength, TrimPolicy::AsciiSpace);
+}
+
 TEST(NativeQueryDialectContract, ResolveOverridesWithoutChangingProfileOrLosingSource) {
     NativeQuery query;
     EXPECT_EQ(query.resolve_policy().source, DivisionSource::Session);

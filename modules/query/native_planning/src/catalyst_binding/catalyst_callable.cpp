@@ -548,6 +548,14 @@ constexpr MappedScalar full_match_overloads[] = {
         {duckdb::FunctionNullHandling::SPECIAL_HANDLING, duckdb::FunctionStability::CONSISTENT,
             duckdb::FunctionErrors::CAN_THROW_RUNTIME_ERROR, binding_detail::ScalarFolding::ConstantInputs},
         {}, false, ScalarBindData::CompareNative}};
+// The omitted character set is a profile choice shared by all three
+// directions. Supplying the set always selects the explicit input domain.
+constexpr auto unicode_trim_profiles = udf::DialectSet::where([](const auto &p) {
+    return p.trim == TrimPolicy::UnicodeSpaceSeparator;
+});
+constexpr auto space_trim_profiles = udf::DialectSet::where([](const auto &p) {
+    return p.trim == TrimPolicy::AsciiSpace;
+});
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", MappedOverloads{like_overloads}}},
     {Id::NotLike, {"not_like_escape", MappedOverloads{not_like_overloads}}},
@@ -556,18 +564,14 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Repeat, {"repeat", MappedOverloads{repeat_overloads}}},
     {Id::Instr, {"strpos", MappedOverloads{instr_overloads}}},
     {Id::Replace, {"replace", MappedOverloads{replace_overloads}}},
-    {Id::Trim, {"trim", MappedOverloads{trim_default}}, {Domain::Standard,
-        udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::UnicodeSpaceSeparator; })}},
-    {Id::Trim, {"trim", MappedOverloads{trim_space}, K::Expression}, {Domain::Standard,
-        udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::AsciiSpace; })}},
+    {Id::Trim, {"trim", MappedOverloads{trim_default}}, {Domain::Standard, unicode_trim_profiles}},
+    {Id::Trim, {"trim", MappedOverloads{trim_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
     {Id::Trim, {"trim", MappedOverloads{trim_explicit}}, {Domain::ExplicitTrimSet}},
-    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_default}}, {Domain::Standard,
-        {SqlDialect::Default, SqlDialect::Spark, SqlDialect::SparkRtrim}}},
-    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_space}, K::Expression}, {Domain::Standard, SqlDialect::Postgres}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_default}}, {Domain::Standard, unicode_trim_profiles}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
     {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_explicit}}, {Domain::ExplicitTrimSet}},
-    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_default}}, {Domain::Standard,
-        {SqlDialect::Default, SqlDialect::Spark, SqlDialect::SparkRtrim}}},
-    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_space}, K::Expression}, {Domain::Standard, SqlDialect::Postgres}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_default}}, {Domain::Standard, unicode_trim_profiles}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
     {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_explicit}}, {Domain::ExplicitTrimSet}},
     {Id::Lpad, {"lpad", MappedOverloads{lpad_overloads}}},
     {Id::Rpad, {"rpad", MappedOverloads{rpad_overloads}}},

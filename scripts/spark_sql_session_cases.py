@@ -620,6 +620,24 @@ def check_comparison_domain(binary, settings, enabled, groups):
 
     ordered = run(f"SELECT id,k FROM {source} AS t ORDER BY k NULLS LAST,id")
     assert ordered == [f'{i}\t{spellings[i - 1]}' for i in ids], (mode, ordered)
+    # Force a strict ordering reversal across inputs. The binary order is
+    # TAB < SPACE, the RTRIM order is the shorter prefix < prefix + TAB.
+    extrema_source = ("(SELECT * FROM VALUES (1,'a '),(2,NULL) AS x(g,k) UNION ALL "
+                      "SELECT * FROM VALUES (1,'a\t'),(1,NULL),(2,NULL) AS y(g,k)) AS t")
+    endpoints = ['a ', r'a\t'] if enabled else [r'a\t', 'a ']
+    assert run(f"SELECT k FROM {extrema_source} WHERE k IS NOT NULL ORDER BY k") == endpoints
+    expected = '\t'.join(endpoints)
+    empty = r'\N' + '\t' + r'\N'
+    extrema = f"SELECT g,MIN(k),MAX(k) FROM {extrema_source} GROUP BY g"
+    assert sorted(run(extrema)) == ['1\t' + expected, '2\t' + empty]
+    extrema_plan = '\n'.join(run(f"EXPLAIN {extrema}"))
+    for op in ('min', 'max'):
+        binding = f'udf logical={op.upper()} physical=main.arg_{op}_null kernel=Aggregate inputs=VARCHAR'
+        assert (binding in extrema_plan) == enabled, extrema_plan
+    window_extrema = (f"SELECT g,MIN(k) OVER w,MAX(k) OVER w FROM {extrema_source} "
+                      "WINDOW w AS (PARTITION BY g)")
+    assert sorted(run(window_extrema)) == ['1\t' + expected] * 3 + ['2\t' + empty] * 2
+
     ranks = run(f"SELECT id,RANK() OVER w,DENSE_RANK() OVER w FROM {source} AS t "
                 "WINDOW w AS (ORDER BY k NULLS LAST)")
     assert sorted(ranks) == sorted(f'{i}\t{ids.index(g[0]) + 1}\t{dense}'

@@ -3,6 +3,7 @@
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/catalyst/expressions/collation_key.hpp"
+#include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
 #include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
@@ -597,6 +598,68 @@ TEST(CatalystNativeAggregate, DistinctCountUsesThePreparedDialectKeyOnly) {
             EXPECT_EQ(key->data_type(), d::LogicalType::BLOB);
             EXPECT_EQ(key->nullable(), k->nullable());
             EXPECT_TRUE(lemo::prepare_native_aggregate_grouping(*session, prepared) == prepared);
+        }
+    });
+    host.close();
+}
+
+TEST(CatalystNativeAggregate, TextExtremaPreserveValuesAndOrderKeysAcrossMerge) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        d::DuckDB db(nullptr);
+        d::Connection binary(db), trimmed(db);
+        lemo::configure_binding_dialect(binary, lemo::SqlDialect::Spark);
+        lemo::configure_binding_dialect(trimmed, lemo::SqlDialect::SparkRtrim);
+        const auto k = attr("k", d::LogicalType::VARCHAR);
+        // An explicit collation wins over the profile, even on plain ASCII.
+        const auto nocase = attr("k", d::LogicalType::VARCHAR_COLLATION("nocase"));
+        const auto explicit_max = lemo::bind_native_max(trimmed, nocase);
+        EXPECT_EQ(execute(trimmed, explicit_max,
+            "SELECT k COLLATE nocase FROM (VALUES ('a '),('a\t')) t(k)").GetValue<std::string>(), "a ");
+        lemo::CatalystExpressionCompiler compiler(trimmed, c::AttributeSeq({}));
+        const auto varying = compiler.bind_cast(planning_node<c::Cast>(
+            planning_node<c::MonotonicallyIncreasingID>(), d::LogicalType::VARCHAR));
+        const auto volatile_max = lemo::bind_native_max(trimmed, varying);
+        EXPECT_FALSE(lemo::native_source_combinable_aggregate(trimmed, *volatile_max));
+        rejects([&] { (void)lemo::restore_native_aggregate_function(trimmed, *volatile_max); },
+            "requires a deterministic input slot");
+        // Raw TAB sorts before SPACE. Removing only SPACE makes the shorter
+        // prefix sort first. Both candidate values exceed the inline limit.
+        const std::string prefix = "long-text-prefix";
+        const std::string source = " FROM (VALUES (1,'long-text-prefix '),(2,'long-text-prefix\t'),"
+            "(1,NULL),(3,NULL)) t(part,k)";
+        for (const auto *name : {"min", "max"}) {
+            SCOPED_TRACE(name);
+            for (auto *session : {&binary, &trimmed}) {
+                const bool keyed = session == &trimmed;
+                SCOPED_TRACE(keyed);
+                const auto fn = lemo::bind_native_catalyst_aggregate(*session, name, {k});
+                ASSERT_EQ(fn->children().size(), 1u);
+                EXPECT_EQ(fn->definition()->name(), name);
+                EXPECT_EQ(fn->data_type(), d::LogicalType::VARCHAR);
+                const auto call = lemo::restore_native_aggregate_function(*session, *fn);
+                ASSERT_EQ(call->GetChildren().size(), keyed ? 2u : 1u);
+                if (keyed) {
+                    EXPECT_EQ(call->GetChildren()[1]->GetReturnType(), d::LogicalType::BLOB);
+                    EXPECT_EQ(call->Function().GetName().GetIdentifierName(), std::string("arg_") + name + "_null");
+                    EXPECT_TRUE(lemo::native_source_combinable_aggregate(*session, *fn));
+                    EXPECT_FALSE(fn->definition()->sort_order_irrelevant());
+                }
+                auto &other = keyed ? binary : trimmed;
+                EXPECT_THROW(lemo::restore_native_aggregate_function(other, *fn, true), std::invalid_argument);
+                const bool space = (std::string(name) == "min") == keyed;
+                const auto expected = prefix + (space ? " " : "\t");
+                EXPECT_EQ(execute(*session, fn, "SELECT k" + source).GetValue<std::string>(), expected);
+                EXPECT_EQ(execute(*session, fn, "SELECT k" + source, true).GetValue<std::string>(), expected);
+                EXPECT_EQ(execute(*session, fn, "SELECT part,k" + source, false, true).GetValue<std::string>(), expected);
+                EXPECT_TRUE(execute(*session, fn, "SELECT part,k" + source + " WHERE k IS NULL", false, true).IsNull());
+                EXPECT_TRUE(execute(*session, fn, "SELECT k" + source + " WHERE false").IsNull());
+                if (keyed) {
+                    const auto peer = execute(*session, fn,
+                        "SELECT * FROM (VALUES (1,'p '),(2,'p  ')) t(part,k)", false, true).GetValue<std::string>();
+                    EXPECT_TRUE(peer == "p " || peer == "p  ");
+                }
+            }
         }
     });
     host.close();

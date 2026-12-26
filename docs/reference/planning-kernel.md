@@ -37,12 +37,12 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 ```cpp
 {SqlDialect::Spark, "spark_4_0_1_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
-    TextLengthPolicy::Length, BothTrimPolicy::UnicodeSpaceSeparator,
+    TextLengthPolicy::Length, TrimPolicy::UnicodeSpaceSeparator,
     SinglePairCorrelation::Null, spark_comparison},
 ```
 
 1. 身份和标记决定查询及冻结环境的版本，后端模式只用于设置和校验连接。两个读取入口共用 `marked_dialect_profile`，仅缺少标记的旧格式使用 Default。新增标记仍需单独评审协议、前端及旧端拒绝行为。既有版本的含义不能就地改变。
-2. 优先选择已有策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
+2. 优先选择已有策略。是否接受显式 ANSI 配置取决于算术策略，不从后端兼容模式推断。BTRIM、LTRIM、RTRIM 通过 `trim` 共用省略字符集时的策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
 3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 通过 `binding_policy` 取得连接对应的 `profile`，通过 `profile.comparison.key(use)` 为相等、排序或 Hash 选择键。显式 collation 优先。Spark 前端仅在省略 NULLS 时调用 `profile.comparison.default_nulls_first(descending)`，执行端使用已绑定顺序。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
 4. 用 `native_query_contract`、`engine_contract` 检查标记、配置和恢复拒绝，用 `spark_command_exec`、`catalyst_query_ingress` 检查候选覆盖与实际绑定，再核对相关前端、键路由和 Worker 重试。测试按实际影响扩展。
 
@@ -117,7 +117,7 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
 
-新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。`scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>` 分别覆盖未标记、Spark 与 PG 请求。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
+新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。入口样例和 EXPLAIN 检查遍历 `dialect_profiles`。未标记、Spark 和 PG 保留原用例名 `scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>`。其他身份自动采用 `<版本标记>_scalar_registry_<名称>`。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 
 `spark_command_exec` 中的 [NativeDivisionMatrix](../../modules/query/spark_task/tests/native_leaf_contract_test.cpp) 对未标记、Spark、PG 三种身份以及未标记但手动设置 DuckDB SPARK 模式的会话，交叉检查 IEEE 开关与除零报错开关。在另一条本地连接恢复绑定环境和已选函数，验证正常值、NULL、零除数及报错后再执行，并检查方言身份或引擎模式不匹配时拒绝恢复。这里的 `//` 是 DuckDB 原生入口。
 
@@ -190,6 +190,10 @@ DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/functi
 **比较键与分桶。** [比较绑定](../../modules/engine/duckdb/src/semantic.cpp)、[排序](../../modules/engine/duckdb/src/order.cpp)、[分组](../../modules/engine/duckdb/src/grouping.cpp)和 [Join 键](../../modules/query/native_planning/src/catalyst_binding/catalyst_collation.cpp)通过 `apply_native_comparison_key` 使用同一查询环境。未标记、默认 Spark 和 PG 的普通二进制 VARCHAR 保留前导和尾随空格，`nocase` 不负责去空格。未实现 PG 定长字符填充。
 
 Spark CLI 的 `lemo.sql.rtrim.enabled` 映射到独立的 SparkRtrim 标记。查询、环境 v3 和恢复检查沿用同一身份。参照 Spark 4.0.1 `CollationFactory`、`UTF8String.trimRight` 和 `CollationSuite`，只处理普通 VARCHAR 尾部的 U+0020。DuckDB 2.0.0 `extension/core_functions/scalar/string/trim.cpp` 的单参数入口会删除 Unicode Zs 类空格，因此使用 `RtrimFun` 的双参数入口 `rtrim(value, ' ')`，见 `test/sql/function/string/test_trim.test`。IN 在原生绑定前对每个操作数使用同一策略。直接列等值 Join、分组、SELECT DISTINCT 和查询 ORDER BY 通过 `CollationKey` 生成 BLOB，使用原有计算键投影和分区资格校验。普通 DISTINCT 经 `ReplaceDistinctWithAggregate` 使用与分组相同的准备键和原值代表；INTERSECT 和 EXCEPT 保留直接键限制。分组后通过 `First` 取组内某个原值，具体拼写不保证固定。该开关不为嵌套字符串或其他函数引入通用 collation 支持。排序方向、NULL 位置、普通与 NULL 安全等号、分组代表值分别由原算子决定。
+
+普通 VARCHAR 的聚合 `MIN/MAX` 依排序策略选择物理实现。启用 RTRIM 时，[极值绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)保留一个逻辑参数，按 `Ordering` 生成与排序一致的 BLOB 键，复用窗口和分组都已接受的 `arg_min_null(原值, 键)` 或 `arg_max_null(原值, 键)`。与 DuckDB 为 collation 选择的 `arg_min/arg_max` 相比，这两个实现允许原值为 NULL，但同样跳过 NULL 键。键和原值引用同一确定性输入，键必须传播 NULL，因此 NULL 原值不会胜出。原生状态同时保留获胜原值与键，窗口也使用相同的绑定。跳过 NULL，空输入或全 NULL 返回 NULL，键相同可返回任一获胜原值。保留顺序敏感属性。未启用转换或类型显式指定 collation 时仍由 DuckDB 绑定原生极值。该规则限于聚合，不涵盖标量 `LEAST/GREATEST`。
+
+依据为 DuckDB 2.0.0 的 `src/function/aggregate/distributive/minmax.cpp` 中 `BindMinMax`、`extension/core_functions/aggregate/distributive/arg_min_max.cpp` 及 `test/sql/aggregate/aggregate_state_export/` 下的 `minmax_export_state.test`、`arg_min_max_export_state.test`。Lemo 在绑定阶段准备方言键，DuckDB 负责状态导出、合并和最终取值。`catalyst_native_aggregate` 覆盖直接计算、状态往返和分组合并。`spark_sql_session` 的 `binary_comparison_domain`、`rtrim_comparison_domain` 用尾空格与制表符核对排序、聚合、窗口及物理选择。
 
 <a id="rtrim-count-distinct"></a>
 
@@ -2074,7 +2078,7 @@ family、实际 arity 的签名/callbacks/properties、槽位与结果类型；�
 同名 generic function、BTRIM 和 LTRIM 私有定义都不能冒充 RTRIM，防止同型参数下
 裁剪方向被偷换。SDK 复用既有 core string 头，不新增执行依赖。
 
-[RTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和方言集合注册。
+[RTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和 `DialectProfile::trim` 生成的方言集合注册。
 PG 单参 `rtrim(x)` 映射到 `main.rtrim(x, ' ')`（Expression），只删除右侧 U+0020。
 逻辑节点仍只有一个输入。此规则依据 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c`
 中 `rtrim1`、`rtrim`、`dotrim` 以及 `src/test/regress/sql/strings.sql` 的 TRAILING 用例。
@@ -2122,7 +2126,7 @@ optimizer 和共同类型探针共用该私有资格；探针只用计算 VARCHA
 真实子查询/聚合输入。generic 同名函数和类型相同的 BTRIM 私有定义都不能冒充
 LTRIM，以免只裁左侧被误换为双侧裁剪。复用既有 SDK core string 头，不增执行依赖。
 
-[LTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和方言集合注册。
+[LTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和 `DialectProfile::trim` 生成的方言集合注册。
 PG 单参 `ltrim(x)` 使用映射 `main.ltrim(x, ' ')`（Expression），只删除左侧 U+0020。
 依据为 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中的 `ltrim1`、`ltrim` 和
 `dotrim`，以及 `src/test/regress/sql/strings.sql` 的 LEADING 和显式字符集用例。
@@ -2166,7 +2170,7 @@ internal entry 的完整双 overload family、实际 arity 的签名/callbacks/p
 不编译真实子查询/聚合输入。恢复前重建模板比较 build/dialect/payload，再认证恢复内核。
 
 [物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp) 先区分省略字符集和显式字符集。
-单参时按 `DialectProfile::both_trim` 匹配。PG 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中，
+单参时按 `DialectProfile::trim` 匹配。PG 17.4 的 `src/backend/utils/adt/oracle_compat.c` 中，
 `btrim1` 向 `dotrim` 传入一个普通空格，相关用例见 `src/test/regress/sql/strings.sql`。
 PG 的 `btrim(x)` 对应逻辑 `TRIM`，选择 `main.trim(x, ' ')`（Expression），仅删除两端 U+0020。
 本次不改变 PG 特殊语法 `TRIM(... FROM ...)` 的准入范围。

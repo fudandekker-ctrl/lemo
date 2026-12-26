@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/hugeint.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
@@ -50,6 +51,32 @@ bool same_facts(const NativeAggregateProperties &a, const NativeAggregatePropert
     for (size_t index = 0; index < a.argument_types.size(); ++index)
         if (!a.argument_types[index].EqualsIncludingCollation(b.argument_types[index])) return false;
     return true;
+}
+// Only uncollated VARCHAR needs a dialect choice. Other types, including
+// explicitly collated strings, keep DuckDB's own BindMinMax overloads.
+enum class TextExtremum { Min, Max };
+constexpr udf::LogicalUdf<TextExtremum> text_extrema[] = {
+    {TextExtremum::Min, "MIN", 1, 1}, {TextExtremum::Max, "MAX", 1, 1}};
+constexpr auto native_order = udf::DialectSet::where([](const auto &p) {
+    return p.comparison.ordering == ComparisonKeyPolicy::NativeCollation;
+});
+constexpr auto keyed_order = udf::DialectSet::where([](const auto &p) {
+    return p.comparison.ordering == ComparisonKeyPolicy::RtrimSpace;
+});
+constexpr udf::PhysicalUdf<TextExtremum, const char *> text_providers[] = {
+    {TextExtremum::Min, "min", {udf::Domain::Standard, native_order}},
+    {TextExtremum::Max, "max", {udf::Domain::Standard, native_order}},
+    // Share the existing MinBy/MaxBy kernels, including for windows.
+    // A NULL input always yields a NULL ordering key, which they skip.
+    {TextExtremum::Min, "arg_min_null", {udf::Domain::Standard, keyed_order}},
+    {TextExtremum::Max, "arg_max_null", {udf::Domain::Standard, keyed_order}},
+};
+static_assert(udf::complete(text_extrema, text_providers));
+std::optional<TextExtremum> text_extremum(const std::string &name, const std::vector<c::AnnotatedType> &types) {
+    if ((name != "min" && name != "max") || types.size() != 1 ||
+        types[0].native_type.id() != d::LogicalTypeId::VARCHAR ||
+        !d::StringType::GetCollation(types[0].native_type).empty()) return {};
+    return name == "min" ? TextExtremum::Min : TextExtremum::Max;
 }
 d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &connection,
     const std::vector<c::AnnotatedType> &types, const std::optional<d::LogicalType> &raw_type = {});
@@ -126,10 +153,21 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     }
     if (name == "min" || name == "max" || name == "bool_and" || name == "bool_or") {
         if (types.size() != 1) throw std::invalid_argument("native Min/Max/Boolean aggregate requires one value");
+        const auto kind = text_extremum(name, types);
+        const std::string physical = kind ? udf::select(udf::lookup(text_extrema, *kind), types.size(),
+            binding_detail::udf_facts(connection), text_providers) : name;
+        d::vector<d::LogicalType> signature{types[0].native_type};
+        if (native_extremum_by_aggregate(physical)) {
+            // As in DuckDB BindMinMax, both expressions refer to slot zero.
+            // Export and combine the winning original value together with its key.
+            arguments.push_back(binding_detail::binary_key_template(connection, types[0].native_type,
+                ComparisonKeyUse::Ordering));
+            signature.push_back(d::LogicalType::BLOB);
+        }
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
             if (name == "min" || name == "max") {
-                auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
+                auto builtin = system_aggregate(*connection.context, physical, signature);
                 result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
             } else {
                 if (types[0].native_type.id() != d::LogicalTypeId::BOOLEAN &&
@@ -443,7 +481,15 @@ public:
             fields_.get<7>().get().payload == native->fields_.get<7>().get().payload;
     }
     size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<6>().get().payload) ^ std::hash<std::string>{}(fields_.get<7>().get().payload) ^ std::hash<int>{}(static_cast<int>(fields_.get<8>())); }
+    std::optional<TextExtremum> keyed_extremum() const {
+        if (!keyed_order.contains(fields_.get<6>().get().sql_dialect)) return {};
+        return text_extremum(name(), argument_types());
+    }
     std::optional<NativeScalarSelection> statistic_selection() const {
+        if (const auto extremum = keyed_extremum())
+            return binding_detail::describe_catalog(*extremum, 1,
+                fields_.get<6>().get().sql_dialect, text_extrema, text_providers,
+                udf::Domain::Standard, NativeScalarKernel::Aggregate);
         const auto &kind = fields_.get<13>();
         if (!kind) return {};
         return binding_detail::describe_catalog(*kind, argument_types().size(), fields_.get<6>().get().sql_dialect,
@@ -760,9 +806,13 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     }
     const bool extremum = native_extremum_by_aggregate(definition->name());
     if(native->children().size() != (extremum ? size_t(2) : size_t(1)))return false;
+    // Keyed MIN/MAX are logically unary. The two physical arguments
+    // share one input, so a volatile expression would need prior projection.
+    const auto keyed = definition->keyed_extremum();
+    if (keyed && !native->children()[0]->deterministic()) return false;
     const bool first = native_first_ignore_nulls(connection,function).has_value();
     const bool last = native_last_ignore_nulls(connection,function).has_value();
-    if(!first && !last && !extremum && !native_bitwise_aggregate(definition->name()))return false;
+    if(!first && !last && !extremum && !keyed && !native_bitwise_aggregate(definition->name()))return false;
     // Spark First.merge keeps an already-set left value, including NULL when
     // respected. Native First/AnyValue preserve that same two-level state;
     // AnyValue leaves it unset for ignored NULL rows. Authenticate the fixed
@@ -774,7 +824,8 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     // as in the existing MinBy adapter. Integral bit states share this gate.
     const auto actual=definition->restore(connection,false);
     (void)definition->restore(connection,true);
-    return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
+    return (!keyed || actual->GetChildren().size() == 2) &&
+        !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
         actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
 }
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
@@ -1229,6 +1280,8 @@ duckdb::unique_ptr<duckdb::BoundAggregateExpression> restore_native_aggregate_fu
     if (!function.binding_matches_input()) throw std::invalid_argument("Native aggregate arguments require rebinding");
     const auto *definition = dynamic_cast<const Definition *>(&*function.definition());
     if (!definition) throw std::invalid_argument("Unported native aggregate definition provider");
+    if (definition->keyed_extremum() && !function.children()[0]->deterministic())
+        throw std::invalid_argument("native keyed Min/Max requires a deterministic input slot");
     return definition->restore(connection, state);
 }
 duckdb::Value evaluate_native_aggregate_empty_result(duckdb::Connection &connection,
