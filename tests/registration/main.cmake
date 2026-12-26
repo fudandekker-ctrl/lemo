@@ -585,7 +585,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_native_query_scalars PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_text --subcases
       comparison_with_upper comparison_with_lower lower_and_upper substring length_functions
-      trim_functions btrim_dialect ltrim_dialect scalar_type_adaptation replace_position_reverse left_and_right concat_null_handling padding_and_repeat
+      trim_functions btrim_dialect ltrim_dialect rtrim_dialect scalar_type_adaptation replace_position_reverse left_and_right concat_null_handling padding_and_repeat
       conditional_text like_null_semantics
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars_text PROPERTIES TIMEOUT 180)

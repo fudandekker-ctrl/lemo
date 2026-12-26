@@ -10055,6 +10055,8 @@ void register_scalar_contract_cases() {
         "\u00a0x\u2003", "x");
     register_trim_restore<c::StringTrimLeft>("ltrim_dialect_restore", "ltrim", "LTRIM", "main.ltrim",
         "\u00a0x\u2003 ", "x\u2003 ");
+    register_trim_restore<c::StringTrimRight>("rtrim_dialect_restore", "rtrim", "RTRIM", "main.rtrim",
+        " \u00a0x\u2003", " \u00a0x");
     register_ingress("division_policy_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using K = NativeScalarKernel;

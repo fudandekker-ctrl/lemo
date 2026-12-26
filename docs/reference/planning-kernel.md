@@ -24,7 +24,7 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 
 [查询描述](protocols/bound-plan.md#查询编码)使用 [Lemo 方言表](../../modules/foundation/common/include/lemo/common/sql_dialect.hpp)。[绑定环境](../../modules/engine/duckdb/src/binding_environment.cpp)在分析和执行的新连接上应用映射，仅设置当前会话。旧查询使用 v2，带标记的查询使用 v3，在原有字段前增加版本化方言名。未知版本、非预期的引擎模式、已冻结连接的环境变化及跨方言恢复均拒绝。
 
-| 查询来源 | DuckDB 兼容模式 | 除零默认值及覆盖 | 文本 LENGTH | 单参 BTRIM / LTRIM（原生请求） | 单对 CORR 默认值 | 比较键 |
+| 查询来源 | DuckDB 兼容模式 | 除零默认值及覆盖 | 文本 LENGTH | 单参 BTRIM / LTRIM / RTRIM（原生请求） | 单对 CORR 默认值 | 比较键 |
 |---|---|---|---|---|---|---|
 | Default（未标记） | 保留会话原值 | 继承原生设置 | `length` | Unicode Zs | 原生 | 原生 collation |
 | Spark | SPARK | 报错，关闭 ANSI 后返回 NULL | `length` | Unicode Zs | NULL | 原生 collation |
@@ -60,7 +60,7 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
-[BTRIM](#bound-trim) 和 [LTRIM](#bound-ltrim) 的逻辑定义同时声明 `Standard` 和 `ExplicitTrimSet`。声明后，两个参数表示显式字符集，空串和带类型的 NULL 也走这个输入域。签名检查、候选覆盖检查与实际绑定共用 `scalar_arity_domain`。没有声明该输入域的函数保留原有重载选择。
+[BTRIM](#bound-trim)、[LTRIM](#bound-ltrim) 和 [RTRIM](#bound-rtrim) 的逻辑定义同时声明 `Standard` 和 `ExplicitTrimSet`。声明后，两个参数表示显式字符集，空串和带类型的 NULL 也走这个输入域。签名检查、候选覆盖检查与实际绑定共用 `scalar_arity_domain`。没有声明该输入域的函数保留原有重载选择。
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
@@ -2074,11 +2074,18 @@ family、实际 arity 的签名/callbacks/properties、槽位与结果类型；�
 同名 generic function、BTRIM 和 LTRIM 私有定义都不能冒充 RTRIM，防止同型参数下
 裁剪方向被偷换。SDK 复用既有 core string 头，不新增执行依赖。
 
-固定 DuckDB Unary/BinaryTrimFunction<false,true> 仅裁右侧：一参移除尾部 Unicode
-Zs 空格，保 tab/newline；二参按 Unicode 码点字符集合裁尾部，空集合保原值。
-左侧空格、Unicode 与 NUL 均保留。Spark 默认只去 ASCII 0x20，此差异采用 DuckDB
-规则，不用显式空格参数近似原生一参。显式 NULL 按原生严格性保留，实际参数重新
-绑定保另一非法日期 Cast 的双向常量 NULL 裁剪；无 NULL 则保转换错误。
+[RTRIM 物理候选](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)按参数域和方言集合注册。
+PG 单参 `rtrim(x)` 映射到 `main.rtrim(x, ' ')`（Expression），只删除右侧 U+0020。
+逻辑节点仍只有一个输入。此规则依据 PostgreSQL 17.4 的 `src/backend/utils/adt/oracle_compat.c`
+中 `rtrim1`、`rtrim`、`dotrim` 以及 `src/test/regress/sql/strings.sql` 的 TRAILING 用例。
+未标记、Spark 和 SparkRtrim 的原生单参请求共享 DuckDB 一参重载（Template），
+删除尾部 Unicode Zs 空格，保留制表符和换行符。各方言显式字符集共用双参重载，按 Unicode 码点
+集合裁剪右侧，空集合保原值。左侧空格、Unicode 与 NUL 均保留。显式 NULL 沿用原生严格性，
+实际参数重绑保留另一非法日期 Cast 的双向常量 NULL 裁剪，无 NULL 时保留转换错误。
+
+Spark CLI 为省略的字符集补普通空格。`lemo.sql.rtrim.enabled` 单独控制比较键，
+不会改变标量 `RTRIM` 的参数映射。PG 的单参映射也不会开启尾空格比较策略。
+
 plain 参数沿 PROPAGATE_COLLATIONS，不推默认 collation keys；特殊 collated/
 aliased/extension/annotated 参数资格仍明确拒绝，不称为全 collation 完成。
 
@@ -2087,13 +2094,17 @@ aliased/extension/annotated 参数资格仍明确拒绝，不称为全 collation
 StringExpressionsSuite.scala::RTRIM、CollationSupport.java::StringTrimRight、
 UTF8String.java::trimRight；DuckDB 2.0.0 固定源码包 trim.cpp 的 RtrimFun 与右侧
 模板、test_trim.test 的右侧/字符集/NULL 案例、core string 头、function.hpp 及
-function_binder.cpp。采用 Spark 标准节点/可选参数/方向，实际字符规则和求值采用 DuckDB。
+function_binder.cpp。采用 Spark 标准节点、可选参数与方向。字符集由候选提供，实际求值交给 DuckDB。
 
 rtrim_lp_ingress 断言源码覆盖 codec、一/二参、独立值与原生对照、默认字符差异、
 左侧保留反例、显式字符集合/空串/NULL、双向 NULL/错误、实际列、IN/LEAST、
 含标量子查询的类型探针、开头 NUL、SQL 显示、复制/绑定失效、generic 与两种错误
 方向 provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的原值匹配。
-本地限定用例为 `type_rtrim_lp_ingress`。完整类型、环境、组合及执行仍归 LP-BOUND-07/10。
+`type_rtrim_lp_ingress` 检查原生入口。`rtrim_dialect_restore` 核对四种身份各自在同环境恢复后的物理槽位和结果，
+并验证未标记连接拒绝恢复 PG 绑定。
+`pg_native_query_scalars_text` 的 `rtrim_dialect` 检查列输入和 EXPLAIN。
+`spark_sql_session` 的 `rtrim_session_policy` 同时检查比较结果和标量输出。
+完整类型、环境、组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-ltrim"></a>
 ### LTRIM / StringTrimLeft（LP-BOUND-67）
@@ -4502,7 +4513,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-71 | 已接线；LEFT 标准 Left/RuntimeReplaceable，运行未验 | 双参数/默认 Substring 结构，绑定为专用原生 replacement 保 BIGINT/负长度，旧 replacement 规则后仍认证；不扩协议/PP | codec/独立值/负数/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询及伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-70 | 已接线；RPAD 标准 StringRPad，运行未验 | 三元/默认空格，原生 INTEGER 资格与固定右填充/NULL 裁剪/错误；不扩协议/PP | codec/独立值/Unicode/长度资格/空 pad与容量错误/列/组合/子查询及错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-69 | 已接线；LPAD 标准 StringLPad，运行未验 | 三元/默认空格与原生 INTEGER 字面量资格，固定左填充内核/NULL 裁剪/错误；不扩协议/PP | codec/独立值/Unicode/类型资格/空 pad与容量错误/列/组合/子查询及资格拒绝断言源码已补；RPAD 接线见 LP-BOUND-70，完整类型/环境/执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-68 | [RTRIM / StringTrimRight](#bound-rtrim) | 可选字符集与 TRAILING，固定右侧内核保开头，NULL 裁剪与统一资格；不扩协议/PP | codec/独立值/开头反例/NULL/错误/列/组合/子查询及两种错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-68 | [RTRIM / StringTrimRight](#bound-rtrim) | 单参按方言选择空格集合，双参共享显式字符集重载，保留开头与 NULL 裁剪 | codec/独立值/开头反例/NULL/错误/列/组合/子查询及两种错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-67 | [LTRIM / StringTrimLeft](#bound-ltrim) | 单参按方言选择空格集合，双参共享显式字符集重载，保留尾部与 NULL 裁剪 | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 接线见 LP-BOUND-68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-66 | [BTRIM / StringTrim](#bound-trim)，已通过本地限定回归 | 单参按方言策略选择，显式字符集共享双参重载，保留 NULL 裁剪和类型探针 | 已核对四种身份的绑定及恢复、PG 列输入和 Spark CLI。LTRIM、RTRIM 另见 LP-BOUND-67/68，完整类型、环境及组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |

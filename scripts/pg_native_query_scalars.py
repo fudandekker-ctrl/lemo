@@ -87,6 +87,18 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         actual = Counter(map(tuple, query(sql)))
         assert actual == expected, (actual, expected)
 
+    def check_rtrim_dialect():
+        # A trailing EM SPACE distinguishes PG rtrim1 from DuckDB's unary overload.
+        source = "CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' \u00a0x\u2003  '::TEXT END"
+        sql = (f"SELECT rtrim({source}), rtrim({source}, ' \u00a0\u2003'), rtrim({source}, '') "
+               "FROM business.native_values")
+        plan = '\n'.join(row[0] for row in query("EXPLAIN " + sql)).splitlines()
+        assert 'udf logical=RTRIM physical=main.rtrim kernel=Expression inputs=VARCHAR' in plan, plan
+        assert 'udf logical=RTRIM physical=main.rtrim kernel=Template inputs=VARCHAR,VARCHAR' in plan, plan
+        expected = Counter({(' \u00a0x\u2003', ' \u00a0x', ' \u00a0x\u2003  '): 5, (None, None, None): 1})
+        actual = Counter(map(tuple, query(sql)))
+        assert actual == expected, (actual, expected)
+
     def check_scalar_type_adaptation():
         source = "CASE WHEN amount IS NULL THEN NULL::TEXT ELSE 'a花'::TEXT END"
         position = f"strpos({source}, '花')"
@@ -205,6 +217,7 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         'floating_round_to_even': check_floating_round_to_even,
         'btrim_dialect': check_btrim_dialect,
         'ltrim_dialect': check_ltrim_dialect,
+        'rtrim_dialect': check_rtrim_dialect,
         'scalar_type_adaptation': check_scalar_type_adaptation,
         'distributed_scalar_families': check_distributed_scalar_families,
         'prepared_scalar_parameters': check_prepared_scalar_parameters,

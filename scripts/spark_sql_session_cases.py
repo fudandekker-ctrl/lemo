@@ -468,9 +468,11 @@ def cte_shadowing(binary, root, settings):
 
 def rtrim_session_policy(binary, root, settings):
     key = 'lemo.sql.rtrim.enabled'
-    probe = "SELECT 'a' = 'a  ', ' a' = 'a', 'a' = 'A ', 'a  ' IN ('b','a'), LENGTH('a  ')"
-    normal = 'false\tfalse\tfalse\tfalse\t3'
-    trimmed = 'true\tfalse\tfalse\ttrue\t3'
+    # Comparison settings must not change the value of the scalar RTRIM call.
+    probe = ("SELECT 'a' = 'a  ', ' a' = 'a', 'a' = 'A ', 'a  ' IN ('b','a'), LENGTH('a  '), "
+             "LENGTH(RTRIM('a\u2003  '))")
+    normal = 'false\tfalse\tfalse\tfalse\t3\t2'
+    trimmed = 'true\tfalse\tfalse\ttrue\t3\t2'
     check_cli_success(binary, settings,
         f"SET {key}; {probe}; SET {key}=true; {probe}; SET {key}=false; {probe}; "
         f"SET {key}=true; SET spark.sql.ansi.enabled=false; SELECT ' ' = '', 7 / 0; RESET {key}; {probe}",

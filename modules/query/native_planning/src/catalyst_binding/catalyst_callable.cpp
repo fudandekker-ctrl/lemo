@@ -450,7 +450,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Replace, "REPLACE", 3, 3},
     {Id::Trim, "TRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
     {Id::Ltrim, "LTRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
-    {Id::Rtrim, "RTRIM", 1, 2},
+    {Id::Rtrim, "RTRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
     {Id::Lpad, "LPAD", 3, 3},
     {Id::Rpad, "RPAD", 3, 3},
     {Id::Left, "LEFT", 2, 2},
@@ -501,9 +501,10 @@ constexpr MappedScalar ltrim_default[] = {{duckdb::LtrimFun::GetFunctions, unary
 constexpr MappedScalar ltrim_space[] = {
     {duckdb::LtrimFun::GetFunctions, unary_text, strict_infallible, ScalarArgumentMap::from<space_trim>()}};
 constexpr MappedScalar ltrim_explicit[] = {{duckdb::LtrimFun::GetFunctions, binary_text, strict_infallible}};
-constexpr MappedScalar rtrim_overloads[] = {
-    {duckdb::RtrimFun::GetFunctions, unary_text, strict_infallible},
-    {duckdb::RtrimFun::GetFunctions, binary_text, strict_infallible}};
+constexpr MappedScalar rtrim_default[] = {{duckdb::RtrimFun::GetFunctions, unary_text, strict_infallible}};
+constexpr MappedScalar rtrim_space[] = {
+    {duckdb::RtrimFun::GetFunctions, unary_text, strict_infallible, ScalarArgumentMap::from<space_trim>()}};
+constexpr MappedScalar rtrim_explicit[] = {{duckdb::RtrimFun::GetFunctions, binary_text, strict_infallible}};
 constexpr MappedScalar repeat_overloads[] = {
     {duckdb::RepeatFun::GetFunctions, {{Param::PlainText, Param::IntegralAsBigInt}, ScalarResult::PlainText}, strict_fallible}};
 constexpr MappedScalar instr_overloads[] = {
@@ -564,7 +565,10 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
         {SqlDialect::Default, SqlDialect::Spark, SqlDialect::SparkRtrim}}},
     {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_space}, K::Expression}, {Domain::Standard, SqlDialect::Postgres}},
     {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_explicit}}, {Domain::ExplicitTrimSet}},
-    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_overloads}}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_default}}, {Domain::Standard,
+        {SqlDialect::Default, SqlDialect::Spark, SqlDialect::SparkRtrim}}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_space}, K::Expression}, {Domain::Standard, SqlDialect::Postgres}},
+    {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_explicit}}, {Domain::ExplicitTrimSet}},
     {Id::Lpad, {"lpad", MappedOverloads{lpad_overloads}}},
     {Id::Rpad, {"rpad", MappedOverloads{rpad_overloads}}},
     {Id::Left, {"left", MappedOverloads{left_overloads}}},
