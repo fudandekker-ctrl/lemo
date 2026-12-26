@@ -443,7 +443,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | OP-CARTESIAN | 源码接入固定 Source/P/F 的双 Shuffle 准备、M×N 配对及纯表达式完整 ON；未编译/未运行测试 | 验证真实 M×N Worker 行袋与恢复；验证零分区空结果；有副作用/易变 ON 仍不在资格内 |
 | OP-WINDOW-GROUP-LIMIT | Partial/Final 分布排序合同、策略和冗余清理已有；单键直接列 ROW_NUMBER 的有序候选/RDD/Task 接线已写入源码，未编译或测试 | 验收单键 ROW_NUMBER 首域；其它函数/分组键/输入域保持单独资格，普通 WindowExec 历史证据不代替本批验证 |
 | OP-COLLECT-TAIL | SpecialLimits 已选择永久 Tail 节点；do_execute 明确要求 distributed native collection/Task lowering | 按固定源 takeRight→Single→takeRight 及零域/顺序合同接通；现有 CollectLimit/TopK 不等价于 Tail |
-| OP-ADAPTATION-GAPS | Generate 逻辑 producer、Subquery 结果状态/provider、通用原生聚合均已有；Sample 专用映射、Generate 物理消费、具体 Subquery 收集与 ObjectHash 等价尚未闭合 | 四项分别沿现有消费者补证；不要求复制 JVM 对象内核，也不以无同名类或未对齐专项报告判全部能力缺失 |
+| OP-ADAPTATION-GAPS | [Sample](#sample-native-execution)、[内建 Generate](#native-collection-generate) 与[标量子查询](#scalar-subquery-execution)各有受限的原生消费路径 | 分别按输入域核实组合与运行证据。[JVM 对象聚合](#object-hash-aggregate-definition)在产品范围外 |
 
 上述事项尚无本次运行报告；已有局部报告不扩大为这些事项通过。完成后移出活动待办，保留当前对应关系、适配合同与必要证据；统一状态在HTML总览维护。
 
@@ -617,7 +617,7 @@ C++ 模板 HashJoin<PlanBase=BaseJoinExec> 表达源 trait 线性组合，可用
 | requiredChildDistributionExpressions | None → Unspecified，Some(empty) → AllTuples，Some(keys) 批处理 → Clustered；不能将局部聚合或普通有组聚合改成单分区要求 |
 | inputAttributes / SPARK-31620 | 存在 Final/PartialMerge 时，使用**当前函数实例**的 inputAggBufferAttributes 替换 child.output 尾部；只展开这两类 mode，保留聚合顺序，不按 initialInputBufferOffset 截取。其他 mode 直接使用 child.output |
 | aggregateBufferAttributes / producedAttributes | 全部函数 buffer 按顺序展开；合并 aggregateAttributes、resultExpressions.diff(groupingExpressions).toAttribute、buffer 和 child.output 中结构不存在的输入 buffer。diff 保留 Scala Seq 的多重集差语义，contains 使用结构相等；不能以 ExprId/语义集合代替 |
-| output / outputExpressions | 由结果 NamedExpression 顺序生成属性；继承公共 references / canonicalization，不虚构 BaseAggregate 专属算法。allAttributes 扩展由具体节点提供；ObjectHash 本次定义见[对应边界](#object-hash-aggregate-definition) |
+| output / outputExpressions | 由结果 NamedExpression 顺序生成属性；继承公共 references / canonicalization，不虚构 BaseAggregate 专属算法。allAttributes 扩展由具体节点提供；ObjectHash 的移除范围见[对应边界](#object-hash-aggregate-definition) |
 | 分区/排序 trait 组成 | BaseAggregateExec 模板默认只有分区保留；Sort 线性组成 PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>，只有一份树和 AliasAware 缓存。Sort 的 requiredChildOrdering 为各 grouping 的 ASC/NULLS FIRST，输出排序经结果别名投影；丢失保证仍保留原宽度 Unknown，而非 Gather |
 | toSortAggregate / 复制 | 保留所有公共字段及 child；C++ 工厂桥接只解决前置声明/trait 组成，捕获的别名投影配置也随复制保留。表达式字段按构造声明顺序收集/重写，序列边界、optional 与标量参数参加结构身份 |
 
@@ -629,7 +629,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 ### 后续分阶段聚合依赖
 
-实际核读固定 `SparkStrategies.scala::Aggregation` 和 `AggUtils.scala` 的批处理正文。普通聚合是 Partial→Final；单 DISTINCT 集合为扩展分组 Partial→PartialMerge→混合 merge/DISTINCT Partial→Final。FILTER 只在 Partial/Complete 适用；merge/final 必须移除。原生 Hash/排序能力不能由 Spark UnsafeRow / TypedImperativeAggregate 的资格条件推定。原生稳定性/异常/顺序事实及状态恢复证据见[原生聚合前置](planning-kernel.md#native-aggregate-facts)；状态导出不充当 Hash 或 DISTINCT 全局去重资格。[Aggregation 批处理策略](#aggregation-strategy)已交接提取器和 AggUtils；接下来仍须补 Hash/ObjectHash 的适用描述与原生能力、AggUtils 的原生实现选择接线、浮点 grouping/DISTINCT 后端适配及 RewriteDistinctAggregates 生产前置批次和完整 Task backend；会话窗口分组由[规划入口拒绝](#merging-sessions-definition)。流式/Python 执行不迁成本地 C++ 计算器。
+实际核读固定 `SparkStrategies.scala::Aggregation` 和 `AggUtils.scala` 的批处理正文。普通聚合是 Partial→Final；单 DISTINCT 集合为扩展分组 Partial→PartialMerge→混合 merge/DISTINCT Partial→Final。FILTER 只在 Partial/Complete 适用；merge/final 必须移除。原生 Hash/排序能力不能由 Spark UnsafeRow / TypedImperativeAggregate 的资格条件推定。原生稳定性/异常/顺序事实及状态恢复证据见[原生聚合前置](planning-kernel.md#native-aggregate-facts)；状态导出不充当 Hash 或 DISTINCT 全局去重资格。[Aggregation 批处理策略](#aggregation-strategy)已交接提取器和 AggUtils。多集合等需先重写的形态见[逻辑规则](catalyst-rules.md#rewrite-distinct-aggregates)，物理选型与原生状态限制见[Hash 聚合资格](#hash-aggregate-exec)。会话窗口分组由[规划入口拒绝](#merging-sessions-definition)。流式和 Python 执行不在本地批处理范围内。
 
 <a id="agg-utils-batch"></a>
 ## AggUtils 批处理分阶段编排
@@ -651,7 +651,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 ### 本地实现选择与前置条件
 
-原 `createAggregate` 内基于 UnsafeRow/TypedImperativeAggregate 的 Hash/ObjectHash/Sort 资格不直接移为 DuckDB 能力。C++ `NodeFactory` 是**显式且必需**的后端选择接缝；`AggregateExecRequest` 仅把源构造字段分组为 C++ 命名实参，不是新 LP/PP 节点、Task 协议或状态格式。它逐层接收完整分布、grouping/aggregate/result 表达式、属性、offset 与 child；没有默认 Hash/Sort、Gather 或旧 Planner 回退。空 factory 或返回空计划明确报错。生产资格判定和完整 Task 聚合实现尚未接线，不能据测试 factory 选择 Sort 就宣称已能选择/执行本地排序聚合。
+原 `createAggregate` 内基于 UnsafeRow/TypedImperativeAggregate 的 Hash/ObjectHash/Sort 资格不直接移为 DuckDB 能力。C++ `NodeFactory` 是**显式且必需**的后端选择接缝；`AggregateExecRequest` 仅把源构造字段分组为 C++ 命名实参，不是新 LP/PP 节点、Task 协议或状态格式。它逐层接收完整分布、grouping/aggregate/result 表达式、属性、offset 与 child；没有默认 Hash/Sort、Gather 或旧 Planner 回退。空 factory 或返回空计划明确报错。[原生读规划后端](../../modules/query/integration/src/native_read_planner_backend.cpp)的 `make_aggregate` 校验阶段、函数及状态资格后调用 `qualify_native_hash_aggregate`，构造 HashAggregateExec。测试工厂直接选择 SortAggregate 的断言仅覆盖该夹具。
 
 当前 API 是既定上游优化/策略后的低层路径，调用方仍须完成 DISTINCT 集合归一化、移除 foldable lookup 参数、浮点语义规范化及多集合重写。实际核读固定 `RewriteDistinctAggregates.scala::mustRewrite`：带 FILTER 的 DISTINCT，以及无 grouping 且存在全 foldable 参数的 DISTINCT，必须先重写；直接走四层路径会丢过滤或在空输入上出错。这两种输入在构造任何阶段前明确拒绝，要求先由[RewriteDistinctAggregates](catalyst-rules.md#rewrite-distinct-aggregates)默认装配和原生消费者完成重写（本轮源码已接，未运行）；withDistinct 列表中出现非 DISTINCT、属性映射长度不符也报错，不生成误导计划。该拒绝不是 Gather fallback。session-window 按 `SessionWindow.marker = "spark.sessionWindow"` 的 metadata **存在性**检查，标记值 false 也不忽略；[会话窗口专用节点](#merging-sessions-definition)已移除，规划继续明确拒绝。streaming、Python 和 Spark testing-only 本地算法强制开关未纳入本增量。
 
@@ -664,7 +664,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 分组键与 DISTINCT 键均经过必需的 NormalizeKey 接缝，没有默认 identity。固定源码解释其 NormalizeNaNAndZero 是为 UnsafeRow 的二进制比较服务；本项目不能把它移为自制 DuckDB 值计算。后端提供者须证明其 equality/hash 与分布键相容，[原生键准备](planning-kernel.md#native-grouping-keys)已验证浮点/嵌套键及 collation 的代表值要求；永久 Aggregate 的代表值适配已有局部验证；默认 native 策略提供者已在 PhysicalAggregation 提取前接入必要语义准备，本轮生产消费者接线仅源码、未编译或运行。接缝拒绝缺失、未解析及改变精确类型/嵌套 annotations 的结果。若规范化返回非 NamedExpression，grouping Alias 保留源 name/ExprId，DISTINCT Alias 保留源名但分配 fresh ExprId，保持源码区别。
 
-无 DISTINCT 调用 AggUtils 两层路径；一个 DISTINCT 集合调用四层路径；仅提取的 child 由 PlanLater 延迟规划。NodeFactory 仍必须显式提供；策略不添加 Exchange、Gather 或强制普通算子物化。Python/JVM 聚合分支不在当前后端覆盖中，默认策略序列、生产 key 适配、实现选择、完整 Task lowering 仍待接通。
+无 DISTINCT 时默认走 AggUtils 两层路径，关闭状态聚合时的 Complete 选择与仅分组键例外见[聚合参考](aggregation.md#默认选择与后续性能策略)。若提取出的子树含 Expand，策略仍保留分阶段规划；一个 DISTINCT 集合调用四层路径；仅提取的 child 由 PlanLater 延迟规划。NodeFactory 仍必须显式提供；策略不添加 Exchange、Gather 或强制普通算子物化。原生阶段的交接见[编译路径](#native-aggregate-phase)。Python 和 JVM 对象聚合均在范围外。
 
 [spark_agg_utils](../../modules/query/execution/tests/agg_utils_test.cpp) 验证策略与真实提取器/编排/永久物理节点交接、分组与全局要求、多集合拒绝、非聚合不消费和 Alias 身份。[catalyst_native_aggregate](../../modules/engine/duckdb/tests/native_aggregate_function_test.cpp) 进一步用真实 Count/Sum 定义交接四层路径，并将多 DISTINCT 重写后的外层交接两层路径；各 phase 保留已解析的原生定义。测试显式选择 SortAggregate 描述和整数 identity key provider，只证明规划交接；不能视作完整重写树执行、生产本地算法选择或分布式 SQL 已完成。
 
@@ -686,7 +686,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 DISTINCT 标记依 source 不在该内核重新去重，但入口只在调用方显式声明 PreparedByPlanner 时接受该标记；未准备的 DISTINCT 明确拒绝。该声明不是去重证明，whole-Task planner 仍须验证来自 AggUtils/必要重写的输入域和物理分布。NativeAggregateIndexes 来自整个 Task 的唯一分配者；helper 检查其相互不同，不自行设立分配器，调用者保证不与 child 子树碰撞。输入宽度/精确类型、状态身份/offset、结果宽度/类型都检查；同状态类型的列位置正确性仍由上游布局合同负责，不能仅凭相同类型证明列可以交换。
 
-[spark_native_aggregate](../../modules/engine/duckdb/tests/spark_aggregate_phase_test.cpp) 由真实 AggUtils 请求逐阶段构造原生树并执行，覆盖普通两层、单 DISTINCT 四层的 PartialMerge/Partial、Final/Complete 混合、原结果属性与 fresh wrapper 身份区别、global/grouped 空输入、grouping-only 结果投影、offset/不同状态身份及未准备 DISTINCT/非法 mode 拒绝；另执行真实永久 LP→PhysicalAggregation→Aggregation→AggUtils→原生阶段编译交接。SQL 仅用于夹具输入。阶段测试在一个本地原生树中组成，不构成跨 Task/Worker 分区、Shuffle、失败恢复、物理 SortAggregate 输出排序或生产 whole-Task 执行证明。SortAggregate.execute 及默认生产入口仍未接通该 helper，不能据本节将完整 Task backend 标为完成。
+[spark_native_aggregate](../../modules/engine/duckdb/tests/spark_aggregate_phase_test.cpp) 由真实 AggUtils 请求逐阶段构造原生树并执行，覆盖普通两层、单 DISTINCT 四层的 PartialMerge/Partial、Final/Complete 混合、原结果属性与 fresh wrapper 身份区别、global/grouped 空输入、grouping-only 结果投影、offset/不同状态身份及未准备 DISTINCT/非法 mode 拒绝；另执行真实永久 LP→PhysicalAggregation→Aggregation→AggUtils→原生阶段编译交接。SQL 仅用于夹具输入。阶段测试在一个本地原生树中组成，不构成跨 Task/Worker 分区、Shuffle、失败恢复、物理 SortAggregate 输出排序或生产 whole-Task 执行证明。[SortAggregateExec::do_execute](../../modules/query/execution/src/aggregate/sort_aggregate_exec.cpp) 把子计划执行结果交给后端的 `sort_aggregate`。[原生阶段绑定](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)另行检查节点类型、输入和所需排序。
 
 <a id="native-unary-operators"></a>
 规划图迁移分支已完整适配原spark_native_aggregate注册夹具：AggUtils/真实Aggregation共用受管Backend，阶段观察保实际SortAggregateExec Member，编译前在同owner从实际节点读回Request；不在native回调容器持有长期Borrow。原9处check、5处rejects及全部字符串预期保持，包括普通两阶段、DISTINCT四阶段、global/grouped空域、Complete混合及offset/状态身份拒绝。未改产品聚合phase与状态合同；collector3fe3b2921的剩余原生消费者四项记录四项构建及实际执行全部通过，原phase/empty/offset/状态身份场景保持；新独立审查未执行，不替代跨Task聚合恢复验收。
@@ -705,7 +705,7 @@ Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不
 
 原生 Filter 仅保留 TRUE，FALSE/NULL 均过滤。Sort 在构造本地排序前检查 child 已满足声明的分布；不能在 Task 内补 Exchange 或把 global 偷换成单点排序。正数 testSpillFrequency 请求明确拒绝，不能把保存源字段当作 DuckDB 强制 spill 已实现。输入子树与物理 child 的真实对应关系、完整绑定环境、全局范围分区布局与跨 Task 排序仍是上游及 whole-Task builder 的合同。
 
-[spark_native_unary](../../modules/engine/duckdb/tests/spark_unary_test.cpp) 执行真实连续 Project→Filter→Sort，检查别名绑定、FALSE/NULL 谓词、四种 ASC/DESC×NULL FIRST/LAST、已有 SinglePartition 证明的 global Sort、未满足 OrderedDistribution 拒绝、强制 spill 钩子拒绝。元信息测试覆盖 Project 别名/丢键属性、Filter 非空正反例、原生 Cast 链与 OR 边界、复制字段；零列 Project 以真实下游原生 CountStar 验证保留 4 行。测试输入 SQL 仅创建夹具；没有真实多分区 global Sort、spill、非确定性表达式求值次数或生产 Worker 证据。全树 Task lowering、默认物理策略/EnsureRequirements 和运行入口仍待闭合。
+[spark_native_unary](../../modules/engine/duckdb/tests/spark_unary_test.cpp) 执行真实连续 Project→Filter→Sort，检查别名绑定、FALSE/NULL 谓词、四种 ASC/DESC×NULL FIRST/LAST、已有 SinglePartition 证明的 global Sort、未满足 OrderedDistribution 拒绝、强制 spill 钩子拒绝。元信息测试覆盖 Project 别名/丢键属性、Filter 非空正反例、原生 Cast 链与 OR 边界、复制字段；零列 Project 以真实下游原生 CountStar 验证保留 4 行。测试输入 SQL 仅创建夹具；没有真实多分区 global Sort、spill、非确定性表达式求值次数或生产 Worker 证据。生产路径的适用范围见[必要物理准备](#原生批处理的必要物理准备)及[Task 区域编译](#native-task-region)。
 
 <a id="native-task-region"></a>
 规划图迁移分支已完整适配原spark_native_unary注册夹具：输入/策略/Planner保实际Member与属性，Sort/Hash后端均为同owner显式角色，Hash观察保存实际PP节点并从该节点读回原请求字段，不在native vector长期持Borrow；native资格仍取同一受控Connection。原55处check、15处rejects与全部字符串预期保留，包括IN/InSet、无额外Sort、NULL/重复/FILTER、Partial/Final→Complete、准备开关对照、原边界身份/索引/资格失败及collation代表值；未改产品Unary/聚合机制；collector b8cb9390e的Unary/Limit/Scan集中记录三项构建及原完整场景均通过，含准备规则开关、真实聚合/IN/InSet/NULL行袋及资格/边界拒绝。新独立审查未执行，不等于完整默认准备族或分布式恢复验收。
@@ -749,7 +749,7 @@ HashAggregate/SortAggregate（现有全部绑定角色）的绑定证书与 Plan
 
 带 collation 的原始 group 必须先经过已有必要 LP 键/代表值适配。准备后键在后续 PartialMerge/Final 属性中可能仍带 collation 类型标记，不能凭类型当作原始列；资格沿永久 PP 的分组/Project ExprId 及身份保持的 unary 输出追溯准备事实，名称或同物理类型不构成证明。原始未准备键拒绝；已准备的跨 phase 属性接受，完整函数定义仍由标量/聚合恢复验证。
 
-区域编译复用相同原生 Partial/PartialMerge/Final/Complete 机制；Hash 不附加 Sort，SortAggregate 仍兑现其实际排序合同。原生算法、内存、spill 与错误清理归 DuckDB；没有迁入 UnsafeFixedWidthAggregationMap、TungstenAggregationIterator、JVM metrics、controlled fallback、forceSort/forceObjectHash 或 ObjectHash 选择机制。当前只有显式规划 factory 的资格与运行证据，默认生产实现选择/SQLConf 及相关优化规则仍待迁入。
+区域编译复用相同原生 Partial/PartialMerge/Final/Complete 机制；Hash 不附加 Sort，SortAggregate 仍兑现其实际排序合同。原生算法、内存、spill 与错误清理归 DuckDB；没有迁入 UnsafeFixedWidthAggregationMap、TungstenAggregationIterator、JVM metrics、controlled fallback、forceSort/forceObjectHash 或 ObjectHash 选择机制。[NativeReadSession](../../modules/query/integration/src/native_read_session.cpp) 读取显式 `spark.sql.execution.replaceHashWithSortAgg` 配置。启用后，[ReplaceHashWithSortAgg](../../modules/query/execution/src/replace_hash_with_sort_agg.cpp) 仅考虑有分组键且子输入已满足所需排序的 Hash 聚合。合并直接相邻的 Partial 和 Final 还须核对逻辑关联、函数和结果身份，并从 Partial 恢复 FILTER。
 
 [spark_native_unary](../../modules/engine/duckdb/tests/spark_unary_test.cpp) 通过真实 LP→SparkPlanner/AggUtils→Hash 两阶段→封闭区域→DuckDB 执行无序输入分组，检查原生树无额外 Order、全局/分组空输入、allAttributes、复制/canonicalization、资格过期/类型改写拒绝、三分区别名属性及 Hash-to-Sort 描述转换。还以固定 threads=1 验证准备后的 nocase 键合组并保留 Z 原值，原始未准备键拒绝。该本地 fixture 不证明性能收益、native fallback/spill、真实多分区 Shuffle/Worker 或默认生产入口已接通。
 
@@ -1289,9 +1289,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 所属模块 / 剩余覆盖 | 影响与完成条件 |
 |---|---|
 | execution / TakeOrderedAndProjectExec、WindowExec的Project清理分支 | TakeOrdered永久节点与alias排序属性已按[顶层选择](#special-limits)接入，原Project清理专用分支仍待移植；Window永久节点已按[窗口主干](#window-planning)接入，透传分支待补。按源接入AQE条件下的列序传递及Window透传，补相应场景；当前保守要求输入列序，不以省略分支放宽资格 |
-| execution/native / DataSourceV2ScanExecBase | 当前无真实节点，源UnsafeRow转换保护未移植。未来V2扫描接入前明确native batch/转换职责并按真实节点补资格与原场景；不能以本批证明V2/UnsafeRow或混合engine执行已完成 |
-| execution/native / ObjectHashAggregateExec | [源节点定义](#object-hash-aggregate-definition)已补，执行明确 mock；本规则的 ObjectHash 候选分支仍未接。须先证明 DuckDB 聚合状态/函数资格，再复用同一 mode/logical-link/ordering 算法并补原生验证，不把定义节点当作已运行承接 |
-| QueryExecution / 默认准备与生产交接 | 三个真实规则及原顺序组合不等于完整preparations；AQE/DPP/物理子查询、Limit/Offset sort默认安装、WindowGroupLimit、bucket、native列式/codegen适配及reuse默认安装仍待原模块接线，默认入口继续拒绝。不以本批夹具代替PG/Stage/Worker/恢复或性能验收 |
+| execution/native / DataSourceV2ScanExecBase | 本地 [BatchScanExec](#v2-batch-scan) 已有固定来源路径。上游 UnsafeRow 转换保护与通用列式 connector 不能从该路径推定 |
+| QueryExecution / 默认准备与生产交接 | [普通准备与原生读路径](#ordinary-preparations-translation)均已安装上述三条规则。未提供原生配置时，无参成员 `preparations()` 仍拒绝执行。规则顺序断言不覆盖 PG、跨 Worker 执行、恢复或性能 |
 
 
 <a id="reuse-exchange-and-subquery"></a>
@@ -2075,9 +2074,11 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 `CORE-EXECUTION-PREPARATIONS` 按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:531–563,599–623` 翻译普通两个 prepareExecutedPlan 重载及 static preparations；源文件 SHA256 `921bc927e7c3a85f4edbfcbd5f3ddda2b65f3536481635bc7ecc12e1d5a3d866` 与移植索引匹配。LP 重载只复制已优化 LP、调用真实 Session planner，再进入物理重载，不重跑 Analyzer/Optimizer。普通递归子查询不创建 AQE context。
 
-关系准备保留源顺序：可传入的实际 InsertAdaptiveSparkPlan → CoalesceBucketsInJoin → PlanDynamicPruningFilters → PlanSubqueries → RemoveRedundantProjects → EnsureRequirements → InsertSortForLimitAndOffset → ReplaceHashWithSortAgg → RemoveRedundantSorts → RemoveRedundantWindowGroupLimits → DisableUnnecessaryBucketedScan；仅非子查询追加 ReuseExchangeAndSubquery。原 JVM 行列转换和字节码生成由既定 DuckDB 原生列批次/完整 Task compiler 承接，不引入同名 identity 规则，不宣称已承接 JVM 列式插件。
+静态 [QueryExecution::preparations](../../modules/query/execution/src/query_execution.cpp) 先加入调用方提供的可选自适应规则，再依次加入 PlanDynamicPruningFilters、PlanSubqueries、RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts 和 RemoveRedundantWindowGroupLimits。仅主查询追加 ReuseExchangeAndSubquery。该序列未安装 Spark 的 CoalesceBucketsInJoin 和 DisableUnnecessaryBucketedScan。局部计算由 DuckDB 承担。
 
-本批没有安装尚缺完整依赖的 InsertAdaptiveSparkPlan。通用成员 preparations 和带 AQE context 的准备仍保持原明确拒绝/真实 hook，native profile现按[B04](catalyst-rules.md#optimizer-basic-sql-closure)在六规则之前装入PlanSubqueries，普通标量递归使用同一profile及前后资格门禁；不能将上述static普通准备入口称为完整默认组装或生产切换。剩余按固定源命令执行/结果、planned-write、table-cache 及真实 native runtime 依赖继续翻译。实际读取固定 QueryExecutionSuite 的 clone isolation（184–231）和 Preparations 日志（233–245）主题；本项目 `spark_query_execution` 新断言覆盖普通两个重载、原顺序、clone、无需分析/优化及异常作用域，未运行本批测试。完整 QueryExecution 状态仍为移植中。
+生产读路径有独立的准备顺序。`prepare_native_session_plan` 仅在开启动态分区裁剪、关闭 Exchange 复用且裁剪不限于复用广播时，先执行 PlanDynamicPruningFilters。随后执行 PlanSubqueries，递归准备的接入记录见 [B04](catalyst-rules.md#optimizer-basic-sql-closure)。之后进入[原生批处理准备](#原生批处理的必要物理准备)，从 RemoveRedundantProjects 到 RemoveRedundantWindowGroupLimits 依次执行上述六条规则，再处理原生输入和[复用](#reuse-exchange-and-subquery)。主查询开启 AQE 时，`executed_plan` 在该路径之后调用 `AdaptiveSparkPlanExec::prepare_initial_physical_plan`。没有原生选项时，基类无参 `preparations()` 仍明确拒绝。
+
+实际读取固定 QueryExecutionSuite 的 clone isolation（184–231）和 Preparations 日志（233–245）主题；本项目 [spark_query_execution](../../modules/query/execution/tests/query_execution_test.cpp) 的断言覆盖普通两个重载、上述静态规则顺序、clone、无需分析/优化及异常作用域，未运行本批测试。完整 QueryExecution 状态仍为移植中。
 
 <a id="v2-push-down-utils"></a>
 ### V2 PushDownUtils 与可选下推角色（仅源码）

@@ -38,7 +38,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 |---|---|
 | 查询语法和名称绑定 | [SqlBaseParser.g4](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4) 的入口覆盖语句、表达式、标识符、类型及脚本。沿查询块验收 FROM/JOIN、别名及歧义、CTE、派生表、相关子查询、集合操作。先确认多来源授权与列身份，再增加依赖同一作用域的组合。 |
 | 分析、表达式和查询结果 | [Analyzer](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala) 分阶段解析关系、函数和引用。验收类型与隐式转换、函数、聚合、窗口、生成器、NULL、时区、排序及错误条件。先核对已有类型与函数合同，再决定 adapter 映射或必须的后端调整。 |
-| 会话和命令 | 从固定 grammar 的语句、SET/RESET 和脚本入口追到实际 Session、目录与命令实现。验收命名空间、配置、变量、临时对象、参数、元数据查询、DDL/DML、脚本和目录 provider 的对应副作用与失败；这些能力分别以实际命令实现和测试核实。 |
+| 会话和命令 | 从固定 grammar 的语句和 SET/RESET 入口追到实际 Session、目录与命令实现。按命令核实命名空间、配置、临时对象、参数、元数据查询、DDL/DML 和目录 provider 的副作用与失败行为。普通 SET 和查询变量引用的范围见[变量命令边界](../reference/catalyst-logical-plan.md#removed-variable-commands)。 |
 | 端到端参照 | [SQLQueryTestSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/SQLQueryTestSuite.scala) 为输入配执行黄金文件及单独分析黄金文件；用例可导入其他文件，带会话配置和配置组合。兼容清单以固定来源的文件、用例位置及配置为键，执行侧分别核对类型、结果、顺序或行袋、错误和副作用。按功能补上该 suite 之外的解析、Analyzer、目录、命令及 provider 测试。 |
 
 集合运算的时间戳合并仍有缺口。固定 Spark 的 ANSI `WidenSetOperationTypes` 对 DATE/LTZ 和 NTZ/LTZ 均选择 LTZ。
@@ -117,7 +117,7 @@ Lemo 的 NativeQueryBlock 仅承载排序键，`catalyst_query_blocks.cpp` 在�
 | 只读查询 | CLI 使用部署授权的固定来源，将查询块交给现有计划入口。`spark_sql_session` 对照固定版本的部分字面量、注释和排序序号黄金用例，覆盖结果、类型元数据或拒绝行为。排序序号用等价内联数据，越界诊断在 CLI 消息中包含 Spark 条件名和 SQLSTATE，以及序号与列数。Spark 的结构化错误参数和语句位置仍待对齐。全清单尚缺逐条执行证据。 |
 | SET、RESET、命名空间与临时对象 | [CLI 指南](../guides/deployment/frontend.md#spark-sql-本地-cli)列出已接入的会话配置。`spark_sql_session` 覆盖配置对后续语句生效及重置。仍需核对 Spark 配置清单、查询间隔离、当前命名空间及临时对象生命周期。 |
 | DDL、DML、元数据与 provider | `spark_sql_session` 覆盖按名读取列元数据和默认查询 EXPLAIN，包含授权失败。目录枚举、DDL/DML 及其 provider 差异仍待验收，需核对权限、表状态变化和失败后的可观察状态。 |
-| SQL 脚本和动态 SQL | 当前入口没有复合语句或动态 SQL 执行。需对照上游脚本测试核对语句顺序、变量作用域、异常处理和副作用。 |
+| 多语句输入 | CLI 支持分号分隔的语句，按[会话规则](../guides/deployment/frontend.md#spark-sql-本地-cli)核对语句间状态、默认遇错停止和显式忽略错误时的行为。[SQL 脚本控制流与动态 SQL](../reference/catalyst-logical-plan.md#legacy-sql-scripting)在当前批处理范围外，不计入验收。 |
 | 显式事务语句 | 固定 Spark 将 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK` 归入 `unsupportedHiveNativeCommands`，由 `visitFailNativeCommand` 报无效语句。对照项为错误条件及无副作用。表提供者的单语句原子提交、失败恢复及并发可见性仍按各 DDL/DML 命令分别验收。`spark_sql_session` 已覆盖三条语句的 CLI 错误条件、SQLSTATE 和批次遇错停止。结构化错误参数和语句位置仍待对照。见 [Spark grammar](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4#L425) 和 [SparkSqlParser](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala#L393)。 |
 
 Spark CLI 的 `TIMESTAMP_LTZ` 转 `TIMESTAMP_NTZ` 或 `DATE` 需要显式使用会话时区。受管 Iceberg 写入复现中，`2024-03-01 00:01:02.123456+02:00` 在 CLI 的 UTC 会话应得到 `2024-02-29 22:01:02.123456` 和 `2024-02-29`，直接依赖原生 cast 却写入 `2024-03-01 06:01:02.123456` 和 `2024-03-01`。该路径已撤回。待评估的最小接缝是为 adapter 暴露一个带显式时区参数的受限表达式，复用现有原生 `timezone` 调用绑定，保留共享执行环境配置。需验证带偏移字面量、持久列、跨日、微秒、NULL 以及已有 PG 时间行为。见 [Spark Cast](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/Cast.scala#L632)。

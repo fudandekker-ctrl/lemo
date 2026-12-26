@@ -450,7 +450,7 @@ DISTINCT 前置规则对应：[RewriteDistinctAggregates](catalyst-rules.md#rewr
 
 区域后端接线对应：[永久 PP→封闭 Task 原生树](spark-plan.md#native-task-region)，复用已移植节点和 ValidateRequirements，显式绑定 Stage 输入，兑现 SortAggregate 输出排序；不等于迁移 JVM WholeStageCodegen、生产 Stage/Worker 或全 Task 输入输出已经闭合。
 
-Hash 聚合对应：[HashAggregateExec 与原生资格](spark-plan.md#hash-aggregate-exec)，采用源九字段/allAttributes/分布/复制及 Hash-to-Sort 描述合同；资格适配 DuckDB grouping/opaque state，真实 Hash 区域已验证，JVM 算法/受控 fallback/ObjectHash/默认选择未迁入。
+Hash 聚合对应：[HashAggregateExec 与原生资格](spark-plan.md#hash-aggregate-exec)，采用源九字段/allAttributes/分布/复制及 Hash-to-Sort 描述合同；资格适配 DuckDB grouping/opaque state，真实 Hash 区域已验证，生产读路径先构造合格的 HashAggregateExec，启用排序替换规则时再按输入顺序与阶段资格选择 SortAggregateExec。JVM 算法、受控 fallback 和 [ObjectHash](spark-plan.md#object-hash-aggregate-definition) 不在该路径内。
 
 Expand/普通策略对应：[ExpandExec 与 BasicOperators Sort/Project/Filter/Expand 分支](spark-plan.md#expand-basic-operators)，保留源 UnknownPartitioning/引用/字段及 planLater 机制，由 DuckDB UNNEST 生成行；多 DISTINCT 展开与规划已验证，完整 requirements/Shuffle/生产默认安装仍待闭合。
 

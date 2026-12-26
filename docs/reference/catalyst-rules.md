@@ -4144,22 +4144,22 @@ C++语言适配只负责**规划种子**：规则state中lazy初始化std::mt199
 
 [永久参数表达式与查询包装](catalyst-logical-plan.md#parameterized-query)提供原PARAMETER/PARAMETERIZED_QUERY身份、不可求类型的未绑定标记和真实argValues表达式字段。[MoveParameterizedQueriesDown与BindParameters](../../modules/query/catalyst/src/analysis/parameters.cpp)保留原resolveOperatorsWithPruning、默认UnknownRuleId。默认 Resolution 在 ResolveRowLevelCommandAssignments 之后依次运行这两条规则，再执行 ResolveIdentifierClause。
 
-Move规则先确认参数包装普通子树中有真实SupervisingCommand，再沿COMMAND向下遍历；通过其同步with_transformed_supervised_plan递归处理嵌套监督命令，把同一类包装/原参数转入最内层监督计划，不暴露为命令普通children。SupervisingCommand沿原LeafCommand角色，方法不保留transformer闭包；现有实现覆盖源角色及测试消费者，实际Explain/Describe producer和执行仍待各自owner，不宣称命令可运行。
+Move规则先确认参数包装普通子树中有真实SupervisingCommand，再沿COMMAND向下遍历；通过其同步with_transformed_supervised_plan递归处理嵌套监督命令，把同一类包装/原参数转入最内层监督计划，不暴露为命令普通children。SupervisingCommand沿原LeafCommand角色，方法不保留transformer闭包；[ExplainCommand](../../modules/query/execution/src/command/explain_command.cpp) 实现了监督计划变换。[命令测试](../../modules/query/execution/tests/command_exec_test.cpp)检查参数包装移入被解释计划，命令本身仍是叶子。执行 Explain 还要求实际 Session 和文本结果后端。
 
 Bind等待child不含UNRESOLVED_WITH且全部参数值resolved，保持CTESubstitution前置。named在此时检查名字/值长度，以zip-to-map保留最后一个重复名字，再验证全部剩余args，按精确case-sensitive名字替换。positional验证全部参数（含未使用值），先遍历收集唯一int32文本位置，排序后编号，再第二次替换；重复offset用同一值，多余args忽略，缺少或不同家族的marker保持未绑定。PosParameter.pos是SQL文本offset，不是参数数组索引；PG的$N在未来adapter接线时必须另核重复/空洞/作用域，不能直接套用此索引机制。
 
 内部bind保留原**每次调用一个stop变量**：首次访问ParameterizedQuery时先设置stop，再处理它自己的argValues；其child和后续兄弟由!stop剪枝，不改为仅阻止该子树的“改良”算法。SubqueryExpression显式递归with_new_plan，每次递归独立stop；参数名/位置映射沿同一绑定环境。内层包装的argValues可先取得外部参数，内层query留待自身之后的规则调用绑定，避免外部args泄漏。直接嵌套包装及全局stop/逆遍历位置排序的本地断言来自固定源静态合同，已搜索的上游Scala tests没有对应直接构造用例，不把ExecuteImmediate SQL例子称为该顺序的完整证明。
 
-参数允许值沿源结构白名单递归核查，当前已有Literal、CreateArray/CreateMap/CreateNamedStruct、MapFromArrays及Alias；外层是collection也不豁免其内部不允许表达式。MapFromEntries/VariableReference永久节点尚缺，不以同名NativeCallable冒充；对应producer/type分支未开放，后续节点迁入须补同一白名单及测试。绑定不求值、不解释行数据，只保留传入表达式身份，计算继续由既有DuckDB compiler/Task承担。
+[BindParameters](../../modules/query/catalyst/src/analysis/parameters.cpp) 递归校验实参。允许 Literal、CreateArray、CreateMap、CreateNamedStruct、MapFromArrays 以及子表达式合格的 Alias。集合内的表达式也须逐项通过。[MapFromEntries](../../modules/query/catalyst/include/lemo/catalyst/expressions/collection_operations.hpp) 和 [VariableReference](../../modules/query/catalyst/include/lemo/catalyst/expressions/variable_reference.hpp) 均已有节点，若校验时仍以这两种节点出现，会触发 `INVALID_SQL_ARG`。绑定保留传入表达式身份，不在此处求值。
 
 INVALID_SQL_ARG保留42K08、name与arg表达式Origin；CheckAnalysis在原seed检查后接Parameter→UNBOUND_SQL_PARAMETER/42P02、原name和marker Origin，失败不标analyzed。名字/值数量损坏属于内部错误，未解析args和CTE先等待，不提前判非法。native compiler继续拒绝剩余未绑定marker；不吞绑定错误、回旧全局LP或制造Gather。
 
 | 原 owner 待办 | 影响与完成条件 |
 |---|---|
-| frontend/analysis / 参数producer | PG参数值/类型/Origin/位置与调用作用域映射、registry/API及默认Resolution完整安装仍待接；本批框架不能当成SQL参数支持证明 |
-| plans/execution / 监督命令 | Explain/Describe等具体SupervisingCommand及真实后续分析/执行未迁；当前只证明原同步下移/隐藏计划合同，不增加执行阶段 |
-| expressions/native / 剩余参数值域 | MapFromEntries、VariableReference等实际节点/绑定与完整Task值生命周期仍缺，须沿原类型/会话owner补齐；未开放域明确拒绝，不做框架常量计算或generic row serde |
-| analysis / 全链与复杂组合 | 完整CTE/子查询/动态SQL组合、所有错误优先级及跨实例恢复未证；源全局stop保持，未来producer不得靠自改遍历掩盖不兼容 |
+| frontend/analysis / 参数来源 | [Analyzer](../../modules/query/catalyst/src/analysis/analyzer.cpp) 的 Resolution 已依次注册下移与绑定规则。PG 参数类型、位置、Origin 和作用域如何对应这些标记，仍须按实际入口核实 |
+| plans/execution / 监督命令 | Explain 的下移断言不覆盖其他命令，也不证明参数从前端到命令执行的完整链路 |
+| expressions/native / 剩余参数值域 | 扩大实参范围前须核对上述白名单、类型绑定及 Task 值生命周期。普通表达式支持不能代替参数绑定资格 |
+| analysis / 全链与复杂组合 | CTE 与子查询组合、错误优先级及跨实例恢复尚未完整验证。保留源遍历停止条件。[动态 SQL](catalyst-logical-plan.md#legacy-sql-scripting)在当前范围外 |
 
 本地集合参数由真实DuckDB原生表达式求值并比独立SQL；不等于完整PG、Explain、ExecuteImmediate或Task执行。
 
