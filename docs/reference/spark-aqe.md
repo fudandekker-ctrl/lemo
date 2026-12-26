@@ -1196,7 +1196,7 @@ process_materialization_events 一次 drain 按到达顺序发布所有成功/�
 - [AdaptiveRulesHolder](../../modules/query/execution/include/lemo/execution/adaptive/adaptive_rules_holder.hpp)保存四类有序扩展：stage preparation、runtime optimizer、stage optimizer、post-planner strategy；全部图边经 Member/Trace，空扩展是合法的源默认值，不代表空默认规则。QueryExecutionSession 提供稳定的默认空 holder；NativeReadSessionOptions 可传入实际 holder，由同 Session 保留。现 controller 默认消费 runtime optimizer、post-planner、stage preparation 和 stage optimizer 四组扩展，均追加在对应源默认组之后。
 - 同一 AdaptiveSparkPlanExec 默认创建并保留实际 AQEOptimizer，追加该 Session 的 runtimeOptimizerRules；NativeReadSession 的本地关系、CAST、投影、常量/Least、grouping 与日志依赖复用现有受控 DuckDB 规划服务。NULL-safe 键 default factory 沿原 native planner 明确拒绝，广播 all-null-key 特例的事实 provider 仍缺；不据此扩大原 native 语义支持域。
 - 默认成本使用原 SimpleCostEvaluator；typed SQLConf 接入 forceOptimizeSkewedJoin（3.3.0、默认 false）与 customCostEvaluatorClass（3.2.0、optional）。显式 class 配置只交 Session 的 C++ provider，缺 provider 或返回空对象拒绝，不能回落到默认模型；未迁入 JVM 反射或宣称 NativeReadSession 有实际自定义插件。optimizer、cost、required distribution 由单 owner 在首次 action 初始准备前依源顺序建立并保留，适配 C++ 构造期间不能调用派生 provider 的约束；首次直接访问也初始化同一缓存。
-- [AQEUtils](../../modules/query/execution/src/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。已增加 DeserializeToObjectExec 的源递归分支；CollectMetricsExec 以实际类型递归 child；指标执行合同见[指标包](#collect-metrics-translation-design)。
+- [AQEUtils](../../modules/query/execution/src/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。CollectMetricsExec 以实际类型递归 child；指标执行合同见[指标包](#collect-metrics-translation-design)。
 - [ValidateSparkPlan](../../modules/query/execution/src/adaptive/validate_spark_plan.cpp)保留源递归：BroadcastQueryStage 只允许是 BHJ/BNLJ 直接 build child，probe 侧和普通子树继续验证，非法 Stage 抛原 InvalidAQEPlanException 并保留 actual plan。合法直接 build Stage 不展开内部 plan。该规则要求位于 EnsureRequirements 后；默认阶段准备组已将其放在原位置，不以单独调用替代完整装配。
 
 现有 spark_query_stage、native_read_session、sql_conf 夹具补 holder/Session 接入、真实默认 AQEOptimizer 与扩展运行、成本默认/配置/缺 provider/单实例、分区要求与隐藏键/子查询、BHJ/BNLJ 合法与非法位置、Session 配置捕获、跨 frame/GC 与最后根释放的断言。新源文件编入既有 lemo_spark_execution；未新增生产库依赖边、Job、Attempt、输出发布者、wire 或恢复语义。按用户要求未编译、未运行测试、--list 或文档/模块检查器；断言存在不是通过，无本次运行报告。
@@ -1231,7 +1231,8 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 CoalesceBucketsInJoin 与 DisableUnnecessaryBucketedScan 仅消费已删除的 FileSourceScanExec，已从普通与 AQE 准备列表移除；不将其旧 bucketSpec 声明迁成统一 Scan 的真实布局证明。现有 Shuffle 分区配置及 EnsureRequirements 的分布/排序要求继续保留。
 
-[AdjustShuffleExchangePosition](../../modules/query/execution/src/adaptive/adjust_shuffle_exchange_position.cpp)及 DeserializeToObject 原生接缝保留；统一扫描的 Source/Schema/分片、统计、裁剪和 Task 资格仍由既有 owner 校验。
+<a id="dataset-shuffle-adjustment"></a>
+Spark 4.0.1 的 `AdjustShuffleExchangePosition` 只把 Shuffle 移到对象转换之前，以免普通 SQL 算子收到对象行。Lemo 已移除 [Dataset 对象执行](spark-plan.md#deserialize-codegen-definition)、该准备规则及 AQEUtils 的物理对象递归分支。逻辑层根重分区标记、通用分布要求和其余准备规则顺序保留。统一扫描的 Source/Schema/分片、统计、裁剪和 Task 资格仍由既有 owner 校验。
 
 <a id="adaptive-stage-optimizer-dpp"></a>
 ### 阶段优化组与 PlanAdaptiveDynamicPruningFilters
@@ -1546,7 +1547,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 | `AdaptiveSparkPlanExec.scala:974` `class StageSuccess` | [stage_materialization_event.hpp](../../modules/query/execution/include/lemo/execution/adaptive/stage_materialization_event.hpp) | 已核对 Stage+result；对应同一受管事件的成功分支，由实际物化 Future 产生。 |
 | `AdaptiveSparkPlanExec.scala:979` `class StageFailure` | [stage_materialization_event.hpp](../../modules/query/execution/include/lemo/execution/adaptive/stage_materialization_event.hpp) | 已核对 Stage+error；对应同一受管事件的 PlanningFailure 分支，原失败身份保留。 |
 | `AdaptiveSparkPlanHelper.scala:28` `trait AdaptiveSparkPlanHelper` | [adaptive_spark_plan_helper.hpp](../../modules/query/execution/include/lemo/execution/adaptive/adaptive_spark_plan_helper.hpp) | 本轮补齐 allChildren、find、前/后序遍历、map/flatMap、collect/first/leaves、subqueriesAll/collectWithSubqueries、stripAQEPlan；普通 TreeNode 仍按原叶子语义。 |
-| `AdjustShuffleExchangePosition.scala:28` `object AdjustShuffleExchangePosition` | [adjust_shuffle_exchange_position.hpp](../../modules/query/execution/include/lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp) | 已核对 Project/Filter 交换位置、分布与输出条件；已有翻译。 |
+| `AdjustShuffleExchangePosition.scala:28` `object AdjustShuffleExchangePosition` | 范围外 | 仅匹配 [Dataset 对象转换](#dataset-shuffle-adjustment)，已随物理节点移除。 |
 | `CoalesceShufflePartitions.scala:34` `class CoalesceShufflePartitions` | [coalesce_shuffle_partitions.hpp](../../modules/query/execution/include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对分组发现、并行度/目标大小、stats 与 spec 更新；已有翻译。 |
 | `CoalesceShufflePartitions.scala:213` `class ShuffleStageInfo` | [coalesce_shuffle_partitions.hpp](../../modules/query/execution/include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对 Stage 与可选已有 specs 的数据模型；已有翻译。 |
 | `CoalesceShufflePartitions.scala:217` `object ShuffleStageInfo` | [coalesce_shuffle_partitions.hpp](../../modules/query/execution/include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对 ShuffleQueryStageExec/AQEShuffleReadExec 两种 extractor 输入与已有 specs 保留；合入同名结构的匹配入口。 |

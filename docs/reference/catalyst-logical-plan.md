@@ -142,8 +142,8 @@
 | 122 | `FlatMapGroupsInR` | `FlatMapGroupsInRExec` | BasicOperators 已分派。交接 R 函数、键/值反序列化、输入/输出 schema、分组与数据属性；缺 R 分组宿主。 本轮静态核对，未编译或运行。 |
 | 123 | `FlatMapGroupsInRWithArrow` | `FlatMapGroupsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、键反序列化、分组属性、输入 schema 和原输出；缺 R Arrow 分组宿主。 本轮静态核对，未编译或运行。 |
 | 124 | `AttachDistributedSequence` | 范围外 | 逻辑/物理节点及专属分支已移除；未编译、未运行测试。 |
-| 125 | `DeserializeToObject` | `DeserializeToObjectExec` | BasicOperators 已分派。交接反序列化表达式、对象输出属性和待规划子树；缺实际对象 evaluator。 本轮静态核对，未编译或运行。 |
-| 126 | `SerializeFromObject` | `SerializeFromObjectExec` | BasicOperators 已分派。交接 serializer 表达式和待规划子树；执行与 codegen 消费仍为占位。 本轮静态核对，未编译或运行。 |
+| 125 | `DeserializeToObject` | `DeserializeToObjectExec` | 仅保留逻辑描述、优化和拒绝校验。[对象物理执行](spark-plan.md#deserialize-codegen-definition)已移除。 |
+| 126 | `SerializeFromObject` | `SerializeFromObjectExec` | 仅保留逻辑描述、优化和拒绝校验。[对象物理执行](spark-plan.md#deserialize-codegen-definition)已移除。 |
 | 127 | `MapPartitions` | `MapPartitionsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 128 | `MapElements` | `MapElementsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 129 | `AppendColumns` | `AppendColumnsExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
@@ -160,7 +160,7 @@
 | 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 142 | `CreateTempViewUsing` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，schema、provider 及视图作用域参数随命令保留。Session 创建和登记视图仍由命令负责。 本轮静态核对，未编译或运行。 |
-| 143 | `InsertIntoDataSourceDirCommand` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，storage、provider、query、overwrite 随命令保留。 本轮静态核对，未编译或运行。 |
+| 143 | `InsertIntoDataSourceDirCommand` | ExecutedCommandExec | 范围外。已移除[旧数据源写入命令](#legacy-data-source-writes)。 |
 | 144 | `InsertIntoDir` | 上游目录写入命令 | 仅保留逻辑描述，未提供 Hive 目录写入。 |
 | 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
@@ -197,12 +197,12 @@
 | 177 | `DescribeQueryCommand` | ExecutedCommandExec | DescribeCommandBase 继承 LeafRunnableCommand，交接活动 Session 和原命令；所描述的查询由命令持有。 本轮静态核对，未编译或运行。 |
 | 178 | `ClearCacheCommand` | ExecutedCommandExec | LeafRunnableCommand 分派交接清缓存命令和活动 Session，保留 IgnoreCachedData，未在策略中持有或改变缓存。 本轮静态核对，未编译或运行。 |
 | 179 | `ExternalCommandExecutor` | ExecutedCommandExec | LeafRunnableCommand 分派仅交接原命令及活动 Session，provider 的选择与调用仍由命令承担。 本轮静态核对，未编译或运行。 |
-| 180 | `AddJarsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留原 JAR 路径列表；资源登记归命令宿主。 本轮静态核对，未编译或运行。 |
-| 181 | `AddFilesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留原文件路径列表；文件登记归命令宿主。 本轮静态核对，未编译或运行。 |
-| 182 | `AddArchivesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留原归档路径列表；归档登记归命令宿主。 本轮静态核对，未编译或运行。 |
-| 183 | `ListFilesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留文件资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
-| 184 | `ListJarsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 JAR 资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
-| 185 | `ListArchivesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留归档资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
+| 180 | `AddJarsCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
+| 181 | `AddFilesCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
+| 182 | `AddArchivesCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
+| 183 | `ListFilesCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
+| 184 | `ListJarsCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
+| 185 | `ListArchivesCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
 | 186 | `SetCatalogCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令执行时通过活动 Session 的 Analyzer 获取现有 CatalogManager，原样交付 catalogName 并返回空结果。显式启用目录命令的原生会话已接通准入及结果校验。生产入口仍需提供可切换的目录管理器。 本轮静态核对，未编译或运行。 |
 | 187 | `SetNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。执行时将原命名空间分段交给活动 Session 的 CatalogManager 校验及切换，成功返回空结果。显式启用目录命令的原生会话已接通准入及结果校验。生产入口仍需提供可切换的目录管理器。 本轮静态核对，未编译或运行。 |
 | 188 | `ShowCatalogsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。执行时将可选 pattern 原样交给活动 Session 的 CatalogManager，再用现有 DuckDB 单列结果适配器返回目录名。显式启用目录命令的原生会话已接通准入及结果校验。基础 CatalogManager 已支持按 Spark 的备选分隔、星号展开及全名匹配流程筛选，正则部分使用 C++ ECMAScript 方言。生产入口仍需供应实际目录管理器。 本轮静态核对，未编译或运行。 |
@@ -210,7 +210,7 @@
 | 190 | `UnsetNamespacePropertiesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令从 ResolvedNamespace 获取原目录及命名空间，按原顺序生成 RemoveProperty 并调用一次 SupportsNamespaces.alter_namespace。缺少属性由目录按幂等删除处理。生产目录能力及原生入口准入仍待接入。 本轮静态核对，未编译或运行。 |
 | 191 | `RefreshResource` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令将原路径交给活动 Session 的 CacheManager.recache_by_path，复用文件系统限定、文件索引刷新和缓存重建。共享缓存策略且提供 CacheManagerHost 时，原生会话已接通命令准入及同会话结果校验。生产入口仍需供应实际缓存宿主。 本轮静态核对，未编译或运行。 |
 | 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述与 ignoreIfExists；这里只核已生成命令的物理分派，V1 表解析和 catalog 写入由命令及其宿主负责。 本轮静态核对，未编译或运行。 |
-| 193 | `CreateDataSourceTableAsSelectCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述、SaveMode、查询与输出列名。尽管包含查询字段，源角色为 RunnableCommand，查询规划由命令控制。 本轮静态核对，未编译或运行。 |
+| 193 | `CreateDataSourceTableAsSelectCommand` | ExecutedCommandExec | 范围外。已移除[旧数据源写入命令](#legacy-data-source-writes)。 |
 | 194 | `CreateHiveTableAsSelectCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 195 | `CreateDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，Session catalog 的数据库名、属性和建库条件随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 196 | `DropDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，数据库名以及 IF EXISTS 和 CASCADE 参数随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
@@ -1079,7 +1079,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 
 [既有 CatalystSerde adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_serde_description.hpp)使用显式 ObjectEncoderPlan 元描述。本轮将 generateObjAttr 调整为严格先取 deserializer/dataType，再取 runtimeClass/isPrimitive，最后读取原生 annotations 并构造 fresh `obj` 属性；每个 encoder accessor 在该 helper 中只读取一次。消除原先提前验证 class 与 C++ 参数未固定求值顺序的差异，缺类型和实际 class 元数据错误直接透传，不从 native 类型猜 primitive。共享 helper 的其他已存 companion 继承该顺序修正，但不因此重复登记其完整合同已复核。
 
-已有 SparkStrategies::BasicOperators 可构造 DeserializeToObjectExec；该 PP 的代码生成 doConsume 仍显式拒绝，默认 SparkPlanRDDBackend::deserialize_to_object 仍抛缺后端错误，没有 native 实现安装。native Analyzer 与 Optimizer Before/After 在该 LP 节点处明确要求 qualified native expression/RDD physical consumer 后拒绝；本轮不增加对象行 serde、JVM Encoder、PP 或 Task 后端。
+BasicOperators 不再为该逻辑节点生成物理候选。原生读在 Analyzer 和 Optimizer 前后检查时仍明确拒绝此节点。逻辑优化继续使用表达式、输出身份和孩子信息。
 
 实读 EliminateSerializationSuite 的 back-to-back serialization/object-change 场景以及本地 EliminateSerialization、ColumnPruning 消费；native 规则保既有较严格的 identity/annotations/nullable 资格，未把纯同类型改写成任意 codec 互逆证明。新增断言源码覆盖 helper 的读取次数/失败顺序、primitive 与表达式 nullable 分离、嵌套 annotations/fresh 身份、UnresolvedDeserializer 默认绑定、三字段完整诊断和三阶段准入拒绝。固定 object/QueryPlan/LogicalPlan/optimizer objects/EliminateSerializationSuite 五文件 hash 与索引匹配；用户禁止编译和测试，本增量仅源码；十文件冻结差异经独立静态审查无可操作问题，审前后 HEAD 与差异 hash 一致。实际为独立上下文、共享 checkout，没有源码/机器隔离，不能复用历史对象合同通过报告证明当前制品。
 
@@ -1091,7 +1091,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 
 [节点实现](../../modules/query/catalyst/src/plans/logical/object.cpp)修正短诊断为源非空序列方括号和 `... N more fields`，零/负上限不产生多余逗号，空序列仍省略。完整 code/JSON 保 serializer 全列表与 child，不受短显示限制；表达式具体文本、JSON 与错误渲染沿 native 适配，不声明 JVM 反射格式逐字相同。既有[serialize adapter](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_serde_description.hpp)只调用一次 encoder.namedExpressions 后构造节点，不访问 deserializer/Class/schema；新纯元信息夹具补该顺序、错误透传及默认 ObjectConsumer 拒绝的断言。
 
-native Analyzer 与 Optimizer Before/After 对此 LP 明确抛缺 qualified native object serializer physical consumer 的异常，空 serializer 同样不绕过。已有 SerializeFromObjectExec::do_execute/do_consume 仍直接报 definition-only，未新增对象编码、行 serde、PP 或执行路径。实读 ObjectSerializerPruningSuite 的 SPARK-26619/嵌套 serializer 场景及现有 ObjectSerializerPruning、CleanupAliases、EliminateSerialization 消费，不将规则/对象计算一并计为本项翻译交付。
+native Analyzer 与 Optimizer Before/After 对此 LP 明确抛缺 qualified native object serializer physical consumer 的异常，空 serializer 同样不绕过。SerializeFromObjectExec 已移除。实读 ObjectSerializerPruningSuite 的 SPARK-26619/嵌套 serializer 场景及现有 ObjectSerializerPruning、CleanupAliases、EliminateSerialization 消费，不将规则/对象计算一并计为本项翻译交付。
 
 新增断言源码保列表重复与顺序、实际输出元信息、未解析 named serializer、ReferenceAllColumns 缓存重建、clone/tag、完整诊断和三阶段真实拒绝。固定 object、ReferenceAllColumns、QueryPlan、TreeNode、API StringUtils、optimizer objects 及 ObjectSerializerPruningSuite 七文件 hash 与索引匹配。用户禁止编译/测试，本增量十文件冻结快照经独立静态审查未发现可操作问题，审前后 HEAD/差异 hash 一致。审查采用独立上下文、共享 checkout，没有源码或机器隔离；保留历史报告但不作本制品运行通过证据。
 
@@ -1667,24 +1667,10 @@ ResolvedHint 的 canonicalized 直接取 child，不保留建议。新增字段�
 参数/输出类型替换、canonical、复制/hash/tag 与真实准入断言，已通过独立审查及聚焦运行。
 CatalystSerde/Encoder 生成、AppendColumns/TypedFilter 及 hint 规则不因本组而记为完成。
 
-### 资源命令 LP 描述与执行拒绝
+<a id="spark-resource-commands"></a>
+### Spark 资源命令（范围外）
 
-新增 [AddJarsCommand、AddFilesCommand、AddArchivesCommand、ListFilesCommand、ListJarsCommand、ListArchivesCommand](../../modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp)，
-复核既有 RunnableCommand/LeafRunnableCommand 的 LP 组成。实际核读固定 resources.scala:30–133、
-commands.scala:43–61、SparkSqlParserSuite:558–579，以及既有本地 RunnableCommand、
-ExecutedCommandExec 和 native read 准入链。按照本次 LP-only 范围，源 run 中的 loader、
-SparkContext 文件/归档/JAR 列表、URI canonicalization 不迁移；这部分是明确保留的执行差异。
-
-六项保精确路径序列、顺序/重复/空值，三个 List 默认空序列。List 的 Results VARCHAR
-NOT NULL 是构造体 body val，单实例输出身份稳定；复制时新建属性，不计入 case-class
-相等/hash 或通用 expressions，不能误套用前述 output 构造字段的合同。ADD 输出为空。
-真实 native read Analyzer/Optimizer 三阶段保持拒绝；若绕过该入口直接调用 run，也在
-触碰 session/资源前明确报 no enabled resource consumer，不伪装执行成功。
-
-不添加资源 registry、PP 路由、加载器或 I/O。已有通用 ExecutedCommandExec 壳不代表
-这些命令执行已实现。实例测试为消费原 execution-owned LP 头 PRIVATE 链接现有
-lemo_spark_execution，产品模块依赖与源归属不变。新增字段、body output、clone/hash/tag、
-默认 metrics、拒绝与 run guard 断言，本六项及两角色已通过独立审查和聚焦合同/准入运行。
+Spark 4.0.1 的 `resources.scala:30–125` 通过 Session 资源加载器和 SparkContext 添加或列举 JAR、文件及归档，解析用例见 `SparkSqlParserSuite.scala:558–579`。Lemo 没有构造这六个命令的生产入口，原有 `run` 均直接拒绝执行，已移除专属描述和夹具。通用 `RunnableCommand` 分派、数据源文件枚举和 `RefreshResource` 保留。
 
 ### 目录控制与清缓存命令 LP 描述
 
@@ -1698,7 +1684,7 @@ SHOW CURRENT NAMESPACE/SET CATALOG/SHOW CATALOGS 与 SparkSqlParser 的 namespac
 两个 SHOW 的 body output 单实例稳定、复制新建且不计 Product expressions/相等/hash；
 CURRENT NAMESPACE 是零参 case class，ClearCache 是持有真实 IgnoreCachedData 角色的
 per-host 单例。属性命令保 UnaryRunnableCommand 的单 child，字符串不提前规范化。
-与资源命令相同，源 run 的目录/缓存副作用未迁移；LP 三阶段拒绝，直接 run 也在访问
+源 run 的目录/缓存副作用未迁移；LP 三阶段拒绝，直接 run 也在访问
 session 前明确拒绝。无新增目录或缓存状态权威，测试不改变运行环境。
 本六项及两角色已通过独立审查与聚焦合同/准入及 run guard 验证。
 
@@ -1992,18 +1978,10 @@ session/目录访问拒绝，不引入 C++ Row 或另一个结果引擎。
 新增对应断言；已通过独立静态审查与聚焦运行，不声明 DESCRIBE/SHOW CREATE 可执行。
 
 
-### 目录数据源写命令描述
+<a id="legacy-data-source-writes"></a>
+### 旧数据源写入命令（范围外）
 
-新增 [InsertIntoDataSourceDirCommand](../../modules/query/execution/include/lemo/execution/command/insert_into_data_source_dir_command.hpp)，
-实读固定 Spark 4.0.1 InsertIntoDataSourceDirCommand.scala 全文件（43–88 的 LP/执行边界）与
-DDLParserSuite:49–88 的相关语法取证（未执行，解析产物是前置 InsertIntoDir，并非本命令运行测试）。
-保留 storage 六个 owned 值字段、必传 provider/query/overwrite，LeafRunnableCommand 与 CTE
-角色；query 是 innerChildren，不参与 ordinary children/expressions 或 leaf resolved 判定。
-clone 保 query 身份，结构相等/hash/诊断仍包含它，withCTEDefs 显式 copy 包装 WithCTE，空 defs
-也不能省略。目录/provider 的断言属于源 run，不提前放到构造器；本地 run 在任何 session、
-数据源加载或目录访问前直接拒绝。无目录写入/PP 消费者实现。
-新增实例合同与真实三阶段 LP gate 拒绝断言，已通过聚焦运行与独立静态审查。
-
+Spark 4.0.1 的 `InsertIntoDataSourceDirCommand.scala` 负责按指定数据源写目录，`createDataSourceTables.scala` 中的 `CreateDataSourceTableAsSelectCommand` 负责 V1 CTAS 写入及目录登记。Lemo 没有这两个命令的生产构造入口，原 `run` 在访问数据源之前就会抛错。两个命令及专属夹具已移除。通用命令分派、V2 CTAS 逻辑描述和正式 TableOutput 不受影响。
 
 ### Filter 与 SubqueryAlias 既有合同核对
 
@@ -2090,21 +2068,6 @@ bucket/schema/stat 字段；schema 类型用 native 名称、metadata JSON 按�
 数据源命令源 run 的 VIEW/provider 断言、目录存在判断、schema/provider 解析与 metastore
 写入均不移入构造器；两个 run 在访问 session/文件/目录前明确拒绝。
 实例/clone/hash/三 gate 拒绝已通过聚焦与独立审查，没有创建表或探测数据源。
-
-
-### 数据源 CTAS 命令描述
-
-新增 [CreateDataSourceTableAsSelectCommand](../../modules/query/execution/include/lemo/execution/command/create_data_source_table_as_select_command.hpp)，
-实读固定 createDataSourceTables.scala:144–250 的完整声明、run 与 CTE helper；相关上游取证为
-PlanResolutionSuite:2898–2911 的 CTAS 前置语法限制（未运行，不作为本命令执行证据）。
-保 CatalogTable、SaveMode、query、outputColumnNames 四个必传字段；源构造 assert(query.resolved)
-直接保留，不能因为 run 被禁用而省略。四种 SaveMode 原样保留，table schema/provider/type/
-位置检查仍留 run，输出列名保空列表/重复/空串，不在构造补齐或做 arity 验证。
-query 是 innerChildren，普通 children/expressions 为空，clone 共享 hidden query 身份；
-withCTEDefs 显式复制包装查询，空 definitions 也要包装，未解析定义令新 query unresolved
-时仍按构造不变量拒绝。native CatalogTable 诊断复用前一节同一 owner，无新 wire 协议。
-run 先于任何目录/provider/session 访问抛错。实例、clone/CTE/全部 modes/真实三阶段拒绝
-已通过聚焦运行与独立审查，未实现 CTAS 写入或表元信息提交。
 
 
 ### CREATE INDEX 元数据描述

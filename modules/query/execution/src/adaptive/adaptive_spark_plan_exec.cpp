@@ -36,7 +36,6 @@
 #include "lemo/execution/replace_hash_with_sort_agg.hpp"
 #include "lemo/execution/remove_redundant_sorts.hpp"
 #include "lemo/execution/remove_redundant_window_group_limits.hpp"
-#include "lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp"
 #include "lemo/execution/adaptive/validate_spark_plan.hpp"
 #include "lemo/execution/adaptive/optimize_skewed_join.hpp"
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
@@ -183,7 +182,6 @@ AdaptiveSparkPlanExec::PhysicalRules stage_preparation_rules(QueryExecutionSessi
     AdaptiveSparkPlanExec::PhysicalRules rules{
         c::NodeFactory<RemoveRedundantProjects>::make(access, native ? std::optional<bool>(native->remove_redundant_projects) : std::nullopt), ensure,
         c::NodeFactory<InsertSortForLimitAndOffset>::make(access, native ? std::optional<bool>(native->ordering_aware_limit_offset) : std::nullopt),
-        c::NodeFactory<AdjustShuffleExchangePosition>::make(access),
         c::NodeFactory<ValidateSparkPlan>::make(access),
         c::NodeFactory<ReplaceHashWithSortAgg>::make(access, native ? std::optional<bool>(native->replace_hash_with_sort_aggregate) : std::nullopt),
         c::NodeFactory<RemoveRedundantSorts>::make(access, native ? std::optional<bool>(native->remove_redundant_sorts) : std::nullopt),

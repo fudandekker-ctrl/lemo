@@ -21,7 +21,6 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
-#include "lemo/execution/objects.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 namespace lemo::execution::adaptive {
@@ -41,7 +40,6 @@ std::optional<PlanningBorrow<const c::Distribution>> AQEUtils::get_required_dist
         }
     }
     if (auto filter = access.cast<const FilterExec>(plan)) return get_required_distribution(filter->child());
-    if (auto object = access.cast<const DeserializeToObjectExec>(plan)) return get_required_distribution(object->child());
     if (auto sort = access.cast<const SortExec>(plan); sort && !sort->global())
         return get_required_distribution(sort->child());
     if (auto project = access.cast<const ProjectExec>(plan)) {

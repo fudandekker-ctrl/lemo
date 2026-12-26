@@ -1459,7 +1459,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 
-现有 `execution/objects.hpp/.cpp` 的 DeserializeToObjectExec 组合 ObjectProducingExecNode<UnaryExecNode>，仍归 `lemo_spark_execution`；旧 unary/producer 根与 native backend 函数体保留，代码生成 parent 字段已删除，其余字段继续由原规划堆 Trace。没有新依赖、数据路径或执行阶段；见[定义补齐 owner](spark-plan.md#deserialize-codegen-definition)。
+`lemo_spark_execution` 已移除 [Dataset 物理对象转换](spark-plan.md#deserialize-codegen-definition)及专用 AQE 规则。对象转换的逻辑描述及优化仍归 Catalyst，原生读准入仍归 native planning。
 
 
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。
@@ -1503,10 +1503,10 @@ Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示�
 
 
 
-`execution/command/resource_descriptions.hpp`、`catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`partition_command_descriptions.hpp`、`configuration_descriptions.hpp` 、`describe_relation_json_command.hpp` 、`legacy_table_metadata_descriptions.hpp` 、`legacy_describe_commands.hpp` 、`insert_into_data_source_dir_command.hpp` 、`create_sql_function_command.hpp` 、`legacy_column_schema_descriptions.hpp` 、`table_creation_descriptions.hpp` 与 `create_data_source_table_as_select_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
+`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`partition_command_descriptions.hpp`、`configuration_descriptions.hpp` 、`describe_relation_json_command.hpp` 、`legacy_table_metadata_descriptions.hpp` 、`legacy_describe_commands.hpp` 、`create_sql_function_command.hpp` 、`legacy_column_schema_descriptions.hpp` 与 `table_creation_descriptions.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
 只组合已有 RunnableCommand/LeafRunnableCommand 与 owned 路径、受管输出属性；
 未增加资源加载、列表/目录/缓存/函数服务或 PP 路由。源 run 仍拒绝，LP-only 字段及准入状态见
-[LogicalPlan owner](catalyst-logical-plan.md#资源命令-lp-描述与执行拒绝)。
+[LogicalPlan owner](catalyst-logical-plan.md#目录控制与清缓存命令-lp-描述)。
 实例合同测试仅 PRIVATE 链接原 execution 库以消费该 owning header，不建立产品
 Catalyst plans→execution 的依赖。
 

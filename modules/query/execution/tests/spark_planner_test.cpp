@@ -5,6 +5,7 @@
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/native_scalar/native_scalar_eval_exec.hpp"
 #include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -366,6 +367,9 @@ void scan_projection_contracts() {
 void source_nodes() {
     static_assert(!std::is_abstract_v<e::SparkPlanner>);
     auto one=make<c::OneRowRelation>();auto output=make<c::Alias>(c::Literal::true_literal(),"a");auto a=output->to_attribute();auto logical=make<c::Project>(c::Project::ProjectList{output},one);
+    auto decoded = make<c::DeserializeToObject>(a, a, logical);
+    check(make<e::BasicOperators>()->apply(decoded).empty(),
+        "logical object deserialization has no built-in physical execution path");
     auto answer=make<c::ReturnAnswer>(logical);
     check(answer->children()[0]==logical && answer->output()[0]->fast_equals(*a) && answer->max_rows()==logical->max_rows(),"ReturnAnswer delegates source output and maxRows");
     check(answer->expressions().empty() && answer->clone()->fast_equals(*answer) && answer->output_ordering().empty(),"ReturnAnswer is a real unary LP without invented ordering");

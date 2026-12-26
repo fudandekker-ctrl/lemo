@@ -20,7 +20,6 @@
 #include "lemo/execution/detail/batch_pp_fields.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
-#include "lemo/execution/object_producer_exec.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 namespace lemo::execution {

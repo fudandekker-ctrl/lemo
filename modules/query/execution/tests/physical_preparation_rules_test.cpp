@@ -26,8 +26,6 @@
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
-#include "lemo/execution/objects.hpp"
-#include "lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp"
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"

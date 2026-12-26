@@ -1322,10 +1322,10 @@ void adaptive_assembly_dependencies() {
     const auto preparations = controller->preparation_rules();
     const std::vector<std::string> preparation_names{
         "RemoveRedundantProjects", "EnsureRequirements", "InsertSortForLimitAndOffset",
-        "AdjustShuffleExchangePosition", "ValidateSparkPlan", "ReplaceHashWithSortAgg", "RemoveRedundantSorts",
+        "ValidateSparkPlan", "ReplaceHashWithSortAgg", "RemoveRedundantSorts",
         "RemoveRedundantWindowGroupLimits", "OptimizeSkewedJoin"};
     check(preparations.size() == preparation_names.size() + 1 && preparations.back() == prep,
-        "all source preparations precede ordered Session extensions");
+        "built-in preparations precede ordered Session extensions");
     for (size_t i = 0; i < preparation_names.size(); ++i) {
         const auto name = preparations[i]->rule_name();
         check(name.substr(name.find_last_of('.') + 1) == preparation_names[i], "source stage preparation order");
@@ -1478,7 +1478,7 @@ void adaptive_assembly_lifetime() {
             "org.apache.spark.sql.execution.adaptive.PlanAdaptiveDynamicPruningFilters",
             "controller-to-DPP cycle and all stage rules survive collection");
         const auto preparations = controller->preparation_rules();
-        check(preparations.size() == 9 && preparations.back()->rule_name() ==
+        check(preparations.size() == 8 && preparations.back()->rule_name() ==
             "org.apache.spark.sql.execution.adaptive.OptimizeSkewedJoin",
             "complete retained preparation rules survive collection across frames");
         auto row = make<c::OneRowRelation>();

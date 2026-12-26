@@ -24,7 +24,6 @@ class LocalTableScanExec;
 class EmptyRelationExec;
 class RDDScanExec;
 class RangeExec;
-class DeserializeToObjectExec;
 class CollectedSubqueryExec;
 class FilterExec;
 class SampleExec;
@@ -99,9 +98,6 @@ public:
         throw std::logic_error("native completed subquery collection backend unavailable");
     }
 
-    virtual BatchRDDPtr deserialize_to_object(PlanningBorrow<const DeserializeToObjectExec>, BatchRDDPtr) const {
-        throw std::logic_error("DeserializeToObject requires its native expression/RDD backend");
-    }
     virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
     }

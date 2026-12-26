@@ -81,7 +81,7 @@ C++排序使用已有结构hash，不要求数值与JVM hashCode一致；hash碰
 <a id="reference-all-columns-definition"></a>
 ## ReferenceAllColumns 共享定义合同
 
-随 [ObjectConsumerExec 定义](spark-plan.md#object-consumer-definition)核对固定 Spark 4.0.1 的 `ReferenceAllColumns.scala` 后，修正原 C++ mixin 每次调用虚拟 input_set 的简化实现。源为 transient、final lazy references，直接合并 `children.flatMap(_.outputSet)`，不能受子类另行覆写 input_set 的影响；它也不是表达式引用减 produced 的通用分支。当前实现将成功计算的结果存入独立 optional AttributeSetStored，Trace 同时访问实际 BasePlan 和该受管缓存；不把 owner-local AttributeSet facade 存入节点。初始化失败时缓存保持未发布，合法重建节点得到冷缓存，结构相等/hash 不包含此 lazy 状态。已有 LP ObjectConsumer、QueryPlan 夹具和新增 PP ObjectConsumerExec 均使用同一源 trait，不另开 PP 专用替代实现。
+Spark 4.0.1 的 `ReferenceAllColumns.scala` 将 references 定义为 transient、final lazy 字段，直接合并 `children.flatMap(_.outputSet)`，不能受子类另行覆写 input_set 的影响；它也不是表达式引用减 produced 的通用分支。当前实现将成功计算的结果存入独立 optional AttributeSetStored，Trace 同时访问实际 BasePlan 和该受管缓存；不把 owner-local AttributeSet facade 存入节点。初始化失败时缓存保持未发布，合法重建节点得到冷缓存，结构相等/hash 不包含此 lazy 状态。逻辑层 ObjectConsumer 和 QueryPlan 夹具共用这一实现。
 
 既有 marker 和 transformUpWithNewOutput 的跳过逻辑保持原职责。[query_plan_test.cpp](../../modules/query/catalyst/tests/query_plan_test.cpp)的未解析输出夹具新增自定义 input_set、孩子访问计数和缓存重建断言；这些新增 C++ 断言**未编译、未运行**，不复用旧制品的测试结果作为本次验证。文档/模块边界脚本和独立静态审查另行记录；本修订不表示全部 QueryPlan 或真实对象数据路径已验收。
 

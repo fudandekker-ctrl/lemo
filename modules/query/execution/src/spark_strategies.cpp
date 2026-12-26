@@ -37,7 +37,6 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/limit.hpp"
-#include "lemo/execution/objects.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
@@ -289,8 +288,6 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {c::NodeFactory<RDDScanExec>::make(access, existing->output(), existing->rdd(), "ExistingRDD",
             existing->output_partitioning(), existing->output_ordering(), existing->get_stream())};
     }
-    if (auto object = access.cast<const c::DeserializeToObject>(plan))
-        return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
 
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
     if (const auto project = access.cast<const c::Project>(plan)) {

@@ -2732,7 +2732,7 @@
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-physical-description-does-not-supply-native-object-backend",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;physical-object-conversion-removed",
       "verification_evidence": {
         "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124254Z-0b258f32/report.json"
       },
@@ -2740,7 +2740,7 @@
         "Explicit graph-owned ObjectEncoderPlan/deserializer/Class metadata replaces JVM implicit Encoder/ClassTag only at the LP description boundary; no object encode/decode or native primitive inference",
         "Object attribute uses existing DuckDB computational types plus actual annotations, fresh ExprId and empty top-level metadata/qualifier; native exception/diagnostic rendering retained",
         "Existing EliminateSerialization native identity/annotation/nullability guards retained; source ObjectType equality is not inferred from arbitrary native scalar equality",
-        "Existing DeserializeToObjectExec definition/strategy do not constitute an installed native expression/RDD backend; Analyzer and both optimizer phases explicitly refuse this LP; no PP/state/serde/streaming capability added"
+        "Logical node retained for analysis and optimization. Physical object conversion is outside the execution scope."
       ],
       "translation_evidence": {
         "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:36–88; QueryPlan Product expression/reference collection; LogicalPlan/UnaryNode defaults; optimizer/objects.scala EliminateSerialization; indexed five source/test SHA256 matched",
@@ -2773,7 +2773,7 @@
       "definition_status": "reviewed-existing-source",
       "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-physical-description-is-definition-only",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;physical-object-conversion-removed",
       "verification_evidence": {
         "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124254Z-0b258f32/report.json"
       },
@@ -2781,7 +2781,7 @@
         "Explicit ObjectEncoderPlan.named_expressions AST metadata replaces JVM implicit Encoder lookup only; no encoder evaluation/Class loading/row serde",
         "Existing DuckDB computational types and actual annotations/ExprIds/qualifiers/metadata retained; expression text, JSON and native exception spelling are not JVM reflective ABI",
         "Source ReferenceAllColumns ignores serializer expression references and node structural resolution is not execution qualification; actual native admission explicitly refuses the LP",
-        "Existing SerializeFromObjectExec remains definition-only and throws for execution/codegen consumption; no PP/Task/object compute or streaming support added"
+        "Logical node retained for analysis and optimization. Physical object conversion is outside the execution scope."
       ],
       "translation_evidence": {
         "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:42–44/67–107; ReferenceAllColumns/QueryPlan/TreeNode; API StringUtils.scala:81–110; optimizer/objects.scala consumers; seven indexed source/test SHA256 matched",
@@ -6066,16 +6066,11 @@
       "line": 43,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/insert_into_data_source_dir_command.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T140500Z-150a9a52/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "SetCatalogCommand",
@@ -6377,16 +6372,11 @@
       "line": 143,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/create_data_source_table_as_select_command.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T142311Z-3576c5a5/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "CreateDatabaseCommand",
@@ -6883,16 +6873,11 @@
       "line": 30,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "AddFilesCommand",
@@ -6906,16 +6891,11 @@
       "line": 40,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "AddArchivesCommand",
@@ -6929,16 +6909,11 @@
       "line": 51,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "ListFilesCommand",
@@ -6952,16 +6927,11 @@
       "line": 62,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "ListJarsCommand",
@@ -6975,16 +6945,11 @@
       "line": 88,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "ListArchivesCommand",
@@ -6998,16 +6963,11 @@
       "line": 109,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124816Z-56cba111/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-spark-resource-commands"
     },
     {
       "name": "CreateTableLikeCommand",

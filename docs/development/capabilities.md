@@ -6,7 +6,7 @@
 
 不支持 [ScriptTransformation 外部脚本执行](../design/README.md#外部脚本执行边界)。
 
-范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、DeserializeToObject 原生接缝及 DuckDB 原生聚合继续保留。原移除记录只覆盖源码。
+范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、[对象转换的逻辑描述](../reference/spark-plan.md#deserialize-codegen-definition)及 DuckDB 原生聚合继续保留。原移除记录只覆盖源码。
 
 Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已移除。原生标量、已有 Generate 及通用 TABLE 参数/计划合法性合同保留，不据此承诺任意表函数或 Python UDTF 执行。
 
