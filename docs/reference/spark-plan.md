@@ -158,7 +158,7 @@ Filter 的 lazy numOutputRows 沿实际构造 Session/SparkContext 注册，经�
 |---|---|---|
 | Project / Filter | BasicOperators、typed backend、native region 的投影/过滤已接入；源角色与 Filter lazy 指标在本批补入。 | 任意表达式/父族组合不自动开放，JVM生成与任务指标仍不完整。 |
 | Join | SHJ/SMJ/BHJ/BNLJ/Cartesian 的 PP 执行均有实际 backend 路径。 | 类型/build side/skew、真实广播或 Shuffle 输入有显式门禁；未在本批核实所有 NULL/失败/重试分支。 |
-| Aggregate | Hash/SortAggregate 均有 actual phase binding 和 DuckDB 编译。 | Hash 的普通函数入口主要为一致 Partial/Final；Sort 还承接经认证 Complete；key-only 单独认证，非任意 mode/distinct 混用。ObjectHash/MergingSessions/UpdatingSessions 仍直接拒绝执行。 |
+| Aggregate | Hash/SortAggregate 均有 actual phase binding 和 DuckDB 编译。 | Hash 的普通函数入口主要为一致 Partial/Final；Sort 还承接经认证 Complete；key-only 单独认证，非任意 mode/distinct 混用。会话窗口聚合在规划时明确拒绝。 |
 | Sort | typed backend、实际 sort binding 和 DuckDB lowering 已接入。 | 全局分布、来源与键资格仍受门禁；Spark forced-spill 测试钩子及 JVM 生成未迁移。 |
 | Limit / TopK / Tail | BaseLimit、CollectLimit、TakeOrderedAndProject、CollectTail 均有 typed 执行入口及原生 phase 交接。 | 本地/候选/最终域不可混用；普通入口及来源资格仍按各自 owner，未由静态入口存在证明全部组合可运行。 |
 | Window | WindowExec → backend.window → 已认证输入 → DuckDB 窗口编译存在。 | 需实际完整 Single/Hash 输入及排序；函数/frame、重复身份、NULL/失败组合尚非完整验收。 |
@@ -224,9 +224,9 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 010 | 方案成型 | ExpandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExpandExec.scala:36 | UnaryExecNode, CodegenSupport | BasicOperators、QueryExecution 资格、typed Expand RDD 与 DuckDB 原生展开已接。逐组表达式确定性、输出域及各消费组合仍受原门禁。完整 Worker 组合证据见[消费者边界](#native-expand-consumers)。 OPERATOR-ExpandExec |
 | 011 | 待讨论 | GenerateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/GenerateExec.scala:59 | UnaryExecNode, CodegenSupport | 数组／Map Explode、PosExplode、Inline 和 Stack 的原生 lowering 与任务完成行数指标已有源码。PG 入口的 Stack 构造和自定义 evaluator 仍缺。[生成器与指标](#generate-output-rows-metric)。 OPERATOR-GenerateExec |
 | 012 | 方案成型 | LocalTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/LocalTableScanExec.scala:34 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 已接原生 collection 扫描与分片，以及 collect／take／tail 的 driver 行数指标。融合 Task 内的扫描行数指标及取消／失败运行证据仍待补。 OPERATOR-LocalTableScanExec |
-| 013 | 方案成型 | MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | 节点源码已接普通执行：非空选择末 child，空输入复用实际 native EmptyRelation 后端。BasicOperators 已接有序子计划规划，SQL scripting 生产入口仍待装配；新增断言未运行。[执行边界](#multi-result-definition)。 OPERATOR-MultiResultExec |
+| 013 | 方案成型 | MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | 节点源码已接普通执行：非空选择末 child，空输入复用实际 native EmptyRelation 后端。BasicOperators 已接有序子计划规划；新增断言未运行。[执行边界](#multi-result-definition)。 OPERATOR-MultiResultExec |
 | 014 | 方案成型 | SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 局部排序、Single 全局排序及限定 Range Shuffle 路径已接。12 月 4 日 Q2 制品有聚合后 Range 的结果、顺序和 AQE 开关证据；其他输入域和当前版本仍分别核实。[Q2 证据](spark-aqe.md#exchange-准备-action-与混合图接入)。 OPERATOR-SortExec |
-| 015 | 范围外（外部脚本） | SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
+| 015 | 范围外（外部脚本） | SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 |
 | 016 | 已完成 | PlanLater | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala:59 | LeafExecNode | 占位节点已被 SparkPlanner／QueryPlanner 递归替换，Region 拒绝遗留占位；维持已完成。 OPERATOR-PlanLater |
 | 017 | 方案成型 | SubqueryAdaptiveBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala:35 | BaseSubqueryExec, UnaryExecNode | DPP 中间描述已有实际规划消费者，由 PlanAdaptiveDynamicPruningFilters 替换为具体子查询或原规则允许的替代。节点自身执行拒绝符合源职责。 参见 [阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp)。 OPERATOR-SubqueryAdaptiveBroadcastExec |
 | 018 | 待讨论 | SubqueryBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryBroadcastExec.scala:46 | BaseSubqueryExec, UnaryExecNode | 已有具体广播子查询节点、异步收集接口与规则构造；生产端提取广播键的 provider 待接。普通 scalar／IN 子查询运行时不等于该 provider。 参见 [阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp) · [B01/B04](catalyst-rules.md#optimizer-basic-sql-closure)。 OPERATOR-SubqueryBroadcastExec |
@@ -240,10 +240,10 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 026 | 待讨论 | TableCacheQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:281 | QueryStageExec | Stage 具备已物化／异步提交状态机，NativeAdaptiveSparkPlanExec 委托 services 的 handler；仍需实际缓存服务提供全分区提交。 参见 [缓存生命周期](#sql-cache-lifecycle)。 OPERATOR-TableCacheQueryStageExec |
 | 027 | 方案成型 | ResultQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:312 | QueryStageExec | NativeAdaptiveResultAction 已消费正式 Result submission，按原围栏处理完成、失败和读取恢复交接；其他 Result action 及恢复场景分别核验。 OPERATOR-ResultQueryStageExec |
 | 028 | 方案成型 | HashAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/HashAggregateExec.scala:52 | AggregateCodegenSupport | 原生策略已直接构造并资格校验 HashAggregate，合格原生状态走 Task；普通及分阶段聚合已有消费者。多 DISTINCT、顺序敏感及对象状态仍按原资格。 参见 [RewriteDistinctAggregates](catalyst-rules.md#rewrite-distinct-aggregates)。 OPERATOR-HashAggregateExec |
-| 029 | 待讨论 | MergingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/MergingSessionsExec.scala:41 | BaseAggregateExec | 节点属性和所需顺序已有定义；真实 session interval 合并、聚合状态与 AggUtils 接线仍缺。 参见 [定义边界](#merging-sessions-definition)。 OPERATOR-MergingSessionsExec |
+| 029 | 待讨论 | MergingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/MergingSessionsExec.scala:41 | BaseAggregateExec | 已移除[会话窗口专用节点](#merging-sessions-definition)，聚合规划仍拒绝会话窗口。OPERATOR-MergingSessionsExec 的看板说明待同步。 |
 | 030 | 范围外（对象 API） | ObjectHashAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala:60 | BaseAggregateExec | 范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、对象转换的逻辑描述及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。 |
 | 031 | 方案成型 | SortAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/SortAggregateExec.scala:34 | AggregateCodegenSupport, OrderPreservingUnaryExecNode | 原生 SortAggregate 已有绑定与执行；原生准备可由 ReplaceHashWithSortAgg 在已满足排序时转换合格 Hash 节点。不能据此扩大分组键、DISTINCT 或完整阶段资格。 OPERATOR-SortAggregateExec |
-| 032 | 待讨论 | UpdatingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/UpdatingSessionsExec.scala:39 | UnaryExecNode | 批处理节点定义保留；session 更新、实际输入排序、buffer／spill 和 AggUtils 接线仍待。流式分布规则不计入本项。 参见 [定义边界](#updating-sessions-definition)。 OPERATOR-UpdatingSessionsExec |
+| 032 | 待讨论 | UpdatingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/UpdatingSessionsExec.scala:39 | UnaryExecNode | 已移除[会话窗口专用节点](#updating-sessions-definition)，聚合规划仍拒绝会话窗口。OPERATOR-UpdatingSessionsExec 的看板说明待同步。 |
 | 033 | 方案成型 | ProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:42 | UnaryExecNode, CodegenSupport, PartitioningPreservingUnaryExecNode, OrderPreservingUnaryExecNode | 默认策略、实际窄 RDD 和 DuckDB Project 已接；已有普通扫描投影证据。复杂表达式、错误激活及任意父子域按既有资格。 参见 [节点合同](#project-filter-native-contract)。 OPERATOR-ProjectExec |
 | 034 | 方案成型 | FilterExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:220 | UnaryExecNode, CodegenSupport, GeneratePredicateHelper | 默认策略、窄 RDD 和 DuckDB Filter 已接，原生谓词保留过滤与 NULL 语义；numOutputRows 仍只有定义。接任务指标前需区分实际输出与提前停止消费。 参见 [节点合同](#project-filter-native-contract)。 OPERATOR-FilterExec |
 | 035 | 进行中 | SampleExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:313 | UnaryExecNode, CodegenSupport | **源码已接，逐输入域验收。** **定义与受限原生执行接线已写入，未编译/运行**；五字段、角色、输出/分布与 lazy 指标保留；doConsume 仍 mock。范围与差异见[Sample](#sample-definition)及[原生执行](#sample-native-execution)；采样后 Filter 已补直接 RDD 断言，未运行；OPERATOR-SampleExec |
@@ -367,7 +367,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 153 | 范围外（流处理） | StreamingLocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:124 | LimitExec | **流处理，排除。** **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-StreamingLocalLimitExec |
 | 154 | 方案成型 | WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | Window 策略生成 SQL PP，Task 验证实际输入的 Single/完整 Hash 分区、排序与 frame，DuckDB 编译已绑定的 ranking、Lead/Lag、NthValue 及受限聚合窗口。已有 ranking 证据保留；新增函数和 frame、上层组合与恢复仍需对应制品验收。见[聚合窗口范围](catalyst-rules.md#optimizer-basic-sql-closure)。；OPERATOR-WindowExec |
 | 155 | 方案成型 | WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | 策略生成 Partial 和 Final，Final 要求完整 Single/Hash 输入；Task 以 DuckDB LogicalWindow 计算 RowNumber、Rank 或 DenseRank，并过滤后保持顺序。键须为直接列且 bound 为正；跨 Worker ties、候选/最终组合与恢复仍待验收。；OPERATOR-WindowGroupLimitExec |
-| 156 | 范围外（外部脚本） | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
+| 156 | 范围外（外部脚本） | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 |
 | 157 | 范围外（旧扫描体系） | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | 独立 Hive/V1 扫描执行体系已移除；来源经统一固定来源和 BatchScan 进入 DuckDB 读取，不再补齐旧 reader。裁剪、统计和布局证明仍按统一读取合同保留。本次未编译、未运行测试。 |
 
 <details><summary>53个抽象基础类/trait（不计具体算子）</summary>
@@ -629,7 +629,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 ### 后续分阶段聚合依赖
 
-实际核读固定 `SparkStrategies.scala::Aggregation` 和 `AggUtils.scala` 的批处理正文。普通聚合是 Partial→Final；单 DISTINCT 集合为扩展分组 Partial→PartialMerge→混合 merge/DISTINCT Partial→Final。FILTER 只在 Partial/Complete 适用；merge/final 必须移除。原生 Hash/排序能力不能由 Spark UnsafeRow / TypedImperativeAggregate 的资格条件推定。原生稳定性/异常/顺序事实及状态恢复证据见[原生聚合前置](planning-kernel.md#native-aggregate-facts)；状态导出不充当 Hash 或 DISTINCT 全局去重资格。[Aggregation 批处理策略](#aggregation-strategy)已交接提取器和 AggUtils；接下来仍须补 Hash/ObjectHash 的适用描述与原生能力、AggUtils 的原生实现选择接线、浮点 grouping/DISTINCT 后端适配及 RewriteDistinctAggregates 生产前置批次和完整 Task backend；批处理入口调用的 session-window helper 必须单独处理，不能忽略后声称完整迁移。流式/Python 执行不迁成本地 C++ 计算器。
+实际核读固定 `SparkStrategies.scala::Aggregation` 和 `AggUtils.scala` 的批处理正文。普通聚合是 Partial→Final；单 DISTINCT 集合为扩展分组 Partial→PartialMerge→混合 merge/DISTINCT Partial→Final。FILTER 只在 Partial/Complete 适用；merge/final 必须移除。原生 Hash/排序能力不能由 Spark UnsafeRow / TypedImperativeAggregate 的资格条件推定。原生稳定性/异常/顺序事实及状态恢复证据见[原生聚合前置](planning-kernel.md#native-aggregate-facts)；状态导出不充当 Hash 或 DISTINCT 全局去重资格。[Aggregation 批处理策略](#aggregation-strategy)已交接提取器和 AggUtils；接下来仍须补 Hash/ObjectHash 的适用描述与原生能力、AggUtils 的原生实现选择接线、浮点 grouping/DISTINCT 后端适配及 RewriteDistinctAggregates 生产前置批次和完整 Task backend；会话窗口分组由[规划入口拒绝](#merging-sessions-definition)。流式/Python 执行不迁成本地 C++ 计算器。
 
 <a id="agg-utils-batch"></a>
 ## AggUtils 批处理分阶段编排
@@ -653,7 +653,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 原 `createAggregate` 内基于 UnsafeRow/TypedImperativeAggregate 的 Hash/ObjectHash/Sort 资格不直接移为 DuckDB 能力。C++ `NodeFactory` 是**显式且必需**的后端选择接缝；`AggregateExecRequest` 仅把源构造字段分组为 C++ 命名实参，不是新 LP/PP 节点、Task 协议或状态格式。它逐层接收完整分布、grouping/aggregate/result 表达式、属性、offset 与 child；没有默认 Hash/Sort、Gather 或旧 Planner 回退。空 factory 或返回空计划明确报错。生产资格判定和完整 Task 聚合实现尚未接线，不能据测试 factory 选择 Sort 就宣称已能选择/执行本地排序聚合。
 
-当前 API 是既定上游优化/策略后的低层路径，调用方仍须完成 DISTINCT 集合归一化、移除 foldable lookup 参数、浮点语义规范化及多集合重写。实际核读固定 `RewriteDistinctAggregates.scala::mustRewrite`：带 FILTER 的 DISTINCT，以及无 grouping 且存在全 foldable 参数的 DISTINCT，必须先重写；直接走四层路径会丢过滤或在空输入上出错。这两种输入在构造任何阶段前明确拒绝，要求先由[RewriteDistinctAggregates](catalyst-rules.md#rewrite-distinct-aggregates)默认装配和原生消费者完成重写（本轮源码已接，未运行）；withDistinct 列表中出现非 DISTINCT、属性映射长度不符也报错，不生成误导计划。该拒绝不是 Gather fallback。session-window 按 `SessionWindow.marker = "spark.sessionWindow"` 的 metadata **存在性**检查，标记值 false 也不忽略；MergingSessions 和 UpdatingSessions 已有[定义节点](#merging-sessions-definition)，两者实际执行及 AggUtils session 阶段接线仍未完成，因此继续明确拒绝。streaming、Python 和 Spark testing-only 本地算法强制开关未纳入本增量。
+当前 API 是既定上游优化/策略后的低层路径，调用方仍须完成 DISTINCT 集合归一化、移除 foldable lookup 参数、浮点语义规范化及多集合重写。实际核读固定 `RewriteDistinctAggregates.scala::mustRewrite`：带 FILTER 的 DISTINCT，以及无 grouping 且存在全 foldable 参数的 DISTINCT，必须先重写；直接走四层路径会丢过滤或在空输入上出错。这两种输入在构造任何阶段前明确拒绝，要求先由[RewriteDistinctAggregates](catalyst-rules.md#rewrite-distinct-aggregates)默认装配和原生消费者完成重写（本轮源码已接，未运行）；withDistinct 列表中出现非 DISTINCT、属性映射长度不符也报错，不生成误导计划。该拒绝不是 Gather fallback。session-window 按 `SessionWindow.marker = "spark.sessionWindow"` 的 metadata **存在性**检查，标记值 false 也不忽略；[会话窗口专用节点](#merging-sessions-definition)已移除，规划继续明确拒绝。streaming、Python 和 Spark testing-only 本地算法强制开关未纳入本增量。
 
 [spark_agg_utils](../../modules/query/execution/tests/agg_utils_test.cpp) 采用真实永久 SortAggregateExec 描述及 PlanLater 输入，逐字段覆盖两层/四层、局部与必要全局收尾、展开分布键、两状态字段布局、FILTER、fresh/original 结果身份、复杂/cosmetic/重复 DISTINCT key、同一 DISTINCT 集合的参数重排、常量保留、原树不变和拒绝边界。函数夹具只提供状态元信息，不计算 COUNT/SUM；未运行数据或将结构通过视为 SQL 执行通过。上游依据包括 `PlannerSuite.scala` 的两层/四层及相同 DISTINCT 集合不 Expand 用例，内部 offset/身份断言另外直接来自已读实现；上游 JVM suite 未执行。[RewriteDistinctAggregates](catalyst-rules.md#rewrite-distinct-aggregates)已有独立规则与调用交接验证；下述批处理 Aggregation 策略和原生 Max/First/Count/Sum 描述已有交接验证；生产优化批次、实现选择与 Task backend、最终 SQL/恢复验收仍待完成。
 
@@ -1081,7 +1081,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | execution / CommandResult与eager执行 | 分类、内部QE模式、ready前置、CommandResult与真实原生结果所有权已接；尚缺通用Union/runJob collector、完整生产命令与Session装配，见[唯一范围说明](#sql-command-execution)。不改变表写提交权威 |
 | execution/runtime / SQLExecutionRDD与cleanup | [SQLExecutionRDD配置捕获与iterator scope](#sql-execution-rdd)已由QueryExecution.to_rdd实际构造并有native Task夹具；SQLExecution ID/root/registry、配置传播与native事件源码已接；生产listener绑定、Session tags/artifacts及非默认Shuffle cleanup仍缺，见[SQLExecution范围](#sql-command-execution)。原生RDD/Task与真实Session/默认preparations的完整组合仍缺。没有直接返回父RDD，也没有由包装器接管Shuffle清理或提交权威 |
 | integration / 会话与默认内核 | PG/native查询快照、batch checker及analysis-error事件仍需核完整装配，默认Analyzer/Optimizer也未闭合。共享cache manager与typed options已写入，生产CacheRuntime及Session/catalog/action hosts仍缺，见[缓存生命周期](#sql-cache-lifecycle)。提供这些真实所有者并验证完整链后才能切换生产，不能以fixture为入口 |
-| execution / 非阻塞覆盖细节 | SQL scripting、observed metrics、explain/redaction/debug输出、JVM专属错误诊断映射尚未移植。分别按原模块补齐并验证；当前未声明支持，不以它们全部完成作为下一主干结构推进的前提 |
+| execution / 非阻塞覆盖细节 | observed metrics、explain/redaction/debug输出、JVM专属错误诊断映射尚未移植。分别按原模块补齐并验证；当前未声明支持，不以它们全部完成作为下一主干结构推进的前提 |
 | util / 原生取消分类 | QueryExecution分析层不把Cancelled通知为普通analysis_failed；已有通用LazyTry仍会缓存Cancelled，原生取消与Scala NonFatal/Task取消的对应及重试条件尚未完整核实。后续按固定取消源机制统一验证，不以当前普通失败测试宣称取消/恢复合同完成 |
 
 
@@ -1113,7 +1113,7 @@ CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取�
 
 这些RDD只是完成数据的 parallel collection，**不是 NativeBatchPlanningRDD**，没有自动获得 native region/Union 消费资格。真实 native Union 现有门禁不能接纳该完成结果view；全Command Union 的分类已翻译，但其实际 executeCollect 仍缺通用 `runJob` collector。普通 SparkPlan collect 与 iterator 的通用调度/结果归并、executeTake/executeTail 的源分区探测/放大算法及 native backend 生产实现均未补齐；typed `collect_plan_ready/take_plan_ready` 接口不是这些算法已经实现的证据。不能用测试覆写 Union.collect、固定返回结果或直接遍历任意RDD来关闭缺口。
 
-metadata catalog 命令provider、SQL scripting/MultiResultExec、完整默认 Session/preparations 仍分别沿原模块推进；表缓存源码包与生产provider缺口见[缓存生命周期](#sql-cache-lifecycle)。本批公共 Command/统计骨架不切换现有 PG utility 或 Worker→metadata 写入链，也不授权把终端结果暂存、计算完成与表提交合并。
+metadata catalog 命令provider、完整默认 Session/preparations 仍分别沿原模块推进；表缓存源码包与生产provider缺口见[缓存生命周期](#sql-cache-lifecycle)。本批公共 Command/统计骨架不切换现有 PG utility 或 Worker→metadata 写入链，也不授权把终端结果暂存、计算完成与表提交合并。
 
 <a id="data-writing-command-source-contract"></a>
 ### DataWritingCommand 与 DataWritingCommandExec（已移除）
@@ -2182,7 +2182,7 @@ CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[�
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala`。
 [MultiResultExec](../../modules/query/execution/include/lemo/execution/multi_result_exec.hpp)直接继承 SparkPlan，保存有序 children；输出为空或最后一个 child 的原输出，不合并前面 child 的 Schema，不去重重复列槽。C++ 的受管字段、Trace、显式复制/相等接口承接 Scala case class 的树合同，没有新增中间 PP 类型。
 
-[执行体](../../modules/query/execution/src/multi_result_exec.cpp)直接返回最后一个 child 的执行 RDD，空 children 由当前后端的 EmptyRelation 生成零分区原生 RDD。所有 child 的准备仍归 SparkPlan.prepare；本节点只执行最后一个 child。SQL scripting 与默认生产策略仍未接入。
+[执行体](../../modules/query/execution/src/multi_result_exec.cpp)直接返回最后一个 child 的执行 RDD，空 children 由当前后端的 EmptyRelation 生成零分区原生 RDD。所有 child 的准备仍归 SparkPlan.prepare；本节点只执行最后一个 child。BasicOperators 可规划显式构造的 MultiResult。
 
 [现有 SparkPlan 夹具](../../modules/query/execution/tests/spark_plan_test.cpp)补充空/非空输出、末节点重复槽及类型/NULL/ExprId 保持、子节点替换、clone、非法空 child、只执行末 child 及没有后端时拒绝空执行。上游 `SqlScriptingExecutionSuite` 已读结果收集和空结果场景，属于脚本运行行为，不能作为本节点的直接定义测试；本轮定义断言直接依据上述 MultiResultExec.scala。定义断言的运行结果与脚本执行验收分别判断，不据本节点的定义翻译宣称脚本或节点执行能力已完成。
 
@@ -2433,34 +2433,16 @@ Spark 4.0.1 的 `objects.scala:63–66` 为对象消费算子提供单列输入�
 范围外：未接通的 Dataset 对象 API 执行节点及 JVM 对象聚合已移除，不再作为迁移补齐目标。普通表达式、对象转换的逻辑描述及 DuckDB 原生聚合继续保留；本次未编译、未运行测试。
 
 <a id="merging-sessions-definition"></a>
-### MergingSessionsExec 定义边界
-
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `MergingSessionsExec.scala`、BaseAggregateExec.scala、SparkPlan 的 Session 捕获 / makeCopy 及 SQLMetrics 创建接口。[节点定义](../../modules/query/execution/include/lemo/execution/aggregate/merging_sessions_exec.hpp)和[实现](../../modules/query/execution/src/aggregate/merging_sessions_exec.cpp)直接使用既有 BaseAggregateExec 的 partition-only unary 组合；没有把它作为 SortAggregateExec 或 ObjectHashAggregateExec 的子类。
-
-十个无默认源参数依次为 requiredChildDistributionExpressions、isStreaming、numShufflePartitions、groupingExpressions、sessionExpression、aggregateExpressions、aggregateAttributes、initialInputBufferOffset、resultExpressions、child。sessionExpression 保持独立 NamedExpression 字段，不折叠到 grouping。结构 key 按源字段和各自序列边界比较，保留 None/Some(empty)、顺序、重复引用及可空元数据引用的位置；Session、metrics、alias-projection / require-all 快照和派生键不进入源 case key。无额外的 session 必须在 grouping 中、分组非空或输入已排序的构造断言；这些不属于源节点定义检查。
-
-private `keyWithoutSessionExpressions` 按源 `groupingExpressions.diff(Seq(sessionExpression))` 在 prepare 中计算并保存为受管字段，只移除**一个结构相等**的 occurrence，保留其他相同或仅 ExprId/语义相等的键。requiredChildOrdering 为该派生序列加 sessionExpression 的 Ascending/NullsFirst 顺序；用 NamedExpression 本身构造 SortOrder，没有提前转 Attribute。表达式/孩子复制重新构造该源派生 val，并由 Trace 追踪，表达式 Product 遍历不重复纳入此派生字段。
-
-output **直接保持孩子完整输出**，不是 Base 的 resultExpressions 输出；outputOrdering 直接保持孩子排序，不改成 requiredChildOrdering。allAttributes 沿 QueryPlan 的孩子输出默认值，没有套用 ObjectHash 的缓冲属性扩展。其余 produced、分布投影、toSortAggregate 等继承源 Base 的既有批处理合同；None distribution 可做本地合并而仍要求排序。isStreaming 原样保存，Base 对 stateful streaming 的明确拒绝边界仍在，不据此声明流处理完成。
-
-metrics 仅含源 numOutputRows(sum, "number of output rows")，首次访问才在构造 Session 的实际 Context 注册，失败不发布，成功句柄保存在既有 sealed lease 中。复制沿[源入口分派](#spark-plan-copy-context-decision)选择构造环境，得到独立冷 metrics 缓存；实现方式和[上一项的运行环境适配](#object-hash-aggregate-definition)一致。没有新增执行 Context、私有对象状态、行复制或 codec。doExecute 明确抛 definition-only 错误；MergingSessionsIterator 的 session interval 合并、实际聚合、空输入单行生成和未排序输入失败状态均未移植，AggUtils 的 session-window 拒绝及生产选择保持现状。未替换四个自定义 PP。
-
-已读 DataFrameSessionWindowingSuite 的 session 排序/groupBy、多键和 alias 案例，以及共享 MergingSessionsIteratorSuite 的空输入、单行、相交 session 合并、排序错误后重复访问仍失败的案例；其所在 streaming 目录不将本批共享 session 节点排除，也不表示迁入流式状态机制。上游测试未运行。[定义断言](../../modules/query/execution/tests/aggregate_exec_test.cpp)覆盖十字段、重复孩子输出/排序透传、与 Base result 输出的区别、allAttributes 默认值、Seq.diff 单次结构移除、缺失/空 grouping 的原始形状、分布三分支、独立 session 字段 key、表达式/孩子复制与派生字段重建、单 metric 惰性注册/重试/捕获和冷复制、mock 拒绝。C++ 断言按用户要求**未编译、未运行**；文档/模块边界脚本与独立静态 review 单独记录，不作为真实 session 计算支持证据。
-
 <a id="updating-sessions-definition"></a>
-### UpdatingSessionsExec 批处理定义边界
+### 会话窗口聚合（专用节点已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `UpdatingSessionsExec.scala`、StatefulOperatorPartitioning.scala 及 Catalyst partitioning.scala 的 ClusteredDistribution / StatefulOpClusteredDistribution。[定义](../../modules/query/execution/include/lemo/execution/aggregate/updating_sessions_exec.hpp)及[实现](../../modules/query/execution/src/aggregate/updating_sessions_exec.cpp)直接继承 UnaryExecNode；本节点不是 AggregateExec、ObjectProducer 或 ReferenceAllColumns。
+Spark 4.0.1 的 `AggUtils.scala` 按聚合路径使用 `MergingSessionsExec` 合并重叠会话，
+或使用 `UpdatingSessionsExec` 更新各行的会话区间。上游 `DataFrameSessionWindowingSuite`
+覆盖多键分组和 DISTINCT。本地两个节点没有生产规划入口，执行体只抛未实现错误，已连同专用夹具移除。
 
-五个无默认源参数为 isStreaming、numShufflePartitions、groupingExpression（单数，Seq[Attribute]）、sessionExpression（Attribute）和 child。公开 grouping 保留原序列及重复项；表达式改写必须维持 Attribute 类型。源两项 eager val 分别按 filterNot(semanticEquals) 计算 groupingWithoutSessionExpression，再调用 toAttribute 计算 groupingWithoutSessionAttributes；两者以受管字段分别保存并追踪，重建时重新计算，不额外加入 Product 表达式或结构 key。**所有语义相等的 session occurrence 都被过滤**，包括同 ExprId 但名字不同的属性；区别于 MergingSessions 的 Seq.diff 仅移除一个结构相等项。
-
-output 与 outputPartitioning 直接透传孩子，保留重复输出槽；outputOrdering 使用 SparkPlan 默认空序列，没有透传或把 required ordering 当成已有保证。requiredChildOrdering 为过滤后的属性顺序追加 sessionExpression，均为 Ascending/NullsFirst，重复普通键保留。过滤后键为空时先返回 AllTuples；batch 非空键返回 ClusteredDistribution，requiredNumPartitions 为 None，不把 numShufflePartitions 原字段加到 batch 约束。require-all-cluster-keys 使用与既有 batch 物理属性相同的 native 查询配置快照（默认 false），复制保持该快照，配置不进入五项源 case key。没有要求 session 必须出现在 grouping、分组非空或 child 已排序的构造检查；本节点也不新增 producedAttributes 或 metrics。
-
-已读上游 StatefulOperatorPartitioning 的 strict 分布配置分支。isStreaming 字段仍参与源身份；空键先选 AllTuples 的优先级、非空键缺 partitions 的错误路径保留。**带非空键和 partitions 的 stateful streaming 分布仍在既有 batch 边界明确拒绝**；其 strict/兼容状态布局类型和 SQLConf 开关尚未移植，不声明本节点所有 streaming 分支 1:1 完成。本增量没有开放流式状态、持久存储或恢复机制。
-
-执行体明确抛 definition-only 错误，没有执行 child、读取 session buffer 阈值、复制或更新行值、建立 session 缓冲、spill 或改变输入行数。真实 UpdatingSessionsIterator、空输入和排序错误后的 corrupted 状态均未移植。AggUtils 的 spark.sessionWindow metadata 拒绝仍保留；本项没有开放普通 SQL session-window 支持，也未替换四个自定义 PP。
-
-已核读共享 UpdatingSessionsIteratorSuite 的无行/单行、session start 乱序、group key 乱序及后续 corrupted 访问案例，并沿用已核读的 DataFrameSessionWindowingSuite 批处理/alias 案例；位于 streaming 目录的共享 iterator 测试不是本项目流处理能力证明，未运行上游测试。[定义断言](../../modules/query/execution/tests/aggregate_exec_test.cpp)覆盖五字段、结构/语义相等的区别、全 occurrence 过滤及普通重复键、两项派生描述重建、输出/分布/排序/引用默认值、batch count 不变成约束、AllTuples 优先级、配置与源 key 分离、独立 session/count 身份、孩子/表达式复制及 Attribute 类型拒绝、streaming 范围边界和 mock。新增 C++ 断言按用户要求**未编译、未运行**；文档/模块边界脚本与独立静态 review 分开记录。
+[本地 AggUtils](../../modules/query/execution/src/aggregate/agg_utils.cpp) 在普通聚合与单组 DISTINCT
+规划前均按 `spark.sessionWindow` 元数据是否存在拒绝会话窗口分组，避免按普通键生成错误计划。
+[两条拒绝断言](../../modules/query/execution/tests/agg_utils_test.cpp) 保留。本次仅静态核对，未编译或运行。
 
 <a id="supports-v1-write-definition"></a>
 ### V1 写入接口边界
@@ -2548,7 +2530,7 @@ Python worker 通信字节数、启动/初始化/执行时间及返回行数属�
 
 ### ScriptTransformationIOSchema：物理脚本 I/O 元信息（范围外）
 
-外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 本次未编译、未运行测试。
 
 <a id="create-variable-definition"></a>
 
@@ -2560,7 +2542,7 @@ Python worker 通信字节数、启动/初始化/执行时间及返回行数属�
 
 复制保留标识符/默认表达式/replace 及原 Session；结构相等/hash 比较标识符与默认表达式的原结构及 replace，originalSQL 的差异不能被 Literal 值相同抹掉。构造不评估默认值、不改写大小写、不补/删 namespace，不以已存在的 TempVariableManager 代替完整 PP 定义。
 
-run 在任何变量初始化或 manager 查找前明确抛出 definition-only 未实现错误，不返回成功空结果。源先取 scripting/session managers、prepareExpressions(false)、initializeExprs(0)、eval 为 Literal，再按 caseSensitiveAnalysis 规范化 Identifier、构造 VariableDefinition，并仅在 FakeLocalCatalog 时选本地 scripting manager，否则选 session manager；这些执行步骤与变量创建/replace 均未安装。默认值实际计算必须经既有 DuckDB 边界确定，不引入 C++ eval 或 SQL 值缓存。生产 COMMAND、SQL scripting、本地/会话 manager 接线和副作用/异常传播仍待迁移，既有 manager 自身能力独立。
+run 在任何变量初始化或 manager 查找前明确抛出 definition-only 未实现错误，不返回成功空结果。源先取 scripting/session managers、prepareExpressions(false)、initializeExprs(0)、eval 为 Literal，再按 caseSensitiveAnalysis 规范化 Identifier、构造 VariableDefinition，并仅在 FakeLocalCatalog 时选本地 scripting manager，否则选 session manager；这些执行步骤与变量创建/replace 均未安装。默认值实际计算必须经既有 DuckDB 边界确定，不引入 C++ eval 或 SQL 值缓存。生产 COMMAND、本地/会话 manager 接线和副作用/异常传播仍待迁移，既有 manager 自身能力独立。
 
 已补 C++ 定义断言覆盖三个字段、非 child 标识符/单个表达式/空输出、大小写和原 SQL 保留、Session/clone/key、typed rewrite 和两次 mock 失败不缓存为空成功；helper 断言覆盖逐个 stateful 复制、关闭 SE 的有效准备路径、默认 initialize、按 Nondeterministic 角色识别初始化，以及运行依赖的明确拒绝。遵守用户要求未编译、未运行；脚本级文档/模块边界检查与独立静态审查报告另报，不外推变量、RNG 或 SE 运行能力。
 
@@ -2640,7 +2622,7 @@ output/producedAttributes/references/expressions 为空，物理叶无 query chi
 <a id="script-transformation-definition"></a>
 ### SparkScriptTransformationExec 与 BaseScriptTransformationExec（范围外）
 
-外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 本次未编译、未运行测试。
 
 <a id="codegen-support-definition"></a>
 ### CodegenSupport（范围外，已移除）
@@ -2765,18 +2747,18 @@ Row/Columnar 转换外壳已按产品范围移除；supports_columnar/execute_co
 
 [SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态采用[已确认的公共组合适配](#v2-command-composition)。
 
-当前保留的相关节点包括 SampleExec、SortExec、MergingSessionsExec、MergeRowsExec；ObjectHashAggregateExec、WindowInPandasExec 和 AggregateInPandasExec 已按产品范围删除。保留节点的普通构造在实际当前环境捕获 Session。Python 专属指标角色及其测试 leaf 已随范围收敛删除，不再存在 prepare_python_metrics_for_copy；WindowInPandas/AggregateInPandas 也已移除。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
+当前保留的相关节点包括 SampleExec、SortExec、MergeRowsExec；ObjectHashAggregateExec、WindowInPandasExec 和 AggregateInPandasExec 已按产品范围删除。保留节点的普通构造在实际当前环境捕获 Session。Python 专属指标角色及其测试 leaf 已随范围收敛删除，不再存在 prepare_python_metrics_for_copy；WindowInPandas/AggregateInPandas 也已移除。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。
 
 设节点构造 Session 为 A、调用者为 B：公开 makeCopy 在 A 的活动环境读取 child 能力/配置、保存 A；clone/换 child 在 B 求值并保存 B。若原 A 为空，公开 makeCopy 不激活默认 Session，继续从 B 构造；原节点本身不会因此被修补。对 eager Python 指标，构造期按所选 Context 注册独立 cells，缺 Session 则沿既有规则拒绝；对 lazy 指标，复制保持冷态，首次访问使用新节点捕获的实际 Session，失败重试合同不变。Sort eager radix 同样在选定构造环境重新读取，尚无 sorter 运行消费验证。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增 A/B 配置相反的合法列式 child：makeCopy 原 A 允许时成功、原 A 拒绝时失败，clone/换 child 按 B 判断；验证成功/异常后恢复 B、原 Session 为空、两类复制在作用域退出后真实指标注册的归属，以及表达式变换在 B/重建在 A。[aggregate_exec_test.cpp](../../modules/query/execution/tests/aggregate_exec_test.cpp)分别覆盖四个 aggregate/Pandas PP 和 Python 指标 helper 的公开 makeCopy/clone A/B 注册；无 Session 下 eager child 替换明确拒绝，不用原 Session 指针掩盖。MergeRows 的实际大小写 resolver 用相反 A/B 配置观察三入口差异，写在 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)。旧“clone 保留 A”用例改为公开 makeCopy，另立 clone 捕获 B 的反例，不通过更改 expected 隐藏源入口差异。
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增 A/B 配置相反的合法列式 child：makeCopy 原 A 允许时成功、原 A 拒绝时失败，clone/换 child 按 B 判断；验证成功/异常后恢复 B、原 Session 为空、两类复制在作用域退出后真实指标注册的归属，以及表达式变换在 B/重建在 A。MergeRows 的实际大小写 resolver 用相反 A/B 配置观察三入口差异，写在 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)。旧“clone 保留 A”用例改为公开 makeCopy，另立 clone 捕获 B 的反例，不通过更改 expected 隐藏源入口差异。
 
 C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup 继续沿既有 owner；InputAdapter 已删除，不再作为待办；V2 组合已按[独立合同](#v2-command-composition)适配。
 
 <a id="hive-script-transformation-definition"></a>
 ### HiveScriptTransformationExec（范围外）
 
-外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 本次未编译、未运行测试。
 
 <a id="debug-exec-definition"></a>
 ### DebugExec（已移除）

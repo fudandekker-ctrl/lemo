@@ -152,7 +152,7 @@
 | 132 | `CoGroup` | `CoGroupExec` | 范围外；Dataset 任意对象来源、映射、分组和追加 API 不属于产品范围；专属逻辑模型、策略、函数角色及测试已删除。普通 LogicalRDD、原生 TypedFilter、Serialize/Deserialize 的必要逻辑适配和身份校验保留；不宣称通用对象执行支持。本次未编译、未运行测试。 |
 | 133 | `MapPartitionsInR` | `MapPartitionsExec` | 阻塞。Spark 先用 MapPartitionsRWrapper 将 R 函数、包、广播值与 schema 封装成迭代器函数。本地保留这些规划描述，现有 MapPartitionsExec 要求 ObjectIteratorFunction1，缺非 Arrow R wrapper。 本轮静态核对，未编译或运行。 |
 | 134 | `TypedFilter` | `FilterExec` | 按固定 Spark BasicOperators 将 typed_condition(deserializer) 交给现有 FilterExec。重用本地函数绑定和类型校验，opaque 函数继续显式拒绝。原生读取入口对原始 TypedFilter 的门禁仍保留；EliminateSerialization 已能把合格对象子树改写为普通 Filter。 本轮静态核对，未编译或运行。 |
-| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
+| 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
 | 137 | `WriteFiles` | `WriteFilesExec` | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 旧物理读取路径在范围外。保留关系描述、统计和裁剪，普通 native 分析与优化仍拒绝直接执行该节点。统一批量读取经 DataSourceRelation、DataSourceScanRelation 和 BatchScanExec，见[扫描规则](spark-plan.md#v2-scan-pushdown-driver)。 |
@@ -182,15 +182,15 @@
 | 162 | `NameParameterizedQuery` | 绑定后的 child → 对应 PP | Analyzer 注册 BindParameters。CTE wrapper 消解且实参已解析后，校验实参，按名称绑定标记并移除 wrapper；最终 PP 由绑定后的子树决定。 本轮静态核对，未编译或运行。 |
 | 163 | `PosParameterizedQuery` | 绑定后的 child → 对应 PP | 同一 BindParameters 按参数标记出现位置排序后映射实参，移除 wrapper，保留未绑定标记供分析报错。 本轮静态核对，未编译或运行。 |
 | 164 | `PlanWithUnresolvedIdentifier` | builder 生成的 LP → 对应 PP | Analyzer 已注册计划级 ResolveIdentifierClause：等待表达式和子树解析，展开可替代表达式并去别名，通过已有求值和 multipart parser 接口调用原 builder，再执行早期批次。原生 Analyzer 已装配 DuckDB multipart parser，仅接受单个列引用形状；原生读取可接收合格的已解析常量字符串与子树，并在早期批次前校验 builder 产物；PG 生产读取入口仍缺该 LP producer。未编译或运行。 |
-| 165 | `ExecuteImmediateQuery` | 解析和绑定后的查询 → 对应 PP | 阻塞。固定 Spark 动态 SQL 分析需要解析 SQL 文本或变量、再处理参数与 INTO；本地节点仅保存描述，缺会话变量、重解析与目标绑定接线。 本轮静态核对，未编译或运行。 |
+| 165 | `ExecuteImmediateQuery` | 解析和绑定后的查询 → 对应 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
 | 166 | `DummyExpressionHolder` | 无独立 PP | 固定 Spark ExpressionEncoder 将它作为分析表达式的临时宿主，读取处理后的表达式。本地保留空输出宿主描述；编码消费者未接入，不存在将宿主作为查询根的有效 PP 路径。 本轮静态核对，未编译或运行。 |
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
 | 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 |
 | 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark 4.0.1 ResolvePivot 按聚合结果类型选择双层 Aggregate/PivotFirst 或条件聚合。现有 NativeAggregateFunction 可承接绑定后的普通聚合，并支持 FILTER，但 FILTER 不能直接替代两条源分支：PivotFirst 的缺失槽为 NULL，条件分支要保持 First/Last 的忽略 NULL 与近似百分位的常量参数。最小规划接线须选择实际可用的原生聚合、验证并转换 pivot 值、保持分组与列序，为每个结果分配新 ExprId；若无能保留缺失槽语义的既有算子，须先确认新增计算实现范围。本轮静态核对，未编译或运行。 |
 | 170 | `AsOfJoin` | Project / Filter / Aggregate / Join → 对应 PP | FinishAnalysis 的 RewriteAsOfJoin 消费已绑定方向和容差的 LP，经 MinBy 标量子查询保留最近行和外连接行为，再由子查询改写与普通关系策略规划。原生读 Analyzer/Optimizer 仍拒绝该 LP，缺生产入口到已绑定形态的接线。 本轮静态核对，未编译或运行。 |
 | 171 | `MultiResult` | MultiResultExec | 按固定 Spark BasicOperators 逐个生成 PlanLater，保留所有子计划的顺序和空列表。PP 沿用末子计划输出和既有空结果处理。 本轮静态核对，未编译或运行。 |
-| 172 | `SingleStatement` | 语句自身的 LP → 对应 PP | 阻塞。SQL scripting 解释器应按语句作用域提取并提交子树，现有 SingleStatement 只保留包裹描述，缺该消费路径。 本轮静态核对，未编译或运行。 |
-| 173 | `CompoundBody` | 语句结果 → MultiResultExec | 阻塞。CompoundBody 是脚本作用域入口，缺有序执行、变量作用域和异常处理的解释器。MultiResult 的接线只消费显式构造的结果树。 本轮静态核对，未编译或运行。 |
+| 172 | `SingleStatement` | 语句自身的 LP → 对应 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 173 | `CompoundBody` | 语句结果 → MultiResultExec | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
 | 174 | `SetCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
 | 175 | `ResetCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
 | 176 | `ExplainCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留被解释计划和 ExplainMode，SupervisingCommand 仍持有自己的子计划，BasicOperators 不预执行该查询。 本轮静态核对，未编译或运行。 |
@@ -283,17 +283,17 @@
 | 263 | `catalyst.analysis.SQLFunctionNode` | child 的 PP | FinishAnalysis 调用 EliminateSQLFunctionNode，移除函数体 wrapper，保留已生成的函数体子树；原生读入口仍不接收未降低 wrapper。 本轮静态核对，未编译或运行。 |
 | 264 | `SQLTableFunction` | 展开后的查询 → 对应 PP | 阻塞。固定 Spark 4.0.1 ResolveSQLTableFunctions 使用函数保存的 SQLConf 与同一分析上下文重新分析函数体。SessionCatalog.makeSQLTableFunctionPlan 补参数默认值、转换并限定参数，在相关查询中保留外层引用，按输出位置转换并保留原 ExprId；只有能保持空输入聚合结果的情况才移除 lateral 关联。固定 SQLFunctionSuite 覆盖普通和 LATERAL 调用。本地已有 ParserInterface 与 SQLFunction.get_expression_and_query，生产 BoundSessionCatalog 仍拒绝表函数解析，Analyzer 未接入函数体解析和配置作用域，FinishAnalysis 明确拒绝残余节点。最小扩展是在现有 Resolution 批次注入受管的函数定义与查询解析宿主，复用现有 Project、LateralJoin 与 DuckDB 绑定；需要确认宿主范围。 本轮静态核对，未编译或运行。 |
 | 265 | `catalyst.plans.logical.SQLFunctionNode` | child 的 PP | 固定 inventory 的另一 FQN 映射到同一个本地 SQLFunctionNode。FinishAnalysis 复用同一规则剥离 wrapper，由原子树选 PP。 本轮静态核对，未编译或运行。 |
-| 266 | `IfElseStatement` | 选中分支的语句 PP | 阻塞。缺脚本解释器依序判断条件并执行选中的 CompoundBody。 本轮静态核对，未编译或运行。 |
-| 267 | `WhileStatement` | 循环体语句 PP | 阻塞。缺脚本解释器在每次进入循环体前计算条件。 本轮静态核对，未编译或运行。 |
-| 268 | `RepeatStatement` | 循环体语句 PP | 阻塞。缺脚本解释器执行循环体后判断终止条件。 本轮静态核对，未编译或运行。 |
-| 269 | `LeaveStatement` | 无独立 PP | 阻塞。缺解释器内按标签退出作用域的控制转移。 本轮静态核对，未编译或运行。 |
-| 270 | `IterateStatement` | 无独立 PP | 阻塞。缺解释器内按标签继续目标循环的控制转移。 本轮静态核对，未编译或运行。 |
-| 271 | `SearchedCaseStatement` | 选中分支的语句 PP | 阻塞。缺解释器按顺序求值谓词并选择分支。 本轮静态核对，未编译或运行。 |
-| 272 | `SimpleCaseStatement` | 选中分支的语句 PP | 阻塞。缺解释器绑定 CASE 操作数并选择匹配分支。 本轮静态核对，未编译或运行。 |
-| 273 | `LoopStatement` | 循环体语句 PP | 阻塞。缺消费 LEAVE/ITERATE 和标签作用域的无限循环宿主。 本轮静态核对，未编译或运行。 |
-| 274 | `ForStatement` | 输入查询和循环体的 PP | 阻塞。缺脚本解释器消费查询结果并绑定每轮变量作用域。 本轮静态核对，未编译或运行。 |
-| 275 | `ErrorCondition` | 无独立 PP | 阻塞。缺解释器把条件声明登记到当前脚本作用域。 本轮静态核对，未编译或运行。 |
-| 276 | `ExceptionHandler` | 处理体语句 PP | 阻塞。缺脚本异常匹配及 EXIT/CONTINUE 恢复控制。 本轮静态核对，未编译或运行。 |
+| 266 | `IfElseStatement` | 选中分支的语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 267 | `WhileStatement` | 循环体语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 268 | `RepeatStatement` | 循环体语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 269 | `LeaveStatement` | 无独立 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 270 | `IterateStatement` | 无独立 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 271 | `SearchedCaseStatement` | 选中分支的语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 272 | `SimpleCaseStatement` | 选中分支的语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 273 | `LoopStatement` | 循环体语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 274 | `ForStatement` | 输入查询和循环体的 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 275 | `ErrorCondition` | 无独立 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
+| 276 | `ExceptionHandler` | 处理体语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
 | 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。按固定 Spark ResolveSessionCatalog 保留会话目录单层数据库约束、pattern 与原输出属性。现有 ShowViewsCommand 的执行宿主仍待接入。 未编译或运行。 |
 | 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留已限定的数据库和函数名。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 279 | `DescribeFunction` | DescribeFunctionCommand → ExecutedCommandExec | 已解析的内置、临时和 V1 会话持久函数按固定 Spark ResolveSessionCatalog 合同将原 ExpressionInfo 和 extended 标志交给现有命令。已启用目录命令的原生 Analyzer 在解析目标后生成旧命令，分析阶段即声明 function_desc，独立物理策略沿同一转换处理已解析目标。外部目录与缺少 V1 元数据的目标明确拒绝。上游 DataSourceV2FunctionSuite 验证外部目录拒绝。命令已复用原生文本结果适配器，返回名称、可选类名、用途和扩展用途。现有 QueryExecution 使用分析阶段的 function_desc 发布结果，已启用目录命令的原生会话可按未限定名称读取 DuckDB 系统函数说明。生产命令入口的权限映射与持久函数目录仍待接入。未编译或运行。 |
@@ -1326,7 +1326,7 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 <a id="script-transformation"></a>
 ## ScriptTransformation（范围外）
 
-外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
+外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 本次未编译、未运行测试。
 
 <a id="cte-operators"></a>
 ## CTE 永久节点
@@ -1491,21 +1491,11 @@ Describe 保显式 output，默认每次生成新属性，精确保留名称、V
 元数据；DescribeColumn 表达式顺序为 column 后跟 output。复制、相等/hash、表达式替换、
 CTE 包装与真实准入拒绝均扩展既有聚焦测试；本五项独立审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证，未接通 PP。
 
-### 动态 SQL 与内部表达式宿主
+### 内部表达式宿主
 
-新增 [ExecuteImmediateQuery](../../modules/query/catalyst/include/lemo/catalyst/analysis/execute_immediate_query.hpp)
-与 [DummyExpressionHolder](../../modules/query/catalyst/include/lemo/catalyst/encoders/dummy_expression_holder.hpp)。
-实读固定 executeImmediate.scala:38–215、ExpressionEncoder.scala:289–300/356–359 及
-QueryPlan.scala:221–302。前者保 args、query 的 Either 分支、targetVariables、unresolved
-叶角色与 EXECUTE_IMMEDIATE pattern；通用表达式遍历只处理 args/targets，不解包 Either。
-后者与上游一致，即使持有未解析表达式也保持 resolved=true，空 output，不提供 encoder。
-使用有类型的 PlanningBorrow 和 traced Member 保存引用，Either 用有类型 variant 出入，
-堆内存储分支由可选文本与受追踪变量表示；JSON 是诊断表示，不增加公共 wire 协议。
-
-实读 ExecuteImmediateEndToEndSuite 的会话变量与禁止脚本用例，以及 ExpressionEncoderSuite
-的编码/解码案例；这些是消费者取证，不冒称直接覆盖两节点合同或已在本地运行。
-新增断言核对隐藏 query、表达式顺序/重复/替换及 target 类型、分支、强制 resolved、
-复制/hash/tag 和真实拒绝。本两项独立审查未发现可操作问题，实例合同及真实准入拒绝已通过聚焦运行验证；不移植解析、变量绑定或对象执行。
+[DummyExpressionHolder](../../modules/query/catalyst/include/lemo/catalyst/encoders/dummy_expression_holder.hpp)
+沿用 Spark 4.0.1 `ExpressionEncoder.scala` 的行为，持有未解析表达式时仍为 resolved，输出为空。
+现有断言保留表达式顺序、重复引用、替换、复制、散列、标签及原生准入拒绝检查。该节点不提供对象编码执行。
 
 ### 既有参数查询与未解析中间节点逐项复核
 
@@ -1627,21 +1617,15 @@ ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 compan
 
 Python UDTF 专属模型及夹具已移除；BaseEvalUDTF 的通用输出与合法性合同保留。本次现有描述/准入测试源码同步到统一节点，历史报告仅证明其原制品，未编译或运行当前改动。
 
-### SQL scripting 基础描述
+<a id="legacy-sql-scripting"></a>
+### SQL 脚本控制流与动态 SQL（已移除）
 
-新增 [CompoundPlanStatement、SingleStatement、LeaveStatement、IterateStatement、ErrorCondition](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp)。
-实读固定 SqlScriptingLogicalPlans.scala:32–64/197–222/366–377、TreeNode.clone 的
-containsChild 条件及 SqlScriptingInterpreter:272–289；SqlScriptingParserSuite 的 multi-select
-文本提取案例作上游取证，未运行脚本解析器或解释器。
-
-SingleStatement 保 parsedPlan 非普通 child，公开其 children 与 output；通用 expressions
-不展开 parsedPlan，自身 resolved 依其公开 children 与自身表达式计算，不强制继承
-parsedPlan.resolved。普通 child 替换转交 parsedPlan.withNewChildren；clone 按上游
-product/containsChild 逻辑保留隐藏 parsedPlan，完整保 Origin/tag。getText 采用现有
-UTF-16 Origin，保 inclusive stop、空区间及 surrogate code unit，不把索引当 UTF-8 字节。
-三个叶描述保 literal label/conditionName/sqlState，不提前规范化或运行控制流。
-本四项及父角色已通过独立审查与聚焦合同/实际拒绝运行；
-其余复合体/条件/循环/handler 尚未实现，不把本组写成 SQL scripting 执行支持。
+Spark 4.0.1 的 `SqlScriptingLogicalPlans.scala` 描述语句块、分支、循环和异常处理，
+`executeImmediate.scala` 另行处理动态 SQL。上游用例见 `SqlScriptingParserSuite` 和
+`ExecuteImmediateEndToEndSuite`。本地没有消费这些节点的脚本解释器或动态 SQL 绑定路径，
+已移除 13 个脚本节点、共用基类、专用辅助类型和 `ExecuteImmediateQuery`。
+清单仍保留 Spark 源码条目。分号分隔的多语句输入、普通 CASE 表达式、变量解析和
+[MultiResultExec](spark-plan.md#multi-result-definition) 保留。此次仅静态核对。
 
 ### 对象转换与 hint 描述逐项复核
 
@@ -2119,44 +2103,6 @@ markAsAnalyzed 读取显式传入 AnalysisContext.values().referred_temp_functio
 也包装。构造不提前执行列数/临时对象/循环引用/SchemaEvolution 与指定列等 run 校验。
 
 上游 `DDLParserSuite:533–577` 涵盖全局视图、注释、排序规则和字段。带查询的视图命令仍保留两种分析状态、上下文快照、复制和 CTE 断言。历史报告 `runs/test-runner/20261201T161956Z-9490eb7d/report.json` 包含已移除的临时视图命令，不代表当前源码已运行验证。
-
-### SQL scripting 控制节点的剩余描述
-
-补 [CompoundBody/IfElse/While/Repeat/SearchedCase/SimpleCase/Loop/For/ExceptionHandler](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp)
-九个具体 LP。实读固定 SqlScriptingLogicalPlans.scala 全文件、SqlScriptingErrors.scala:
-192–206、SqlScriptingException.scala 全文件、error-conditions.json 的 INVALID_HANDLER_DECLARATION，
-TreeNode.scala:201/789–829，以及现有 DataTypeErrorsBase 的 ROOT uppercase 适配。
-CompoundPlanStatement 用无状态 self-type 接口组合，普通语句保 LogicalPlan 根，CompoundBody
-保实际 Command 根；已有 SingleStatement/Leave/Iterate/Error 四节点仍有相同语句角色，
-不引入两个 GC 根或替代脚本执行阶段。
-
-CompoundBody collection 是唯一普通 children；handlers/conditions 是强引用 Product 元数据。
-withNewChildren 按固定源仅重建 collection/label/isScope，故 handlers/conditions 回默认值；
-clone 按 Product 保存完整字段与 Origin/tags，hidden handler 与当前 child 结构相等时才独立
-clone。native condition-map clone 复制逻辑键值到受管 map，适配源 JVM 反射 Map 容器表示，
-不移植 JVM 反射器。可变 map/set 由专用受管对象唯一持有，可在多个描述间显式共享；
-trigger 对象本身按引用身份比较，不能把相同集合内容误判为同一触发器。
-
-While/Repeat children 均为 condition 后 body；Loop 仅 body；For 为 query 后 body，label/
-variableName 的 None 与 Some(empty) 分别保留。IF/SEARCHED CASE 保三字段和条件/分支
-计数；其 withNewChildren 的固定源实际顺序是先 dropRight 再取剩余 last 作为 else，本地
-原样保留，并覆盖零条件时取空 last 的拒绝边界；Product clone 直接复制字段，不调用这个
-分支重选逻辑。SIMPLE CASE 仅 conditionalBodies 为 children，caseVariable/conditions 为
-普通表达式，elseBody 是隐藏 plan；clone 仍按 containsChild 的结构相等 membership 判断
-隐藏 else 是否需要 clone，不将它强行增列为 child 或 inner child。
-
-ExceptionHandler 保 trigger/body/type，EXIT/CONTINUE 两种源模式；trigger 支持两种共享
-可变集合、两个布尔量和四个 addUnique helper，构造不提前执行组合/SQLstate 格式校验。
-重复声明错误保具体 condition、42K0Q、condition/sqlState 参数及 Origin/line；native
-SqlScriptingException 只适配此处需要的两个声明错误，payload 自有且无任意 Throwable cause。
-uppercase 重用已存在 DataTypeErrorsBase 的 ASCII ROOT 域；Unicode ROOT 转换未移植时
-显式拒绝，原始 Unicode 集合元数据仍可持有，不伪称完整 Unicode 规范化。
-
-上游 SqlScriptingParserSuite:740–765/2318–2338/2998–3028 的条件/嵌套循环/handler 结构已读，
-未运行 JVM parser/执行 suite。本地补字段/角色、共享元数据、结构相等隐藏字段 clone、
-Origin/tag、两个 copy 特殊顺序、typed children/expressions、错误 helper 与九节点三阶段
-拒绝断言；复用同个 formal suite 重跑已有四个脚本叶合同。本批九项已通过聚焦验证与独立审查（`runs/test-runner/20261201T164245Z-44bc660b/report.json`），
-没有循环、异常处理器、SQL statement interpreter 或 Row 计算实现。
 
 ### ExplainCommand 与 ExternalCommandExecutor 描述
 

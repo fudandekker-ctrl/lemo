@@ -58,7 +58,7 @@ void append_input_buffers(Names &result, const Aggregates &expressions) {
 }
 void require_non_session_groups(const Names &groups) {
     for (const auto &expr : groups) if (expr->metadata().contains("spark.sessionWindow"))
-        throw std::logic_error("AggUtils requires session-window UpdatingSessions/MergingSessions planning support");
+        throw std::logic_error("AggUtils does not support session-window aggregation");
 }
 }
 AggUtils::AggUtils(PlanningBorrow<const SparkPlannerBackend> backend, bool state_aggregates)

@@ -133,16 +133,11 @@
       "line": 38,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/analysis/execute_immediate_query.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission": "runs/test-runner/20261201T121317Z-e0610057/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "NameParameterizedQuery",
@@ -1130,16 +1125,11 @@
       "line": 40,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123858Z-b73c2f53/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "CompoundBody",
@@ -1154,23 +1144,11 @@
       "line": 75,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "IfElseStatement",
@@ -1184,23 +1162,11 @@
       "line": 100,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "WhileStatement",
@@ -1214,23 +1180,11 @@
       "line": 141,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "RepeatStatement",
@@ -1244,23 +1198,11 @@
       "line": 171,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "LeaveStatement",
@@ -1274,16 +1216,11 @@
       "line": 197,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123858Z-b73c2f53/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "IterateStatement",
@@ -1297,16 +1234,11 @@
       "line": 213,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123858Z-b73c2f53/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "SearchedCaseStatement",
@@ -1320,23 +1252,11 @@
       "line": 240,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "SimpleCaseStatement",
@@ -1350,23 +1270,11 @@
       "line": 290,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "LoopStatement",
@@ -1380,23 +1288,11 @@
       "line": 318,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "ForStatement",
@@ -1410,23 +1306,11 @@
       "line": 344,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "ErrorCondition",
@@ -1440,16 +1324,11 @@
       "line": 366,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T123858Z-b73c2f53/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "ExceptionHandler",
@@ -1463,23 +1342,11 @@
       "line": 440,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "single native LP/Command GC root with CompoundPlanStatement self-type role",
-        "managed mutable metadata map/set objects preserve explicit sharing; no interpreter or row loop implementation",
-        "native Product clone rebuilds condition-map values into managed representation instead of JVM reflection container coercion",
-        "trigger helper reuses existing native ASCII ROOT-uppercase domain; unqualified Unicode conversion explicitly refused",
-        "native error class/message representation retains used source condition/SQLstate/parameters/origin"
-      ],
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "ReturnAnswer",
@@ -8209,19 +8076,11 @@
       "line": 33,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-derived-contracts-passed",
-      "physical_admission": "abstract-composition-no-independent-admission",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T164245Z-44bc660b/report.json"
-      },
-      "retained_differences": [
-        "C++ self-type interface with one actual LogicalPlan or Command GC root; derived LP contracts retain their source families"
-      ]
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-sql-scripting"
     },
     {
       "name": "StreamSourceAwareLogicalPlan",

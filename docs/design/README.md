@@ -52,7 +52,7 @@ Lemo 不提供 Dataset 任意对象函数、对象 iterator/group 执行及 JVM 
 
 ## 外部脚本执行边界
 
-批处理 SQL 不执行外部脚本，ScriptTransformation 不在迁移范围内。这一边界不限制普通 SQL 函数、部署脚本或 SQL scripting 控制描述。
+批处理 SQL 不执行外部脚本，ScriptTransformation 不在迁移范围内。普通 SQL 函数与部署脚本不受这一边界限制。[SQL 脚本控制流与动态 SQL](../reference/catalyst-logical-plan.md#legacy-sql-scripting)也不在当前批处理范围内。
 
 ## 函数执行范围
 

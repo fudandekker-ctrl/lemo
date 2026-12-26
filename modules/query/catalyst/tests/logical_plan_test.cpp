@@ -33,7 +33,6 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/execution/command/explain_command.hpp"
 #include "lemo/execution/command/external_command_executor.hpp"
-#include "lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
 #include "lemo/catalyst/sql_conf_helper.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
@@ -58,7 +57,6 @@
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
-#include "lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/native_scalar_eval.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -73,7 +71,6 @@
 #include "lemo/catalyst/analysis/unresolved_having.hpp"
 #include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
 #include "lemo/catalyst/analysis/unresolved_inline_table.hpp"
-#include "lemo/catalyst/analysis/execute_immediate_query.hpp"
 #include "lemo/catalyst/encoders/dummy_expression_holder.hpp"
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
@@ -1087,35 +1084,6 @@ void describe_command_descriptions() {
 void expression_host_descriptions() {
     const auto query_variable = make<c::UnresolvedAttribute>(std::vector<std::string>{"session", "query"});
     const auto argument = make<c::Literal>(d::Value(42));
-    const auto target = make<c::UnresolvedAttribute>(std::vector<std::string>{"result"});
-    const auto replacement = make<c::UnresolvedAttribute>(std::vector<std::string>{"other"});
-    const auto immediate = make<c::ExecuteImmediateQuery>(Exprs{argument, argument},
-        c::ExecuteImmediateQuery::Query{query_variable}, c::ExecuteImmediateQuery::Targets{target, target});
-    check(immediate->children().empty() && immediate->output().empty() && !immediate->resolved() &&
-        immediate->tree_pattern_bits().contains_pattern(c::TreePattern::EXECUTE_IMMEDIATE) && immediate->args().size() == 2 &&
-        immediate->target_variables().size() == 2 && immediate->expressions().size() == 4 &&
-        immediate->expressions()[0] == argument && immediate->expressions()[2] == target &&
-        std::get<c::ExecuteImmediateQuery::UnresolvedAttributePtr>(immediate->query()) == query_variable,
-        "execute immediate retains argument/target order and duplicates, hidden Either query and unresolved leaf pattern");
-    int query_visits = 0;
-    const auto rewritten = cast<const c::ExecuteImmediateQuery>(immediate->transform_expressions_down(
-        [&](const Expr &expr) -> std::optional<Expr> {
-            if (expr == query_variable) { ++query_visits; return replacement; }
-            if (expr == target) return replacement;
-            return {};
-        }));
-    check(query_visits == 0 && rewritten->target_variables()[0] == replacement &&
-        std::get<c::ExecuteImmediateQuery::UnresolvedAttributePtr>(rewritten->query()) == query_variable &&
-        rewritten->args()[0] == argument,
-        "generic QueryPlan expression rewriting skips Either query but rewrites target Seq");
-    rejects([&] { immediate->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-        if (expr == target) return argument;
-        return {};
-    }); }, "execute immediate target must be UnresolvedAttribute");
-    const auto text = make<c::ExecuteImmediateQuery>(Exprs{}, c::ExecuteImmediateQuery::Query{std::string{}}, c::ExecuteImmediateQuery::Targets{});
-    check(std::holds_alternative<std::string>(text->query()) && std::get<std::string>(text->query()).empty() &&
-        text->expressions().empty() && !text->fast_equals(*immediate),
-        "query text including empty string is preserved as a distinct Either branch without parsing");
     const auto holder = make<c::DummyExpressionHolder>(Exprs{query_variable, argument, query_variable});
     check(holder->resolved() && holder->output().empty() && holder->children().empty() && holder->exprs().size() == 3 &&
         holder->expressions()[0] == query_variable && make<c::DummyExpressionHolder>(Exprs{})->resolved(),
@@ -1125,13 +1093,11 @@ void expression_host_descriptions() {
     check(holder_rewritten->exprs()[0] == argument && holder_rewritten->exprs()[2] == argument && holder_rewritten->resolved(),
         "holder expressions support ordinary rewrites without executing an encoder");
     const c::TreeNodeTag<std::string> tag{"expression-host-copy"};
-    for (const Ptr &plan : {Ptr(immediate), Ptr(text), Ptr(holder)}) {
-        plan->set_tag_value(tag, std::string("saved"));
-        const auto clone = plan->clone();
-        check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->get_tag_value(tag) == "saved",
-            "expression hosts preserve all fields, hidden references, structural hash and tags through clone");
-        rejects([&] { plan->with_new_children({make<c::OneRowRelation>()}); }, "Incorrect number of children");
-    }
+    holder->set_tag_value(tag, std::string("saved"));
+    const auto clone = holder->clone();
+    check(clone->fast_equals(*holder) && clone->hash_code() == holder->hash_code() && clone->get_tag_value(tag) == "saved",
+        "dummy expression holder preserves fields, structural hash and tags through clone");
+    rejects([&] { holder->with_new_children({make<c::OneRowRelation>()}); }, "Incorrect number of children");
 }
 
 void existing_analysis_description_contracts() {
@@ -1569,64 +1535,6 @@ void python_evaluation_description_contracts() {
             copied->with_new_children({child})->fast_equals(*plan), "native scalar eval and sequence clones/child copies retain all declaration fields and tags");
     }
 
-}
-
-void scripting_leaf_description_contracts() {
-    const auto child = make<c::Range>(0, 3, 1, 1);
-    const auto condition = make<c::UnresolvedAttribute>(std::vector<std::string>{"condition"});
-    const auto parsed = make<c::UnresolvedHaving>(condition, child);
-    auto sql_text = std::make_shared<std::u16string>(std::u16string{u'A', char16_t(0xd83d), char16_t(0xde00), u'B', char16_t(0xd800), u'C'});
-    c::Origin origin;
-    origin.sql_text = sql_text;
-    origin.start_index = 1;
-    origin.stop_index = 4;
-    const auto statement = c::CurrentOrigin::with_origin(origin, [&] { return make<c::SingleStatement>(parsed); });
-    const std::u16string expected{char16_t(0xd83d), char16_t(0xde00), u'B', char16_t(0xd800)};
-    check(statement->get_text() == expected && statement->parsed_plan() == parsed && statement->children().size() == 1 &&
-        statement->children()[0] == child && statement->output() == parsed->output() && statement->expressions().empty() &&
-        statement->resolved() && !parsed->resolved(),
-        "SingleStatement proxies parsed-plan children/output, keeps parsed root hidden and preserves exact UTF-16 substring");
-    sql_text->clear();
-    check(statement->get_text() == expected, "statement origin detaches mutable caller text while preserving source immutable String semantics");
-    const c::TreeNodeTag<std::string> tag{"scripting-description-copy"};
-    statement->set_tag_value(tag, std::string("saved"));
-    const auto clone = cast<const c::SingleStatement>(statement->clone());
-    check(clone && clone->parsed_plan() == parsed && clone->children()[0] == child && clone->get_text() == expected &&
-        clone->fast_equals(*statement) && clone->hash_code() == statement->hash_code() && clone->get_tag_value(tag) == "saved",
-        "SingleStatement clone retains source product's hidden parsed root rather than cloning the exposed grandchildren");
-    const auto replacement = make<c::OneRowRelation>();
-    const auto copied = cast<const c::SingleStatement>(statement->with_new_children({replacement}));
-    const auto replaced_parsed = cast<const c::UnresolvedHaving>(copied->parsed_plan());
-    check(replaced_parsed && replaced_parsed->having_condition() == condition && replaced_parsed->child() == replacement &&
-        copied->children()[0] == replacement && copied->get_text() == expected && copied->get_tag_value(tag) == "saved",
-        "SingleStatement child replacement forwards to parsed-plan children, preserving the hidden root kind and fields");
-    const auto no_text = make<c::SingleStatement>(replacement);
-    rejects([&] { no_text->get_text(); }, "requires SQL text and start/stop indices");
-    c::Origin empty_origin;
-    empty_origin.sql_text = std::make_shared<const std::u16string>();
-    empty_origin.start_index = 0;
-    empty_origin.stop_index = -1;
-    check(c::CurrentOrigin::with_origin(empty_origin, [&] { return make<c::SingleStatement>(replacement); })->get_text().empty(),
-        "Java substring accepts a defined empty interval even though inclusive stop is minus one");
-    c::Origin bad_origin;
-    bad_origin.sql_text = std::make_shared<const std::u16string>(u"x");
-    bad_origin.start_index = 0;
-    bad_origin.stop_index = 1;
-    rejects([&] { c::CurrentOrigin::with_origin(bad_origin, [&] { return make<c::SingleStatement>(replacement); })->get_text(); }, "indices out of range");
-    const auto leave = make<c::LeaveStatement>("Mixed.Label");
-    const auto iterate = make<c::IterateStatement>("");
-    const auto error = make<c::ErrorCondition>("lower_case", "aBc12");
-    check(leave->label() == "Mixed.Label" && iterate->label().empty() && error->condition_name() == "lower_case" && error->sql_state() == "aBc12",
-        "scripting leaf descriptors preserve label/condition/SQLSTATE literal values without normalization or interpreter validation");
-    for (const Ptr &plan : {Ptr(leave), Ptr(iterate), Ptr(error)}) {
-        check(dynamic_cast<const c::CompoundPlanStatement *>(&*plan) && plan->children().empty() && plan->output().empty() &&
-            plan->expressions().empty() && plan->resolved(), "scripting leaves have the real source role and empty structural contract");
-        plan->set_tag_value(tag, std::string("saved"));
-        const auto copied_leaf = plan->clone();
-        check(copied_leaf->fast_equals(*plan) && copied_leaf->hash_code() == plan->hash_code() && copied_leaf->get_tag_value(tag) == "saved",
-            "scripting leaf copies preserve all literal fields, identity/hash and tags");
-        rejects([&] { plan->with_new_children({replacement}); }, "Incorrect number of children");
-    }
 }
 
 void serde_and_hint_description_contracts() {
@@ -2724,103 +2632,6 @@ void legacy_analysis_view_contracts() {
     check(dynamic_cast<const command::RunnableCommandRole *>(&*leaf) && leaf->metrics({}).empty(), "existing runnable leaf retains behavior through the shared stateless interface");
     rejects([&] { captured->run({}); }, "no enabled view catalog consumer");
 }
-void scripting_control_description_contracts() {
-    const auto shared_names = make<c::ScriptingNameSet>();
-    const auto triggers = make<c::ExceptionHandlerTriggers>(shared_names, shared_names);
-    triggers->add_unique_condition("mixed");
-    check(triggers->conditions() == shared_names && triggers->sql_states() == shared_names && shared_names->contains("MIXED"),
-        "handler trigger sets retain source mutable-set sharing rather than copying aliased fields");
-    c::Origin where; where.line = 19;
-    try { c::CurrentOrigin::with_origin(where, [&] { triggers->add_unique_sql_state("mixed"); }); throw std::runtime_error("duplicate shared trigger accepted"); }
-    catch (const c::SqlScriptingException &error) {
-        check(error.condition == "INVALID_HANDLER_DECLARATION.DUPLICATE_SQLSTATE_IN_HANDLER_DECLARATION" && error.sql_state == "42K0Q" &&
-            error.parameters.at("sqlState") == "MIXED" && error.origin.line == 19 && std::string(error.what()).find("{LINE:19}") != std::string::npos,
-            "duplicate trigger diagnostics retain source condition/SQLstate/parameter/line and do not mutate the set");
-    }
-    check(shared_names->values() == std::set<std::string>{"MIXED"} && !triggers->sql_exception() && !triggers->not_found(),
-        "duplicate trigger rejection preserves the exact shared set and unrelated flags");
-    triggers->add_unique_sql_exception(); triggers->add_unique_not_found();
-    check(triggers->sql_exception() && triggers->not_found(), "trigger metadata permits both flags; parser/runtime combination checks are separate");
-    try { triggers->add_unique_sql_exception(); throw std::runtime_error("duplicate SQLEXCEPTION accepted"); }
-    catch (const c::SqlScriptingException &error) { check(error.parameters.at("condition") == "SQLEXCEPTION", "duplicate special trigger names follow source spelling"); }
-    try { triggers->add_unique_not_found(); throw std::runtime_error("duplicate NOT FOUND accepted"); }
-    catch (const c::SqlScriptingException &error) { check(error.parameters.at("condition") == "NOT FOUND", "duplicate NOT FOUND uses condition payload"); }
-    rejects([&] { triggers->add_unique_condition(u8"é"); }, "Unicode ROOT uppercase");
-    check(shared_names->values() == std::set<std::string>{"MIXED"} && triggers->sql_exception() && triggers->not_found(),
-        "rejected special/Unicode triggers preserve the complete prior handler state");
-    const auto statement = make<c::SingleStatement>(make<c::OneRowRelation>());
-    const auto leave = make<c::LeaveStatement>("label");
-    const auto empty_body = make<c::CompoundBody>(Children{}, std::optional<std::string>{"else"}, false);
-    const auto conditions = make<c::ScriptingConditions>(c::ScriptingConditions::Values{{"named", "45000"}});
-    const auto handler = make<c::ExceptionHandler>(triggers, empty_body, c::ExceptionHandlerType::CONTINUE);
-    const auto body = make<c::CompoundBody>(Children{statement, leave}, std::optional<std::string>{"scope"}, true, c::CompoundBody::HandlerRefs{handler}, conditions);
-    check(dynamic_cast<const c::Command *>(&*body) && dynamic_cast<const c::CompoundPlanStatement *>(&*body) &&
-        body->children().size() == 2 && body->collection() == Children({statement, leave}) && body->handlers() == c::CompoundBody::HandlerRefs{handler} &&
-        body->conditions() == conditions && body->is_scope() && body->label() == "scope" && body->expressions().empty() && body->inner_children().empty() && body->output().empty() &&
-        body->has_own_pattern(c::TreePattern::COMMAND) && handler->children().size() == 1 && handler->body() == empty_body && !handler->has_own_pattern(c::TreePattern::COMMAND),
-        "CompoundBody is the actual single-root Command/scripting composition; handlers/conditions stay hidden Product fields");
-    const auto replaced = cast<const c::CompoundBody>(body->with_new_children({statement, make<c::IterateStatement>("next")}));
-    check(replaced->handlers().empty() && replaced->conditions() != conditions && replaced->conditions()->values().empty() && replaced->label() == body->label() && replaced->is_scope(),
-        "CompoundBody withNewChildren intentionally restores hidden handlers/conditions constructor defaults");
-    const c::TreeNodeTag<std::string> tag{"script-control-clone"}; body->set_tag_value(tag, std::string("kept"));
-    const auto body_clone = cast<const c::CompoundBody>(body->clone());
-    check(body_clone != body && body_clone->fast_equals(*body) && body_clone->hash_code() == body->hash_code() && body_clone->handlers()[0] == handler &&
-        body_clone->conditions() != conditions && body_clone->conditions()->values() == conditions->values() && body_clone->get_tag_value(tag) == std::optional<std::string>{"kept"},
-        "native Product clone preserves full hidden metadata, copies map values in managed representation and retains tags");
-    body_clone->conditions()->put("clone_only", "42000");
-    check(!conditions->values().count("clone_only"), "cloned condition-map values are not aliases of the original mutable map");
-    const auto default_body = make<c::CompoundBody>(Children{}, std::optional<std::string>{}, false);
-    check(default_body->conditions() != empty_body->conditions(), "default mutable condition map is fresh for every body");
-    const auto second_triggers = make<c::ExceptionHandlerTriggers>(shared_names, shared_names, true, true);
-    const auto other_handler = make<c::ExceptionHandler>(second_triggers, empty_body, c::ExceptionHandlerType::CONTINUE);
-    check(!other_handler->fast_equals(*handler), "handler Product equality uses trigger object identity, not equal mutable field content");
-    const auto while_statement = make<c::WhileStatement>(statement, body, std::optional<std::string>{""});
-    const auto repeat = make<c::RepeatStatement>(statement, body, std::optional<std::string>{});
-    const auto loop = make<c::LoopStatement>(body, std::optional<std::string>{"Mixed.Label"});
-    const auto for_statement = make<c::ForStatement>(statement, std::optional<std::string>{""}, body, std::optional<std::string>{"for_label"});
-    check(while_statement->condition() == statement && while_statement->body() == body && while_statement->label() == "" &&
-        repeat->children()[0] == statement && repeat->children()[1] == body && !repeat->label() && loop->child() == body && loop->label() == "Mixed.Label" &&
-        for_statement->query() == statement && for_statement->variable_name() == "" && for_statement->body() == body && for_statement->label() == "for_label",
-        "while/repeat/loop/for keep exact source child order and optional labels/variable presence without runtime evaluation");
-    rejects([&] { while_statement->with_new_children({leave, body}); }, "requires SingleStatement and CompoundBody");
-    const auto if_statement = make<c::IfElseStatement>(c::IfElseStatement::Conditions{statement}, c::IfElseStatement::Bodies{body}, empty_body);
-    const auto searched = make<c::SearchedCaseStatement>(c::SearchedCaseStatement::Conditions{statement}, c::SearchedCaseStatement::Bodies{body}, empty_body);
-    const auto changed_then = make<c::CompoundBody>(Children{}, std::optional<std::string>{"changed then"}, false);
-    const auto changed_else = make<c::CompoundBody>(Children{}, std::optional<std::string>{"changed else"}, false);
-    const auto rewritten_if = cast<const c::IfElseStatement>(if_statement->with_new_children({statement, changed_then, changed_else}));
-    const auto rewritten_search = cast<const c::SearchedCaseStatement>(searched->with_new_children({statement, changed_then, changed_else}));
-    check(rewritten_if->else_body() == changed_then && rewritten_if->conditional_bodies()[0] == changed_then &&
-        rewritten_search->else_body() == changed_then && rewritten_search->conditional_bodies()[0] == changed_then,
-        "fixed Spark source drops the last body before selecting remaining last as else; preserve actual order rather than repairing it");
-    const auto if_clone = cast<const c::IfElseStatement>(if_statement->clone());
-    const auto searched_clone = cast<const c::SearchedCaseStatement>(searched->clone());
-    check(if_clone->else_body()->fast_equals(*empty_body) && searched_clone->else_body()->fast_equals(*empty_body) &&
-        if_clone->fast_equals(*if_statement) && searched_clone->fast_equals(*searched), "Product clone bypasses withNewChildren branch-selection logic");
-    const auto empty_if = make<c::IfElseStatement>(c::IfElseStatement::Conditions{}, c::IfElseStatement::Bodies{}, empty_body);
-    rejects([&] { empty_if->with_new_children({changed_else}); }, "last of empty conditionalBodies");
-    const auto one = make<c::Literal>(d::Value::INTEGER(1)), two = make<c::Literal>(d::Value::INTEGER(2));
-    const auto simple = make<c::SimpleCaseStatement>(one, Exprs{two}, c::SimpleCaseStatement::Bodies{body}, empty_body);
-    check(simple->children().size() == 1 && simple->children()[0] == body && simple->else_body() == empty_body && simple->inner_children().empty() &&
-        simple->expressions().to_vector() == Exprs({one, two}), "SIMPLE CASE exposes only bodies as plan children and scalar case/conditions as expressions; else stays hidden");
-    const auto simple_clone = cast<const c::SimpleCaseStatement>(simple->clone());
-    check(simple_clone->else_body() == empty_body && simple_clone->case_variable_expression() == one && simple_clone->fast_equals(*simple),
-        "SIMPLE CASE Product clone retains unrelated hidden else and expression identity");
-    const auto alias_else = make<c::SimpleCaseStatement>(one, Exprs{two}, c::SimpleCaseStatement::Bodies{body}, body);
-    const auto alias_clone = cast<const c::SimpleCaseStatement>(alias_else->clone());
-    check(alias_clone->else_body() != body && alias_clone->else_body() != alias_clone->conditional_bodies()[0] && alias_clone->fast_equals(*alias_else),
-        "SIMPLE CASE hidden else equal to a current child is cloned independently under source containsChild membership");
-    const auto new_case = make<c::Literal>(d::Value::INTEGER(3));
-    const auto mapped_simple = cast<const c::SimpleCaseStatement>(simple->map_expressions([&](const Expr &expression) { return expression == one ? Expr(new_case) : expression; }));
-    check(mapped_simple->case_variable_expression() == new_case && mapped_simple->condition_expressions()[0] == two && mapped_simple->else_body() == empty_body,
-        "SIMPLE CASE expression rewrite retains plan metadata and slot order");
-    rejects([&] { make<c::SimpleCaseStatement>(one, Exprs{}, c::SimpleCaseStatement::Bodies{}, c::PlanningBorrow<const c::CompoundBody>{}); }, "requires nonempty conditions");
-    for (const Ptr &plan : {Ptr(handler), Ptr(while_statement), Ptr(repeat), Ptr(loop), Ptr(for_statement), Ptr(if_statement), Ptr(searched), Ptr(simple)}) {
-        const auto clone = plan->clone();
-        check(dynamic_cast<const c::CompoundPlanStatement *>(&*plan) && plan->output().empty() && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code() &&
-            plan->as_code() == clone->as_code(), "control-statement clone/hash/complete diagnostic preserves actual source Product independently of runtime execution");
-    }
-}
-
 class DescriptionExternalRunner final : public lemo::execution::command::ExternalCommandRunner {
     using GCArgs = std::tuple<>;
     friend struct c::NodeFactory<DescriptionExternalRunner>;
@@ -6018,5 +5829,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();show_views_description_contracts();distribution_and_observation_contracts();cte_description_contracts();drop_temp_view_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();show_views_description_contracts();distribution_and_observation_contracts();cte_description_contracts();drop_temp_view_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();text_command_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

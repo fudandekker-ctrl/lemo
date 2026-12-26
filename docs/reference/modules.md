@@ -1550,11 +1550,6 @@ collation self-type 沿既有 v2_view_commands.hpp。execution 的
 避免两个 Command/GC 根。读取 AnalysisContext 快照沿既有 execution→optimizer→analysis
 依赖，不加 plans→analysis 实现依赖、模块边或上下文持久捕获。
 
-`plans/logical/sql_scripting_control_descriptions.hpp` 同归 `lemo_catalyst_plans`，
-复用原 SQL scripting 描述与 Command/LogicalPlan 根；CompoundPlanStatement 为 self-type
-接口，CompoundPlanNode 仅是普通 LP 的 C++ 组合基类。可变条件 map/set 为受管纯元数据，
-没有解释器、Row/value serde、外部 Throwable owner 或 analysis/execution 实现依赖。
-
 两个已有文本命令的 LP 独立构造、opaque plugin 字段与无后端拒绝归 `lemo_spark_execution` 的 `command/explain_command.hpp/.cpp`、`external_command_executor.hpp/.cpp`；没有新增模块依赖。合同和验证边界见 [LP 命令描述](catalyst-logical-plan.md#explaincommand-与-externalcommandexecutor-描述)。
 
 `catalyst/analysis/partition_spec.hpp` 与 `catalyst/plans/logical/v2_partition_commands.hpp` 归 `lemo_catalyst_plans`；PartitionSpec 的 identity 复用既有 LocalRelationData 受管只读原生存储，六个命令仅声明表达式与表 child，不新增 analysis 实现依赖、InternalRow runtime 或分区写入执行。见 [V2 分区 LP](catalyst-logical-plan.md#v2partitioncommand-与六个分区描述)。
