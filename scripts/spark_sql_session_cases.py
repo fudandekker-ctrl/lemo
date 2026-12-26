@@ -628,6 +628,9 @@ def check_comparison_domain(binary, settings, enabled, groups):
     plan = '\n'.join(run(f"EXPLAIN {window}"))
     dialect = 'spark_4_0_1_rtrim_v1' if enabled else 'spark_4_0_1_v1'
     assert f'udf_policy dialect={dialect} ' in plan, plan
+    key = 'rtrim_space' if enabled else 'native_collation'
+    assert (f'comparison_policy plain_varchar equality={key} ordering={key} hash={key} '
+            'default_null_order=low') in plan, plan
     assert_two_bucket_hash_input(plan, 'region_window ')
     partitions = run(window)
     assert sorted(partitions) == sorted(f'{i}\t{min(g)}\t{len(g)}' for g in groups for i in g), (mode, partitions)

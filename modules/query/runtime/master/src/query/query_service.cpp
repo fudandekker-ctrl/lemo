@@ -51,6 +51,31 @@
 namespace lemo {
 using namespace cluster_protocol;
 namespace fs = std::filesystem;
+namespace {
+const char *comparison_key_name(ComparisonKeyPolicy policy) {
+    switch (policy) {
+    case ComparisonKeyPolicy::NativeCollation: return "native_collation";
+    case ComparisonKeyPolicy::RtrimSpace: return "rtrim_space";
+    }
+    throw std::invalid_argument("unknown comparison key policy");
+}
+
+void describe_comparison_policy(std::string &description, const ComparisonPolicy &policy) {
+    description += "comparison_policy plain_varchar equality=";
+    description += comparison_key_name(policy.equality);
+    description += " ordering=";
+    description += comparison_key_name(policy.ordering);
+    description += " hash=";
+    description += comparison_key_name(policy.hash);
+    description += " default_null_order=";
+    switch (policy.null_order) {
+    case NullOrderPolicy::FromPlan: description += "from_plan\n"; break;
+    case NullOrderPolicy::Low: description += "low\n"; break;
+    case NullOrderPolicy::High: description += "high\n"; break;
+    }
+}
+} // namespace
+
 struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Request {
         std::string id, principal, cursor, operation;
@@ -1293,7 +1318,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
                 if(compiled.lifecycle)compiled.lifecycle->finish(false);
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-                const auto marker = query_dialect_profile(plan.dialect).marker;
+                const auto &profile = query_dialect_profile(plan.dialect);
+                const auto marker = profile.marker;
                 description += "udf_policy dialect=";
                 description += marker.empty() ? "default" : marker;
                 description += plan.spark_ansi ? " source=spark.sql.ansi.enabled" :
@@ -1303,6 +1329,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 case DivisionPolicy::Null: description += " division=null\n"; break;
                 case DivisionPolicy::Error: description += " division=error\n"; break;
                 }
+                describe_comparison_policy(description, profile.comparison);
                 description += compiled.udf_bindings;
                 description += describe_plan(*inspected);
             } catch (const RangeSamplingRequired &pending) {

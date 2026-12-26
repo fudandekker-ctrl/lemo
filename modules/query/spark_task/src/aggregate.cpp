@@ -104,7 +104,7 @@ std::optional<uint32_t> native_grouping_representative_key(d::Connection &connec
     source=[&](c::Expression::Ptr expression,execution::SparkPlan::Ptr child)->c::Expression::Ptr {
         while (const auto alias=access.cast<const c::Alias>(expression)) expression=alias->child();
         if (const auto key = access.cast<const c::CollationKey>(expression)) {
-            if (!native_dialect_transforms_key(*connection.context, key->child()->data_type())) return {};
+            if (!native_dialect_transforms_key(*connection.context, key->child()->data_type(), ComparisonKeyUse::Hash)) return {};
             (void)restore_native_collation_key(connection, *key);
             return key->child();
         }

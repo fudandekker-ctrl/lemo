@@ -1167,7 +1167,7 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
         });
         if (found != replacements.end()) { groups.push_back(found->key); continue; }
         c::Expression::Ptr key;
-        if (native_dialect_transforms_key(*connection.context, group->data_type())) {
+        if (native_dialect_transforms_key(*connection.context, group->data_type(), ComparisonKeyUse::Hash)) {
             // Carry the same binary domain as Join through Partial, Hash
             // Exchange and Final. Only First below consumes the original value.
             key = bind_native_collation_key(connection, c::NodeFactory<c::CollationKey>::make(access, group));
@@ -1182,7 +1182,7 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
         if (!group->nullable()) representative = c::NodeFactory<c::KnownNotNull>::make(access, representative);
         replacements.push_back({group,key,representative}); groups.push_back(key);
     }
-    const bool prepare_counts = native_dialect_transforms_key(*connection.context, d::LogicalType::VARCHAR);
+    const bool prepare_counts = native_dialect_transforms_key(*connection.context, d::LogicalType::VARCHAR, ComparisonKeyUse::Hash);
     if (replacements.empty() && !prepare_counts) return aggregate;
     bool changed = !replacements.empty();
     std::function<c::Expression::Ptr(const c::Expression::Ptr &)> rewrite;
@@ -1194,7 +1194,7 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
                     call->filter() || native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments)
                 return node;
             const auto input = access.cast<const c::AttributeReference>(call->aggregate_function()->children()[0]);
-            if (!input || !native_dialect_transforms_key(*connection.context, input->data_type())) return node;
+            if (!input || !native_dialect_transforms_key(*connection.context, input->data_type(), ComparisonKeyUse::Hash)) return node;
 
             // COUNT consumes only the nullness of its deduplicated input.
             // Bind it to the same NULL-preserving key AggUtils will project,

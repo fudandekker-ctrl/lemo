@@ -404,21 +404,21 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         // slot; raw source columns and Window results cannot escape scope.
         // Extract computed keys into the child Project before Window.
         // Foldable keys remain ordinary standard literals, as in Spark.
-        const auto key_attribute=[&](const Expression &key) {
+        const auto key_attribute=[&](const Expression &key, ComparisonKeyUse use) {
             require(bool(key),"Catalyst ingress Window key is missing");
             auto value = scalar(key, input);
             // Prepare once before partition distribution, SortOrder and
             // RankLike capture their slots. Payloads still use the source.
-            if (native_dialect_transforms_key(*connection_.context, value->data_type()))
+            if (native_dialect_transforms_key(*connection_.context, value->data_type(), use))
                 value = bind_native_collation_key(connection_, c::NodeFactory<c::CollationKey>::make(access, value));
             return extract_argument(value);
         };
         c::Expression::Children partitions;
-        for (const auto &key:call.partitions) partitions.push_back(key_attribute(key));
+        for (const auto &key:call.partitions) partitions.push_back(key_attribute(key, ComparisonKeyUse::Hash));
         c::SortOrder::Ordering orders;
         c::Expression::Children internal_order;
         for (const auto &key:call.order) {
-            auto attribute=key_attribute(key.expression);
+            auto attribute=key_attribute(key.expression, ComparisonKeyUse::Ordering);
             // PG exports typed temporal literals as a cast of their canonical
             // text. Prove a successful conversion before treating the key
             // as a literal. A failed conversion keeps its original expression.

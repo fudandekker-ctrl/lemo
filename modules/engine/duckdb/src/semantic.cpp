@@ -334,16 +334,16 @@ d::unique_ptr<d::Expression> bind_native_cast(d::Connection &connection,
     });
     return result;
 }
-bool native_dialect_transforms_key(d::ClientContext &context, const d::LogicalType &type) {
+bool native_dialect_transforms_key(d::ClientContext &context, const d::LogicalType &type, ComparisonKeyUse use) {
     return type.id() == d::LogicalTypeId::VARCHAR && d::StringType::GetCollation(type).empty() &&
-        dialect_profile(binding_dialect(context)).keys == ComparisonKeyPolicy::RtrimSpace;
+        dialect_profile(binding_dialect(context)).comparison.key(use) == ComparisonKeyPolicy::RtrimSpace;
 }
 namespace {
 // Spark 4.0.1 UTF8String::trimRight skips only U+0020. The unary DuckDB
 // overload removes all Unicode space separators. Bind the fixed binary
 // overload and leave the SQL value in its original slot for projection.
-bool apply_dialect_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key) {
-    if (!native_dialect_transforms_key(context, key->GetReturnType())) return false;
+bool apply_dialect_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key, ComparisonKeyUse use) {
+    if (!native_dialect_transforms_key(context, key->GetReturnType(), use)) return false;
     auto function = *d::RtrimFun::GetFunctions().GetFunctionByOffset(1);
     function.SetName("rtrim");
     d::vector<d::unique_ptr<d::Expression>> arguments;
@@ -354,11 +354,11 @@ bool apply_dialect_key(d::ClientContext &context, d::unique_ptr<d::Expression> &
     return true;
 }
 } // namespace
-bool apply_native_comparison_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key) {
+bool apply_native_comparison_key(d::ClientContext &context, d::unique_ptr<d::Expression> &key, ComparisonKeyUse use) {
     require(key && key->GetReturnType().IsComplete(), "native comparison key is missing or incomplete");
     // Keep the type alive when the binder replaces the input expression.
     const auto type = key->GetReturnType();
-    const bool transformed = apply_dialect_key(context, key);
+    const bool transformed = apply_dialect_key(context, key, use);
     return d::ExpressionBinder::PushCollation(context, key, type) || transformed;
 }
 d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d::unique_ptr<d::Expression> left,
@@ -371,8 +371,13 @@ d::unique_ptr<d::Expression> bind_native_comparison(d::Connection &connection, d
         require(d::BoundComparisonExpression::IsComparison(operation), "invalid native comparison operation");
         const auto common = d::BoundComparisonExpression::BindComparison(*connection.context, type, type, operation);
         require(common.EqualsIncludingCollation(type), "native comparison requires explicit operand casts");
-        apply_native_comparison_key(*connection.context, left);
-        apply_native_comparison_key(*connection.context, right);
+        const bool ordering = operation == d::ExpressionType::COMPARE_LESSTHAN ||
+            operation == d::ExpressionType::COMPARE_LESSTHANOREQUALTO ||
+            operation == d::ExpressionType::COMPARE_GREATERTHAN ||
+            operation == d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+        const auto use = ordering ? ComparisonKeyUse::Ordering : ComparisonKeyUse::Equality;
+        apply_native_comparison_key(*connection.context, left, use);
+        apply_native_comparison_key(*connection.context, right, use);
         result = d::BoundComparisonExpression::Create(operation,std::move(left),std::move(right));
     });
     return result;
@@ -391,7 +396,7 @@ d::unique_ptr<d::Expression> bind_native_in(d::Connection &connection,
         auto binder = d::Binder::CreateBinder(*connection.context);
         NativeInBinder in_binder(*binder, *connection.context);
         // ResolveOperatorType already pushes DuckDB collation for IN.
-        for (auto &child : children) apply_dialect_key(*connection.context, child);
+        for (auto &child : children) apply_dialect_key(*connection.context, child, ComparisonKeyUse::Equality);
         const auto result_type = in_binder.prepare(children);
         auto in = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::COMPARE_IN, result_type);
         in->GetChildrenMutable() = std::move(children);

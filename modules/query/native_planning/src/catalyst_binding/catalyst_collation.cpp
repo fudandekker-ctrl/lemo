@@ -48,7 +48,7 @@ namespace {
 d::unique_ptr<d::Expression> raw_key(d::Connection &connection,const d::LogicalType &type) {
     if(type.id()!=d::LogicalTypeId::VARCHAR)throw std::invalid_argument("native CollationKey requires VARCHAR");
     d::unique_ptr<d::Expression> result=d::make_uniq<d::BoundReferenceExpression>(type,0);
-    connection.context->RunFunctionInTransaction([&]{apply_native_comparison_key(*connection.context, result);});
+    connection.context->RunFunctionInTransaction([&]{apply_native_comparison_key(*connection.context, result, ComparisonKeyUse::Equality);});
     return result;
 }
 d::unique_ptr<d::Expression> key_template(d::Connection &connection,const c::AnnotatedType &input) {

@@ -7,7 +7,7 @@ namespace lemo {
 duckdb::unique_ptr<duckdb::Expression> prepare_native_order_key(duckdb::Connection &connection,duckdb::unique_ptr<duckdb::Expression> key) {
     if (!key) throw std::invalid_argument("null native order key");
     connection.context->RunFunctionInTransaction([&] {
-        apply_native_comparison_key(*connection.context, key);
+        apply_native_comparison_key(*connection.context, key, ComparisonKeyUse::Ordering);
         duckdb::TypeVisitor::VisitReplace(key->GetReturnType(),[](const duckdb::LogicalType &part) {
             // Nested empty collections need their own dispatch: the enclosing
             // zero-row kernel does not visit value-dependent child elements.

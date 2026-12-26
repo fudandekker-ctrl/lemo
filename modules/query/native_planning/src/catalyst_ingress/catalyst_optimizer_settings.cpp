@@ -265,7 +265,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             return bind_native_concat(*std::get<0>(stored).get().get(), std::move(children), original.function()->kind());
         });
     native.like_simplification.exact_like_is_equality =
-        !native_dialect_transforms_key(*connection_lease.get()->context, duckdb::LogicalType::VARCHAR);
+        !native_dialect_transforms_key(*connection_lease.get()->context, duckdb::LogicalType::VARCHAR, ComparisonKeyUse::Equality);
     native.like_simplification.validate_source = decltype(native.like_simplification.validate_source)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
             const auto connection = std::get<0>(stored).get().get();

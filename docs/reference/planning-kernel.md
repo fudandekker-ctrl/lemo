@@ -38,12 +38,12 @@ NativeExpressionSnapshot 是内部编译值，不是行数据 codec。内部 v3 
 ```cpp
 {SqlDialect::Spark, "spark_4_0_1_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
     TextLengthPolicy::Length, BothTrimPolicy::UnicodeSpaceSeparator,
-    SinglePairCorrelation::Null, ComparisonKeyPolicy::NativeCollation},
+    SinglePairCorrelation::Null, spark_comparison},
 ```
 
 1. 身份和标记决定查询及冻结环境的版本，后端模式只用于设置和校验连接。两个读取入口共用 `marked_dialect_profile`，仅缺少标记的旧格式使用 Default。新增标记仍需单独评审协议、前端及旧端拒绝行为。既有版本的含义不能就地改变。
 2. 优先选择已有策略。各函数族用 `DialectSet::where` 在编译期生成适用集合，例如 [文本 LENGTH](../../modules/query/native_planning/src/catalyst_binding/catalyst_string_unary.cpp) 读取 `text_length`，[CORR](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp) 读取 `single_pair`。同一方言在不同函数族可与不同方言共享实现。BLOB 长度和显式指定的单对策略仍由输入域决定。新函数的原生入口、回调和绑定状态归函数族，共享表仅声明需要跨方言选择的策略。
-3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 从连接身份选择 `keys`。显式 collation 优先。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
+3. [比较键入口](../../modules/engine/duckdb/src/semantic.cpp) 按冻结的连接身份取得 `profile`，通过 `profile.comparison.key(use)` 为相等、排序或 Hash 选择键。显式 collation 优先。Spark 前端仅在省略 NULLS 时调用 `profile.comparison.default_nulls_first(descending)`，执行端使用已绑定顺序。普通 VARCHAR 按策略准备，随后由 DuckDB 2.0.0 `ExpressionBinder::PushCollation` 应用会话默认值。依据为 `bind_comparison_expression.cpp`、`collation_binding.cpp`、`test_default_collations.test` 和 `dialect_compatibility_mode.test`。新增比较规则须同时证明比较、排序、分组、分区和窗口的相容性，不能仅修改某个算子的字符串比较。
 4. 用 `native_query_contract`、`engine_contract` 检查标记、配置和恢复拒绝，用 `spark_command_exec`、`catalyst_query_ingress` 检查候选覆盖与实际绑定，再核对相关前端、键路由和 Worker 重试。测试按实际影响扩展。
 
 PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB 2.0.0 的 `length` 别名，提供独立的目录入口选择，计算内核仍共享。PG 17.4 的 `exec_parse_message`、`exec_bind_message` 和 `prepare.sql` 为分析与绑定分离的参考。这里保持 PG 已确定的类型和权限，不承诺 PostgreSQL 计算语义等价。
@@ -166,6 +166,20 @@ EXPLAIN 在已完成的读计划中显示方言、策略来源以及准入检查
 上游依据为 Spark 4.0.1 的 `Corr.scala`、`collect.scala`、`interfaces.scala`、`AggUtils.scala` 和 `DataFrameAggregateSuite.scala`。沿用绑定期确定统计策略、集合键要求二进制稳定、Partial 和 Final 分工。DuckDB 2.0.0 的 `src/function/scalar/system/aggregate_export.cpp`、`test_corr_state_export.test` 和 `test_corr.test` 覆盖状态重绑定与相关系数语义。Lemo 复用原生状态和本仓补丁中的单对策略，不移植 Spark 缓冲区。新增场景归 `catalyst_native_aggregate`、`native_aggregate_state_binding`、`catalyst_query_ingress` 和 Spark CLI，本地 Debug 回归通过。
 
 DuckDB 2.0.0 的 `extension/core_functions/scalar/blob/encode.cpp`、`src/function/scalar/string/length.cpp` 和 `extension/core_functions/aggregate/algebraic/` 提供原生计算。对照上游 `encode.test`、`test_length.test`、`test_corr.test`、`test_stddev.test` 的输入与错误边界。Lemo 负责登记已支持的语义入口和复核冻结定义。Join 与 Shuffle 沿用 DuckDB 的 Hash 合同，对照 `src/execution/join_hashtable.cpp` 的首列 Hash 和后续列 CombineHash。
+
+**比较策略**
+
+方言在 `DialectProfile::comparison` 中选择 `ComparisonPolicy`。例如 `spark_rtrim_comparison` 使用 `ComparisonPolicy::shared(ComparisonKeyPolicy::RtrimSpace, NullOrderPolicy::Low)`。新增方言可直接复用同一声明。三个用途在编译期必须选择相同的键规则。只有这样，分桶和等值 Join 才能复用同一键，窗口并列与分组也能共享等价类。Hash 只用于路由，碰撞后仍需按键比较。
+
+| 用途 | 读取策略的路径 |
+|---|---|
+| Equality | 等号、NULL 安全等号、IN、共享的 CollationKey |
+| Ordering | 大小比较、ORDER BY、窗口排序 |
+| Hash | 分组、去重、窗口分区和直接 Hash 路由资格 |
+
+`Low` 表示省略 NULLS 时升序 NULL 在前、降序 NULL 在后。`High` 的顺序相反，现有方言尚未选用。Spark 两种模式共享 `Low`，显式 NULLS FIRST 或 LAST 优先，普通和窗口排序都把最终顺序保存在查询中。PG 和旧查询选择 `FromPlan`，直接消费已绑定顺序。普通等号遇 NULL 仍返回 UNKNOWN，NULL 安全等号把两个 NULL 视为相等，分组把 NULL 放入同一类，COUNT 参数中的 NULL 不计数。排序默认值不会改变这些规则。
+
+完成规划的 EXPLAIN 用 `comparison_policy plain_varchar` 显示三类键的声明和 NULL 默认来源。该行描述方言对普通 VARCHAR 的策略，不能据此推断某列的显式 collation、最终 NULL 顺序或实际分桶数量。无需新增 Task 字段。依据为 Spark 4.0.1 的 SortOrder、DataFrameSuite、DataFrameWindowFunctionsSuite 和 DuckDB 2.0.0 的 collation_binding.cpp、bind_comparison_expression.cpp、vector_hash.cpp、test_default_collations.test。原生绑定和计算仍归 DuckDB。
 
 **比较键与分桶。** [比较绑定](../../modules/engine/duckdb/src/semantic.cpp)、[排序](../../modules/engine/duckdb/src/order.cpp)、[分组](../../modules/engine/duckdb/src/grouping.cpp)和 [Join 键](../../modules/query/native_planning/src/catalyst_binding/catalyst_collation.cpp)通过 `apply_native_comparison_key` 使用同一查询环境。未标记、默认 Spark 和 PG 的普通二进制 VARCHAR 保留前导和尾随空格，`nocase` 不负责去空格。未实现 PG 定长字符填充。
 

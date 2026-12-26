@@ -854,7 +854,7 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
             // The existing computed-sort preparation projects this binary
             // key once for range sampling, local ordering and TopK. Sort
             // the original alias's key while returning its unmodified value.
-            if (native_dialect_transforms_key(*connection_.context, ordering->data_type()))
+            if (native_dialect_transforms_key(*connection_.context, ordering->data_type(), ComparisonKeyUse::Ordering))
                 ordering = bind_native_collation_key(connection_,
                     c::NodeFactory<c::CollationKey>::make(access, ordering));
             order.push_back(c::NodeFactory<c::SortOrder>::make(access, ordering,

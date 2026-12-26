@@ -38,7 +38,7 @@ static bool grouping_key_attributes(duckdb::Connection &connection, const c::Log
         const auto &facts = equality->native_binding();
         if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
             throw std::invalid_argument("set-operation equality is inconsistent or observable");
-        if (allow_dialect_key && native_dialect_transforms_key(*connection.context, type)) {
+        if (allow_dialect_key && native_dialect_transforms_key(*connection.context, type, ComparisonKeyUse::Hash)) {
             // Probe the same snapshot-producing binder as the later Aggregate.
             // Never authorize raw VARCHAR routing for a transformed key.
             (void)bind_native_collation_key(connection, c::NodeFactory<c::CollationKey>::make(access, key));

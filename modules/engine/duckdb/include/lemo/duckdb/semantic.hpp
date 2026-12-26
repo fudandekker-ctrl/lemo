@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lemo/common/sql_dialect.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/expression.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
@@ -99,11 +100,13 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_array_item(
     duckdb::unique_ptr<duckdb::Expression> ordinal,
     const std::vector<duckdb::LogicalType> &input_types, bool fail_on_error);
 // Does the dialect itself require a computed key before native collation?
-bool native_dialect_transforms_key(duckdb::ClientContext &, const duckdb::LogicalType &);
+bool native_dialect_transforms_key(duckdb::ClientContext &, const duckdb::LogicalType &,
+    ComparisonKeyUse use);
 // Within the caller's binding transaction, apply the effective comparison
 // key once. Explicit collation overrides the dialect default. DuckDB
 // resolves collation and computes the key separately from the original value.
-bool apply_native_comparison_key(duckdb::ClientContext &, duckdb::unique_ptr<duckdb::Expression> &);
+bool apply_native_comparison_key(duckdb::ClientContext &, duckdb::unique_ptr<duckdb::Expression> &,
+    ComparisonKeyUse);
 // Can an unprepared input slot be used directly for equality-based routing?
 // A negative result requires a materialized comparison key or another plan.
 bool native_direct_hash_key(duckdb::Connection &, const duckdb::LogicalType &);

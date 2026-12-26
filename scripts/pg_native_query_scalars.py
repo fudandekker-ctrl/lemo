@@ -67,6 +67,8 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         assert not errors, errors
         plan = '\n'.join(row[0] for row in lines)
         assert 'udf_policy dialect=postgres_17_4_v1 ' in plan, plan
+        assert ('comparison_policy plain_varchar equality=native_collation ordering=native_collation '
+                'hash=native_collation default_null_order=from_plan') in plan, plan
         assert 'udf logical=TRIM physical=main.trim kernel=Expression inputs=VARCHAR' in plan.splitlines(), plan
         assert 'udf logical=TRIM physical=main.trim kernel=Template inputs=VARCHAR,VARCHAR' in plan.splitlines(), plan
         expected = Counter({('\u00a0x\u2003', 'x', ' \u00a0x\u2003 '): 5, (None, None, None): 1})

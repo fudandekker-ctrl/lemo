@@ -9,7 +9,7 @@ PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &connec
     if (!key || !key->GetReturnType().IsComplete()) throw std::invalid_argument("native grouping key is missing or incomplete");
     bool requires_representative = false;
     connection.context->RunFunctionInTransaction([&] {
-        requires_representative = apply_native_comparison_key(*connection.context, key);
+        requires_representative = apply_native_comparison_key(*connection.context, key, ComparisonKeyUse::Hash);
         duckdb::TypeVisitor::VisitReplace(key->GetReturnType(), [](const duckdb::LogicalType &part) {
             duckdb::Vector input(part, duckdb::idx_t(0)), hashes(duckdb::LogicalType::HASH, duckdb::idx_t(0));
             duckdb::VectorOperations::Hash(input, hashes, 0);

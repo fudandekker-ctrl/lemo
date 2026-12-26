@@ -195,6 +195,52 @@ TEST_F(EngineContract, InvalidDialectEnvelopeCannotChangeTheTargetSession) {
     EXPECT_THROW(freeze_native_binding_environment(connection), std::invalid_argument);
 }
 
+TEST_F(EngineContract, ComparisonPoliciesRequireCompatibleDomains) {
+    using Key = ComparisonKeyPolicy;
+    using Nulls = NullOrderPolicy;
+    constexpr auto native = Key::NativeCollation;
+    constexpr auto trimmed = Key::RtrimSpace;
+    static_assert(!ComparisonPolicy{trimmed, native, trimmed, Nulls::Low}.valid());
+    static_assert(!ComparisonPolicy{trimmed, trimmed, native, Nulls::Low}.valid());
+    static_assert(!ComparisonPolicy::shared(static_cast<Key>(255), Nulls::Low).valid());
+    static_assert(!ComparisonPolicy::shared(native, static_cast<Nulls>(255)).valid());
+    const auto &pg = dialect_profile(SqlDialect::Postgres).comparison;
+    EXPECT_THROW(pg.default_nulls_first(false), std::invalid_argument);
+    EXPECT_THROW(pg.key(static_cast<ComparisonKeyUse>(255)), std::invalid_argument);
+    constexpr auto high = ComparisonPolicy::shared(native, Nulls::High);
+    static_assert(!high.default_nulls_first(false) && high.default_nulls_first(true));
+}
+
+TEST_F(EngineContract, RecoveredComparisonKeysAgreeForEqualityOrderingAndHash) {
+    for (auto dialect : {SqlDialect::Default, SqlDialect::Spark, SqlDialect::Postgres, SqlDialect::SparkRtrim}) {
+        SCOPED_TRACE(static_cast<int>(dialect));
+        d::Connection origin(database), worker(database);
+        if (dialect != SqlDialect::Default) configure_binding_dialect(origin, dialect);
+        freeze_native_binding_environment(origin);
+        adopt_native_binding_environment(worker, capture_native_binding_environment(origin));
+        const bool trim = dialect == SqlDialect::SparkRtrim;
+        for (auto use : {ComparisonKeyUse::Equality, ComparisonKeyUse::Ordering, ComparisonKeyUse::Hash}) {
+            EXPECT_EQ(native_dialect_transforms_key(*worker.context, d::LogicalType::VARCHAR, use), trim);
+            EXPECT_FALSE(native_dialect_transforms_key(*worker.context, d::LogicalType::VARCHAR_COLLATION("binary"), use));
+            EXPECT_FALSE(native_dialect_transforms_key(*worker.context, d::LogicalType::BLOB, use));
+        }
+        const auto compare = [&](d::ExpressionType operation, d::Value a, d::Value b) {
+            auto bound = bind_native_comparison(worker, value(std::move(a)), value(std::move(b)), operation);
+            return evaluate_native_constant(worker, *bound);
+        };
+        EXPECT_EQ(compare(d::ExpressionType::COMPARE_EQUAL, d::Value("a"), d::Value("a ")), d::Value::BOOLEAN(trim));
+        EXPECT_EQ(compare(d::ExpressionType::COMPARE_LESSTHAN, d::Value("a"), d::Value("a ")), d::Value::BOOLEAN(!trim));
+        const d::Value nil(d::LogicalType::VARCHAR);
+        EXPECT_TRUE(compare(d::ExpressionType::COMPARE_EQUAL, nil, nil).IsNull());
+        EXPECT_EQ(compare(d::ExpressionType::COMPARE_NOT_DISTINCT_FROM, nil, nil), d::Value::BOOLEAN(true));
+        const auto order = prepare_native_order_key(worker, value(d::Value("a ")));
+        const auto group = prepare_native_grouping_key(worker, value(d::Value("a ")));
+        EXPECT_EQ(evaluate_native_constant(worker, *order), d::Value(trim ? "a" : "a "));
+        EXPECT_EQ(evaluate_native_constant(worker, *group.key), d::Value(trim ? "a" : "a "));
+        EXPECT_EQ(native_direct_hash_key(worker, d::LogicalType::VARCHAR), !trim);
+    }
+}
+
 TEST_F(EngineContract, RecoveredComparisonKeysUseTheProfileAndFrozenCollation) {
     for (auto dialect : {SqlDialect::Default, SqlDialect::Spark, SqlDialect::Postgres}) {
         SCOPED_TRACE(static_cast<int>(dialect));

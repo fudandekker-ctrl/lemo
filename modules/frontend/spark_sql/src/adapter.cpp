@@ -403,6 +403,10 @@ bool integer_group_key(const Projection &key) {
         key.literal->type.kind == LogicalTypeId::Integer;
 }
 
+NativeQueryDialect spark_dialect(bool rtrim_enabled) {
+    return rtrim_enabled ? NativeQueryDialect::Spark401RtrimV1 : NativeQueryDialect::Spark401V1;
+}
+
 class Parser {
 public:
     Parser(std::string_view sql, SessionOptions &options, const SessionViews *views = nullptr)
@@ -3097,10 +3101,13 @@ private:
     std::pair<bool, bool> sort_direction() {
         const bool descending = keyword("DESC");
         if (!descending) keyword("ASC");
-        bool nulls_first = !descending;
+        bool nulls_first;
         if (keyword("NULLS")) {
             nulls_first = keyword("FIRST");
             if (!nulls_first && !keyword("LAST")) fail("expected FIRST or LAST after NULLS");
+        } else {
+            const auto dialect = spark_dialect(options_.rtrim_enabled.value_or(false));
+            nulls_first = query_dialect_profile(dialect).comparison.default_nulls_first(descending);
         }
         return {descending, nulls_first};
     }
@@ -7212,7 +7219,7 @@ BoundQuery bind_query(const Query &statement, const std::vector<SourceBinding> &
         std::optional<bool> ansi_enabled, bool rtrim_enabled) {
     BoundQuery result;
     auto &query = result.query;
-    query.dialect = rtrim_enabled ? NativeQueryDialect::Spark401RtrimV1 : NativeQueryDialect::Spark401V1;
+    query.dialect = spark_dialect(rtrim_enabled);
     query.spark_ansi = ansi_enabled;
     query.relational.emplace();
     std::optional<std::string> query_timestamp;

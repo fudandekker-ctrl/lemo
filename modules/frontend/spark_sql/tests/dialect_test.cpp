@@ -18,6 +18,29 @@ TEST(SparkSqlDialect, SelectAndInsertCarryTheSameCompatibilityRequest) {
     auto write = bind_insert(bind_query(insert.query, {}), std::move(target), insert);
     EXPECT_EQ(decode_statement(encode_statement(write)).query.dialect, NativeQueryDialect::Spark401V1);
 }
+TEST(SparkSqlDialect, NullOrderDefaultsAndOverridesSurviveQueryEncoding) {
+    for (const bool trim : {false, true}) {
+        SessionOptions options;
+        options.rtrim_enabled = trim;
+        std::string_view sql = "SELECT k, ROW_NUMBER() OVER (ORDER BY k DESC, k NULLS LAST) AS rn "
+            "FROM VALUES (1), (NULL) AS t(k) ORDER BY k, k DESC NULLS FIRST";
+        const auto next = parse_next(sql, options, {});
+        ASSERT_TRUE(next && std::holds_alternative<Query>(*next));
+        const auto read = bind_query(std::get<Query>(*next), {}, options.ansi_enabled, trim);
+        const auto decoded = decode_native_query(encode_native_query(read.query));
+        EXPECT_EQ(decoded.dialect, trim ? NativeQueryDialect::Spark401RtrimV1 : NativeQueryDialect::Spark401V1);
+        const auto &block = decoded.native_blocks.at(decoded.native_root - 1);
+        ASSERT_EQ(block.order.size(), 2U);
+        EXPECT_TRUE(block.order[0].nulls_first);
+        EXPECT_TRUE(block.order[1].nulls_first);
+        ASSERT_EQ(block.windows.size(), 1U);
+        const auto &window = block.windows.front();
+        ASSERT_EQ(window.order.size(), 2U);
+        EXPECT_FALSE(window.order[0].nulls_first);
+        EXPECT_FALSE(window.order[1].nulls_first);
+    }
+}
+
 TEST(SparkSqlDialect, SessionArithmeticAppliesToReadAndWriteUntilReset) {
     SessionOptions options;
     std::string_view sql = "SET spark.sql.ansi.enabled=false; SELECT 9 / 0; INSERT INTO target SELECT 3 AS n;"

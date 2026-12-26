@@ -16,6 +16,44 @@ enum class BothTrimPolicy : uint8_t { UnicodeSpaceSeparator, AsciiSpace };
 enum class SinglePairCorrelation : uint8_t { Native, Null };
 enum class ComparisonKeyPolicy : uint8_t { NativeCollation, RtrimSpace };
 
+// Plain VARCHAR domains. A prepared key can serve joins, partitioning and
+// window peers only when all three operations agree on equivalence classes.
+// No cross-domain equivalence has been certified yet.
+enum class ComparisonKeyUse : uint8_t { Equality, Ordering, Hash };
+enum class NullOrderPolicy : uint8_t { FromPlan, Low, High };
+struct ComparisonPolicy {
+    ComparisonKeyPolicy equality;
+    ComparisonKeyPolicy ordering;
+    ComparisonKeyPolicy hash;
+    NullOrderPolicy null_order;
+
+    static constexpr ComparisonPolicy shared(ComparisonKeyPolicy key, NullOrderPolicy null_order) {
+        return {key, key, key, null_order};
+    }
+    constexpr bool valid() const {
+        return equality <= ComparisonKeyPolicy::RtrimSpace && equality == ordering && equality == hash &&
+            null_order <= NullOrderPolicy::High;
+    }
+    constexpr ComparisonKeyPolicy key(ComparisonKeyUse use) const {
+        switch (use) {
+        case ComparisonKeyUse::Equality: return equality;
+        case ComparisonKeyUse::Ordering: return ordering;
+        case ComparisonKeyUse::Hash: return hash;
+        }
+        throw std::invalid_argument("unsupported comparison key use");
+    }
+    // Only the frontend resolving an omitted NULLS clause calls this.
+    // The typed plan already carries the final placement for each key.
+    constexpr bool default_nulls_first(bool descending) const {
+        switch (null_order) {
+        case NullOrderPolicy::Low: return !descending;
+        case NullOrderPolicy::High: return descending;
+        case NullOrderPolicy::FromPlan: break;
+        }
+        throw std::invalid_argument("comparison requires a bound NULL order");
+    }
+};
+
 struct DialectProfile {
     SqlDialect id;
     std::string_view marker;
@@ -24,14 +62,14 @@ struct DialectProfile {
     TextLengthPolicy text_length;
     BothTrimPolicy both_trim;
     SinglePairCorrelation single_pair;
-    ComparisonKeyPolicy keys;
+    ComparisonPolicy comparison;
 
     // Require a deliberate choice for each family, including shared defaults.
     constexpr DialectProfile(SqlDialect id, std::string_view marker, DialectBackend backend,
             DialectArithmetic arithmetic, TextLengthPolicy text_length, BothTrimPolicy both_trim,
-            SinglePairCorrelation single_pair, ComparisonKeyPolicy keys)
+            SinglePairCorrelation single_pair, ComparisonPolicy comparison)
         : id(id), marker(marker), backend(backend), arithmetic(arithmetic), text_length(text_length),
-          both_trim(both_trim), single_pair(single_pair), keys(keys) {}
+          both_trim(both_trim), single_pair(single_pair), comparison(comparison) {}
 
     constexpr bool guards_ieee_division() const { return arithmetic != DialectArithmetic::Inherit; }
     constexpr bool supports_spark_ansi() const { return arithmetic == DialectArithmetic::SparkAnsi; }
@@ -40,31 +78,40 @@ struct DialectProfile {
     }
 };
 
+inline constexpr auto bound_comparison = ComparisonPolicy::shared(
+    ComparisonKeyPolicy::NativeCollation, NullOrderPolicy::FromPlan);
+inline constexpr auto spark_comparison = ComparisonPolicy::shared(
+    ComparisonKeyPolicy::NativeCollation, NullOrderPolicy::Low);
+inline constexpr auto spark_rtrim_comparison = ComparisonPolicy::shared(
+    ComparisonKeyPolicy::RtrimSpace, NullOrderPolicy::Low);
+
 inline constexpr DialectProfile dialect_profiles[] = {
     {SqlDialect::Default, {}, DialectBackend::Inherit, DialectArithmetic::Inherit,
         TextLengthPolicy::Length, BothTrimPolicy::UnicodeSpaceSeparator,
-        SinglePairCorrelation::Native, ComparisonKeyPolicy::NativeCollation},
+        SinglePairCorrelation::Native, bound_comparison},
     {SqlDialect::Spark, "spark_4_0_1_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
         TextLengthPolicy::Length, BothTrimPolicy::UnicodeSpaceSeparator,
-        SinglePairCorrelation::Null, ComparisonKeyPolicy::NativeCollation},
+        SinglePairCorrelation::Null, spark_comparison},
     {SqlDialect::Postgres, "postgres_17_4_v1", DialectBackend::None, DialectArithmetic::Checked,
         TextLengthPolicy::CharLength, BothTrimPolicy::AsciiSpace,
-        SinglePairCorrelation::Native, ComparisonKeyPolicy::NativeCollation},
+        SinglePairCorrelation::Native, bound_comparison},
     {SqlDialect::SparkRtrim, "spark_4_0_1_rtrim_v1", DialectBackend::Spark, DialectArithmetic::SparkAnsi,
         TextLengthPolicy::Length, BothTrimPolicy::UnicodeSpaceSeparator,
-        SinglePairCorrelation::Null, ComparisonKeyPolicy::RtrimSpace},
+        SinglePairCorrelation::Null, spark_rtrim_comparison},
 };
 
 constexpr bool valid_dialect_profiles() {
     unsigned index = 0;
     for (const auto &profile : dialect_profiles) {
         const bool unmarked = profile.id == SqlDialect::Default;
+        const bool spark = profile.id == SqlDialect::Spark || profile.id == SqlDialect::SparkRtrim;
         if (static_cast<unsigned>(profile.id) != index++ || profile.marker.empty() != unmarked ||
             (profile.backend == DialectBackend::Inherit) != unmarked ||
             (unmarked && profile.arithmetic != DialectArithmetic::Inherit) ||
             profile.backend > DialectBackend::Spark || profile.arithmetic > DialectArithmetic::SparkAnsi ||
-            profile.both_trim > BothTrimPolicy::AsciiSpace || profile.keys > ComparisonKeyPolicy::RtrimSpace ||
-            profile.supports_spark_ansi() != (profile.id == SqlDialect::Spark || profile.id == SqlDialect::SparkRtrim)) return false;
+            profile.both_trim > BothTrimPolicy::AsciiSpace || !profile.comparison.valid() ||
+            (spark && profile.comparison.null_order == NullOrderPolicy::FromPlan) ||
+            profile.supports_spark_ansi() != spark) return false;
         for (char ch : profile.marker)
             if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9') && ch != '_') return false;
         for (const auto &other : dialect_profiles)
