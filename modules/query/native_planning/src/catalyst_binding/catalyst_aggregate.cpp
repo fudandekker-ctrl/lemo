@@ -1182,12 +1182,31 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
         if (!group->nullable()) representative = c::NodeFactory<c::KnownNotNull>::make(access, representative);
         replacements.push_back({group,key,representative}); groups.push_back(key);
     }
-    if (replacements.empty()) return aggregate;
+    const bool prepare_counts = native_dialect_transforms_key(*connection.context, d::LogicalType::VARCHAR);
+    if (replacements.empty() && !prepare_counts) return aggregate;
+    bool changed = !replacements.empty();
     std::function<c::Expression::Ptr(const c::Expression::Ptr &)> rewrite;
     rewrite = [&](const c::Expression::Ptr &node) -> c::Expression::Ptr {
         // Native BaseSelectBinder::TryBindGroup does not bind group references
         // while inside an existing aggregate (including its FILTER arguments).
-        if (access.cast<const c::AggregateExpression>(node)) return node;
+        if (const auto call = access.cast<const c::AggregateExpression>(node)) {
+            if (!prepare_counts || !call->is_distinct() || call->mode() != c::AggregateMode::Complete ||
+                    call->filter() || native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments)
+                return node;
+            const auto input = access.cast<const c::AttributeReference>(call->aggregate_function()->children()[0]);
+            if (!input || !native_dialect_transforms_key(*connection.context, input->data_type())) return node;
+
+            // COUNT consumes only the nullness of its deduplicated input.
+            // Bind it to the same NULL-preserving key AggUtils will project,
+            // shuffle and deduplicate. Never replace the input of a sibling
+            // value aggregate, or reinterpret a stale COUNT definition.
+            const auto original = access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
+            (void)restore_native_aggregate_function(connection, *original);
+            const auto key = bind_native_collation_key(connection, c::NodeFactory<c::CollationKey>::make(access, input));
+            changed = true;
+            return c::NodeFactory<c::AggregateExpression>::make(access, bind_native_count(connection, key),
+                call->mode(), true, call->filter(), call->result_id());
+        }
         for (const auto &item : replacements)
             if (node->semantic_equals(*item.original)) return item.representative;
         return node->map_children([&](const auto &child){ return rewrite(child); });
@@ -1199,7 +1218,11 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
         if (!named) named = c::NodeFactory<c::Alias>::make(access, expression,output->name(),output->expr_id(),output->qualifier(),output->metadata());
         outputs.push_back(std::move(named));
     }
-    return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),aggregate->child(),aggregate->hint());
+    if (!changed) return aggregate;
+    auto prepared = c::NodeFactory<c::Aggregate>::make(access, std::move(groups), std::move(outputs),
+        aggregate->child(), aggregate->hint());
+    prepared->copy_tags_from(*aggregate);
+    return prepared;
 }
 duckdb::unique_ptr<duckdb::BoundAggregateExpression> restore_native_aggregate_function(duckdb::Connection &connection,
     const catalyst::NativeAggregateFunction &function, bool state) {

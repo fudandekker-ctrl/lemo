@@ -2,6 +2,7 @@
 #include <cmath>
 #include "gtest_runner.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/catalyst/expressions/collation_key.hpp"
 #include "lemo/native_planning/detail/aggregate_restoration.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
@@ -559,6 +560,46 @@ void run() {
     auto extracted=c::PhysicalAggregation::unapply(rewritten);
     check(!extracted->aggregate_expressions.empty(),"native aggregate descriptions feed permanent physical extractor");
 }
+}
+
+TEST(CatalystNativeAggregate, DistinctCountUsesThePreparedDialectKeyOnly) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        d::DuckDB db(nullptr);
+        d::Connection binary(db), trimmed(db);
+        lemo::configure_binding_dialect(binary, lemo::SqlDialect::Spark);
+        lemo::configure_binding_dialect(trimmed, lemo::SqlDialect::SparkRtrim);
+        const auto k = attr("k", d::LogicalType::VARCHAR);
+        const auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+        for (auto *session : {&binary, &trimmed}) {
+            const auto count = lemo::bind_native_count(*session, k);
+            const auto distinct = count->to_aggregate_expression(true);
+            const auto ordinary = count->to_aggregate_expression();
+            const auto plan = planning_node<c::Aggregate>(c::Expression::Children{}, c::Aggregate::AggregateList{
+                planning_node<c::Alias>(distinct, "d"), planning_node<c::Alias>(ordinary, "n")}, input);
+            const auto prepared = lemo::prepare_native_aggregate_grouping(*session, plan);
+            if (session == &binary) {
+                EXPECT_TRUE(prepared == plan);
+                EXPECT_THROW(lemo::prepare_native_aggregate_grouping(trimmed, plan), std::invalid_argument);
+                continue;
+            }
+            ASSERT_TRUE(prepared->resolved());
+            EXPECT_TRUE(prepared->output()[0]->fast_equals(*plan->output()[0]));
+            const auto outputs = prepared->aggregate_expressions();
+            EXPECT_TRUE(planning_cast<const c::Alias>(outputs[1])->child() == ordinary);
+            const auto call = planning_cast<const c::AggregateExpression>(planning_cast<const c::Alias>(outputs[0])->child());
+            ASSERT_TRUE(call && call->is_distinct() && call->result_id() == distinct->result_id());
+            const auto fn = planning_cast<const c::NativeAggregateFunction>(call->aggregate_function());
+            ASSERT_TRUE(fn && fn->binding_matches_input());
+            EXPECT_EQ(lemo::native_count_role(*fn), lemo::NativeCountRole::Arguments);
+            const auto key = planning_cast<const c::CollationKey>(fn->children()[0]);
+            ASSERT_TRUE(key && key->child() == k);
+            EXPECT_EQ(key->data_type(), d::LogicalType::BLOB);
+            EXPECT_EQ(key->nullable(), k->nullable());
+            EXPECT_TRUE(lemo::prepare_native_aggregate_grouping(*session, prepared) == prepared);
+        }
+    });
+    host.close();
 }
 
 TEST(CatalystNativeAggregate, UndefinedStatisticsKeepTheirPolicyAcrossRestore) {

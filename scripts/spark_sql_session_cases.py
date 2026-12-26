@@ -506,6 +506,25 @@ def rtrim_grouping(binary, root, settings):
         ['lemo.sql.rtrim.enabled\ttrue', '1', '1', '2', '2', '2', '5', '2\t2'])
 
 
+def rtrim_distinct_count(binary, root, settings):
+    # A global COUNT cannot group by the business column. Its two-bucket
+    # exchange must therefore carry the DISTINCT key across both inputs.
+    source = ("FROM (SELECT * FROM VALUES (1,'a  '),(1,' a'),(2,NULL),(3,''),(4,'x\t') AS x(g,k) "
+              "UNION ALL SELECT * FROM VALUES (1,'a'),(1,'a  '),(2,NULL),(3,'  '),(4,'x') AS y(g,k)) AS t")
+    count = f"SELECT COUNT(DISTINCT k) {source}"
+    grouped = f"SELECT g,COUNT(DISTINCT k),COUNT(k) {source} GROUP BY g ORDER BY g"
+    key = "lemo.sql.rtrim.enabled"
+    check_cli_success(binary, settings,
+        f"SET {key}=true; {count}; {grouped}; RESET {key}; {count}; {grouped}",
+        [f"{key}\ttrue", "5", "1\t2\t4", "2\t0\t0", "3\t1\t2", "4\t2\t2",
+         "7", "1\t3\t4", "2\t0\t0", "3\t2\t2", "4\t2\t2"])
+    result = run_metadata_sql(binary, settings, f"SET {key}=true; EXPLAIN {count}")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    plan = result.stdout
+    assert 'udf_policy dialect=spark_4_0_1_rtrim_v1 ' in plan, plan
+    assert_two_bucket_hash_input(plan)
+
+
 def rtrim_having(binary, root, settings):
     # Both spellings form a single group. Regardless of its representative,
     # a filter on the original spelling cannot turn the count into one.
@@ -609,14 +628,18 @@ def check_comparison_domain(binary, settings, enabled, groups):
     plan = '\n'.join(run(f"EXPLAIN {window}"))
     dialect = 'spark_4_0_1_rtrim_v1' if enabled else 'spark_4_0_1_v1'
     assert f'udf_policy dialect={dialect} ' in plan, plan
-    # Only count the Hash exchange that actually feeds the two window tasks.
+    assert_two_bucket_hash_input(plan, 'region_window ')
+    partitions = run(window)
+    assert sorted(partitions) == sorted(f'{i}\t{min(g)}\t{len(g)}' for g in groups for i in g), (mode, partitions)
+
+
+def assert_two_bucket_hash_input(plan, consumer=''):
+    # Match the exact producer and exchange feeding the two tasks.
     hashes = {(stage.split()[0], line.split()[1]) for stage in stage_sections(plan)
               for line in stage.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 2 ' in line}
     assert any((read['producer_stage_id'], read['exchange']) in hashes
-               for stage in stage_sections(plan) if 'region_window ' in stage and task_count(stage) == 2
+               for stage in stage_sections(plan) if consumer in stage and task_count(stage) == 2
                for read in input_summaries(stage)), plan
-    partitions = run(window)
-    assert sorted(partitions) == sorted(f'{i}\t{min(g)}\t{len(g)}' for g in groups for i in g), (mode, partitions)
 
 
 def binary_comparison_domain(binary, root, settings):
@@ -2079,6 +2102,7 @@ SESSION_ENTRY_CASES = {
         rtrim_like,
         rtrim_ordering,
         rtrim_grouping,
+        rtrim_distinct_count,
         rtrim_having,
         rtrim_join,
         binary_comparison_domain,
