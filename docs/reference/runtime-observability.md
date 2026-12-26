@@ -9,26 +9,28 @@
 | 清单列统计增加了多少响应和缓存字节 | Metadata 的 [manifest_columns 和 metadata_phase](metadata-service.md#manifest-column-costs) | `operation_id` |
 | 固定扫描向 Catalyst 提供了哪些统计、为何回退 | Master 查询跟踪的 [source_statistics 和 fixed_scan_statistics](optimizer-statistics.md#fixed-scan-statistics) | `trace_parent`、`source` |
 | 前台读是否命中 NDV 缓存、[单键分组估计](optimizer-statistics.md#ndv-single-group)是多少 | Master 标准错误的 [ndv_lookup、ndv_observation](optimizer-statistics.md#ndv-observation) 和 [ndv_file_observation](optimizer-statistics.md#ndv-files)，后台采集另见 [ndv_decision](optimizer-statistics.md#ndv-maintenance) | 前台用 `master_session`、`request_id`，列用 `table_id`、`revision`、`field_id` |
-| 查询终态及释放记录 | 原 Master 仍在线时先查 `cluster-status`；历史记录见 `logs/query-history.log` 及 `.1`，失败摘要见 `logs/failures/` | `master_session`、`request_id` |
+| 查询执行终态及释放记录 | 原 Master 仍在线时先查 `cluster-status`；历史记录见 `logs/query-history.log` 及 `.1`，失败摘要见 `logs/failures/` | `master_session`、`request_id` |
 | 已排队的任务是否取得预留 | Master 的 `logs/scheduling.log`；仍在运行时可结合 `cluster-diagnostics` | `request_id`、实际 Stage/Task/Attempt |
-| Worker 是否执行、发布或清理失败 | 对应 Worker 的 `logs/worker.log`；由该 Worker 的本地事件确认 | `query_id`、`task_id`、`attempt_id`、`incarnation` |
-| 结果是否读取到尾批 | Master 历史日志中的 `result_eof`；实际收包由客户端确认 | `request_id`、`cursor_id` |
+| Worker 是否执行、发布或清理失败 | 对应 Worker 的 `logs/worker.log` 与进程日志，见[清理积压](#暂存等待与清理积压) | `query_id`、`task_id`、`attempt_id`、`incarnation` |
+| Master 是否已取得可交付的尾批 | Master 历史日志中的 `result_eof`；实际收包由客户端确认 | `request_id`、`cursor_id` |
+
+先用 CLI 的 `accepted query_id=…` 或 PG 的 `SHOW lemo.session_last_query_id` 定位日志中的 `request_id`，再按 `master_session` 区分启动会话。查 Task 时，从执行事件取得内部 `query_id`。查取批失败时，用 `cursor_id` 和 `sequence` 区分批次。终态、取批和释放分别记录，处理步骤见[查询失败指南](../guides/recovery.md#按失败阶段处理)。
 
 异步日志可能因队列拒收、写入失败或进程退出而缺失。历史日志没有记录时，将该事实标为未确认；表写入结果以原操作的持久回执核对。字段关系见[身份作用域](#身份作用域与显式传递)。排查失败和写入结果未知时，按[恢复指南](../guides/recovery.md#按失败阶段处理)选择操作入口。
 
 ## 运行事件日志格式
 
-运行事件使用 UTF-8 JSON Lines，每个事件占一个物理行。公共字段为 `log_version`（当前 1）、`timestamp_ms`（Unix 毫秒）、`level`（大写）、`role`、`component`、`event`、`message`；事件属性使用 snake_case，整数不编码成字符串。字符串中的换行、制表符、NUL、引号和反斜杠必须转义，不能打断记录。未知时间不填，不能用零值冒充实测。跨主机时间依赖时钟同步，耗时仍由原单调时钟采集。
+运行事件使用 UTF-8 JSON Lines，每个事件占一个物理行。[LogRecord](../../modules/foundation/common/include/lemo/common/log_record.hpp) 构造时写入 `log_version`（当前 1）、`timestamp_ms`（Unix 毫秒）、`level`（大写）、`role`、`component`、`event`。`message` 由具体事件按需写入，例如 `result_eof` 记录序号，不带 `message`。事件属性使用 snake_case，整数不编码成字符串。字符串中的换行、制表符、NUL、引号和反斜杠必须转义，不能打断记录。未知时间不填，不能用零值冒充实测。跨主机时间依赖时钟同步，耗时仍由原单调时钟采集。
 
 项目显式输出的运行事件统一使用 `common/log_record.hpp` 的值记录，由 `common/async_log.hpp` 的后台线程编码和写出。文件与进程输出使用两个独立队列，各最多 8192 条，估算保留字节预算分别为 128 MiB、64 MiB，包含正在写出的记录。执行线程只捕获拥有所有权的诊断值并短暂加锁入队，不等待磁盘、终端或队列空间；Task 名称和 materialization 统计编码延迟执行，物化统计引用既有不可变快照，块元信息继续借用共享的选中 ResultManifest。后台按批次或空闲刷新，文件句柄由后台持有，按最近使用保留最多 128 个，淘汰时刷新关闭。scheduling/Worker 应用日志沿 main 的约 8 MiB 阈值轮转并保留一个 .1 文件，由后台执行，不在调度锁内检查或轮转。预算估算并非进程 RSS 的硬上限。
 
-队列满时拒收并累计 `rejected`，捕获异常累计 `capture_failures`，写入/刷新异常累计 `write_failures`（操作次数，并非丢失记录条数）；这些诊断不改变计算成功、失败或恢复裁决。master 的 `cluster-diagnostics` 和所有角色的 `Transport.ProcessInfo.logging_status` 返回计数及待写压力，不新增周期性事件。正常接纳情况下按下述生命周期边界记录事件；去重不跨请求、执行轮次、Attempt 或注册代。无限慢的输出下无法同时保证有界内存、不阻塞和不丢日志，不能把异步接纳解释为持久落盘。
+队列满时拒收并累计 `rejected`，捕获异常累计 `capture_failures`，写入/刷新异常累计 `write_failures`（操作次数，并非丢失记录条数）；这些诊断不改变计算成功、失败或恢复裁决。`lemo cluster-diagnostics MASTER_ENDPOINT` 的 `LEMO_LOGGING 1` 后是 [Master 进程的 JSON 快照](../../modules/foundation/common/src/async_log.cpp)。`capture_failures` 在顶层，`files` 和 `process` 各自记录 `accepted`、`rejected`、`write_failures`、`pending_records` 和 `pending_bytes`。其他进程可查各自的 `Transport.ProcessInfo.logging_status`。正常接纳情况下按下述生命周期边界记录事件；去重不跨请求、执行轮次、Attempt 或注册代。无限慢的输出下无法同时保证有界内存、不阻塞和不丢日志，不能把异步接纳解释为持久落盘。
 
 QueryService 的事件/Task 计时观察及失败归档读取有界内存尾部，可包含尚未落盘的已接纳事件；统计和 AQE 等冷快照仍使用原文件接口。显式排空只用于工具检查、测试和进程退出，不在执行锁或任务完成路径等待。进程退出可等待慢输出，崩溃会丢失排队数据。进程日志仍串行整行写出，切换 stdout/stderr/clog 时刷新上一流，启动握手保留原同步协议输出。
 
 QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间。每个执行在其中拥有独立的诊断暂存目录。Query 目录的 `events.log` 是同一文件的硬链接。内部准备作业只写各自的暂存文件，省去准备目录中的硬链接。观察与失败归档仍读取原接收器的有界内存尾部。暂存建立失败或所需的硬链接创建失败时，计入 `capture_failures` 并退回作业目录直接输出。暂存只保存运行事件，不保存数据或恢复状态。Query 数据目录回收后，日志接收器封闭新接纳，队列在此前接纳的记录之后关闭并删除暂存；不等待日志队列，不延迟计算或数据配额归还。失败归档保留有界错误与事件尾部，不再保存内部计时或 AQE trace。角色关闭在工作线程和 RPC 停止后排空已接纳诊断，再释放根目录锁。旧会话沿既有启动回收策略处理，不恢复执行。
 
-按 `request_id` 可在 Master 根目录 `logs/query-history.log` 和上一轮转文件 `query-history.log.1` 中查找已释放查询的关键事件。当前文件达到 32 MiB 后在下一次写入时轮转，仅保留上一份。历史包括查询状态、游标打开和关闭、结果读取失败、释放、Stage 状态及 Master 观测到的 Attempt 终态和失效。每次打开游标后，尾批首次通过游标关闭检查、可交付时记录 `result_eof`。客户端是否收到仍由客户端侧确认。持久结果的消费分离记录 `result_consumer_detached`，最终回收另记 `query_released`。查询暂存和失败归档继续沿原生命周期。
+按 `request_id` 可在 Master 根目录 `logs/query-history.log` 和上一轮转文件 `query-history.log.1` 中查找已释放查询的关键事件。当前文件达到 32 MiB 后在下一次写入时轮转，仅保留上一份。历史包括查询状态、游标打开和关闭、结果读取失败、释放、Stage 状态及 Master 观测到的 Attempt 终态和失效。`result_eof` 只写入历史日志。每次新建游标后，尾批首次通过游标关闭检查、可交付时记录 `result_eof`。客户端是否收到仍由客户端侧确认。持久结果的消费分离记录 `result_consumer_detached`，最终回收另记 `query_released`。查询暂存和失败归档继续沿原生命周期。
 
 启用 trace 后，Worker 对成功接纳或确认重放的 `SubmitDefinitionTask` 记录 `submit_definition_timing`。按请求、Stage、Task、Attempt 和 `submission_trace` 关联服务端 RPC。缺少定义或元数据而要求重发、接纳失败等提前返回路径不发这条记录。`inline` 表示请求携带计算定义，`cache_hit` 表示首次查找已命中，二者可同时为真。`request_bytes` 是 protobuf 请求大小。
 
@@ -92,7 +94,7 @@ TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失
 |---|---|
 | master_session | QueryService 已有启动 session 的标识，由创建命名空间处取得，不从目录反解析；跨重启的同名请求必须分别分组 |
 | request_id | 当前 QueryService 分配的公开查询句柄；客户端不能指定或重放创建它；不等于 Coordinator 的内部 query_id、结果游标或业务 operation |
-| query_id | Coordinator 分配并写入 TaskIdentity 的内部执行身份；与 request_id 一起出现在执行和派发事件中 |
+| query_id | Coordinator 的内部执行身份，写入 TaskIdentity。共享同一 SqlExecutionDomain 的作业可沿用此 ID。独立准备作业或缓存回退可使同一请求关联多个执行 ID。 |
 | stage_id / stage_round | Stage 定义和 DAGScheduler 当前执行轮次；round 不是 AQE revision、Shuffle generation 或 Task attempt_id |
 | task_id / attempt_id | Stage 内物理 Task 和该 Task 的实际 Attempt；零是合法编号，不能用来表示未知 |
 | worker / worker_id | 派发时的 endpoint 与 Registry/Worker 的稳定节点标识；endpoint 或稳定 ID 均不能替代进程实例和注册关系 |
@@ -107,7 +109,9 @@ RemoteTask 的可选诊断旁路 `log_context` 经 protobuf 传递 master_sessio
 
 artifact 发布者可附加共享的不可变纯值上下文，已有运行日志可使用，不解析 key 或据此授权访问。通用文件和不存在/已撤销的对象没有可靠发布者上下文时只记文件服务身份；server_incarnation 单独表示文件服务实例。结果保留、续租和释放仍使用原租约和输出权威，上下文不保留查询运行对象、不续租。
 
-规划失败或在创建 Coordinator 前取消时还没有 query_id，QueryService 的 query_state 事件只关联 master_session/request_id；不能编造执行身份。QueryService 在执行对象释放后保留已分配的 query_id 供清理和失败诊断引用。failure.txt 保留旧 query 字段的 request_id 含义，另以 execution_query 和 master_session 记录执行/启动作用域；这些诊断不授权重启接管。Console 按 master_session/query_id/Task/round 区分记录；旧文本身份按原字段读取，Query-local 的旧计时文本在多 Query/多 session 下有歧义时不混合。
+[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 在登记第一个执行对象前没有内部 `query_id`。规划期间也可能启动准备作业，`planning_job_started` 会记录其执行身份。此后即使规划失败，终态和诊断仍可带最近登记的执行 ID。不要按 `phase=planning` 排除这些记录。
+
+`failure.txt` 用 `query` 表示 `request_id`，另以 `execution_query` 和 `master_session` 记录执行与启动会话，见[失败诊断留存](../guides/recovery.md#失败诊断留存)。Console 按 master_session/query_id/Task/round 区分记录。旧文本身份按原字段读取，不混合多次查询或多次启动中身份不明的旧计时文本。
 
 对照 Spark v4.0.1 `scheduler/Task.scala` 的 Stage/StageAttempt 与 TaskAttempt 区分、`executor/Executor.scala::TaskRunner/setMDCForTask/cleanMDCForTask` 的任务作用域设置和清理，以及 `ExecutorSuite.scala` 的 TaskKilled/反序列化失败退出场景。采用 Attempt 自有上下文与作用域隔离；本项目以显式 C++ 值跨异步调用和清理传递，不引入 MDC/TLS、JVM TaskContext 或 Spark 执行机制。ExecutorSuite 未包含 MDC 专项断言，未运行上游测试，也未迁移其取消/恢复实现。
 
@@ -174,13 +178,13 @@ Execution 只消费该叶接口；`compilation_diagnostic.hpp` 在外层将其�
 
 | 状态所有者 / 规范输出 | 必须保留的边界 | 去重及例外 |
 |---|---|---|
-| QueryService / master 进程日志 | `query_state`：queued、running 的 planning/execution/publication 阶段及 succeeded/failed/cancelled 终态；`query_cancel_requested`、`query_expired`、`query_released` | 同一 Query 相同 state/phase 不重发；每次提交由服务端分配新句柄，取消/释放重放不重复；规划前取消和规划失败没有 query_id；Query 终态不因消费失败改写 |
+| QueryService / Master 进程日志和历史日志 | `query_state` 记录排队、运行和终态。准备作业另记 `planning_job_started`，取消请求、过期和释放分别记 `query_cancel_requested`、`query_expired`、`query_released` | 按相邻的 state/phase 去重。表写入进入 publication 时记录状态，HDFS SELECT 归档不单独发送进入 publication 的事件。消费失败不改写执行终态。 |
 | DAGScheduler / master 进程日志 | `stage_state`：running、completed/failed/cancelled、补算前 waiting；stage_id 与实际 stage_round | 在已接受的状态转换后记录，重复/迟到完成不重发；每个新 round 单独记录；从未提交的 Stage 也可因 Query 失败/取消直接终止，此时没有 round |
 | Coordinator / Query `events.log` | `attempt_state`：pending、waiting_capacity、running、selected、failed/fetch_failed/lost/cancelled/abandoned、invalidated 及验收错误 | 相同 Attempt/round 连续相同 state/message 不重发；去掉原进程 stdout 镜像，Console 仍经观察接口读取；新 Attempt、补算和不同错误仍保留 |
 | FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次成功预留及其等待时间 | 与 Attempt pending 不同：事件证明预留成功，Worker 接纳需另查 Attempt 状态；不新增轮询事件 |
 | StageOutputTracker / `materializations.log` | 打开/关闭、每个实际新 generation 的 ready、实际选中输出失效 | 幂等 complete 不重发 ready；重复 invalidate 返回 false 不输出；补算 generation 不合并 |
 | Registry / master 进程日志 | `member_registered/lost/drained/resumed/state`，包含 endpoint、worker_id、incarnation、registration | 相同注册重放、相同 drain/resume 和稳定心跳不重发；slots/就绪状态变化记录 member_state；新注册代独立记录 |
-| QueryService / master 进程日志 | `result_cursor_opened/closed`、`result_fetch_failed`、`result_lease_renewal_failed/recovered`、`remote_result_release_unconfirmed` | 远端游标打开时记录实际配置的 `remote_result_read_timeout_ms`，本地和空结果游标省略。游标重开/重复 close 不重复；连续相同 sequence/sqlstate/message 的消费错误不重发，错误变化保留；续租每个 owner 只记错误变化及恢复；结果释放替代隐式游标销毁的结束边界 |
+| QueryService / Master 进程日志 | `result_cursor_opened`、`result_cursor_closed`、`result_fetch_failed`、`result_lease_renewal_failed`、`result_lease_recovered`、`remote_result_release_unconfirmed` | 远端文件游标记录 `remote_result_read_timeout_ms`，本地和封存空结果游标省略。重复打开同一活动游标不重记。归档结果新建游标时重新记录并重置 EOF 标志。连续相同 sequence/sqlstate/message 的取批错误只记一次。普通结果按所有者记录续租错误变化和恢复。 |
 | Worker / 根目录 `logs/worker.log` 与既有进程事件 | 本地候选发布、HDFS 汇总、Attempt 失败/取消、清理失败和恢复 | error_reported 保留一次终止错误；cleanup_reported 保留首次文件清理失败及恢复；维护循环按 phase/实际 scope 抑制连续相同异常，异常变化及不再抛异常时的 *_recovered 独立记录，后者只说明该轮调用正常返回，不证明全部文件已回收；master 失联/重试日志不能替代 Worker 的本地事实 |
 | Coordinator / `cleanup.log`；QueryService / master 进程日志 | Worker close、资源/本地清理、未确认释放、查询清理失败及 query_released | 不存在的本地临时路径不记 removed；Query 清理连续相同错误不重发，不同错误保留；失败后最终释放标记 cleanup_recovered；远端未确认不能记为清理成功 |
 

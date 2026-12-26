@@ -5,7 +5,16 @@
 <a id="result-publication-handoff"></a>
 ## 发布、读取与责任交接
 
-远端交付经 Coordinator 的 `prepare_result_files` 进入 `prepare_remote_results`，对选中的末端输出调用 Worker 的 `RetainResult`。文件保留路径由 `ResultStore::hold` 借用源产物、核对指纹并登记独立结果租约。原生 HDFS 直写路径直接为已封存的候选建立租约。见 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 和 [Worker RPC](../../modules/cluster/worker/src/server.cpp)。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。普通结果在消费关闭或租约到期后进入回收。已归档的 HDFS 结果关闭游标后继续保留至归档期限，读者排空且删除成功后才归还保留额度。
+[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 按提交接口选择交付方式。结果存储位置由部署配置决定。两者分别控制如何消费结果、由谁保存文件。
+
+| 提交入口 | 交付方式 | 消费与重启 |
+|---|---|---|
+| [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。只有 HDFS 结果完成归档后可跨重启重新打开。 |
+| [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → `LocalFile` | 由 Master 发布下载文件，封存空结果按 Schema 导出。配置 HDFS 结果根也不会把这种交付转成分区归档。 |
+
+分区交付经 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files` 进入 `prepare_remote_results`。对 SELECT，优先保留指定结果端口的所有非空输出。若该端口有文件但全部为零行，保留首个文件。完全没有 Task 的情形见[封存的终端空结果](#sealed-empty-result)。
+
+[Worker RPC](../../modules/cluster/worker/src/server.cpp) 接收 `RetainResult`。[ResultStore](../../modules/cluster/worker/src/result_store.cpp) 核对选中产物并登记独立结果租约，原生 HDFS 直写时直接保留已封存的候选。Master 的 RemoteCursor 在读取时按文件顺序调用 Worker，分区结束后关闭该分区游标并把下一个分区的序号重置为 0。客户端所见批次序号连续，只有最后一个分区结束才返回最终 EOF。
 
 本地 retained result 的硬链接与原 Task 名称独立：原名称清理可改变 inode ctime，
 不表示已发布内容变化。结果读取适配只对严格指纹读取期间的稳定性失败重读一次；
@@ -21,13 +30,15 @@ HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查�
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
-发布适配记录是否已进入可能派发写入的边界：false 才证明本次调用尚未产生远端创建责任；true 不代表已确认发包或成功。S3 查询结果由 DuckDB/httpfs 原样上传已选文件，首个 Write/完成边界后即保守保留责任；SDK 缓冲或失败中止不能误判为无副作用。完整应答记录 confirmed；可能派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 通过取消 token 直接中断在途 gRPC，并排空客户端完成回调；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。两者不新增工作线程或 wire 状态。上传与首次读批使用任务预算（至少 3 秒），与短控制 RPC 预算分开；CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
+发布适配记录是否已进入可能派发写入的边界：false 才证明本次调用尚未产生远端创建责任；true 不代表已确认发包或成功。S3 查询结果由 DuckDB/httpfs 原样上传已选文件，首个 Write/完成边界后即保守保留责任；SDK 缓冲或失败中止不能误判为无副作用。完整应答记录 confirmed；可能派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 通过取消 token 直接中断在途 gRPC，并排空客户端完成回调；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。
+
+首次保留 `RetainResult` 和每次 `ReadResult` 各有独立的 60 秒 RPC 期限。修改或关闭 `--task-execution-timeout-ms` 不会调整该期限。续租和关闭使用各自的控制期限，见[期限配置与验证](query-parameters.md#scheduler-check)。CloseQuery 只中断仍在发布的结果，不撤销已交付独立租约。
 
 结果保留可能执行远端完整上传，RPC 使用普通 Control 工作池；CloseQuery、ReleaseResult、CancelTask 继续使用 Lifecycle 池，两个并发停顿上传不能阻塞取消与关闭。
 
 Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知和实际续租期限唤醒。每查询默认最多 4 个请求，同一 endpoint/incarnation 最多 1 个；`--query-result-retain-concurrency 1` 保留串行准入的保守路径，上限为 4。按 Worker 轮转，沿用原 RPC 池/额度，不增加线程或全局调度权威。完成顺序不改变选中分区及输出顺序。
 
-每次保留派发前先登记确定性结果身份；任一失败停止接纳、取消并排空其余客户端请求，原失败仍归属准确的生产 Task，查询取消优先。客户端退出不证明服务端 PUT/CREATE 已停止，未知上传、独立结果文件、保留字节及删除责任仍归原 Worker ResultStore；失败清理继续 ReleaseResult/CloseQuery，后台 reaper 不变。上传沿用任务期限，续租沿用控制期限；不因并发扩大超时预算。
+每次保留派发前先登记确定性结果身份；任一失败停止接纳、取消并排空其余客户端请求，原失败仍归属准确的生产 Task，查询取消优先。客户端退出不证明服务端 PUT/CREATE 已停止，未知上传、独立结果文件、保留字节及删除责任仍归原 Worker ResultStore；失败清理继续 ReleaseResult/CloseQuery，后台 reaper 不变。并发窗口不改变单次 RPC 期限。
 
 原生 SDK 的 `rust/src/hdfs/proxy.rs` 对连接重试和 NameNode 切换都会重发调用，而 `connection.rs` 为每次重发分配新 call ID。创建第一次请求可能在远端迟到；即使后续重试拿到成功句柄，也不能据此证明旧 CREATE 已停止。因此适配仅对方法 `create` 禁止这两层自动重发，读取等保留原机制；首发结果不确定继续持有责任。准备入口核对原始固定 Git 源码，只修改私有 Cargo 缓存，明确重编 Release 的 hdfs-native 包，并检查 Cargo 的非 fresh 编译证据后记录收据，不能用旧包冒充修补后的制品。
 
@@ -47,7 +58,12 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 ## 期限与恢复交接
 
-成功结果期限、稳定根、所有者身份及恢复范围统一见[Master 生命周期合同](../design/master.md#result-storage-modes)。准备期短租约不替代成功结果的持久保留期限；重开时按稳定 Worker 身份和当前有效注册代核对，并发上传窗口不能保证任意长阻塞下的续租时限。
+成功结果期限、稳定根和所有者身份见[Master 生命周期合同](../design/master.md#result-storage-modes)。首次保留的 Worker 租约、客户端消费租约和 HDFS 归档期限各自生效。状态查询可续消费租约，不能延长归档期限。
+
+1. Master 重启时读取 `result-history/<request_id>.pb`。只有已提交的记录才按成功结果恢复。未提交记录按失败处理并进入清理，不重跑 SQL。
+2. 同一请求同时只能有一个活动游标。如果旧游标仍打开，先将它关闭。在保留期内，通过 [ClusterClient](../../modules/cluster/client/src/cluster.cpp) 用原请求 ID、一个新的游标 ID 和有效批次限制调用 `open_result`，从 `fetch_batch` 序号 0 开始。`cluster-result` 的文件下载接口不能用来拼接归档分区。
+3. 读取每个文件时，Master 按稳定 Worker ID 查找已注册、存活且支持归档的实例，使用当前地址和 incarnation。打开游标成功不保证后续每个分区的所有者都已就绪。
+4. 消费结束后关闭游标并释放请求。普通结果进入回收，未到期的已提交归档只解除本次消费关系。到期后停止接纳新读者，等读者排空并确认删除后再归还额度。
 
 ## 原生私有载体与公开结果类型
 
@@ -61,7 +77,7 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 ## 验证入口与限制
 
-结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
+结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同及 PG 对应入口分层覆盖。[空结果用例](../../modules/query/integration/tests/native_local_table_rdd_execution_test.cpp)检查归档重启、未提交记录和损坏的 Schema 回执。[PG 期限用例](../../scripts/test_pg_resident_catalog.py)检查游标打开事件中的读取期限。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
 
 <a id="sealed-empty-result"></a>
 ## 封存的终端空结果

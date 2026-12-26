@@ -124,7 +124,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 |---|---|---|
 | 无法连接 PG | frontend status、socket/port、认证及密码文件 | 按[frontend 部署](frontend.md#一次部署常驻运行)修正连接，不改用私有 PG 掩盖故障 |
 | Worker 不在线或被拒绝 | members、Worker 启动日志、相互可达地址、Task/Remote/依赖版本 | 修正部署或升级匹配制品，不通过降低版本检查让未知节点进入 |
-| 查询等待容量 | cluster-status 与 cluster-diagnostics 的等待原因、成员 slots/reserved/occupied | 区分排队、drain 与未知在途任务，不强行释放尚未确认终止的预留 |
+| 查询等待容量 | 用 `cluster-status` 查请求状态，用 `cluster-diagnostics` 查等待原因，用 `cluster-members` 查 slots/reserved/occupied | 区分排队、drain 与未知在途任务，不强行释放尚未确认终止的预留 |
 | 来源/Schema 不匹配 | master 来源注册、Foreign Table 映射及缓存 PREPARE | 按固定 Schema 同步映射并重新准备，不静默改读 latest 或改写来源类型 |
 | 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#分区结果与结果游标) |
 | 写入连接中断或提交未知 | 原操作 ID、不可变日志及提交回执 | 按[恢复指南](../recovery.md)核对，不换身份重写或删除文件 |
@@ -135,13 +135,20 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 
 ```sh
 ./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --query-native-plan-file query.native --query-principal reader
-# 将输出 accepted query_id= 后面的值设为 QUERY_ID
+# 将 accepted query_id= 后面的值设为 QUERY_ID
 ./build/test-runner/lemo cluster-status 127.0.0.1:19090 "$QUERY_ID"
-./build/test-runner/lemo cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
-./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
-cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。每次提交由 master 分配新查询 ID；首次提交回复丢失不自动重发，主动重做属于新查询。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
+每次提交都分配新请求 ID。首次回复丢失时不会自动重发。成功的状态查询会续消费租约。`accepted` 只表示接纳，先等状态变为 `succeeded`。若失败或断线，按[失败阶段](../recovery.md#按失败阶段处理)处理。
+
+确认成功后，选择尚不存在的目标文件。以下示例只在取回成功后请求释放。
+
+```sh
+./build/test-runner/lemo cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet &&
+  ./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
+```
+
+`cluster-result` 下载 Master 发布的文件并核对大小和 SHA-256。[封存空结果](../../reference/result-storage.md#封存的终端空结果)按 Schema 回执生成空 Parquet。这条显式文件交付路径不提供重启接管。
 
 ## 优化开关使用手册
 
@@ -227,7 +234,10 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 `stage-rounds/` 恢复标记。查询目录 `events.log` 记录 Attempt 事件，并以 `round=N` 关联执行轮次；诊断文件不授权 master 重启后接管查询。有效数据统计只使用验收并选中的完整输出，不累加历史失败或重复 Attempt。
 
-类型化查询通过消费租约和结果游标持有结果。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。需在结果消费完成后调用；保留的诊断资料不提供查询重启恢复。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+消费完成后先关闭游标，再用 `cluster-release` 释放请求。[QueryService](../../../modules/query/runtime/master/src/query/query_service.cpp) 要求查询已进入终态、执行对象已清理且游标已关闭。登记锁繁忙或清理队列已满时，可按原请求 ID 重试。客户端超时不会撤销已经开始的清理。
+
+- 普通请求释放后移除登记。再次释放可能返回 `unknown query (released or expired)`。历史诊断不保留可供重放的释放回执。
+- 已提交且未到期的 HDFS 归档仅解除当前消费关系，文件继续保留，见[归档重开条件](../../reference/result-storage.md#期限与恢复交接)。
 
 ## 成员与资源
 

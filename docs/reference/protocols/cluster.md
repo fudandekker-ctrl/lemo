@@ -141,7 +141,7 @@ Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`Retai
 
 cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。远端删除失败/不确定保留所有者及额度，本地兼容副本最后删除。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
 
-结果保留与读批 RPC 的等待预算按任务期限设置（至少 3 秒），其等待可响应查询/游标取消；控制和生命周期 RPC 仍使用各自短期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
+首次保留和每次读批使用[独立的结果 RPC 期限](../result-storage.md#result-publication-handoff)，可响应查询或游标取消。调整 Task 执行期限不改变这两种调用的超时。控制和生命周期 RPC 使用各自的期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 
 Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新增 wire 字段：查询窗口默认 4、上限 4，同一 Worker endpoint/incarnation 单在途，窗口 1 可串行准入。取消 token 直接取消客户端 RPC 并排空回调；完成事件唤醒等待。每个已确认 key 按 TTL/3 的准备期限续租，最终逐 key 续租后按原顺序交付；不以 RenewResults 查询级续租替代，以免旧代 retiring 条目干扰新代。失败保留派发前登记的全部尝试身份，包括未知响应。
 
@@ -166,7 +166,9 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ### Worker 结果读批
 
-`ReadResult(incarnation,key,cursor_id,sequence,descriptor)` 返回 `FetchBatchResponse` 的 batch/error；descriptor.token 必须等于 key，同一保留条目只接纳一个游标及固定 Schema/限制。序号从0递增，最近序号可重放且不重复读取，跳号与关闭后重开拒绝。`CloseResult(incarnation,key,cursor_id)` 中断并等待读者退出；释放租约与到期清理也关闭读者后删文件。两个 RPC 不改变 Query 执行终态，不提供旧进程代恢复。能力由 `result_lease_protocol=2` 显式声明。
+`ReadResult(incarnation,key,cursor_id,sequence,descriptor)` 返回 `FetchBatchResponse` 的 batch/error；descriptor.token 必须等于 key，同一保留条目同时只接纳一个游标和固定 Schema/限制。序号从 0 递增，最近序号可重放，跳号拒绝。`CloseResult(incarnation,key,cursor_id)` 中断并等待读者退出。租约释放或到期清理时，先关闭读者再删除文件。两个 RPC 不改变 Query 执行终态。能力由 `result_lease_protocol=2` 声明。
+
+普通条目关闭后不能重开。对仍在保留期的 [HDFS 归档](#hdfs-结果归档能力)，旧读者关闭后可用新的 cursor_id 从序号 0 读取。[ResultStore](../../../modules/cluster/worker/src/result_store.cpp) 在当前条目中记录已关闭的游标 ID，拒绝复用。记录达到 4096 个时不再接纳新读者。
 
 ## Worker 输出块驻留
 

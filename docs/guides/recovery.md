@@ -1,16 +1,22 @@
 # 查询失败与重新提交
 
-Task/Attempt、Stage 轮次、请求快照和结果选择由 Master 在内存维护。原 Master 退出后，未完成的 SELECT 可重新提交为新查询，已归档的 SELECT 可按保留条件重新打开结果，写入结果未知时先核对原操作回执。
+Master 在内存中维护 Task/Attempt、Stage 轮次、请求快照和结果选择。故障后先区分未完成的查询、已发布的结果和可能已经提交的写入。
+
+下文的 `QUERY_ID` 是 Master 分配的公开请求 ID。它对应 CLI 输出的 `accepted query_id=…` 和运行日志的 `request_id`。PG 连接仍在时，可用 `SHOW lemo.session_last_query_id` 查看本会话最近确认的 ID。若本次提交未收到确认，不能假定该值属于本次请求。关联执行日志时见[身份作用域](../reference/runtime-observability.md#身份作用域与显式传递)。
 
 ## 按失败阶段处理
 
 | 情况 | 操作 |
 |---|---|
-| 常驻服务仍在运行，查询超时或客户端断开 | 有查询 ID 时，在原 master 上用 `lemo cluster-status MASTER_ENDPOINT QUERY_ID` 核对状态。需要停止时执行 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`，再用同一 ID 核对终态。断开连接本身不能证明任务与清理均已完成。 |
+| 原 Master 仍在运行，查询超时或客户端断开 | 用 `lemo cluster-status MASTER_ENDPOINT QUERY_ID` 查看状态。需要停止时执行 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`，再核对终态。断线本身不能证明任务已停止或资源已清理。 |
 | 原 Master 仍在运行，日志中出现一次或多次 FetchFailed | 用原查询 ID 核对状态。运行中先等待 Master 恢复，避免重复提交。若已失败，核对终态错误。写入结果未知时先查原操作回执。 |
 | Master 重启，原 SELECT 尚未完成 | 核对服务和 Worker 注册后重新提交 SQL。新查询从新的执行上下文开始，原输入快照能否继续使用取决于来源合同。 |
-| 配置了 HDFS 结果归档，原 SELECT 已成功归档 | 在保留期限内，使用原服务根与同一 HDFS 前缀部署，等待 Worker 重新注册，按原 Query ID 从头打开结果。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#local--cluster-存储模式)。 |
+| HDFS 分区结果已成功归档 | 在保留期限内，使用原服务根与同一 HDFS 前缀部署，等待 Worker 重新注册，用原请求 ID 和新游标从第 0 批开始读取，见[重开条件](../reference/result-storage.md#期限与恢复交接)。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#local--cluster-存储模式)。 |
+| Master 重启前 SELECT 已成功，结果未归档 | local、S3 和显式文件交付都不能在新 Master 上按原请求 ID 重开。先检查已下载的文件或客户端已收到的数据。需要重新提交时，注意来源快照可能已变化。 |
+| SELECT 已成功，但取批失败 | 查看同一请求和游标的 `result_fetch_failed`。记录客户端最后收到的批次，避免把已交付的行再追加一次。消费失败不改变查询执行终态。 |
 | 表写入断线，或返回 SQLSTATE 08007 | 保留原操作 ID。标准 Iceberg 内表按[写入回执](tables/internal.md#pg-断连后查询写入回执)确认。提交结论未知时，重复执行 SQL 会发起新操作。 |
+
+[取消命令](../../modules/application/src/cluster.cpp)返回 `accepted` 表示已受理，返回 `terminal` 也可能是查询已进入发布阶段，无法再取消。两者都不能代替状态查询。确认状态为 `succeeded`、`failed` 或 `cancelled` 后，再按对应结果处理。状态查询成功会续消费租约。若收到 `unknown query (released or expired)`，按原请求 ID 查[历史事件](../reference/runtime-observability.md#排查入口)，不能据此推断写入失败。
 
 同一轮的多个 FetchFailed 可能来自不同缺失块。Worker 先按[传输重试规则](../design/execution/shuffle.md#shuffle-retry-budgets)处理，Master 可在[恢复窗口](../design/master.md#fetch-failure-coalescing)内合并丢失通知，再安排补算。日志条数不能直接换算成 [Stage 失败轮次](../design/master.md#stage-retry-budgets)。这些恢复状态只在原 Master 内存中有效。
 
@@ -26,8 +32,13 @@ Task/Attempt、Stage 轮次、请求快照和结果选择由 Master 在内存维
 
 ## 失败诊断留存
 
-QueryService 在正常释放 failed 查询时（显式 release 或租约清理），默认先在服务的 `logs/failures/<query-id>/` 尽力留存摘要，再继续原结果/目录清理。`failure.txt`（私有文本格式 `LEMO_QUERY_FAILURE 1`、advisory）含查询ID、SQLSTATE、阶段、时间及原异常最多4096字节；不附加SQL或执行计划正文。原事件日志仅保留最后32KiB为 `events-tail.log`。不再归档内部阶段 trace 或 AQE 诊断文件；错误摘要和事件缺失不能推断优化没有发生。
+[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 在普通释放流程中处理 `failed` 请求时，先尝试在 Master 服务根的 `logs/failures/<request_id>/` 保存诊断。显式释放和租约清理都可进入该流程。已经设定归档期限的 HDFS 结果走单独的清理分支，发布失败时也可能没有该目录。
 
-每个服务根目录跨会话正常情况下最多保留16个失败目录，按归档目录时间淘汰；不同于Spark按SQL完成时间的状态库淘汰。先在隐藏临时目录写完整摘要，再重命名公开，失败尽力清理临时目录。专用归档锁仅串行诊断操作，在原服务状态锁外使用；不改变取消、Attempt选择、发布围栏或释放条件。成功/取消查询不新增失败摘要。归档失败只在服务日志提示query ID，不能阻止清理或替换原SQL错误。临时服务会话与日志分别管理；重启回收旧临时会话，日志不随其删除。
+- `failure.txt` 使用私有格式 `LEMO_QUERY_FAILURE 1`。用 `query` 关联公开请求 ID，用 `master_session` 和 `execution_query` 关联服务会话和执行。摘要还含状态、SQLSTATE、阶段、时间和最多 4096 字节的原异常，不额外附加 SQL 或计划正文。
+- `events-tail.log` 最多保留 32 KiB，有事件尾部才写出。诊断不归档内部阶段 trace 或 AQE 文件。
+
+每个服务根通常跨会话保留最多 16 个失败目录，按目录修改时间淘汰。服务先在隐藏临时目录写好摘要，再重命名到目标路径，失败时尽力清理临时目录。重启时回收旧临时会话，日志独立保留。
+
+专用归档锁在服务状态锁外串行处理诊断，不改变取消、Attempt 选择、发布或释放条件。成功和取消的查询不新增失败摘要。归档失败时尝试向进程日志写入 `failure_diagnostics_unavailable` 及已有请求上下文，继续清理并保留原 SQL 错误。
 
 这是正常释放时的有界人工排查材料，不是审计日志或崩溃恢复保证。硬崩溃、磁盘故障、摘要淘汰仍可能缺失，摘要存在也不证明远端资源全部回收或业务写入未提交；当前不做master HA、自动SQL接续或失败重跑。验证范围见[失败诊断留存工作项](../work-items/aqe-failure-retention.md)。
