@@ -465,50 +465,6 @@ private:
     std::string no_scan_json() const { return std::string(no_scan() ? "true" : "false"); }
     PlanningFields<std::map<std::string, std::optional<std::string>>, bool> fields_;
 };
-class AnalyzeTables final : public UnaryCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<bool> fields; };
-    friend struct NodeFactory<AnalyzeTables>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool no_scan) {
-        Children raw_children{std::move(child)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        return {std::move(origin), std::move(children), {std::move(no_scan)}};
-    }
-public:
-    AnalyzeTables(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    Ptr namespace_plan() const { return child(); }
-    bool no_scan() const { return fields_.get<0>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "AnalyzeTables"; }
-    std::string arg_string(int32_t) const override { return no_scan_json(); }
-    std::string code_arguments() const override { return child()->as_code() + ',' + arg_string(0); }
-    JsonFields json_fields() const override { return {{"namespace", child()->to_json()}, {"noScan", no_scan_json()}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        auto access = CurrentAccess::get();
-        return NodeFactory<AnalyzeTables>::make(access, children.at(0), no_scan());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("AnalyzeTables has no expression fields");
-        return copy_with_children({child()});
-    }
-    bool same_parameters(const LogicalPlan &plan) const override {
-        const auto &other = static_cast<const AnalyzeTables &>(plan);
-        return no_scan() == other.no_scan();
-    }
-    size_t parameter_hash() const override {
-        size_t hash = 0;
-        const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-        add(no_scan());
-        return hash;
-    }
-private:
-    std::string no_scan_json() const { return std::string(no_scan() ? "true" : "false"); }
-    PlanningFields<bool> fields_;
-};
 class AnalyzeColumn final : public UnaryCommand {
 private:
     struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<std::optional<std::vector<std::string>>, bool> fields; };

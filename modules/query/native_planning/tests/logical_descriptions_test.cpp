@@ -11,7 +11,6 @@
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
 #include "lemo/catalyst/plans/logical/transpose.hpp"
 #include "lemo/catalyst/plans/logical/v2_column_commands.hpp"
-#include "lemo/catalyst/plans/logical/procedure_descriptions.hpp"
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/object_serde_description.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
@@ -24,7 +23,6 @@
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
-#include "lemo/execution/command/external_command_executor.hpp"
 #include "lemo/execution/command/explain_command.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
@@ -90,7 +88,6 @@
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
-#include "lemo/catalyst/plans/logical/set_variable.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 
 #include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
@@ -126,16 +123,6 @@ template<class F> void rejects(F action, const std::string &expected, int line =
     throw std::runtime_error("logical_descriptions_test.cpp:" + std::to_string(line) +
         ": expected rejection: " + expected);
 }
-class DescriptionExternalRunner final : public execution::command::ExternalCommandRunner {
-    using GCArgs = std::tuple<>;
-    friend struct c::NodeFactory<DescriptionExternalRunner>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    DescriptionExternalRunner(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : ExternalCommandRunner(access) {}
-    mutable int calls = 0;
-    std::vector<std::string> execute_command(const std::string &, const c::CaseInsensitiveStringMap &) const override { ++calls; return {}; }
-};
-
 template<class Role> class DescriptionMappingFunction final : public Role {
     struct GCArgs {}; friend struct c::NodeFactory<DescriptionMappingFunction>;
     static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
@@ -148,23 +135,6 @@ public:
     AdmissionOpaqueObjectFunction(c::PlanningOwnerAccess &access,GCArgs &&) noexcept : NativeFunctionDefinition(access) {}
     bool equals(const c::NativeFunctionDefinition &other) const override {return this==&other;}
     size_t hash_code() const override {return c::CurrentAccess::get().identity_hash(local_self<AdmissionOpaqueObjectFunction>());}
-};
-class AdmissionProcedureCatalog final : public c::ProcedureCatalogDescription {
-    struct GCArgs {}; friend struct c::NodeFactory<AdmissionProcedureCatalog>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    AdmissionProcedureCatalog(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : ProcedureCatalogDescription(access) {}
-    mutable int calls = 0;
-    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++calls; throw std::runtime_error("unexpected catalog initialization"); }
-    std::string name() const override { ++calls; throw std::runtime_error("unexpected catalog name"); }
-};
-class AdmissionBoundProcedure final : public c::BoundProcedureDescription {
-    struct GCArgs {}; friend struct c::NodeFactory<AdmissionBoundProcedure>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
-public:
-    AdmissionBoundProcedure(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : BoundProcedureDescription(access) {}
-    mutable int calls = 0;
-    std::vector<c::AnnotatedType> parameter_types() const override { ++calls; throw std::runtime_error("unexpected bound procedure parameters"); }
 };
 class AdmissionRDDSession final : public execution::QueryExecutionSession {
     struct GCArgs {}; friend struct c::NodeFactory<AdmissionRDDSession>;
@@ -473,7 +443,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto table = c::NodeFactory<c::UnresolvedTable>::make(access, names, "ALTER TABLE");
     const auto unresolved_view = c::NodeFactory<c::UnresolvedView>::make(access, names, "ALTER VIEW", false);
     const auto either = c::NodeFactory<c::UnresolvedTableOrView>::make(access, names, "DESCRIBE", true);
-    const auto procedure = c::NodeFactory<c::UnresolvedProcedure>::make(access, names);
     const std::map<std::string, std::string> properties;
     const auto create_namespace = c::NodeFactory<c::CreateNamespace>::make(access, input, false, properties);
     const auto drop_namespace = c::NodeFactory<c::DropNamespace>::make(access, input, false, false);
@@ -498,7 +467,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto drop_index = c::NodeFactory<c::DropIndex>::make(access, input, "index", false);
     const auto analyze = c::NodeFactory<c::AnalyzeTable>::make(access, input,
         std::map<std::string, std::optional<std::string>>{}, false);
-    const auto analyze_all = c::NodeFactory<c::AnalyzeTables>::make(access, input, false);
     const auto analyze_columns = c::NodeFactory<c::AnalyzeColumn>::make(access, input,
         std::optional<std::vector<std::string>>{}, true);
     const auto show_extended = c::NodeFactory<c::ShowTablesExtended>::make(access, input, "*");
@@ -531,7 +499,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         std::optional<std::string>{}, "INT", std::optional<std::string>{"1"}, std::optional<std::string>{},
         std::optional<std::string>{}, std::optional<bool>{}, std::optional<bool>{}, c::RoutineLanguage::SQL,
         false, false, false);
-    const auto set_variable = c::NodeFactory<c::SetVariable>::make(access, c::LogicalPlan::Expressions{}, input);
     const c::CatalogTable catalog_view_metadata(c::TableIdentifier("view", "db"), c::CatalogTableType::VIEW,
         c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 123, 456, "4.0.1", {}, {}, {}, {}, {}, {}, false, true, {}, {});
     const auto catalog_relation = c::NodeFactory<c::UnresolvedCatalogRelation>::make(access, catalog_view_metadata);
@@ -573,13 +540,10 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto show_tables = c::NodeFactory<c::ShowTables>::make(access, input, std::optional<std::string>{});
     const auto show_properties = c::NodeFactory<c::ShowTableProperties>::make(access, input, std::optional<std::string>{});
     const auto drop_function = c::NodeFactory<c::DropFunction>::make(access, input, true);
-    const auto drop_variable = c::NodeFactory<c::DropVariable>::make(access, input, true);
     const auto noop = c::NodeFactory<c::NoopCommand>::make(access, "DROP TABLE", names);
     const auto cache_table = c::NodeFactory<c::CacheTable>::make(access, input, names, true, std::map<std::string, std::string>{});
     const auto cache_select = c::NodeFactory<c::CacheTableAsSelect>::make(access, "view", input, "SELECT 1", true, std::map<std::string, std::string>{});
     const auto uncache_table = c::NodeFactory<c::UncacheTable>::make(access, input, false);
-    const auto default_value = c::NodeFactory<c::DefaultValueExpression>::make(access, argument, "1");
-    const auto create_variable = c::NodeFactory<c::CreateVariable>::make(access, input, default_value, false);
     const auto scalar_udf = c::NodeFactory<c::NativeScalarUDF>::make(access, "metadata_only", c::PlanningBorrow<const c::NativeScalarFunction>{},
         c::AnnotatedType(d::LogicalType::INTEGER), c::LogicalPlan::Expressions{}, true);
     const auto scalar_eval = c::NodeFactory<c::NativeScalarEval>::make(access, c::NativeScalarEval::UDFs{scalar_udf}, c::LogicalPlan::Attributes{}, input);
@@ -606,7 +570,6 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto legacy_refresh_function = c::NodeFactory<command::RefreshFunctionCommand>::make(access, std::optional<std::string>{}, "f");
     const auto function_info = c::NodeFactory<c::ExpressionInfo>::make(access, std::optional<std::string>{"not.loaded"}, std::string{"f"});
     const auto legacy_describe_function = c::NodeFactory<command::DescribeFunctionCommand>::make(access, function_info, true);
-    const auto analyze_database = c::NodeFactory<command::AnalyzeTablesCommand>::make(access, std::optional<std::string>{}, true);
     const auto refresh_resource = c::NodeFactory<execution::datasources::RefreshResource>::make(access, "/not-read");
     const c::TableIdentifier legacy_table_id("table");
     const auto legacy_drop_table = c::NodeFactory<command::DropTableCommand>::make(access, legacy_table_id, true, false, false);
@@ -665,18 +628,18 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(drop),
             c::LogicalPlan::Ptr(transpose), c::LogicalPlan::Ptr(multiple), c::LogicalPlan::Ptr(comment),
             c::LogicalPlan::Ptr(collation), c::LogicalPlan::Ptr(location), c::LogicalPlan::Ptr(set), c::LogicalPlan::Ptr(unset),
-            c::LogicalPlan::Ptr(table), c::LogicalPlan::Ptr(unresolved_view), c::LogicalPlan::Ptr(either), c::LogicalPlan::Ptr(procedure),
+            c::LogicalPlan::Ptr(table), c::LogicalPlan::Ptr(unresolved_view), c::LogicalPlan::Ptr(either),
             c::LogicalPlan::Ptr(create_namespace), c::LogicalPlan::Ptr(drop_namespace), c::LogicalPlan::Ptr(namespace_properties),
             c::LogicalPlan::Ptr(namespace_location), c::LogicalPlan::Ptr(namespace_comment), c::LogicalPlan::Ptr(use),
             c::LogicalPlan::Ptr(refresh_table), c::LogicalPlan::Ptr(refresh_function), c::LogicalPlan::Ptr(drop_table), c::LogicalPlan::Ptr(rename), c::LogicalPlan::Ptr(recover), c::LogicalPlan::Ptr(load),
             c::LogicalPlan::Ptr(truncate), c::LogicalPlan::Ptr(drop_view), c::LogicalPlan::Ptr(repair),
             c::LogicalPlan::Ptr(set_view), c::LogicalPlan::Ptr(unset_view), c::LogicalPlan::Ptr(serde),
-            c::LogicalPlan::Ptr(drop_index), c::LogicalPlan::Ptr(analyze), c::LogicalPlan::Ptr(analyze_all),
+            c::LogicalPlan::Ptr(drop_index), c::LogicalPlan::Ptr(analyze),
             c::LogicalPlan::Ptr(analyze_columns), c::LogicalPlan::Ptr(show_extended), c::LogicalPlan::Ptr(show_views),
             c::LogicalPlan::Ptr(show_functions), c::LogicalPlan::Ptr(show_create), c::LogicalPlan::Ptr(show_columns), c::LogicalPlan::Ptr(time_travel), c::LogicalPlan::Ptr(describe_function), c::LogicalPlan::Ptr(create_function),
-            c::LogicalPlan::Ptr(create_udf), c::LogicalPlan::Ptr(set_variable), c::LogicalPlan::Ptr(catalog_relation),
+            c::LogicalPlan::Ptr(create_udf), c::LogicalPlan::Ptr(catalog_relation),
             c::LogicalPlan::Ptr(temporary_relation), c::LogicalPlan::Ptr(persistent_view), c::LogicalPlan::Ptr(temporary_view), c::LogicalPlan::Ptr(create_view), c::LogicalPlan::Ptr(alter_view),
-            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
+            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(scalar_eval), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
         try {
             rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
             rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
@@ -691,12 +654,6 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     auto access = execution::CurrentAccess::get();
     const auto unresolved_relation = c::NodeFactory<c::UnresolvedRelation>::make(access, c::TableIdentifier("target"));
     const auto explain = c::NodeFactory<execution::command::ExplainCommand>::make(access, unresolved_relation, execution::ExplainMode::Extended);
-    const auto external_runner = c::NodeFactory<DescriptionExternalRunner>::make(access);
-    const auto external_command = c::NodeFactory<execution::command::ExternalCommandExecutor>::make(access, external_runner, "opaque", std::map<std::string, std::string>{});
-    rejects([&] { validate_native_analyzer_read_plan(connection, external_command); }, "logical node family");
-    rejects([&] { validate_native_optimizer_read_plan(connection, external_command, c::OptimizerReadPhase::Before); }, "logical node family");
-    rejects([&] { validate_native_optimizer_read_plan(connection, external_command, c::OptimizerReadPhase::After); }, "logical node family");
-    if (external_runner->calls != 0) throw std::runtime_error("LP admission invoked external command plugin");
     rejects([&] { validate_native_analyzer_read_plan(connection, explain); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, explain, c::OptimizerReadPhase::Before); }, "logical node family");
     rejects([&] { validate_native_optimizer_read_plan(connection, explain, c::OptimizerReadPhase::After); }, "logical node family");
@@ -769,19 +726,13 @@ void validate_supported_description_boundaries(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    const auto procedure_catalog = c::NodeFactory<AdmissionProcedureCatalog>::make(access);
-    const auto procedure_provider = c::NodeFactory<AdmissionBoundProcedure>::make(access);
-    const auto procedure_description = c::NodeFactory<c::ResolvedProcedure>::make(access, procedure_catalog, c::Identifier::of({"ns"}, "proc"), procedure_provider);
-    const auto call_description = c::NodeFactory<c::Call>::make(access, procedure_description, c::LogicalPlan::Expressions{object_attribute});
     const auto rdd_session = c::NodeFactory<AdmissionRDDSession>::make(access);
     const auto row_rdd_source = c::NodeFactory<DescriptionMappingFunction<execution::InternalRowRDDDescription>>::make(access);
     const auto logical_rdd_description = c::NodeFactory<execution::LogicalRDD>::make(access, c::LogicalPlan::Attributes{object_attribute}, row_rdd_source,
         c::NodeFactory<c::UnknownPartitioning>::make(access, 0), c::SortOrder::Ordering{}, false, c::PlanningBorrow<const c::SparkDataStream>{}, rdd_session);
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(procedure_description), c::LogicalPlan::Ptr(call_description), c::LogicalPlan::Ptr(logical_rdd_description)}) {
-        rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
-        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
-    }
+    rejects([&] { validate_native_analyzer_read_plan(connection, logical_rdd_description); }, "logical node family");
+    rejects([&] { validate_native_optimizer_read_plan(connection, logical_rdd_description, c::OptimizerReadPhase::Before); }, "logical node family");
+    rejects([&] { validate_native_optimizer_read_plan(connection, logical_rdd_description, c::OptimizerReadPhase::After); }, "logical node family");
     const auto set_left_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_left", d::LogicalType::STRUCT({{"left_name", d::LogicalType::INTEGER}}));
     const auto set_right_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_right", d::LogicalType::STRUCT({{"right_name", d::LogicalType::INTEGER}}));
     const auto set_left = c::NodeFactory<c::LocalRelation>::make(access, c::LogicalPlan::Attributes{set_left_attr});
@@ -823,7 +774,7 @@ void validate_supported_description_boundaries(d::Connection &connection) {
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
-    if (procedure_catalog->calls || procedure_provider->calls || rdd_session->calls) throw std::runtime_error("LP admission must refuse before procedure/RDD callbacks");
+    if (rdd_session->calls) throw std::runtime_error("LP admission must refuse before RDD callbacks");
     const auto merge_presence = c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(true));
     const auto merge_rows = c::NodeFactory<c::MergeRows>::make(access, merge_presence, merge_presence,
         c::MergeRows::Instructions{}, c::MergeRows::Instructions{}, c::MergeRows::Instructions{}, false, c::LogicalPlan::Attributes{}, one);

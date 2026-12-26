@@ -16,9 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_catalogs.hpp"
-#include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
-#include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/catalog/supports_namespaces.hpp"
 namespace lemo::catalyst {
 ResolveCatalogs::GCArgs ResolveCatalogs::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,LookupCatalogSettings settings) {
@@ -30,10 +28,6 @@ ResolveCatalogs::GCArgs ResolveCatalogs::prepare(PlanningOwnerAccess &access,Pla
 LogicalPlan::Ptr ResolveCatalogs::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveCatalogs plan");
     return plan->resolve_operators_down([&](const Ptr &node) -> std::optional<Ptr> {
-        // Source variable parent cases must precede generic identifier descent.
-        if ((dynamic_cast<const CreateVariable *>(&*node) || dynamic_cast<const DropVariable *>(&*node)) &&
-            dynamic_cast<const UnresolvedIdentifier *>(&*node->children()[0]))
-            throw UnsupportedAnalysisPath("ResolveCatalogs variable qualification and SQL scripting");
         if (const auto *id = dynamic_cast<const UnresolvedIdentifier *>(&*node)) {
             if (id->name_parts().empty()) throw std::invalid_argument("empty catalog identifier");
             if (id->allow_temp() && catalog_manager()->v1_session_catalog()->is_temp_view(id->name_parts())) {

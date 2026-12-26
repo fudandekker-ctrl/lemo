@@ -111,7 +111,7 @@ GC field 只接受具体 lease 的 NativeQualification；reader 保留原 settin
 
 String 标识符复用既有 AttributeNameParser；Seq 标识符始终引用每部分并双写反引号，仅当还有后续部分时去掉首个自动子查询标记。nullable String 以 optional 表示，NULL 与空串不同，按源规则转义反斜线和单引号；整数后缀及浮点 NaN/正负 Infinity 已有定义体。ASCII 的 ROOT 大写转换和原样双引号包裹已实现；Unicode ROOT 转换、有限浮点 JVM 格式、AbstractDataType 与 UTF8String 格式化均明确 mock，避免不相容的近似结果。后两者只保留不透明类型前向声明与方法签名，不创建另一套 Spark 类型/值实现。
 
-QueryContext 复用既有接口，summary 保留该接口的 UTF-16 域；空上下文返回空摘要/空数组，非空保留同一上下文身份并返回新容器。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含这些边界及重载签名断言，未编译/未执行；不声明完整诊断格式化或变量命令运行支持。使用该 trait 的 PP 见 [DropVariableExec](spark-plan.md#drop-variable-definition)。
+QueryContext 复用既有接口，summary 保留该接口的 UTF-16 域；空上下文返回空摘要/空数组，非空保留同一上下文身份并返回新容器。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含这些边界及重载签名断言，未编译/未执行；不声明完整诊断格式化能力。
 
 <a id="tree-rendering-contract-decision"></a>
 ## TreeNode 展示覆盖点与有符号参数域（已确认并适配，未编译/运行）

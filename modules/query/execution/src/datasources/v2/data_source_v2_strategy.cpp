@@ -24,7 +24,6 @@
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
-#include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/resolve_describe_function.hpp"
@@ -38,10 +37,6 @@
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
-#include "lemo/execution/command/v2/create_variable_exec.hpp"
-#include "lemo/execution/command/v2/drop_variable_exec.hpp"
-#include "lemo/execution/command/v2/set_variable_exec.hpp"
-#include "lemo/catalyst/plans/logical/set_variable.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
@@ -292,29 +287,6 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
-    if (const auto create = access.cast<const c::CreateVariable>(plan)) {
-        const auto identifier = access.cast<const c::ResolvedIdentifier>(create->child());
-        if (!identifier || !create->resolved()) return {};
-        return {c::NodeFactory<command::v2::CreateVariableExec>::make(access, active_session(), identifier,
-            create->default_expr(), create->replace())};
-    }
-    if (const auto drop = access.cast<const c::DropVariable>(plan)) {
-        const auto identifier = access.cast<const c::ResolvedIdentifier>(drop->child());
-        if (!identifier) return {};
-        return {c::NodeFactory<command::v2::DropVariableExec>::make(access, active_session(),
-            identifier->identifier()->name(), drop->if_exists())};
-    }
-    if (const auto set = access.cast<const c::SetVariable>(plan)) {
-        if (!set->resolved()) return {};
-        std::vector<PlanningBorrow<const c::VariableReference>> variables;
-        for (const auto &target : set->target_variables()) {
-            const auto variable = access.cast<const c::VariableReference>(target);
-            if (!variable) return {};
-            variables.push_back(variable);
-        }
-        return {c::NodeFactory<command::v2::SetVariableExec>::make(access, active_session(),
-            std::move(variables), plan_later(set->source_query()))};
-    }
     if (const auto create = access.cast<const c::CreateUserDefinedFunction>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(create->child());
         if (!resolved) return {};
@@ -382,21 +354,6 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto session = active_session();
         const auto command = c::NodeFactory<command::RefreshFunctionCommand>::make(access,
             std::optional<std::string>(names.front()), identifier->name());
-        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
-    }
-    if (const auto analyze = access.cast<const c::AnalyzeTables>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedNamespace>(analyze->namespace_plan());
-        if (!resolved) return {};
-        const auto session = active_session();
-        const auto catalog = resolved->catalog();
-        const auto manager = session->analyzer()->catalog_manager();
-        if (!c::CatalogV2Util::is_session_catalog(catalog) ||
-            manager->settings()->v2_session_catalog_implementation() != "builtin")
-            throw UnsupportedQueryExecutionPath("ANALYZE TABLES requires the built-in V1 session catalog");
-        if (resolved->name_space().size() != 1)
-            throw UnsupportedQueryExecutionPath("ANALYZE TABLES requires one database in the session catalog");
-        const auto command = c::NodeFactory<command::AnalyzeTablesCommand>::make(access,
-            std::optional<std::string>(resolved->name_space().front()), analyze->no_scan());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto show = access.cast<const c::ShowViews>(plan)) {

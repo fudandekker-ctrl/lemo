@@ -2,6 +2,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #pragma once
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/plans/logical/supports_subquery.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/analysis/named_relation.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"

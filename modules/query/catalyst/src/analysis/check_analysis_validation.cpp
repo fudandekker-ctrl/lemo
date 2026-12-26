@@ -43,7 +43,6 @@
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/plan_helper.hpp"
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
-#include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include <limits>
 #include <cctype>
@@ -106,7 +105,7 @@ bool allows_nondeterminism(const Plan &p) {
     return dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
-        dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CreateVariable *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const LateralJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 std::string ordinal(size_t index) {
@@ -369,11 +368,6 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
                 for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), operation))
                     fail("INCOMPATIBLE_COLUMN_TYPE", "42825", {{"operator", p->node_name()}, {"columnOrdinalNumber", ordinal(c)}, {"tableOrdinalNumber", ordinal(i)}, {"dataType1", sql_type(other[c]->data_type())}, {"dataType2", sql_type(output[c]->data_type())}, {"hint", ""}}, p->origin());
             }
-        } else if (const auto *v = dynamic_cast<const CreateVariable *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); v && v->resolved() && v->default_expr()->child()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
-            const auto ident = CurrentAccess::get().cast<const ResolvedIdentifier>(v->name());
-            if (!ident) throw CatalystInternalError("CreateVariable resolved name is not ResolvedIdentifier", p->origin());
-            auto parts = ident->identifier()->name_space(); parts.push_back(ident->identifier()->name()); parts.insert(parts.begin(), ident->catalog()->name());
-            fail("INVALID_DEFAULT_VALUE.SUBQUERY_EXPRESSION", "42623", {{"statement", "DECLARE VARIABLE"}, {"colName", quote_resolution_name(parts)}, {"defaultValue", v->default_expr()->original_sql()}}, CurrentOrigin::get());
         }
         // Second operator match: preserve the source branch shielding order.
         const auto missing = p->missing_input();

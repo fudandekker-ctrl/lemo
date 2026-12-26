@@ -3,9 +3,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/batch_pp_definitions.cpp
   modules/query/execution/src/rdd_scan_exec.cpp
   modules/query/execution/src/native_scalar/extract_native_scalar_udfs.cpp
-  modules/query/execution/src/command/v2/drop_variable_exec.cpp
-  modules/query/execution/src/command/v2/set_variable_exec.cpp
-  modules/query/execution/src/command/v2/create_variable_exec.cpp
   modules/query/execution/src/sample_exec.cpp
   modules/query/execution/src/native_scalar/native_scalar_eval_exec.cpp
   modules/query/execution/src/native_scalar/native_function_evals.cpp
@@ -45,7 +42,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/push_variant_into_scan.cpp
   modules/query/execution/src/command/executed_command_exec.cpp
   modules/query/execution/src/command/explain_command.cpp
-  modules/query/execution/src/command/external_command_executor.cpp
   modules/query/execution/src/datasources/v2/v2_command_exec.cpp
   modules/query/execution/src/plan_subqueries.cpp
   modules/query/execution/src/adaptive/adaptive_spark_plan_helper.cpp

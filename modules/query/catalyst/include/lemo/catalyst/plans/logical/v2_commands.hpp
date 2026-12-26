@@ -1,7 +1,5 @@
 #pragma once
 #include "lemo/catalyst/plans/logical/command.hpp"
-#include "lemo/catalyst/plans/logical/column_definition.hpp"
-#include "lemo/catalyst/plans/logical/supports_subquery.hpp"
 namespace lemo::catalyst {
 class KeepAnalyzedQuery {
 public:
@@ -101,38 +99,6 @@ protected:
     }
     Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<DropFunction>::make(access, children.at(0), if_exists()); }
     bool same_parameters(const LogicalPlan &p) const override { return if_exists()==static_cast<const DropFunction &>(p).if_exists(); }
-    size_t parameter_hash() const override { return size_t(if_exists()); }
-private:
-    PlanningFields<bool> fields_;
-};
-class DropVariable final : public UnaryCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<bool> fields; };
-    friend struct NodeFactory<DropVariable>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool if_exists) {
-        Children raw_children{std::move(child)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        return {std::move(origin), std::move(children), {if_exists}};
-    }
-public:
-    DropVariable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    Ptr name() const { return child(); }
-    bool if_exists() const { return fields_.get<0>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "DropVariable"; }
-    std::string arg_string(int32_t) const override { return if_exists() ? "true" : "false"; }
-    std::string code_arguments() const override { return child()->as_code()+','+arg_string(25); }
-    JsonFields json_fields() const override { return {{"name",child()->to_json()},{"ifExists",if_exists()?"true":"false"}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("DropVariable has no expressions");
-        auto access = CurrentAccess::get(); return NodeFactory<DropVariable>::make(access, child(), if_exists());
-    }
-    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<DropVariable>::make(access, children.at(0), if_exists()); }
-    bool same_parameters(const LogicalPlan &p) const override { return if_exists()==static_cast<const DropVariable &>(p).if_exists(); }
     size_t parameter_hash() const override { return size_t(if_exists()); }
 private:
     PlanningFields<bool> fields_;
@@ -264,46 +230,5 @@ protected:
     size_t parameter_hash() const override;
 private:
     PlanningFields<std::optional<std::string>, StoredOutput> fields_;
-};
-class CreateVariable final : public UnaryCommand, public SupportsSubquery {
-private:
-    struct GCArgs {
-        PreparedOrigin origin;
-        UnaryLike<Command>::PreparedChildren children;
-        std::tuple<cppgc::Member<const DefaultValueExpression>, bool> fields;
-    };
-    friend struct NodeFactory<CreateVariable>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr name, PlanningBorrow<const DefaultValueExpression> expression, bool replace) {
-        Children raw_children{std::move(name)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        if (!expression) throw std::invalid_argument("null variable default expression");
-        return {std::move(origin), std::move(children), {access.member(expression), replace}};
-    }
-public:
-    CreateVariable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    Ptr name() const { return child(); }
-    PlanningBorrow<const DefaultValueExpression> default_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    bool replace() const { return fields_.get<1>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "CreateVariable"; }
-    std::string arg_string(int32_t) const override { return replace() ? "true" : "false"; }
-    std::string code_arguments() const override { return child()->as_code()+','+default_expr()->as_code()+','+arg_string(25); }
-    JsonFields json_fields() const override { return {{"name",child()->to_json()},{"defaultExpr",default_expr()->to_json()},{"replace",replace()?"true":"false"}}; }
-protected:
-    Expressions expression_arguments() const override { return {default_expr()}; }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (expressions.size()!=1) throw std::invalid_argument("CreateVariable expression arity");
-        auto access = CurrentAccess::get();
-        auto value = access.cast<const DefaultValueExpression>(expressions[0]);
-        if (!value) throw std::invalid_argument("CreateVariable requires DefaultValueExpression");
-        return NodeFactory<CreateVariable>::make(access, child(), std::move(value), replace());
-    }
-    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<CreateVariable>::make(access, children.at(0), default_expr(), replace()); }
-    bool same_parameters(const LogicalPlan &p) const override { const auto &other=static_cast<const CreateVariable &>(p); return replace()==other.replace() && default_expr()->fast_equals(*other.default_expr()); }
-    size_t parameter_hash() const override { return default_expr()->hash_code()^size_t(replace()); }
-private:
-    PlanningFields<cppgc::Member<const DefaultValueExpression>, bool> fields_;
 };
 } // namespace lemo::catalyst

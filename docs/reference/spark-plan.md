@@ -208,7 +208,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 
 按编号自上而下核对。登记状态取自 [Spark 迁移看板](../development/spark-tracker/index.html)，反映任务当前记录；每行的实现范围和运行证据见右列及其 owner。流处理行保留编号并跳过实施，抽象基础按具体节点的依赖处理。遇到源码已接待验的节点，记录证据缺口后继续下一项。发现实际实现或接线缺口时，在原卡明确 LP→PP、PP→RDD/Task、Task→DuckDB 的首个阻塞和最小改动，完成源码交付后更新该卡及本行。
 
-首轮已走到 157。035–157 的粗体前缀标记下一处工作边界，原条目继续保存历史范围和证据：123 项中，19 项为流处理排除项，25 项已有源码主链并需按输入域验收，3 项本轮补齐节点执行但仍待生产策略。其余沿目录、事务、缓存、变量、调试或对象／跨语言宿主分别推进；EXPLAIN 展示节点保留源不可执行合同。首轮为清单和关键接缝静态核对，未重新审计所有消费者及失败路径。
+首轮已走到 157。035–157 的粗体前缀标记下一处工作边界，原条目继续保存历史范围和证据：123 项中，19 项为流处理排除项，25 项已有源码主链并需按输入域验收，3 项本轮补齐节点执行但仍待生产策略。现状以各项正文为准；EXPLAIN 展示节点保留源不可执行合同。首轮为清单和关键接缝静态核对，未重新审计所有消费者及失败路径。
 
 | 顺序 | 登记状态 | 具体节点 | 固定源码:行 | 父类/合同 | 已有范围与待办 |
 |---|---|---|---|---|---|
@@ -255,9 +255,9 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 041 | 方案成型 | InMemoryTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:53 | InMemoryTableScanLike | **缓存运行宿主待接。** **源码节点与策略已接，生产缓存runtime未供给**；保实际relation/builder、属性映射、统计、原生编码/裁剪/扫描角色及全部剩余行谓词；持久化与跨query输入仍缺。见[缓存生命周期](#sql-cache-lifecycle)。本包未编译/测试/新增测试/review。；缓存节点已选出，持久化及跨查询/cache RDD 实际运行宿主仍是下一处阻塞。 OPERATOR-InMemoryTableScanExec |
 | 042 | 方案成型 | ExecutedCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64 | LeafExecNode | **源码已接，逐输入域验收。** **源码主链已接，未编译/未运行**；BasicOperators 将实现 RunnableCommandRole 的逻辑命令交给 ExecutedCommandExec，包括已分析的 CreateViewCommand 和 AlterViewAsCommand；未分析的分析型命令由工厂拒绝。真实run成功及Schema校验后才发布普通lazy结果，失败可重试；QueryExecution.commandExecuted另按LazyTry缓存失败。具体生产命令provider仍须装配，见[命令执行与结果](#sql-command-execution)。；RDD 入口先取已绑定后端，再执行有副作用的命令；直接收集仍可使用原 Session。新增断言未运行。 OPERATOR-ExecutedCommandExec |
 | 043 | 范围外 | DataWritingCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:110 | UnaryExecNode | [旧写命令及专用分派已移除](#data-writing-command-source-contract)。OPERATOR-DataWritingCommandExec 待同步。 |
-| 044 | 待讨论 | CreateVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/CreateVariableExec.scala:33 | LeafV2CommandExec, ExpressionsEvaluator | **变量命令及会话接线待补。** **定义已翻译，run mock**；保留 ResolvedIdentifier、DefaultValueExpression、replace 三字段、非 child 标识符与空输出；配套 ExpressionsEvaluator 接口/无 SE 准备已补，运行依赖明确 mock。真实变量初始化/规范化/manager 创建及生产 COMMAND 未接，见[定义边界](#create-variable-definition)。；实际 BoundCatalogManager 拒绝变量管理，ExpressionsEvaluator 没有默认值的完整原生求值宿主。需要明确会话变量与脚本局部变量的持有者和评估接口。 OPERATOR-CreateVariableExec |
-| 045 | 待讨论 | DropVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/DropVariableExec.scala:32 | LeafV2CommandExec, DataTypeErrorsBase | **变量命令及会话接线待补。** **定义已翻译，run mock**；保留原始 String name 与 ifExists 两字段，实际 LeafV2CommandExec + 完整 DataTypeErrorsBase 接口；变量删除、缺失变量诊断与生产 COMMAND 未接，见[定义边界](#drop-variable-definition)。；生产变量管理尚未供给；删除还需沿真实 Session 的 case-sensitive 配置与同一名称规范化路径，并区分 IF EXISTS 与缺失变量错误。 OPERATOR-DropVariableExec |
-| 046 | 待讨论 | SetVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/SetVariableExec.scala:35 | V2CommandExec, UnaryLike | **变量命令及会话接线待补。** **定义已翻译，run mock**；保留 Seq[VariableReference] 和 query 两字段，实际 V2CommandExec + UnaryLike 组合，不替成 UnaryExecNode；所需 VariableReference 五字段已补。查询收集/行数约束/赋值及生产 COMMAND 未接，见[定义边界](#set-variable-definition)。；需要实际 Session 变量持有者和一次有界收集的结果交接，校验基数、列类型及更新顺序后才能写入。 OPERATOR-SetVariableExec |
+| 044 | 待讨论 | CreateVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/CreateVariableExec.scala:33 | LeafV2CommandExec, ExpressionsEvaluator | 已移除[变量命令专用节点](#create-variable-definition)。OPERATOR-CreateVariableExec 的看板说明待同步。 |
+| 045 | 待讨论 | DropVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/DropVariableExec.scala:32 | LeafV2CommandExec, DataTypeErrorsBase | 已移除[变量命令专用节点](#drop-variable-definition)。OPERATOR-DropVariableExec 的看板说明待同步。 |
+| 046 | 待讨论 | SetVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/SetVariableExec.scala:35 | V2CommandExec, UnaryLike | 已移除[变量命令专用节点](#set-variable-definition)。OPERATOR-SetVariableExec 的看板说明待同步。 |
 | 047 | 范围外 | WriteFilesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/WriteFiles.scala:72 | WriteFilesExecBase | 旧文件写入节点已移除。正式写入见[受管写入合同](../design/managed-tables.md#与前端计算的交接)。OPERATOR-WriteFilesExec 待同步。 |
 | 048 | 待讨论 | AddPartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AddPartitionExec.scala:31 | LeafV2CommandExec | **目录 provider 或命令接线待补。** 已写实际catalog委托控制流程、原子性门禁、条件缓存刷新及副作用前typed-empty结果。 真实catalog provider、默认策略、完整分区值错误文本及运行验收尚未完成。 **未编译/测试**；见[行为批次](#basic-pp-behavior-20261203)；已核先查存在性、再按单项／原子批量路径委托，成功时刷新；剩余为真实目录 provider 与生产策略。 OPERATOR-AddPartitionExec |
 | 049 | 方案成型 | AlterNamespaceSetPropertiesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AlterNamespaceSetPropertiesExec.scala:27 | LeafV2CommandExec | **节点已接，生产策略待接。** 已接既有 SupportsNamespaces provider：每个属性生成一个 SetProperty 描述，按原 namespace 提交；空 map 同样委托，异常传播。生产增量目录 provider 和默认策略仍待接。 新增断言未运行。见[执行边界](#alter-namespace-set-properties-definition)。 OPERATOR-AlterNamespaceSetPropertiesExec |
@@ -1095,7 +1095,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | `SQLExecution.scala` 全文；`SQLConf.scala` 的 interruptOnCancel 声明 | [SQLExecution](../../modules/query/execution/src/sql_execution.cpp) 保留独立原子 execution ID、嵌套 root ID、执行到 QE 的登记期、withNew/withExecutionId、spark 前缀 SQLConf 传播及成功/失败事件。ID 不借用 QE.id；registry 是 planning owner 的 managed host service，以 Member/Trace 持有查询，不在 native global map 保存 Borrow/Root。generic active Session 为同步词法作用域。 |
 | `QueryExecution.scala` 的 `commandExecuted/eagerlyExecuteCommands`；`CommandResult.scala` / `CommandResultExec.scala` | [QE](../../modules/query/execution/src/query_execution.cpp) 保留 ALL/NON_ROOT/SKIP 与单命令/全命令 Union 分类，ready 位于内部 QE 创建之前；真实 SQLExecution scope 内收集后才构造[CommandResult](../../modules/query/execution/include/lemo/execution/command_result.hpp)，持有原 output、command LP/PP 和完成结果。BasicOperators 选择[CommandResultExec](../../modules/query/execution/src/command_result_exec.cpp)，不把副作用改成普通关系计算重放。 |
 | `command/commands.scala`、`datasources/v2/V2CommandExec.scala` | RunnableCommand/Leaf/Unary、[ExecutedCommandExec](../../modules/query/execution/src/command/executed_command_exec.cpp)、[V2CommandExec](../../modules/query/execution/src/datasources/v2/v2_command_exec.cpp) 保留 run、普通 lazy 成功缓存、真实 Session/child、输出 Schema 校验与 collect/iterator/take/tail。失败不发布普通 lazy 结果，可再次执行；外围 QE 阶段另由 LazyTry 缓存普通失败，二者不能合并成一个缓存政策。 |
-| `commands.scala` 的 Explain/External | Explain 保留 supervising leaf 与 executePlan(SKIP)，输出经原生 VARCHAR collection；解释格式由 typed formatter 适配。ExternalCommandRunner 由 typed native registry 替代 JVM class loading，未安装插件不假执行。 |
+| `commands.scala` 的 Explain | Explain 保留 supervising leaf 与 executePlan(SKIP)，输出经原生 VARCHAR collection，解释格式由 typed formatter 适配。[外部命令插件](catalyst-logical-plan.md#removed-external-command)已移除。 |
 | `metric/SQLMetrics.scala` | [SQLMetric/SQLMetrics](../../modules/query/execution/src/metric/sql_metrics.cpp) 保留原累加器注册身份、初值/reset/add/merge、average 定点缩放与 native driver accumulator 事件；managed metric map 只接受经专属factory封装的 native metric。 |
 | `SparkPlan.scala` 的 executeCollect/Iterator/Take/Tail；`RDD.scala` 的 parallel collection 消费角色 | [CollectedPlanResult](../../modules/query/execution/include/lemo/execution/collected_plan_result.hpp) 统一原计划/子查询完成结果，持有既有 LocalRelationData；[native adapter](../../modules/query/integration/include/lemo/cli/native_plan_result.hpp) 组合原 DuckDB collection，不新增行/值 serde。SparkPlan 入口委托 typed backend；CommandResult 与各 command 可直接消费自身已完成结果。 [completed_result.cpp](../../modules/query/spark_task/src/completed_result.cpp) 提供不可变 native snapshot 的真实切片RDD，native core不持有规划图，managed view持有PP；原生计算及内存仍归 DuckDB。 |
 
@@ -2533,41 +2533,14 @@ Python worker 通信字节数、启动/初始化/执行时间及返回行数属�
 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数与部署脚本不受影响。 本次未编译、未运行测试。
 
 <a id="create-variable-definition"></a>
-
-### CreateVariableExec：三字段与 ExpressionsEvaluator 接口（定义完成，run mock）
-
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `command/v2/CreateVariableExec.scala` 全文及 ExpressionsEvaluator 全文；另读 DeclareVariableParserSuite 的 default/originalSQL/replace/非确定性默认值用例、SubExprEvaluationRuntime 的构造/代理/缓存/异常链和其 suite 的容量、输入切换、非确定性排除用例。读取测试不代表运行 SQL 变量或公共子表达式计算。表达式 helper 的接口、已采纳准备路径和 mock 依赖归[表达式 owner](catalyst-expressions.md#expressions-evaluator-definition)。
-
-[CreateVariableExec](../../modules/query/execution/include/lemo/execution/command/v2/create_variable_exec.hpp)保留源 `command.v2` 身份，组合既有 LeafV2CommandExec 与 ExpressionsEvaluator；后者没有 SparkPlan self-type，也不添加第二树根。三字段依序为 resolvedIdentifier: ResolvedIdentifier、defaultExpr: DefaultValueExpression、replace: Boolean。标识符是受管非 child 逻辑节点，PP 仍是叶；defaultExpr 是唯一表达式参数，保持具体包装类型和 originalSQL，类型改写不能换成普通 Literal。output 为空，producedAttributes 沿 V2 的空 outputSet，references 从默认表达式子树推导，未因 COMMAND 身份强行清空引用。Session 沿既有 native V2 适配显式供给并 Trace，不进入三个 case-class 字段或 key。
-
-复制保留标识符/默认表达式/replace 及原 Session；结构相等/hash 比较标识符与默认表达式的原结构及 replace，originalSQL 的差异不能被 Literal 值相同抹掉。构造不评估默认值、不改写大小写、不补/删 namespace，不以已存在的 TempVariableManager 代替完整 PP 定义。
-
-run 在任何变量初始化或 manager 查找前明确抛出 definition-only 未实现错误，不返回成功空结果。源先取 scripting/session managers、prepareExpressions(false)、initializeExprs(0)、eval 为 Literal，再按 caseSensitiveAnalysis 规范化 Identifier、构造 VariableDefinition，并仅在 FakeLocalCatalog 时选本地 scripting manager，否则选 session manager；这些执行步骤与变量创建/replace 均未安装。默认值实际计算必须经既有 DuckDB 边界确定，不引入 C++ eval 或 SQL 值缓存。生产 COMMAND、本地/会话 manager 接线和副作用/异常传播仍待迁移，既有 manager 自身能力独立。
-
-已补 C++ 定义断言覆盖三个字段、非 child 标识符/单个表达式/空输出、大小写和原 SQL 保留、Session/clone/key、typed rewrite 和两次 mock 失败不缓存为空成功；helper 断言覆盖逐个 stateful 复制、关闭 SE 的有效准备路径、默认 initialize、按 Nondeterministic 角色识别初始化，以及运行依赖的明确拒绝。遵守用户要求未编译、未运行；脚本级文档/模块边界检查与独立静态审查报告另报，不外推变量、RNG 或 SE 运行能力。
-
 <a id="set-variable-definition"></a>
-
-### SetVariableExec：V2CommandExec 与 UnaryLike（定义完成，run mock）
-
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `command/v2/SetVariableExec.scala` 全文、VariableReference 全文和 QuotingUtils 的条件引用规则；另读 SqlScriptingExecutionSuite 的 session SET、local qualified SET、local/session 分离和重复赋值用例。测试源码只用于边界取证，不代表运行变量赋值或脚本。
-
-[SetVariableExec](../../modules/query/execution/include/lemo/execution/command/v2/set_variable_exec.hpp)通过 `V2CommandExecNode<UnaryLike<SparkPlan>>` 组合 V2 角色与实际 UnaryLike 根（见[公共组合合同](#v2-command-composition)），对应源 V2CommandExec with UnaryLike[SparkPlan]；没有替成 UnaryExecNode 或 LeafV2CommandExec。两个字段为有序 variables: Seq[VariableReference] 和 query: SparkPlan，query 同时是唯一 child，仅存一份并 Trace。原始目标序列保留类型、顺序、重复、空列表及每个 canFold 值，不在构造时去重或替换为属性/标识符列表；重复赋值、匹配列数等合法性归分析/执行阶段，保留原始字段不证明相应 SQL 合法。output 为空，producedAttributes 沿 V2 outputSet；目标表达式本身为非 Attribute 叶，references 为空，未把 query.output 强行加入引用。outputPartitioning/outputOrdering 沿 SparkPlan 的 UnknownPartitioning(0)/空默认值，不透传 query 属性。
-
-clone 保留实际 Session 与完整序列，Session 不进入源 key；序列/各目标结构参与 key，query 由真实树 child 纳入。withNewChild(query) 只替换 query；表达式改写必须保持 VariableReference 类型，不能改成 Literal 或普通 Attribute。所需[VariableReference 定义](catalyst-expressions.md#variable-reference-definition)另归表达式 owner，定义中保留 varDef/currentValue 的快照而非自动查询 manager。
-
-run 在 query.executeCollect 前明确抛出 definition-only 未实现错误，不收集 RHS、不读 row.get、不创建 Literal、不查 manager 或赋值。源正常执行的 0 行逐目标写 NULL、>1 行 ROW_SUBQUERY_TOO_MANY_ROWS、1 行按目标序号/类型赋值，以及 caseSensitiveAnalysis 名字规范化、FakeLocalCatalog/FakeSystemCatalog 选择与缺失变量异常，均仍未安装；本次不移植 private setVariable 的 Any 值处理或引入 C++ 通用 SQL 值层。生产 COMMAND、变量解析与 local/session manager 接线仍有缺口，既有 manager 自身能力独立。
-
-已补 C++ 定义断言覆盖两字段/UnaryLike 实际类型、目标顺序重复、child/默认属性、clone/key/typed rewrite/空目标，以及两个 mock 失败前 RHS collect 计数为零；同时补配套 VariableReference 的字段/类型/引用/快照与显示合同。遵守用户要求未编译、未运行；脚本文档/模块边界检查及独立静态审查报告另报，不外推 RHS 行数处理、赋值副作用或脚本生命周期。
-
 <a id="drop-variable-definition"></a>
-### DropVariableExec：LeafV2CommandExec 与 DataTypeErrorsBase（定义完成，run mock）
+### SQL 变量命令（已移除）
 
-固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `command/v2/DropVariableExec.scala`、`sql/errors/DataTypeErrorsBase.scala` 全文及 QuotingUtils 的引用规则；核读 DropVariableParserSuite 的 TEMPORARY/VAR/IF EXISTS 与拒绝语法、QuotingUtilsSuite 的标识符引用用例。这里只取源码合同，未运行 Spark 测试。
-
-[DropVariableExec](../../modules/query/execution/include/lemo/execution/command/v2/drop_variable_exec.hpp)组合实际 LeafV2CommandExec 与无状态 [DataTypeErrorsBase](catalyst-trees.md#data-type-errors-base)。两个字段是单个 String name、Boolean ifExists；构造与 copy 保留原始大小写、空白、点号、反引号和空串，不预先拆成 Seq、trim 或规范化。实际 Session 沿命令基类保留，不进入源 case-class 字段键。child、expression、output 和 references 为空；clone/结构相等及哈希保留两个独立字段。
-
-源 run 按 caseSensitiveAnalysis 决定 Locale.ROOT 小写规范化，从 session tempVariableManager.remove 删除；缺失且 ifExists=false 时抛 VARIABLE_NOT_FOUND，诊断标识符含 system/session/name。当前 run 在这些步骤前明确抛 definition-only 错误；没有访问 manager、删除变量或返回伪成功，也未接生产 COMMAND 路径。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增字段、trait、copy、键、两种 flag 和辅助接口断言；按用户要求未编译、未执行这些 C++ 断言。四个自定义 PP 偏差仍未替换。
+Spark 4.0.1 的 `CreateVariableExec`、`DropVariableExec` 和 `SetVariableExec` 分别创建、删除、赋值。
+对照三个执行类、`ResolveCatalogs`、`CheckAnalysis`、`DeclareVariableParserSuite` 和
+`DropVariableParserSuite`，本地三个执行体均只抛未实现错误。[逻辑节点](catalyst-logical-plan.md#removed-variable-commands)、
+V2 分派、执行类及专属夹具已移除。保留通用 V2 命令、错误格式化断言和变量引用。此次仅静态核对。
 
 <a id="aggregate-in-pandas-definition"></a>
 ### AggregateInPandasExec：UnaryExecNode 与 PythonSQLMetrics（范围外）
@@ -2781,13 +2754,13 @@ Lemo 没有构造该包装的生产入口。原有行执行和统计输出会直
 
 **保留的语言差异**：V2 角色类型自身不再隐式转换为 SparkPlan；通过 public final `spark_plan()` 取得同一受管对象的计划视图，视图按当前 owner/frame 访问。具体 PP 仍可唯一隐式转成 SparkPlan/PlanningHeapObject，角色与实际 LeafExecNode/UnaryExecNode 可相互 cast。这个显式视图是本次已批准的 C++ 适配，不声称与 Scala/JVM 继承/反射或 ABI 完全相同。
 
-LeafV2CommandExec 现在组合 `V2CommandExecNode<LeafLike<SparkPlan>>`，保留源的 LeafLike 身份而不增加 LeafExecNode；其既有 protected 构造参数顺序不变，因此原所有直接和间接命令的字段准备、Session、Trace 和复制入口继续沿用。SetVariableExec 改为 `V2CommandExecNode<UnaryLike<SparkPlan>>`，仍不是 UnaryExecNode。后续源要求真正 LeafExecNode/UnaryExecNode 的类可采用相应 Base，本轮只提供公共组合，不批量新增命令。模板 do_execute 保留可覆写性，与源 protected doExecute 一致，不将 source 后续子类封死。
+LeafV2CommandExec 现在组合 `V2CommandExecNode<LeafLike<SparkPlan>>`，保留源的 LeafLike 身份而不增加 LeafExecNode；其既有 protected 构造参数顺序不变，因此原所有直接和间接命令的字段准备、Session、Trace 和复制入口继续沿用。后续源要求真正 LeafExecNode/UnaryExecNode 的类可采用相应 Base，本轮只提供公共组合，不批量新增命令。模板 do_execute 保留可覆写性，与源 protected doExecute 一致，不将 source 后续子类封死。
 
 [结果实现](../../modules/query/execution/src/datasources/v2/v2_command_exec.cpp)仍在原 recursive mutex 下按实际 Session 的 activate_query 作用域执行 run，完整 schema 校验成功后才发布 result；run、激活或校验失败均不发布成功缓存，作用域按既有 RAII 恢复。collect/take/tail/iterator 从角色和 SparkPlan 两个视图进入时都使用这一份结果。默认 do_execute 沿原 native 次序先取得结果，再读取已绑定 backend，交给既有 completed_result_rdd，固定一个分区；没有另造 RDD/数据行或编码。to_catalyst_row 继续校验单个不可变原生完成行，既有 DuckDB 结果适配不变，并非新移植 JVM encoder。
 
 [InsertAdaptiveSparkPlan](../../modules/query/execution/src/adaptive/insert_adaptive_spark_plan.cpp)按实际 V2 角色识别命令，再经同一 spark_plan 视图对子节点递归 apply 和 with_new_children；保留源命令本身不包 AQE、子树可继续准备的分支，不借角色更改策略、目录或提交状态权威。源 QueryExecutionSuite 的 SPARK-35378、SPARK-44145 及完成命令 execute 方法用例仅用于边界取证；上游测试未执行。
 
-[定义与生命周期断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖实际 LeafExecNode/UnaryExecNode 组合、LeafV2/SetVariable 的准确家族、唯一根/显式同对象视图、受约束构造、角色/计划单份缓存、失败重试、schema 失败不缓存、实际 A/B Session/SQLConf 恢复、重建后的冷缓存和相等/不同 child 替换。使用真实 DuckDB 完成结果和原 backend 检查单分区 RDD；AQE 断言设 forceApply 和真实 logical link，若错过命令分支则进入明确抛错的 factory，而不返回伪 controller。另以角色视图持有唯一导出根，跨 owner frame/GC 检查 Session、子树、缓存结果与最后释放。以上 C++ 断言均未编译/未运行；静态脚本文档/模块检查与独立 review 单独报告，不将源码断言作为实际 GC、ABI、并发或 AQE 运行认证。
+[定义与生命周期断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖实际 LeafExecNode/UnaryExecNode 组合、LeafV2 的准确家族、唯一根/显式同对象视图、受约束构造、角色/计划单份缓存、失败重试、schema 失败不缓存、实际 A/B Session/SQLConf 恢复、重建后的冷缓存和相等/不同 child 替换。使用真实 DuckDB 完成结果和原 backend 检查单分区 RDD；AQE 断言设 forceApply 和真实 logical link，若错过命令分支则进入明确抛错的 factory，而不返回伪 controller。另以角色视图持有唯一导出根，跨 owner frame/GC 检查 Session、子树、缓存结果与最后释放。以上 C++ 断言均未编译/未运行；静态脚本文档/模块检查与独立 review 单独报告，不将源码断言作为实际 GC、ABI、并发或 AQE 运行认证。
 
 原各命令的 run mock、CTAS/V1 fallback、目录/表 provider 和真实生产命令接线缺口均保持原 owner 范围；不因公共抽象适配而宣称新命令已翻译或可运行。四个自定义 PP、Sort Task sorter 资源、generic object RDD/AnyRef 等尚未解决。本轮没有编译、安装或更改 Worker/metadata 提交协议。
 

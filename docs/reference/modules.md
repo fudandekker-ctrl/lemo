@@ -76,7 +76,7 @@ V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo
 WriteToDataSourceV2 的纯 LP 描述同样归既有 `lemo_spark_execution`，仅组合 plans 与现有 BatchWrite/CustomMetric，未增模块依赖或写入阶段。
 
 TypedFilter、UnresolvedDeserializer 和 serde 所需 Class/Encoder AST 描述仍归 Catalyst；对象 Map/Group/Append 及 R 描述已移除，不增加对象 runtime、行编解码或新模块依赖。
-ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans，LogicalRDD 描述归 `lemo_spark_execution`。
+LogicalRDD 描述归 `lemo_spark_execution`。
 
 LocalRelation 的显式 SQL 诊断助手 `catalyst_local_relation_sql.hpp`/原 `catalyst_local_relation.cpp` 归既有 `lemo_catalyst_duckdb`，只消费已认证原生集合与 DuckDB literal 格式化；纯 plans 不增加引擎依赖或新传输协议。
 
@@ -535,17 +535,17 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `catalyst/analysis/resolver/resolver_guard.hpp/.cpp` | `lemo_catalyst_analysis` | [ResolverGuard](catalyst-rules.md#resolver-guard)：源配置/变量短路和当前节点形状白名单，不绑定、不读取表或改写；已由Hybrid消费，不代表解析能力认证 |
 | `catalyst/analysis/resolver/resolver_runner.hpp/.cpp` | `lemo_catalyst_analysis` | [完成单次解析](catalyst-rules.md#resolver-runner)：新context、原Resolver metadata入口、可选独立validator、真实Once/CleanupAliases与有序extended checks；不标记analyzed，不代替默认Analyzer/Hybrid |
 | `catalyst/analysis/relation_resolution.hpp/.cpp`、`analysis/resolver/relation_id.hpp`、`relation_metadata_provider.hpp/.cpp`、`bridged_relation_metadata_provider.hpp`、`metadata_resolver.hpp/.cpp`、`prohibited_resolver.hpp` | `lemo_catalyst_analysis` | [metadata身份/预遍历/bridge](catalyst-catalog.md#metadata-provider)：源RelationId、Plan/Expression栈、成功缓存与禁重入，Resolver先metadata再分析；Runner已接当前节点域，永久V2 batch加载/cache已有组件合同，生产目录仍未绑定，Hybrid已接，PG未接 |
-| `catalyst/catalog/variable_manager.hpp/.cpp`、`catalyst/sql_scripting_local_variable_manager.hpp` | `lemo_catalyst_analysis` | [SQL变量状态与词法context](catalyst-catalog.md#variable-manager)：源原子会话变量状态、CatalogManager唯一实例和局部变量Handle恢复；qualify返回真实system/session定位，不执行变量表达式或脚本，完整变量命令仍拒绝 |
+| `catalyst/catalog/variable_manager.hpp/.cpp`、`catalyst/sql_scripting_local_variable_manager.hpp` | `lemo_catalyst_analysis` | [SQL变量状态与词法context](catalyst-catalog.md#variable-manager)：源原子会话变量状态、CatalogManager唯一实例和局部变量Handle恢复；qualify返回真实system/session定位，不执行变量表达式或脚本，变量命令已移除 |
 | `catalyst/catalog/catalog_plugin.hpp`、`supports_namespaces.hpp`、`catalog_errors.hpp`、`catalogs.hpp`、`catalog_manager.hpp/.cpp`、`session_catalog.hpp`、`lookup_catalog.hpp/.cpp` | `lemo_catalyst_analysis` | [目录身份与namespace](catalyst-catalog.md)：固定源插件加载/cache、命名空间状态和Locator优先级；PG/session/metadata provider未接，不属于既有metadata服务或计算内核 |
 | `catalyst/analysis/windows_substitution.hpp/.cpp`、`eliminate_unions.hpp/.cpp`、`substitute_unresolved_ordinals.hpp/.cpp`、`eliminate_lazy_expression.hpp/.cpp` | `lemo_catalyst_analysis` | [Substitution六规则](catalyst-rules.md#substitution-batch)；Analyzer提供真实受保护批次部件，未构造完整默认Analyzer |
 | `catalyst/function_identifier.hpp`、`catalyst/analysis/unresolved_function.hpp/.cpp`、`catalyst/expressions/expression_info.hpp/.cpp` | `lemo_catalyst_expressions`（FunctionIdentifier为header值描述） | [函数描述与元信息](catalyst-rules.md#function-registry)：owned身份/七字段未解析节点/说明元信息，不查目录、不计算 |
 | `catalyst/catalog/function_catalog.hpp`、`catalog/functions/function.hpp`、`modules/query/catalyst/src/catalog/function_catalog.cpp` | `lemo_catalyst_analysis` | [永久函数目录协议](catalyst-catalog.md#function-catalog)、unbound/bound原生类型描述与typed缺失过滤；无行计算 |
 | `catalyst/analysis/lookup_functions.hpp/.cpp` | `lemo_catalyst_analysis` | [LookupFunctions及early批次](catalyst-rules.md#lookup-functions)，元信息预查/查询内成功缓存，不绑定参数 |
-| `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp`、`catalog/identifier.hpp/.cpp`、`column_definition.hpp`、`supports_subquery.hpp` | `lemo_catalyst_plans` | [目录定位叶节点/变量父描述](catalyst-catalog.md#resolve-catalogs)，复用纯CatalogPlugin/Identifier接口；不依赖analysis实现，不执行默认值 |
-| `catalyst/analysis/resolve_catalogs.hpp/.cpp` | `lemo_catalyst_analysis` | 真实generic catalog/namespace解析；缺变量专用分支时在typed父节点拒绝，生产temp-view lookup仍拒绝 |
+| `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp`、`catalog/identifier.hpp/.cpp`、`column_definition.hpp`、`supports_subquery.hpp` | `lemo_catalyst_plans` | [目录定位叶节点与默认值](catalyst-catalog.md#resolve-catalogs)，复用纯CatalogPlugin/Identifier接口；不依赖analysis实现，不执行默认值 |
+| `catalyst/analysis/resolve_catalogs.hpp/.cpp` | `lemo_catalyst_analysis` | 真实generic catalog/namespace解析；生产temp-view lookup仍拒绝 |
 | `catalyst/catalog/session_catalog.hpp/.cpp`、`catalyst/analysis/function_resolution.hpp/.cpp`、`modules/query/catalyst/src/analysis/function_registry.cpp` | `lemo_catalyst_analysis` | [builtin/temp函数元信息](catalyst-catalog.md#function-metadata)、原view context和internal分流；virtual operator说明，不执行builder/计算 |
 | `catalyst/analysis/function_registry.hpp` | `lemo_catalyst_analysis` | 源泛型注册表、锁外builder、clone和Empty合同；不作为永久FunctionCatalog权威，不装载Spark计算实现 |
-| `catalyst/plans/logical/v2_commands.hpp`、`modules/query/catalyst/src/plans/logical/v2_commands.cpp` | `lemo_catalyst_plans` | 四个show/describe输出描述与Create/DropVariable父节点描述；无命令执行/目录查询 |
+| `catalyst/plans/logical/v2_commands.hpp`、`modules/query/catalyst/src/plans/logical/v2_commands.cpp` | `lemo_catalyst_plans` | 四个show/describe输出描述；无命令执行/目录查询 |
 | `catalyst/analysis/resolve_hints.hpp`、`modules/query/catalyst/src/analysis/resolve_hints.cpp` | `lemo_catalyst_analysis` | Spark ResolveHints规则与Analyzer批次部件；消费plans节点/HintErrorHandler，不依赖optimizer/runtime |
 | `catalyst/plans/logical/with_window_definition.hpp/.cpp`；`analysis/unresolved_ordinal.hpp`、`analysis/lazy_expression.hpp` | 前者`lemo_catalyst_plans`；后两者`lemo_catalyst_expressions` header-only | 源窗口定义opaque map、序号和lazy永久描述，见[Substitution](catalyst-rules.md#substitution-batch)；不增加求值或执行职责 |
 | `catalyst/analysis/cte_substitution.hpp/.cpp`、`catalyst/internal/legacy_behavior_policy.hpp` | `lemo_catalyst_analysis`（枚举header-only） | [CTESubstitution](catalyst-rules.md#cte-substitution)：原优先级/Def与Ref身份/放置/Command和子查询边界；不做绑定或递归执行，未安装完整默认批次 |
@@ -1349,7 +1349,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/command/`、`datasources/v2/v2_command_exec`、`command_result`及`command_result_exec`归既有lemo_spark_execution。逻辑CommandResult虽使用catalyst命名空间，其固定Spark来源也位于sql/core；保留在execution桥接，避免plans反向依赖物理SparkPlan。命令逻辑标记及ExecutableDuringAnalysis归plans。监督命令用独立typed role消除C++双LogicalPlan基类，原参数监督消费者直接消费该role。
 
-`execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`及外部命令文本适配沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
+`execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
 
 普通非相关子查询准备沿 `cli/native_read_planning`（`lemo_spark_read_application`）驱动真实 SubqueryExec/CollectLimit 的既有 Job，owner 外执行并装配原生完成结果；`spark_task/native_rdd` 在 owner 内持有受管登记与完成结果，`spark_task/completed_subquery` 只将已完成执行表达式转换为原 Literal/InSet。`query/compiled_query` 的 `NativeSubqueryPreparation` 是绑定实际 validation/result Stage 的进程内凭据，由入口认证工厂签发；Master 只核对凭据并沿原准备 Job 生命周期执行，不依赖 execution 规划节点。不增加 Worker wire、阶段类型或模块依赖边；范围和运行证据见 [B01 owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
@@ -1479,7 +1479,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。
 
-`execution/datasources/v2/v2_command_exec.hpp/.cpp` 的 V2 角色与单根组合模板、SetVariable 的 UnaryLike 适配以及 InsertAdaptiveSparkPlan 的同计划视图识别均归既有 `lemo_spark_execution`。LeafV2 继续是 LeafLike[SparkPlan]；公共模板可组合真实 LeafExecNode/UnaryExecNode，不增加模块、计划包装、执行阶段或 wire 合同。Session/完成结果仍沿原 managed Member/Trace 与原 DuckDB backend，采用已确认的显式角色→计划视图；字段、缓存、失败/复制及未编译边界见 [V2 公共组合 owner](spark-plan.md#v2-command-composition)。
+`execution/datasources/v2/v2_command_exec.hpp/.cpp` 的 V2 角色与单根组合模板以及 InsertAdaptiveSparkPlan 的同计划视图识别均归既有 `lemo_spark_execution`。LeafV2 继续是 LeafLike[SparkPlan]；公共模板可组合真实 LeafExecNode/UnaryExecNode，不增加模块、计划包装、执行阶段或 wire 合同。Session/完成结果仍沿原 managed Member/Trace 与原 DuckDB backend，采用已确认的显式角色→计划视图；字段、缓存、失败/复制及未编译边界见 [V2 公共组合 owner](spark-plan.md#v2-command-composition)。
 
 
 `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂实现归既有 `lemo_catalyst_analysis` 的 `data_source_relation.cpp`，复用同处的 V2 columns→schema 元数据消费者；纯描述仍不反向链接 analysis 或查询执行，未新增模块依赖。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。
@@ -1550,7 +1550,7 @@ collation self-type 沿既有 v2_view_commands.hpp。execution 的
 避免两个 Command/GC 根。读取 AnalysisContext 快照沿既有 execution→optimizer→analysis
 依赖，不加 plans→analysis 实现依赖、模块边或上下文持久捕获。
 
-两个已有文本命令的 LP 独立构造、opaque plugin 字段与无后端拒绝归 `lemo_spark_execution` 的 `command/explain_command.hpp/.cpp`、`external_command_executor.hpp/.cpp`；没有新增模块依赖。合同和验证边界见 [LP 命令描述](catalyst-logical-plan.md#explaincommand-与-externalcommandexecutor-描述)。
+`command/explain_command.hpp/.cpp` 的监督计划、复制与无后端拒绝归 `lemo_spark_execution`。合同见 [ExplainCommand 与外部命令边界](catalyst-logical-plan.md#explaincommand-与外部命令边界)。
 
 `catalyst/analysis/partition_spec.hpp` 与 `catalyst/plans/logical/v2_partition_commands.hpp` 归 `lemo_catalyst_plans`；PartitionSpec 的 identity 复用既有 LocalRelationData 受管只读原生存储，六个命令仅声明表达式与表 child，不新增 analysis 实现依赖、InternalRow runtime 或分区写入执行。见 [V2 分区 LP](catalyst-logical-plan.md#v2partitioncommand-与六个分区描述)。
 

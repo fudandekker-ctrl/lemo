@@ -19,6 +19,7 @@
 #include "lemo/catalyst/analysis/resolve_catalogs.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/plans/logical/column_definition.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/catalog/supports_namespaces.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -100,10 +101,6 @@ struct Fixture {
 template<class T> auto expect(const Plan &plan) {
     auto typed = CurrentAccess::get().cast<const T>(plan); check(bool(typed), "unexpected resolved node type"); return typed;
 }
-template<class F> void unsupported(F action) {
-    try { action(); throw std::runtime_error("unsupported variable path accepted"); }
-    catch (const UnsupportedAnalysisPath &) {}
-}
 void namespace_contract() {
     Fixture f;
     auto root = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{})));
@@ -169,21 +166,14 @@ void identifier_contract() {
         auto clone = node->clone(); check(clone->fast_equals(*node) && clone->hash_code() == node->hash_code(), "catalog object and structural Identifier retained in copies");
     }
 }
-void variable_guard_and_descriptors() {
-    Fixture f; auto prod = make_node<Plugin>(); f.add("prod", prod);
-    auto name = make_node<UnresolvedIdentifier>(std::vector<std::string>{"prod", "v"}, true);
+void default_value_descriptors() {
     auto literal = make_node<Literal>(duckdb::Value::INTEGER(1));
     auto value = make_node<DefaultValueExpression>(literal, "1");
-    auto create = make_node<CreateVariable>(name, value, true); auto drop = make_node<DropVariable>(name, true);
-    unsupported([&] { f.rule->apply(create); }); unsupported([&] { f.rule->apply(drop); });
-    check(prod->initializations() == 0 && f.session->temp_probes() == 0 && !name->resolved(), "unsupported variable parent is rejected before generic child resolution");
-    check(dynamic_cast<const SupportsSubquery *>(&*create) && create->expressions()[0] == value && !value->foldable() && value->data_type() == literal->data_type(), "permanent source default/subquery descriptors carry metadata, no evaluation");
-    const auto v2_default = value->to_v2("DECLARE", "v");
+    check(!value->foldable() && value->data_type() == literal->data_type() && value->original_sql() == "1",
+        "default expression retains the original SQL and literal type");
+    const auto v2_default = value->to_v2("CREATE TABLE", "v");
     check(v2_default->get_sql() == "1" && v2_default->get_value()->value().GetValue<int32_t>() == 1 &&
         v2_default->get_value()->data_type().native_type == literal->data_type(), "source V2 metadata conversion retains the existing literal without evaluation");
-    auto copied = expect<CreateVariable>(create->with_new_children({make_node<UnresolvedIdentifier>(std::vector<std::string>{"other"})}));
-    check(copied->replace() && copied->default_expr() == value && value->original_sql() == "1", "variable child copy retains source flags and default identity");
-    auto drop_copy = expect<DropVariable>(drop->clone()); check(drop_copy->if_exists(), "drop source payload retained");
     const auto again = value->to_v2("statement", "column");
     check(again != v2_default && again->equals(*v2_default) && again->hash_code() == v2_default->hash_code(), "each source conversion returns fresh value-equal metadata");
 }
@@ -199,9 +189,9 @@ TEST(CatalystResolveCatalogs, IdentifierContract) {
     host.invoke([](PlanningOwnerAccess &) { identifier_contract(); });
 }
 
-TEST(CatalystResolveCatalogs, VariableGuardAndDescriptors) {
+TEST(CatalystResolveCatalogs, DefaultValueDescriptors) {
     lemo::execution::PlanningHeapHost host;
-    host.invoke([](PlanningOwnerAccess &) { variable_guard_and_descriptors(); });
+    host.invoke([](PlanningOwnerAccess &) { default_value_descriptors(); });
 }
 
 int main(int argc, char **argv) {

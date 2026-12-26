@@ -1805,7 +1805,7 @@ Analyzer新增受保护的`disable_hints_batch`（Once）、`hints_batch`（原F
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
-| UnresolvedNamespace等命令目标解析 / plans、analysis、catalog | 永久定位节点和ResolveCatalogs generic组件已按[目录合同](catalyst-catalog.md#resolve-catalogs)接入；变量/生产temp-view及完整命令解析仍缺，未开放真实PG命令 |
+| UnresolvedNamespace等命令目标解析 / plans、analysis、catalog | 永久定位节点和ResolveCatalogs generic组件已按[目录合同](catalyst-catalog.md#resolve-catalogs)接入；生产temp-view及完整命令解析仍缺，未开放真实PG命令 |
 | PG命令映射与执行 / frontend adapter、execution | 输出描述已移植不代表SQL命令已运行；补权限、catalog绑定、正式命令执行及行内容验证。不在普通Task算子间增加导出导入 |
 | 其余v2Commands节点 / plans | 未迁ShowTablesExtended等命令仍未支持，必须按源节点及对应机制移植；不把命令描述当作执行能力 |
 | 完整earlyBatches与默认Analyzer / analysis | 函数节点/本地registry基础已有下节；LookupFunctions规则及四个保留early batch部件已有[下节](#lookup-functions)。builtin/internal 注册内容与目录查询能力仍由对应会话提供。 |
@@ -1940,7 +1940,7 @@ do_apply沿源resolveOperatorsUp，使用unknownRuleId；analyzed保护和Origin
 | Star与函数 | 以[永久Star/ResolvedStar](catalyst-expressions.md#star)及 UnresolvedStar/Base 做RTTI分派；[成组消费者](#resolve-references-star)包含源 COUNT(*)/COUNT(tbl.*)资格、STRUCT/ARRAY/IN、Aggregate/Unpivot 和真实 trailing-comma 诊断；保全部函数修饰语，仍无 Regex/hash 专用永久节点 |
 | deserializer及generic | 包含UNRESOLVED_DESERIALIZER时按源等待专用规则；最后普通分支才mapExpressions(resolveExpressionByPlanChildren(...,includeLastResort=true))。不以generic替代已有专用分支 |
 
-Aggregate已交给下节[ResolveReferencesInAggregate](#resolve-references-in-aggregate)，包括已resolved节点的grouping alias清理；LCA已接两阶段规则，仍受变量/特殊列能力边界限制。需解析或有missing input的Sort交给[ResolveReferencesInSort](#resolve-references-in-sort)，保留源优先级与输出恢复。Aggregate star/ordinal、Generate 非法 star、STRUCT/ARRAY/IN、Unpivot 和缩短列表的 trailing-comma 已按[Star 消费包](#resolve-references-star)写入。Regex/hash 专用节点、DML/SetVariable/Merge/MapGroups/CoGroup 等节点或专用规则仍未定义/接通；UnresolvedHaving仅有描述/outer作用域/LCA屏障，完整Having解析仍缺，开放节点前须补源对应case，不能任其落到generic。
+Aggregate已交给下节[ResolveReferencesInAggregate](#resolve-references-in-aggregate)，包括已resolved节点的grouping alias清理；LCA已接两阶段规则，仍受变量/特殊列能力边界限制。需解析或有missing input的Sort交给[ResolveReferencesInSort](#resolve-references-in-sort)，保留源优先级与输出恢复。Aggregate star/ordinal、Generate 非法 star、STRUCT/ARRAY/IN、Unpivot 和缩短列表的 trailing-comma 已按[Star 消费包](#resolve-references-star)写入。Regex/hash 专用节点、DML/Merge/MapGroups/CoGroup 等节点或专用规则仍未定义/接通；UnresolvedHaving仅有描述/outer作用域/LCA屏障，完整Having解析仍缺，开放节点前须补源对应case，不能任其落到generic。
 
 Star的outer fallback沿源仅允许outer Project/Aggregate/CollectMetrics；再次展开失败时保留原AnalysisException，C++bad_alloc和Cancelled直接透传。当前具体ResolvedStar不需要名称查找，因此完整UnresolvedStar/outer-star行为未作运行验证；不得据此宣称相关子查询Star已支持。
 
@@ -2565,7 +2565,7 @@ Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清�
 | top-down前置检查 | Project/Aggregate 尾逗号先报错，UnionLoop复用ResolveWithCTE自引用位置检查；尚无DML目标节点，不创造替身 |
 | bottom-up顺序 | 当前节点analyzed时跳过其普通检查；UnresolvedNamespace/Relation/Hint先于普通表达式；先downward HOF参数/map key/LCA预检，再GROUP BY ALL，再upward表达式检查。Aggregate先select后group，Grouping错误延迟到同operator其他表达式错误之后 |
 | 表达式与递归 | 复用真实check_input_data_types、窗口接口、CheckAnalysis子查询入口和ValidateSubqueryExpression；Cast及RuntimeReplaceable保留最终保护；支持当前MultiAlias/Star/Grouping节点域，不用resolved代替必要检查 |
-| operator第一组 | Filter/Join布尔、ExprUtils聚合合法性、CollectMetrics规则、Unpivot前四类诊断、Sort/Window key能力、四类limit与LocalLimit+Offset溢出、集合列数/兼容、CreateVariable默认值含子查询检查 |
+| operator第一组 | Filter/Join布尔、ExprUtils聚合合法性、CollectMetrics规则、Unpivot前四类诊断、Sort/Window key能力、四类limit与LocalLimit+Offset溢出、集合列数/兼容 |
 | operator第二组 | missingInput先报同名/缺列分类；保留Project/Aggregate窗口分支对后续case的遮蔽；Join/Intersect/Except输出ExprId冲突；原生key能力、非确定性许可与非法特殊表达式宿主 |
 | 全局收尾 | metrics名称→dataframeId map显式进入嵌套子查询；允许同名同id，拒绝同名不同id；随后extended checks，最后unresolved operator及残留LCA的低优先级preemptedError。check_analysis0自身不setAnalyzed，仍由外层生命周期唯一发布 |
 
@@ -2595,7 +2595,7 @@ Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清�
 
 [检查主体测试](../../modules/query/catalyst/tests/check_analysis_body_test.cpp)使用未override检查体的Checker，验证真实生命周期、错误字段/Origin、top-down尾逗号（含starRemoved接口）、聚合select检查顺序/GROUP BY ALL、Grouping延迟、missingInput类别、重复Join、metrics逐节点及跨子查询同名、扩展检查与最终门禁、typed非确定性许可。常量与grouping使用真实CatalystExpressionCompiler/DuckDB绑定，LIMIT含native bound Cast；缺失依赖、求值失败和结果类型损坏均有拒绝断言。fixture不配置ordering/set兼容，不把这些域写成已验证。
 
-尚未运行覆盖的场景包括完整window/generator组合、CreateVariable默认值、更多Unpivot诊断、嵌套结构/别名/collation集合兼容及ordering能力拒绝。缺少的源节点（V2写/DDL、水印、TABLE参数、Python节点、SQL参数等）按其模块补齐后接对应分支；当前不接受未resolved计划或以缩减默认Analyzer绕过。下一主干为默认Resolution批次与原生能力组合、完整Optimizer/QueryExecution阶段；不能由检查体局部验证宣称生产SQL或Task执行闭合。
+尚未运行覆盖的场景包括完整window/generator组合、更多Unpivot诊断、嵌套结构/别名/collation集合兼容及ordering能力拒绝。缺少的源节点（V2写/DDL、水印、TABLE参数、Python节点、SQL参数等）按其模块补齐后接对应分支；当前不接受未resolved计划或以缩减默认Analyzer绕过。下一主干为默认Resolution批次与原生能力组合、完整Optimizer/QueryExecution阶段；不能由检查体局部验证宣称生产SQL或Task执行闭合。
 
 
 诊断中的SQL/类型文本沿已有DuckDB描述渲染，不承诺与Spark逐字相同。例如Literal.sql委托固定DuckDB 2.0.0 `Value::ToSQLString`（`modules/foundation/common/src/types/value.cpp:1734–1741`），有类型NULL显示为`NULL::INTEGER`；列标识符建议仍按源toSQLId引用。该差异不改变错误类别、SQLSTATE、错误优先级或接受条件。
@@ -3199,7 +3199,7 @@ RewriteLateralSubquery 沿源 ordinary LATERAL_JOIN up 遍历，先以 left/subp
 |---|---|
 | optimizer / Scalar 与 Predicate 完整 rewrite | [Scalar](#rewrite-correlated-scalar-subquery)和[Predicate](#rewrite-predicate-subquery)原机制已有独立部件；Predicate 的值 NULL 资格与冲突分支、完整执行及默认编排仍待闭合 |
 | native/execution / 缺省语义服务与完整 Task | 相关 Limit/Offset 缺 ROW_NUMBER 提供者时继续明确拒绝；当前 LP 交接不证明实际窗口、标量多行错误、Join hint 执行、分布式或恢复。沿各原生/Task owner 闭合，不用测试 metadata fixture 放行 |
-| analysis/frontend / 命令族及正式编排 | 消费既有 SupportsSubquery marker，不新增 DELETE/UPDATE/MERGE 命令族。现有 CreateVariable 的描述不代表命令执行；完整 Analyzer/Optimizer/QueryExecution、PG 错误映射与命令执行验收继续归原 owner |
+| analysis/frontend / 命令族及正式编排 | 消费既有 SupportsSubquery marker，不新增 DELETE/UPDATE/MERGE 命令族。完整 Analyzer/Optimizer/QueryExecution、PG 错误映射与命令执行验收继续归原 owner |
 
 
 <a id="rewrite-correlated-scalar-subquery"></a>

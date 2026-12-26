@@ -34,7 +34,7 @@ CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目
 | 原生关系/临时View/time-travel lookup / analysis resolver与目录适配 | RelationResolution名称展开、永久batch表加载/cache及RelationId/provider已有下节合同；生产目录、临时View展开和timestamp绑定仍缺，未支持不能转成None走扩展或旧全局planner |
 | PG/session/native目录适配与完整SessionCatalog / frontend适配、analysis | namespace保持抽象接缝，scalar函数metadata与view引用限制已按下节接入；尚未绑定生产会话、表/view/temp对象或完整函数解析。分别对照源职责与PG/DuckDB权威，验证配置/权限与View恢复，不能由fixture通过推导真实目录可用 |
 | 非builtin V2 session catalog/CatalogExtension / catalog接口 | TableCatalog与FunctionCatalog永久接口已有组件实现；CatalogExtension及生产session目录尚未接通，非builtin模式仍拒绝；须保留initialize后setDelegateCatalog、lazy cache与异常边界，再启用；不强行装入缺少能力的插件 |
-| SQL变量解析/qualify与脚本执行 / catalog、analysis及DuckDB适配 | 会话变量状态、局部变量词法context及qualify的system/session定位已按下节移植；完整变量绑定/命令、脚本规则与真实PG会话生命周期仍未闭合，变量父节点当前明确拒绝，不阻塞guard读取真实状态 |
+| SQL 变量解析与定位 / catalog、analysis | 保留会话变量状态、局部变量上下文和 system/session 名称定位。变量命令及脚本控制流已移除。 |
 | AsTableIdentifier、NamespaceChange及具体DDL / catalog描述 | TableIdentifier值定义已存在，长期转换方法签名已保留或typed前置声明；legacy locator/变更节点未定义，实现和对应验证归本owner，不在当前查找骨架中填临时字典或空成功 |
 | listCatalogs pattern、非ASCII equalsIgnoreCase/排序与完整加载诊断 / catalog元信息 | pattern/非ASCII查找当前拒绝；已配置带点名称目前以明确UnsupportedMetadataOperation拒绝，未复刻JVM反射专属异常模板。按对应函数补齐并验证，不影响当前受支持名字域的缓存/定位合同 |
 
@@ -145,7 +145,7 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 <a id="resolve-catalogs"></a>
 ## ResolveCatalogs 与目录定位叶节点
 
-[ResolveCatalogs](../../modules/query/catalyst/include/lemo/catalyst/analysis/resolve_catalogs.hpp)及[实现](../../modules/query/catalyst/src/analysis/resolve_catalogs.cpp)依据固定Spark4.0.1 `ResolveCatalogs.scala:1–141`全文。当前移植generic identifier/namespace分支；原变量专用分支尚未迁移完整行为，因此在真实CreateVariable/DropVariable父节点遇到UnresolvedIdentifier时先明确抛UnsupportedAnalysisPath，阻止top-down递归误把变量名解析成普通catalog对象。不是删除变量case后直接放行孩子。
+[ResolveCatalogs](../../modules/query/catalyst/include/lemo/catalyst/analysis/resolve_catalogs.hpp)及[实现](../../modules/query/catalyst/src/analysis/resolve_catalogs.cpp)依据固定Spark4.0.1 `ResolveCatalogs.scala:1–141`全文。当前移植generic identifier/namespace分支。[变量命令](catalyst-logical-plan.md#removed-variable-commands)已移除，不再构造或匹配对应父节点。
 
 | 源合同 | 当前采用与边界 |
 |---|---|
@@ -157,15 +157,14 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 
 [永久节点及实现](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_resolution_plans.hpp)（[cpp](../../modules/query/catalyst/src/plans/logical/v2_resolution_plans.cpp)）对应源`analysis/v2ResolutionPlans.scala:42–50、136–137、149–163、253–263`：保留UnresolvedNamespace/UnresolvedIdentifier完整字段及false默认值、CurrentNamespace singleton、LeafNodeWithoutStats、ResolvedNamespace的catalog/namespace/metadata、ResolvedIdentifier的catalog/Identifier。未解析节点保持UnresolvedNode身份与false resolved；解析叶节点无行输出，stats直接DUMMY绕过cache。catalog按对象身份、Identifier按原结构语义参与比较/hash，不以catalog名字字符串替代对象；复制保留所有字段。FakeSystemCatalog仅有name=system和源空initialize，不提供table/function/namespace能力，不成为真实系统目录。
 
-为保留变量父节点保护，同时按源v2Commands.scala:1585–1603定义CreateVariable/DropVariable，保留name/defaultExpr/replace/ifExists、完整表达式与孩子重建，以及源SupportsSubquery标记。DefaultValueExpression按ColumnDefinition.scala:197–210保留child/originalSQL、原生类型/注解委托及Unevaluable；V2 ColumnDefaultValue转换仍明确拒绝，不在C++计算默认值。这些是永久描述和保护，未开放变量执行；TempVariableManager.qualify仅补独立的无状态定位返回。
+`DefaultValueExpression` 按 ColumnDefinition.scala 保留 child、originalSQL、类型和注解。字面量可转换为 V2 列默认值元数据，转换过程不执行表达式。变量管理器仍可独立限定名称。
 
 实际核读的源测试包括ShowNamespacesParserSuite:28–44、ShowTablesParserSuite:28–37（root/current的区别），ShowNamespacesSuiteBase:108–117（USE namespace不影响root列表），AnalysisHelperSuite:76–108（analyzed整树/子树跳过）。未找到直接ResolveCatalogs独立suite；metadata门控、temp placeholder身份和异常传播有源码证据，由本地聚焦合同补足，不声称有上游同名用例。未运行Spark parser/JVM/PG命令或DDL执行。
 
-[catalyst_resolve_catalogs](../../modules/query/catalyst/tests/resolve_catalogs_test.cpp)使用真实LookupCatalog/CatalogManager、规则与永久节点，验证空/current区别、按需metadata及owned复制、能力缺失/loader错误、单段/多段/global-temp保留名与真实temp事实、placeholder身份、无统计/复制、analyzed跳过、真实命令当前输出Schema保持，以及变量父节点在generic child访问前拒绝；fixture temp集合不代表生产temp-view目录。既有variable_manager测试验证qualify不解析/不改状态，command_output_schema验证扩展同一v2_commands头后原输出合同保持。
+[catalyst_resolve_catalogs](../../modules/query/catalyst/tests/resolve_catalogs_test.cpp)使用真实LookupCatalog/CatalogManager、规则与永久节点，验证空/current区别、按需metadata及owned复制、能力缺失/loader错误、单段/多段/global-temp保留名与真实temp事实、placeholder身份、无统计/复制、analyzed跳过、真实命令当前输出Schema保持，以及字面量默认值转换；fixture temp集合不代表生产temp-view目录。既有variable_manager测试验证qualify不解析/不改状态，command_output_schema验证扩展同一v2_commands头后原输出合同保持。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
-| Create/Drop变量完整分支与SQL scripting / analysis、catalog | 当前unresolved变量父节点明确拒绝；按源withinSqlScript/executeImmediate、限定名资格、replace与drop错误、local/session资格接入，不允许generic child抢先解析 |
 | SessionCatalog temp-view存在性 / catalog、PG/native适配 | allowTemp=false可定位；true缺实际目录时拒绝。绑定源local/global temp查询及名称/权限规则后，再开放相关PG命令，不以字符串前缀判断存在 |
 | DefaultValueExpression.to_v2 / plans、原生目录适配 | 当前明确拒绝；补ColumnDefaultValue/LiteralValue永久元信息及源非literal拒绝和Native值交接，不引入通用行codec或C++求值 |
 | 完整Resolution与命令执行 / analysis、execution | 只有首条规则的真实组件，未创建省略其余规则的Resolution批次；按源后续解析/CheckAnalysis及PG命令链闭合后，才接生产入口 |

@@ -6,7 +6,6 @@
 #include "lemo/catalyst/plans/logical/create_index.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
-#include "lemo/catalyst/plans/logical/set_variable.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
@@ -18,6 +17,7 @@
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/variable_reference.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
@@ -28,7 +28,6 @@
 // QueryExecutionSuite SPARK-35378 and SPARK-44145 supply eager/result boundaries.
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/explain_command.hpp"
-#include "lemo/execution/command/external_command_executor.hpp"
 #include "lemo/cli/native_command_string_result.hpp"
 #include "lemo/catalyst/plans/logical/executable_during_analysis.hpp"
 #include "lemo/catalyst/analysis/parameters.hpp"
@@ -38,9 +37,7 @@
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "copy_context_guard_fixture.hpp"
-#include "lemo/execution/command/v2/create_variable_exec.hpp"
-#include "lemo/execution/command/v2/set_variable_exec.hpp"
-#include "lemo/execution/command/v2/drop_variable_exec.hpp"
+#include "lemo/catalyst/errors/data_type_errors_base.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
@@ -337,26 +334,6 @@ public:
         return query->logical()->tree_string();
     }
 };
-class Runner final:public cmd::ExternalCommandRunner {
-    using GCArgs=std::tuple<>;friend struct c::NodeFactory<Runner>;static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
-public:
-    Runner(e::PlanningOwnerAccess &access,GCArgs&&)noexcept:ExternalCommandRunner(access){}
-    mutable int calls=0;
-    std::vector<std::string> execute_command(const std::string &command,const c::CaseInsensitiveStringMap &options)const override{
-        ++calls;check(command=="external"&&options.get("format")=="test","external runner receives exact command and case-insensitive options");return {"one","two"};
-    }
-};
-class Registry final:public cmd::ExternalCommandRunnerRegistry {
-    using GCArgs=std::tuple<cppgc::Member<const Runner>>;friend struct c::NodeFactory<Registry>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<Runner> runner){return {access.member(runner)};}
-public:
-    Registry(e::PlanningOwnerAccess &access,GCArgs&&args)noexcept:ExternalCommandRunnerRegistry(access),runner_(std::get<0>(args)){}
-    cmd::ExternalCommandRunner::Ptr lookup(const std::string &name,const lemo::sql::internal::SQLConf &)const override{
-        return name=="actual"?e::CurrentAccess::get().local(runner_):Borrow<Runner>{};
-    }
-    void Trace(cppgc::Visitor *v)const override{ExternalCommandRunnerRegistry::Trace(v);v->Trace(runner_);}
-private:cppgc::Member<const Runner> runner_;
-};
 void text_commands(Borrow<Session> session,const lemo::NativePlanningConnection &connection){
     auto text=make<lemo::NativeCommandStringResultRuntime>(connection);auto formatter=make<Formatter>();
     auto leaf=make<c::OneRowRelation>();auto staged=make<Staged>(leaf);
@@ -374,12 +351,6 @@ void text_commands(Borrow<Session> session,const lemo::NativePlanningConnection 
     formatter->cancel=true;rejects<lemo::Cancelled>([&]{explain->run(session);});formatter->cancel=false;
     check(e::explain_mode_from_string("ExTeNdEd")==e::ExplainMode::Extended,"ExplainMode preserves source case-insensitive names");
     rejects<std::invalid_argument>([]{e::explain_mode_from_string("unknown");});
-    auto runner=make<Runner>();auto registry=make<Registry>(runner);
-    auto external=cmd::ExternalCommandExecutor::create(access,session,"actual","external",{{"FORMAT","test"}},text,registry);
-    auto exec=make<cmd::ExecutedCommandExec>(external,session);
-    check(exec->execute_collect()->row_count()==2&&exec->execute_take(1)->row_count()==1&&runner->calls==1,
-        "external command invokes the actual typed plugin once and caches native final rows");
-    rejects<c::AnalysisException>([&]{cmd::ExternalCommandExecutor::create(access,session,"missing","external",{},text,registry);});
 }
 uint64_t count_iterator(const e::CollectedPlanResult::IteratorPtr &rows){uint64_t count=0;while(rows->has_next())count+=rows->next()->size();rows->close();return count;}
 void shared_entry_points(e::SparkPlan::Ptr plan,Borrow<State> state,Borrow<e::SparkPlanRDDBackend> backend){
@@ -2969,128 +2940,9 @@ void listing_strategy_dispatch(Borrow<Session> session) {
         "listing strategy declines targets without a resolved namespace");
 }
 
-void variable_strategy_dispatch(Borrow<Session> session) {
-    const auto active = session->activate_query();
-    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    const auto catalog = make<DefinitionCatalog>("variables");
-    const auto name = c::Identifier::of({"MiXed"}, "Var");
-    const auto identifier = make<c::ResolvedIdentifier>(catalog, name);
-    const auto literal = make<c::Literal>(d::Value::INTEGER(42));
-    const auto expression = make<c::DefaultValueExpression>(literal, " 42 ");
-    const auto create = make<c::CreateVariable>(identifier, expression, true);
-    check(create->resolved(), "variable declaration enters strategy resolved");
-    const auto created = strategy->apply(create);
-    check(created.size() == 1, "resolved variable declaration has one candidate");
-    const auto create_exec = cast<e::command::v2::CreateVariableExec>(created[0]);
-    check(create_exec && create_exec->session() == session && create_exec->resolved_identifier() == identifier &&
-        create_exec->default_expr() == expression && create_exec->replace(),
-        "CREATE VARIABLE dispatch preserves active session, identifier, default SQL and replace");
-    const auto dropped = strategy->apply(make<c::DropVariable>(identifier, true));
-    check(dropped.size() == 1, "resolved variable drop has one candidate");
-    const auto drop_exec = cast<e::command::v2::DropVariableExec>(dropped[0]);
-    check(drop_exec && drop_exec->session() == session && drop_exec->name() == "Var" && drop_exec->if_exists(),
-        "DROP VARIABLE dispatch retains the raw identifier name and IF EXISTS");
-    c::VariableDefinition definition{name, " 42 ", literal};
-    const auto variable = make<c::VariableReference>(std::vector<std::string>{"MiXed", "Var"},
-        catalog, name, definition, false);
-    const auto query = make<c::LocalRelation>(c::LogicalPlan::Attributes{
-        make<c::AttributeReference>("left", d::LogicalType::INTEGER),
-        make<c::AttributeReference>("right", d::LogicalType::INTEGER)});
-    const auto set = make<c::SetVariable>(c::LogicalPlan::Expressions{variable, variable}, query);
-    check(set->resolved(), "SET variable query and captured targets enter strategy resolved");
-    const auto assigned = strategy->apply(set);
-    check(assigned.size() == 1, "resolved variable assignment has one candidate");
-    const auto set_exec = cast<e::command::v2::SetVariableExec>(assigned[0]);
-    check(set_exec && set_exec->session() == session && set_exec->variables().size() == 2 &&
-        set_exec->variables()[0] == variable && set_exec->variables()[1] == variable,
-        "SET VARIABLE dispatch retains duplicate targets and order");
-    const auto later = cast<e::PlanLater>(set_exec->query());
-    check(later && later->plan() == query, "SET VARIABLE defers the exact source query without executing it");
-    const auto wrong_target = make<c::SetVariable>(c::LogicalPlan::Expressions{literal}, query);
-    check(wrong_target->resolved() && strategy->apply(wrong_target).empty(),
-        "resolved non-variable target is declined rather than cast into an assignment");
-    const auto unrelated = make<c::OneRowRelation>();
-    check(strategy->apply(make<c::CreateVariable>(unrelated, expression, false)).empty() &&
-        strategy->apply(make<c::DropVariable>(unrelated, false)).empty(),
-        "non-identifier variable commands are declined before physical construction");
-    check(catalog->initialize_calls == 0 && catalog->default_namespace_reads == 0,
-        "variable strategy dispatch does not initialize or query the provider");
-}
-
-void create_variable_definition(Borrow<Session> session) {
-    using Create = e::command::v2::CreateVariableExec;
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create> && std::is_base_of_v<c::ExpressionsEvaluator, Create>);
-    static_assert(std::is_convertible_v<const Create *, const e::SparkPlan *>);
-    auto catalog = make<DefinitionCatalog>("variables");
-    auto identifier = make<c::ResolvedIdentifier>(catalog, c::Identifier::of({"MixedCase", ""}, "Var"));
-    auto value = make<c::Literal>(duckdb::Value::INTEGER(42));
-    auto expression = make<c::DefaultValueExpression>(value, " 42 ");
-    auto plan = make<Create>(session, identifier, expression, true);
-    check(plan->resolved_identifier() == identifier && plan->default_expr() == expression && plan->replace() &&
-        plan->session() == session && plan->children().empty() && plan->output().empty() && plan->produced_attributes().empty() &&
-        plan->references().empty() && plan->expressions().size() == 1 && plan->expressions()[0] == expression,
-        "CreateVariable keeps three source fields, non-child identifier and one typed default expression with empty output");
-    check(plan->resolved_identifier()->identifier()->name_space() == std::vector<std::string>({"MixedCase", ""}) &&
-        plan->resolved_identifier()->identifier()->name() == "Var" && plan->default_expr()->original_sql() == " 42 ",
-        "construction preserves case, empty namespace parts and original SQL instead of running normalization");
-    const auto hash = plan->hash_code();
-    auto copied = cast<Create>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && copied->session() == session &&
-        copied->default_expr() == expression && copied->resolved_identifier() == identifier, "clone retains inherited Session and three source keys");
-    auto no_replace = make<Create>(session, identifier, expression, false);
-    auto different_sql = make<Create>(session, identifier, make<c::DefaultValueExpression>(value, "42"), true);
-    auto other_identifier = make<c::ResolvedIdentifier>(catalog, c::Identifier::of({"MixedCase", ""}, "Other"));
-    check(!no_replace->fast_equals(*plan) && !different_sql->fast_equals(*plan) && !make<Create>(session, other_identifier, expression, true)->fast_equals(*plan),
-        "replace, default-expression structure/original SQL and resolved identifier participate independently in identity");
-    auto attribute = make<c::AttributeReference>("bound_default", duckdb::LogicalType::INTEGER);
-    auto changed_expression = make<c::DefaultValueExpression>(attribute, "bound_default");
-    auto changed = cast<Create>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return changed_expression; }));
-    check(changed && changed->default_expr() == changed_expression && changed->resolved_identifier() == identifier &&
-        changed->references() == c::AttributeSet(attribute) && changed->replace(), "typed expression replacement changes only defaultExpr and updates raw references");
-    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return value; }); });
-    plan->initialize(0); // Source ExpressionsEvaluator.initialize default is empty.
-    for (int attempt = 0; attempt != 2; ++attempt) {
-        bool unsupported = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()) == "CreateVariableExec execution is not implemented (definition-only translation)";
-        }
-        check(unsupported && catalog->initialize_calls == 0 && catalog->default_namespace_reads == 0,
-            "run mock rejects before expression evaluation, variable-manager lookup or catalog mutation; failures do not become empty success");
-    }
-}
-class SetVariableQueryProbe final : public e::LeafExecNode {
-    using Stored = std::vector<cppgc::Member<const c::Attribute>>;
-    struct GCArgs { GCBase base; Stored attributes; };
-    friend struct c::NodeFactory<SetVariableQueryProbe>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, Attributes attributes) { return {prepare_base(access), c::FieldCodec<Attributes>::store(access, attributes)}; }
-public:
-    SetVariableQueryProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.attributes))) {}
-    Attributes output() const override { auto access = e::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<0>()); }
-    c::PartitioningPtr output_partitioning() const override { return make<c::SinglePartition>(); }
-    c::SortOrder::Ordering output_ordering() const override { return output().empty() ? c::SortOrder::Ordering{} : c::SortOrder::Ordering{make<c::SortOrder>(output()[0], c::SortDirection::ascending())}; }
-    e::CollectedPlanResult::Ptr execute_collect() const override { ++collect_calls; throw std::logic_error("query collection fixture must not run"); }
-    std::string node_name() const override { return "SetVariableQueryDefinitionFixture"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
-    mutable int collect_calls = 0;
-protected:
-    Expressions expression_arguments() const override { auto values = output(); return Expressions(values.begin(), values.end()); }
-    Ptr copy_with_children(Children children) const override { check(children.empty(), "query fixture is leaf"); return make<SetVariableQueryProbe>(output()); }
-    Ptr copy_with_expressions(Expressions expressions) const override { c::ExpressionFieldRewriter rewrite(expressions); auto attributes = rewrite.rewrite(output()); rewrite.require_consumed(); return make<SetVariableQueryProbe>(attributes); }
-    bool same_parameters(const e::SparkPlan &plan) const override { const auto &other = static_cast<const SetVariableQueryProbe &>(plan); return output() == other.output(); }
-    size_t parameter_hash() const override { size_t hash = 0; for (auto value : output()) hash = hash * 31U + value->hash_code(); return hash; }
-    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("query fixture has no execution"); }
-private:
-    c::PlanningFields<Stored> fields_;
-};
-void set_variable_definition(Borrow<Session> session) {
+void variable_reference_contracts() {
     using Ref = c::VariableReference;
-    using Set = e::command::v2::SetVariableExec;
     static_assert(std::is_base_of_v<c::LeafExpression, Ref> && !std::is_base_of_v<c::Attribute, Ref>);
-    static_assert(std::is_base_of_v<e::datasources::v2::V2CommandExec, Set> && !std::is_base_of_v<e::UnaryExecNode, Set>);
-    static_assert(std::is_base_of_v<c::UnaryLike<e::SparkPlan>, Set> && std::is_convertible_v<const Set *, const e::SparkPlan *>);
     auto catalog = make<DefinitionCatalog>("catalog");
     auto ident = c::Identifier::of({"", "a.b", "ti`ck"}, "target");
     auto value = make<c::Literal>(d::Value::INTEGER(42));
@@ -3116,33 +2968,6 @@ void set_variable_definition(Borrow<Session> session) {
     auto null_ref = make<Ref>(original, catalog, ident, changed_definition, false);
     check(null_ref->nullable() && null_ref->data_type() == d::LogicalType::VARCHAR && target->var_def().current_value == value,
         "captured definitions are independent snapshots and literal type/nullability are preserved");
-    auto a = make<c::AttributeReference>("result", d::LogicalType::INTEGER);
-    auto query = make<SetVariableQueryProbe>(e::SparkPlan::Attributes{a, a});
-    auto plan = make<Set>(session, Set::Variables{target, target}, query);
-    check(plan->variables() == Set::Variables{target, target} && plan->query() == query && plan->child() == query && plan->children().size() == 1 &&
-        plan->session() == session && plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->expressions().size() == 2,
-        "SetVariable retains target order/duplicates and query as the sole child without synthesizing result columns");
-    check(bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) && plan->output_partitioning()->num_partitions() == 0 && plan->output_ordering().empty(),
-        "V2CommandExec with UnaryLike preserves SparkPlan defaults rather than forwarding query properties");
-    auto copied = cast<Set>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session && copied->variables() == plan->variables(),
-        "command clone retains targets and inherited actual Session outside the case-class key");
-    auto shorter = make<Set>(session, Set::Variables{target}, query);
-    auto different = make<Set>(session, Set::Variables{foldable, target}, query);
-    check(!shorter->fast_equals(*plan) && !different->fast_equals(*plan), "target vector size and each typed expression participate in the structural key");
-    auto replacement = make<SetVariableQueryProbe>(e::SparkPlan::Attributes{});
-    auto replaced = cast<Set>(plan->with_new_children({replacement}));
-    check(replaced && replaced->query() == replacement && replaced->variables() == plan->variables(), "withNewChild replaces query without rewriting targets");
-    auto changed = cast<Set>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return foldable; }));
-    check(changed && changed->variables() == Set::Variables{foldable, foldable} && changed->query() == query, "typed target rewrite preserves query and both duplicate slots");
-    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return value; }); });
-    auto empty = make<Set>(session, Set::Variables{}, replacement);
-    check(empty->variables().empty() && empty->expressions().empty(), "empty raw target list is not rejected by the physical definition constructor");
-    for (int attempt = 0; attempt != 2; ++attempt) {
-        bool unsupported = false;
-        try { plan->execute_collect(); } catch (const std::logic_error &error) { unsupported = std::string(error.what()) == "SetVariableExec execution is not implemented (definition-only translation)"; }
-        check(unsupported && query->collect_calls == 0, "run mock does not collect RHS query, choose variable managers or assign values; repeated failure is not empty success");
-    }
 }
 
 class DefinitionCustomMetric final : public c::connector::CustomMetric {
@@ -3347,32 +3172,10 @@ public:
 protected:
     std::string quote_by_default(const std::string &text) const override { return '[' + text + ']'; }
 };
-void drop_variable_definition(Borrow<Session> session) {
-    using Drop = e::command::v2::DropVariableExec;
+void diagnostic_formatting_contracts() {
     using Errors = lemo::sql::errors::DataTypeErrorsBase;
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop> && std::is_base_of_v<Errors, Drop>);
-    static_assert(std::is_convertible_v<const Drop *, const e::SparkPlan *>);
     static_assert(std::is_same_v<decltype(std::declval<const Errors &>().to_sql_type(std::declval<const lemo::sql::types::AbstractDataType &>())), std::string>);
     static_assert(std::is_same_v<decltype(std::declval<const Errors &>().to_sql_value(std::declval<const lemo::unsafe::types::UTF8String &>())), std::string>);
-    auto plan = make<Drop>(session, " MiXed.a`b ", true);
-    check(plan->name() == " MiXed.a`b " && plan->if_exists() && plan->session() == session &&
-        plan->children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty(),
-        "DropVariable retains raw String name and ifExists; no eager parsing, case normalization or variable removal");
-    auto copy = cast<Drop>(plan->clone());
-    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session,
-        "DropVariable clone retains both keys and actual inherited Session");
-    check(!make<Drop>(session, plan->name(), false)->fast_equals(*plan) && !make<Drop>(session, "other", true)->fast_equals(*plan) &&
-        make<Drop>(session, "", false)->name().empty(), "each field participates independently; raw empty String is preserved");
-    auto mapped = cast<Drop>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
-    check(mapped && mapped->name() == plan->name() && mapped->if_exists(), "empty expression rewrite preserves source fields");
-    for (bool if_exists : {false, true}) for (int attempt = 0; attempt < 2; ++attempt) {
-        auto command = if_exists ? plan : make<Drop>(session, plan->name(), false);
-        bool mock = false;
-        try { command->execute_collect(); } catch (const std::logic_error &error) {
-            mock = std::string(error.what()) == "DropVariableExec execution is not implemented (definition-only translation)";
-        }
-        check(mock, "both ifExists branches fail explicitly before variable manager access; no empty successful result");
-    }
     DiagnosticQuoteOverrideProbe overridden;
     check(overridden.to_sql_conf("path") == "\"path\"" && overridden.to_ds_option("path") == "[path]" &&
         overridden.to_sql_type(std::string("int")) == "[INT]", "toSQLConf keeps QuotingUtils private wrapper while type/option use trait override");
@@ -4693,10 +4496,8 @@ void contracts(){
     sort_metrics_definition(session);
     copy_context_guard_definition(session);
     atomic_replace_table_definition(session);
-    drop_variable_definition(session);
-    set_variable_definition(session);
-    create_variable_definition(session);
-    variable_strategy_dispatch(session);
+    diagnostic_formatting_contracts();
+    variable_reference_contracts();
     listing_strategy_dispatch(session);
     describe_table_definition(session);
     describe_column_definition(session);

@@ -1332,7 +1332,7 @@ V2ExpressionBuilder 新增 Complete/无 FILTER 的 AggregateExpression 分派入
 
 ### ExpressionsEvaluator：准备接口与显式运行 mock
 
-固定源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `ExpressionsEvaluator.scala` 全文。[ExpressionsEvaluator](../../modules/query/catalyst/include/lemo/catalyst/expressions/expressions_evaluator.hpp)保留 protected lazy runtime、prepareExpressions(exprs, subExprEliminationEnabled)、initializeExprs(exprs, partitionIndex) 和 public initialize(partitionIndex) 的接口域；源没有 SparkPlan self-type，native helper 不强制把所有消费者改为物理节点或增加 GC 根。首个 PP 消费者见 [CreateVariableExec](spark-plan.md#create-variable-definition)。
+固定源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `ExpressionsEvaluator.scala` 全文。[ExpressionsEvaluator](../../modules/query/catalyst/include/lemo/catalyst/expressions/expressions_evaluator.hpp)保留 protected lazy runtime、prepareExpressions(exprs, subExprEliminationEnabled)、initializeExprs(exprs, partitionIndex) 和 public initialize(partitionIndex) 的接口域；源没有 SparkPlan self-type，native helper 不强制把所有消费者改为物理节点或增加 GC 根。
 
 prepareExpressions 先按原列表顺序为**每次出现**的表达式调用已有 freshCopyIfContainsStatefulExpression，stateful 节点及含它的祖先得到新对象，静态子树可复用；不因结构相等而跨输入项共享新的 stateful 实例。关闭 SE 时直接返回该准备结果，保留独立可用的保守路径，空列表也无需 runtime。启用 SE 时才请求 runtime，即使输入为空亦如此；当前该 lazy 初始化点明确抛出 definition-only 错误，不偷偷关闭开关或使用空代理。
 
@@ -1352,7 +1352,7 @@ C++ 定义断言只验证准备图、懒依赖触发、空默认方法及拒绝�
 
 字段参与结构相等/hash，catalog 按已有 native 目录身份，Identifier 与 varDef 内容按值比较；originalNameParts 和 varDef.defaultValueSQL 不因显示相同而被丢弃。clone 保留捕获 Literal 身份和字段。sql/toString 使用 catalog.name + identifier namespace/name 的限定名，逐段沿源 ASCII 标识符规则决定反引号引用并双写内嵌反引号，再接当前 Literal.sql；原生 Literal SQL 沿 DuckDB 词法，不承诺 JVM SQL 文本逐字节相同。
 
-只完成表达式定义与显示/规划属性；Source eval/doGenCode 到 Literal 的运行委托未加入 native 编译器，本项目 Expression 本身也没有 JVM eval/Java codegen API。本增量没有 C++ 解释器、GenericInternalRow、Any 值缓存或逐行 serde。ColumnResolutionHelper 对已填充变量 manager 的 lookup/resolve 仍明确拒绝，native compiler 未增加该类型分支；常量折叠标记不等于生产计算已支持。首个 PP 消费者为 [SetVariableExec 定义](spark-plan.md#set-variable-definition)，其 run 仍 mock。
+只完成表达式定义与显示/规划属性；Source eval/doGenCode 到 Literal 的运行委托未加入 native 编译器，本项目 Expression 本身也没有 JVM eval/Java codegen API。本增量没有 C++ 解释器、GenericInternalRow、Any 值缓存或逐行 serde。ColumnResolutionHelper 对已填充变量 manager 的 lookup/resolve 仍明确拒绝，native compiler 未增加该类型分支；常量折叠标记不等于生产计算已支持。
 
 C++ 定义断言覆盖五字段/默认 canFold、不同 case 字段/目录身份、非 Attribute 引用、Literal 类型/nullability、复制与独立 varDef 快照、特殊限定名引用。断言未编译/运行，未认证变量解析、折叠执行或赋值。
 

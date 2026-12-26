@@ -1063,39 +1063,6 @@ void use_strategy_with_actual_manager(const Directory &directory) {
     rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::SetCatalogAndNamespace>(resolved)); });
 }
 
-void analyze_tables_strategy_with_actual_manager(const Directory &directory) {
-    Owner owner(directory.path/"analyze-tables-strategy");
-    const auto session = owner.session();
-    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    const auto unresolved = make<c::UnresolvedNamespace>(std::vector<std::string>{"pending"});
-    check(strategy->apply(make<c::AnalyzeTables>(unresolved, false)).empty(),
-        "unresolved ANALYZE TABLES declines before requiring an active Session");
-    const auto active = session->activate_query();
-    const auto plugin = make<Plugin>();
-    const auto target = make<c::ResolvedNamespace>(plugin, std::vector<std::string>{"MiXed"},
-        c::ResolvedNamespace::Properties{});
-    for (const bool no_scan : {false, true}) {
-        const auto candidates = strategy->apply(make<c::AnalyzeTables>(target, no_scan));
-        check(candidates.size() == 1, "built-in session catalog yields one ANALYZE TABLES candidate");
-        const auto physical = e::CurrentAccess::get().cast<const e::command::ExecutedCommandExec>(candidates[0]);
-        check(physical && physical->session() == session, "ANALYZE TABLES preserves active Session");
-        const auto command = e::CurrentAccess::get().cast<const e::command::AnalyzeTablesCommand>(physical->cmd());
-        check(command && command->database_name() == std::optional<std::string>{"MiXed"} &&
-            command->no_scan() == no_scan, "ANALYZE TABLES preserves database spelling and NOSCAN flag");
-    }
-    for (const auto &parts : std::vector<std::vector<std::string>>{{}, {"a", "b"}}) {
-        const auto invalid = make<c::ResolvedNamespace>(plugin, parts, c::ResolvedNamespace::Properties{});
-        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::AnalyzeTables>(invalid, false)); });
-    }
-    check(session->analyzer()->catalog_manager() == owner.manager,
-        "ANALYZE TABLES gate reads the actual Session Analyzer manager");
-    owner.manager->settings()->set_v2_session_catalog_implementation("custom");
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::AnalyzeTables>(target, true)); });
-    owner.manager->settings()->set_v2_session_catalog_implementation("builtin");
-    check(owner.catalog->namespace_calls == 0,
-        "ANALYZE TABLES dispatch does not read default database or execute the legacy command");
-}
-
 void adaptive_session_dependencies(const Directory &directory) {
     Owner owner(directory.path/"adaptive-session");
     auto session = owner.session();
@@ -1570,7 +1537,7 @@ static int run_contract() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            analyzer_session_extensions(directory); registered_cache_and_write_callback(directory); use_strategy_with_actual_manager(directory); analyze_tables_strategy_with_actual_manager(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); cbo_physical_preparation(directory); scopes_and_owners(directory);
+            analyzer_session_extensions(directory); registered_cache_and_write_callback(directory); use_strategy_with_actual_manager(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); cbo_physical_preparation(directory); scopes_and_owners(directory);
         });
         analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
         directory.success = true;
