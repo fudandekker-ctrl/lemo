@@ -705,6 +705,8 @@ nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `pr
 
 默认站点沿用现有 HA 名称 `cspark-hdfs3` 和 Spark 安装目录，PG 17.4 源包从站点共享材料目录的 `postgresql/` 读取。站点使用 `hdfs_dataset.prefix` 下的 `iceberg/` 作为一次性发布的固定仓库。安装阶段先检查站点已有的固定数据，在服务启动前准备该目录。首次缺少目录时，控制端通过已有 Remote 传输固定 Parquet 副本，复用 runner 的 CPython 3.12 与离线 PyIceberg/PyArrow 环境运行 `scripts/nightly/publish_iceberg.py`。每批校验原始输入摘要和写回值，每表提交一个快照，核对文件集合和总行数，在独立临时目录上传并核对归档 SHA-256 后以 HDFS rename 发布。首次准备需要控制端容纳源副本、输出和归档，站点需有创建固定目录的权限。发布后目录由站点长期保留，部署清理不删除它。后续直接验证 publication.json 的来源、仓库位置和所列文件 SHA-256，缺失或冲突即失败。版本变动需发布到新的数据集前缀。Spark 和 oracle 继续使用原 Parquet，Lemo 用新系列标记记录初始化方式。
 
+打包时用站点 JDK 的 `javac` 和已核验的 Spark JAR 中的 Hadoop API 编译 `scripts/nightly/HdfsVerify.java`，随 `full-runner.jar` 发布。安装阶段先核验包内文件和 JAR 摘要。HDFS 站点通过 `bin/hadoop jar` 启动一个 JVM，复用指向当前 active NameNode 的文件系统客户端，最多同时读取 4 个文件。原始 Parquet 和 Iceberg 发布清单中的每个文件均独立读到 EOF 并核对 SHA-256，保留 HDFS 自身校验。清单条数不符、读取或摘要失败、缺少完整回执、超过原有 600 秒时限均终止安装。安装日志记录批量核验的文件数和用时，计时包含客户端启动，不含仓库发布和后续导入。此步骤不启动 Spark 作业。
+
 自备站点可提前用同一发布工具准备。参数依次为固定 Parquet 根目录、尚不存在的本地输出目录和最终可见的仓库 URI。在非 HDFS 的本地模式下将输出挂到 `/work/dataset/iceberg`，发布 URI 用 `file:///work/dataset/iceberg`。对象存储 trace 使用 `object_source.prefix` 下的 `iceberg/`，S3 使用固定索引，须由站点预发布。该专项无默认 HDFS 的发布文件逐一摘要检查。
 
 `--nightly-site <站点文件>` 在编译和部署时选择环境；未指定时读取 `LEMO_NIGHTLY_SITE` 或默认站点。第三阶段使用部署记录中的站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。

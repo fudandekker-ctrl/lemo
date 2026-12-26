@@ -857,6 +857,97 @@ class NightlyReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publication_checks(json.dumps(receipt), 'lake', manifest)
 
+    def test_hdfs_verifier_streams_each_file_and_rejects_incomplete_inputs(self):
+        """Run the actual Java 8 verifier against a local test double for Hadoop's file API."""
+        import shutil
+        import subprocess
+        if not shutil.which('javac') or not shutil.which('java'):
+            self.skipTest('JDK needed for the isolated HDFS verifier fixture')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'HdfsConfiguration.java').write_text(
+                'package org.apache.hadoop.hdfs; public class HdfsConfiguration {}')
+            (root / 'Path.java').write_text("""
+                package org.apache.hadoop.fs;
+                public class Path {
+                    final String uri;
+                    public Path(String uri) { this.uri = uri; }
+                }""")
+            (root / 'FileSystem.java').write_text("""
+                package org.apache.hadoop.fs;
+                import java.io.*;
+                import java.net.URI;
+                import java.util.concurrent.*;
+                import java.util.concurrent.atomic.AtomicInteger;
+                import org.apache.hadoop.hdfs.HdfsConfiguration;
+                public class FileSystem implements Closeable {
+                    private static boolean created;
+                    private boolean checks;
+                    private final AtomicInteger active = new AtomicInteger();
+                    private final AtomicInteger closed = new AtomicInteger();
+                    private final CountDownLatch overlap = new CountDownLatch(
+                        Boolean.getBoolean("test.overlap") ? 4 : 0);
+                    public static FileSystem newInstance(URI uri, HdfsConfiguration conf) {
+                        if (created || !"192.0.2.2:48400".equals(uri.getAuthority())) throw new AssertionError();
+                        created = true;
+                        return new FileSystem();
+                    }
+                    public void setVerifyChecksum(boolean value) { checks = value; }
+                    public InputStream open(Path path) throws IOException {
+                        if (!checks) throw new AssertionError();
+                        if (active.incrementAndGet() > 4) throw new AssertionError("too many open files");
+                        overlap.countDown();
+                        try {
+                            if (!overlap.await(5, TimeUnit.SECONDS)) throw new AssertionError("no overlap");
+                        } catch (InterruptedException e) {
+                            throw new IOException(e);
+                        }
+                        return new FilterInputStream(new FileInputStream(new File(URI.create(path.uri).getPath()).getName())) {
+                            public void close() throws IOException {
+                                super.close();
+                                closed.incrementAndGet();
+                                active.decrementAndGet();
+                            }
+                        };
+                    }
+                    public void close() { System.err.println("client closed: " + closed + " streams"); }
+                }""")
+            source = Path(__file__).resolve().parent / 'nightly/HdfsVerify.java'
+            subprocess.run(['javac', '-proc:none', '-source', '8', '-target', '8', '-d', tmp,
+                            'Path.java', 'FileSystem.java', 'HdfsConfiguration.java', str(source)],
+                           cwd=tmp, check=True, timeout=30)
+            prefix = 'hdfs://192.0.2.2:48400/bench/sf10/'
+            files = {'empty': b'', 'data': bytes(range(256)) * 2049, 'small': b'abc'}
+            for name, data in files.items():
+                (root / name).write_bytes(data)
+            lines = [hashlib.sha256(data).hexdigest() + '  ' + prefix + name + '\n' for name, data in files.items()]
+            checks = ''.join(lines)
+            batch = list(lines)
+            for i in range(497):
+                name = f'part-{i}'
+                data = str(i).encode()
+                (root / name).write_bytes(data)
+                batch.append(hashlib.sha256(data).hexdigest() + '  ' + prefix + name + '\n')
+            verified = subprocess.run(['java', '-Dtest.overlap=true', '-cp', tmp, 'HdfsVerify', prefix, '500'],
+                                      cwd=tmp, input=''.join(batch), capture_output=True, text=True, timeout=20)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertEqual(verified.stdout.strip(), 'HDFS_SHA256_OK 500')
+            self.assertIn('client closed: 500 streams', verified.stderr)
+
+            for case, payload, error in (
+                    ('bad digest', checks.replace(prefix + 'data', prefix + 'small'), 'SHA-256 mismatch: ' + prefix + 'small'),
+                    ('missing', checks.replace(prefix + 'empty', prefix + 'missing'), 'read failed: ' + prefix + 'missing'),
+                    ('truncated', ''.join(lines[:-1]), 'Invalid HDFS checklist entry 3'),
+                    ('excess', checks + lines[0], 'Unexpected extra HDFS checklist entry'),
+                    ('wrong namenode', checks.replace('192.0.2.2', '192.0.2.3'), 'Invalid HDFS checklist entry 1')):
+                with self.subTest(case=case):
+                    result = subprocess.run(['java', '-cp', tmp, 'HdfsVerify', prefix, '3'], cwd=tmp,
+                                            input=payload, capture_output=True, text=True, timeout=15)
+                    self.assertIn('client closed', result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertNotIn('HDFS_SHA256_OK', result.stdout)
+
     def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
         from unittest.mock import Mock
         from nightly_remote import verify_hdfs_dataset
@@ -877,30 +968,42 @@ class NightlyReport(unittest.TestCase):
                  'tpcds/orders/metadata/version-hint.text': 'd' * 64}
         receipt = json.dumps({'dataset': manifest, 'warehouse': 'hdfs://fixture/bench/sf10/iceberg', 'files': files})
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 active\n',
-                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', xml(), receipt, '']
+                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', xml(), receipt, 'HDFS_SHA256_OK 4\n']
         site = {'java': '/java', 'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/',
                                                  'hadoop': '/hadoop', 'conf': '/conf'}}
         checksum = 'a' * 64
-        endpoint = verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')], manifest)
+        deployment = Mock(prepared_base='/package')
+        def verify(checks):
+            return verify_hdfs_dataset(remote, site, checks, manifest, deployment=deployment)
+        endpoint = verify([(checksum, 'orders/part.parquet')])
         self.assertEqual(endpoint, ('192.0.2.2:48400', 'http://192.0.2.2:48401'))
         self.assertEqual(remote.run.call_args.kwargs['input'],
                          checksum + '  hdfs://192.0.2.2:48400/bench/sf10/orders/part.parquet\n' +
                          ''.join(sha + '  hdfs://192.0.2.2:48400/bench/sf10/iceberg/' + name + '\n'
                                  for name, sha in files.items()))
-        self.assertTrue(remote.run.call_args.args[0][-3:] == ['/hadoop/bin/hdfs', 'dfs', '-cat'])
+        self.assertEqual(remote.run.call_args.args[0], [
+            'env', 'JAVA_HOME=/java', 'HADOOP_CONF_DIR=/conf', '/hadoop/bin/hadoop', 'jar',
+            '/package/full-runner.jar', 'HdfsVerify', 'hdfs://192.0.2.2:48400/bench/sf10/', '4'])
+        self.assertEqual(remote.run.call_args.kwargs['timeout'], 600)
+        self.assertEqual(sum('jar' in call.args[0] for call in remote.run.call_args_list), 1)
+        for result in ('', 'HDFS_SHA256_OK 2', RuntimeError('HDFS SHA-256 mismatch')):
+            with self.subTest(result=result):
+                remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), receipt, result]
+                with self.assertRaisesRegex((ValueError, RuntimeError), 'HDFS SHA-256'):
+                    verify([])
 
         del props['dfs.namenode.http-address.fixture.n2']
         remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml()]
         with self.assertRaisesRegex(ValueError, 'WebHDFS address'):
-            verify_hdfs_dataset(remote, site, [], manifest)
+            verify([])
         props['dfs.http.policy'] = 'HTTPS_ONLY'
         props['dfs.namenode.https-address.fixture.n2'] = 'nn2:9871'
-        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), receipt, '']
-        self.assertEqual(verify_hdfs_dataset(remote, site, [], manifest), ('192.0.2.2:48400', 'https://nn2:9871'))
+        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), receipt, 'HDFS_SHA256_OK 3\n']
+        self.assertEqual(verify([]), ('192.0.2.2:48400', 'https://nn2:9871'))
         remote.reset_mock()
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 standby\n']
         with self.assertRaisesRegex(ValueError, 'expected one active NameNode'):
-            verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')], manifest)
+            verify([(checksum, 'orders/part.parquet')])
         remote.run.assert_called_once()
 
     def test_import_uses_webhdfs_and_keeps_native_read_endpoint(self):

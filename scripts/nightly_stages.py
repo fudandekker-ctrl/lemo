@@ -227,17 +227,17 @@ def install_deploy(root, args):
             # Full environment/data checks belong to installation, never to a
             # separately invoked precheck or the test stage.
             from nightly_remote import preflight
-            facts = preflight(site, args)
+            verify_package(deployment.remote, package, state['remote'])
+            deployment.prepared_base = state['remote']
+            facts = preflight(site, args, deployment)
             if args.trace_cpu_profile:
                 deployment.remote.run(['perf', '--version'])
-            verify_package(deployment.remote, package, state['remote'])
             base = deployment.base
             remote = deployment.remote
             remote.run(['mkdir', base])
             remote.run(['mkdir', *[base + '/' + name for name in (
                 'source', 'release', 'logs', 'results', 'results/telemetry', 'spark-results',
                 'oracle', 'classes', 'events', 'conf', 'worker', 'spark-local', 'spark-work')]])
-            deployment.prepared_base = state['remote']
             remote.run(['cp', state['remote'] + '/full-runner.jar', base + '/full-runner.jar'])
             remote.run(['chmod', '777', base, *[base + '/' + name for name in ('results', 'results/telemetry', 'logs', 'worker')]])
             shutil.copyfile(package / 'source-manifest.json', directory / 'source-manifest.json')

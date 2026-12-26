@@ -417,7 +417,9 @@ def publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args):
             remote.run(['rm', '-r', '--', staging], timeout=300)
 
 
-def verify_hdfs_dataset(remote, site, checks, manifest, args=None):
+def verify_hdfs_dataset(remote, site, checks, manifest, args=None, deployment=None):
+    if deployment is None:
+        raise ValueError('HDFS verification requires the verified deployment package')
     dataset = site['hdfs_dataset']
     authority = urlsplit(dataset['prefix']).netloc
     hdfs = ['env', 'JAVA_HOME='+site['java'], 'HADOOP_CONF_DIR='+dataset['conf'],
@@ -437,20 +439,16 @@ def verify_hdfs_dataset(remote, site, checks, manifest, args=None):
         publish_hdfs_dataset(remote, site, hdfs, prefix, manifest, args)
     receipt = remote.run([*hdfs, 'dfs', '-cat', prefix + 'iceberg/publication.json'])
     checks = checks + publication_checks(receipt, dataset['prefix'] + 'iceberg', manifest)
-    # Hash the exact files through the same NameNode that both workloads will use.
-    verify = '''
-set -o pipefail
-expected=${@: -2:1}
-file=${@: -1}
-actual=$("${@:1:$#-2}" "$file" | sha256sum) || exit 1
-if [[ ${actual%% *} != "$expected" ]]; then
-    echo "HDFS SHA-256 mismatch: $file" >&2
-    exit 1
-fi
-'''
-    remote.run(['xargs', '-r', '-n2', '-P4', 'bash', '-c', verify, 'verify-hdfs',
-                *hdfs, 'dfs', '-cat'],
-               input='\n'.join(sha+'  '+prefix+file for sha, file in checks)+'\n', timeout=600)
+    # One JVM and one FileSystem for the entire checklist. Keep individual file
+    # boundaries, even for empty files, and reject incomplete remote results.
+    started = time.monotonic()
+    output = remote.run(['env', 'JAVA_HOME='+site['java'], 'HADOOP_CONF_DIR='+dataset['conf'],
+                         dataset['hadoop']+'/bin/hadoop', 'jar', deployment.prepared_base+'/full-runner.jar',
+                         'HdfsVerify', prefix, str(len(checks))],
+                        input=''.join(sha+'  '+prefix+file+'\n' for sha, file in checks), timeout=600)
+    if output.strip().splitlines()[-1:] != ['HDFS_SHA256_OK ' + str(len(checks))]:
+        raise ValueError('incomplete HDFS SHA-256 verification')
+    print(f'Verified {len(checks)} HDFS files in {time.monotonic()-started:.2f}s', flush=True)
     return endpoint, web_endpoint
 
 
@@ -466,7 +464,7 @@ def verify_spark(remote, directory, expected):
     return release, jars
 
 
-def preflight(site, args=None):
+def preflight(site, args=None, deployment=None):
     remote=Remote(site)
     if site.get('object_source'):
         from bootstrap_duckdb_extensions import PLATFORM_PINS
@@ -489,7 +487,6 @@ def preflight(site, args=None):
         checks.extend(publication_checks(receipt, 'file:///work/dataset/iceberg', expected))
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  '+file for sha, file in checks)+'\n',timeout=300)
-    hdfs_endpoint = verify_hdfs_dataset(remote, site, checks, expected, args) if site.get('hdfs_dataset') else None
     sql_pins=read(ROOT/'scripts/tpcds/query-manifest.json')['query_sha256']
     remote.run(['sh','-c','cd '+shlex.quote(site['dataset'])+' && sha256sum -c -'],
                input='\n'.join(sha+'  queries/'+name for name,sha in sql_pins.items())+'\n',timeout=60)
@@ -501,6 +498,7 @@ def preflight(site, args=None):
     for image in set(site['images'].values()):
         data=json.loads(remote.run(['docker','image','inspect',image]))[0]
         if data['Id']!=image or data['Architecture']!='amd64':raise ValueError('runtime image differs')
+    hdfs_endpoint = verify_hdfs_dataset(remote, site, checks, expected, args, deployment) if site.get('hdfs_dataset') else None
     memory=remote.run(['cat','/proc/meminfo'])
     loads=remote.run(['cat','/proc/loadavg']).split()
     # Capacity is reserved atomically by admission, not inferred from host load.
@@ -963,6 +961,8 @@ exit "$result"
         compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
                                     '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
         (self.directory/'spark-compile.log').write_text(compiler_output)
+        self.docker('exec', build, '/java/bin/javac', '-proc:none', '-cp', '/spark/jars/*',
+                    '-d', '/work/classes', '/work/source/scripts/nightly/HdfsVerify.java', timeout=300)
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         try:
             build_report = self.build_step(build, [*command, '--phase'], 'all')

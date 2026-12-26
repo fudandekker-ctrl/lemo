@@ -630,6 +630,26 @@ class StageContracts(unittest.TestCase):
                     with stages.deployment_lock(Path(temp)):
                         pass
 
+    def test_install_rejects_unverified_jar_before_hdfs_verifier(self):
+        args = parser().parse_args(['--nightly', '--deploy-only'])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            site = {'host': 'fixture', '_allocation': {}}
+            state = {'host': 'fixture', 'remote': '/package'}
+            lease = Mock()
+            lease.acquire.return_value = site
+            with patch.object(stages, 'options', return_value=site), \
+                 patch.object(stages, 'prepared_input', return_value=(root, state)), \
+                 patch.object(stages, 'Deployment') as deployment, \
+                 patch.object(stages, 'ResourceLease', return_value=lease), \
+                 patch.object(stages, 'verify_package', side_effect=RuntimeError('bad jar')), \
+                 patch('nightly_remote.preflight') as preflight:
+                with self.assertRaisesRegex(RuntimeError, 'bad jar'):
+                    stages.install_deploy(root, args)
+            preflight.assert_not_called()
+            deployment.return_value.cleanup.assert_called_once_with()
+            lease.close.assert_called_once_with()
+
     def test_package_checks_actual_release_and_driver_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
