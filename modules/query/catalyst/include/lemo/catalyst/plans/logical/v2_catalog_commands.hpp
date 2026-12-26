@@ -329,45 +329,6 @@ private:
 
     PlanningFields<> fields_;
 };
-class RefreshFunction final : public UnaryCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<> fields; };
-    friend struct NodeFactory<RefreshFunction>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
-        Children raw_children{std::move(child)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        return {std::move(origin), std::move(children), {}};
-    }
-public:
-    RefreshFunction(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "RefreshFunction"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return child()->as_code(); }
-    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        auto access = CurrentAccess::get();
-        return NodeFactory<RefreshFunction>::make(access, children.at(0));
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("RefreshFunction has no expression fields");
-        return copy_with_children({child()});
-    }
-    bool same_parameters(const LogicalPlan &) const override {
-        return true;
-    }
-    size_t parameter_hash() const override {
-        return 0;
-    }
-private:
-
-    PlanningFields<> fields_;
-};
 class DropTable final : public UnaryCommand {
 private:
     struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<bool, bool> fields; };

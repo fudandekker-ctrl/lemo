@@ -1508,7 +1508,7 @@ Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示�
 
 
 
-`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
+`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
 命令的分派与执行资格见 [LogicalPlan 对照](catalyst-logical-plan.md)。其中 [RefreshResource](catalyst-logical-plan.md#数据库统计与资源刷新命令) 复用活动会话的缓存管理器。
 实例合同测试仅 PRIVATE 链接原 execution 库以消费该 owning header，不建立产品
 Catalyst plans→execution 的依赖。
@@ -1518,10 +1518,6 @@ Catalyst plans→execution 的依赖。
 `plans/logical/v2_column_identity_commands.hpp` 同归 `lemo_catalyst_plans` 的描述合同；
 它们只组合已存在的 StructField qualification、TableChange/metadata arrays，
 不依赖 analysis 实现目标，不增加执行阶段或 Catalog 写入消费者。
-
-
-`catalyst/plans/logical/create_index.hpp` 同归 `lemo_catalyst_plans`：组合 FieldName 的
-GC 元数据表达式及 owned 属性 map，不链接索引执行或 analysis 实现。
 
 
 `catalyst/catalog/identity_column_spec.hpp`、`plans/logical/column_definition.hpp`、

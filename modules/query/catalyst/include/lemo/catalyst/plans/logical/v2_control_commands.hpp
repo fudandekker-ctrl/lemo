@@ -372,53 +372,6 @@ private:
     std::string partition_spec_json() const { return (partition_spec().has_value() ? [&]() { std::string result = "{"; for (const auto &item_1 : (*partition_spec())) { if (result.size() > 1) result += ','; result += quote_json(item_1.first) + ':' + quote_json(item_1.second); } return result + '}'; }() : std::string("null")); }
     PlanningFields<std::optional<std::string>, std::optional<std::map<std::string, std::string>>, std::optional<std::map<std::string, std::string>>> fields_;
 };
-class DropIndex final : public UnaryCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<std::string, bool> fields; };
-    friend struct NodeFactory<DropIndex>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, std::string index_name, bool ignore_if_not_exists) {
-        Children raw_children{std::move(child)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        return {std::move(origin), std::move(children), {std::move(index_name), std::move(ignore_if_not_exists)}};
-    }
-public:
-    DropIndex(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    Ptr table() const { return child(); }
-    const std::string & index_name() const { return fields_.get<0>(); }
-    bool ignore_if_not_exists() const { return fields_.get<1>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "DropIndex"; }
-    std::string arg_string(int32_t) const override { return index_name_json() + ',' + ignore_if_not_exists_json(); }
-    std::string code_arguments() const override { return child()->as_code() + ',' + arg_string(0); }
-    JsonFields json_fields() const override { return {{"table", child()->to_json()}, {"indexName", index_name_json()}, {"ignoreIfNotExists", ignore_if_not_exists_json()}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        auto access = CurrentAccess::get();
-        return NodeFactory<DropIndex>::make(access, children.at(0), index_name(), ignore_if_not_exists());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("DropIndex has no expression fields");
-        return copy_with_children({child()});
-    }
-    bool same_parameters(const LogicalPlan &plan) const override {
-        const auto &other = static_cast<const DropIndex &>(plan);
-        return index_name() == other.index_name() && ignore_if_not_exists() == other.ignore_if_not_exists();
-    }
-    size_t parameter_hash() const override {
-        size_t hash = 0;
-        const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-        add(std::hash<std::string>{}(index_name()));
-        add(ignore_if_not_exists());
-        return hash;
-    }
-private:
-    std::string index_name_json() const { return quote_json(index_name()); }
-    std::string ignore_if_not_exists_json() const { return std::string(ignore_if_not_exists() ? "true" : "false"); }
-    PlanningFields<std::string, bool> fields_;
-};
 class AnalyzeTable final : public UnaryCommand {
 private:
     struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<std::map<std::string, std::optional<std::string>>, bool> fields; };

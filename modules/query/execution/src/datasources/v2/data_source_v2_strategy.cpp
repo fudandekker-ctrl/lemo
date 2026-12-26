@@ -31,7 +31,6 @@
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
 #include "lemo/execution/command/table_descriptions.hpp"
-#include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
@@ -39,9 +38,6 @@
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
-#include "lemo/execution/datasources/v2/drop_index_exec.hpp"
-#include "lemo/catalyst/plans/logical/create_index.hpp"
-#include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
@@ -305,22 +301,6 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!runnable) throw std::logic_error("SQL function factory returned a non-runnable command");
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, runnable, session)};
     }
-    if (const auto create = access.cast<const c::CreateFunction>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedIdentifier>(create->child());
-        if (!resolved) return {};
-        const auto catalog = resolved->catalog();
-        if (!catalog || !c::CatalogV2Util::is_session_catalog(catalog))
-            throw UnsupportedQueryExecutionPath("CreateFunction requires the V1 session function catalog");
-        const auto &identifier = resolved->identifier();
-        const auto &names = identifier->name_space();
-        if (names.size() != 1)
-            throw UnsupportedQueryExecutionPath("CreateFunction requires a qualified V1 function database");
-        const auto session = active_session();
-        const auto command = c::NodeFactory<command::CreateFunctionCommand>::make(access,
-            c::FunctionIdentifier(identifier->name(), names.front(), catalog->name()),
-            create->function_class_name(), create->resources(), false, create->if_exists(), create->replace());
-        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
-    }
     if (const auto drop = access.cast<const c::DropFunction>(plan)) {
         const auto resolved = access.cast<const c::ResolvedPersistentFunc>(drop->child());
         if (!resolved) return {};
@@ -340,31 +320,6 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto lowered = command::lower_describe_function(*describe);
         if (!lowered) return {};
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, lowered, active_session())};
-    }
-    if (const auto refresh = access.cast<const c::RefreshFunction>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedPersistentFunc>(refresh->child());
-        if (!resolved) return {};
-        const auto catalog = access.cast<const c::CatalogPlugin>(resolved->catalog());
-        if (!catalog || !c::CatalogV2Util::is_session_catalog(catalog))
-            throw UnsupportedQueryExecutionPath("RefreshFunction requires the V1 session function catalog");
-        const auto &identifier = resolved->identifier();
-        const auto &names = identifier->name_space();
-        if (names.size() != 1)
-            throw UnsupportedQueryExecutionPath("RefreshFunction requires a qualified V1 function database");
-        const auto session = active_session();
-        const auto command = c::NodeFactory<command::RefreshFunctionCommand>::make(access,
-            std::optional<std::string>(names.front()), identifier->name());
-        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
-    }
-    if (const auto show = access.cast<const c::ShowViews>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
-        if (!resolved) return {};
-        if (!c::CatalogV2Util::is_session_catalog(resolved->catalog()) || resolved->name_space().size() != 1)
-            throw UnsupportedQueryExecutionPath("SHOW VIEWS requires one database in the session catalog");
-        const auto session = active_session();
-        const auto command = c::NodeFactory<command::ShowViewsCommand>::make(access,
-            resolved->name_space().front(), show->pattern(), show->output());
-        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto drop_view = access.cast<const c::DropView>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop_view->child());
@@ -479,27 +434,6 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             merge->is_target_row_present(), merge->matched_instructions(), merge->not_matched_instructions(),
             merge->not_matched_by_source_instructions(), merge->check_cardinality(), merge->output(),
             c::NodeFactory<PlanLater>::make(access, merge->child()))};
-    }
-    if (const auto index = access.cast<const c::CreateIndex>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedTable>(index->table());
-        if (!resolved) return {};
-        const auto table = access.cast<const c::index::SupportsIndex>(resolved->table());
-        if (!table) throw UnsupportedQueryExecutionPath("CREATE INDEX requires index support");
-        CreateIndexExec::Columns columns;
-        for (const auto &[field, properties] : index->columns()) {
-            if (!field->resolved()) return {};
-            columns.emplace_back(c::NodeFactory<c::connector::FieldReference>::make(access, field->name()), properties);
-        }
-        return {c::NodeFactory<CreateIndexExec>::make(access, active_session(), table, index->index_name(),
-            index->index_type(), index->ignore_if_exists(), std::move(columns), index->properties())};
-    }
-    if (const auto index = access.cast<const c::DropIndex>(plan)) {
-        const auto resolved = access.cast<const c::ResolvedTable>(index->table());
-        if (!resolved) return {};
-        const auto table = access.cast<const c::index::SupportsIndex>(resolved->table());
-        if (!table) throw UnsupportedQueryExecutionPath("DROP INDEX requires index support");
-        return {c::NodeFactory<DropIndexExec>::make(access, active_session(), table,
-            index->index_name(), index->ignore_if_not_exists())};
     }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());

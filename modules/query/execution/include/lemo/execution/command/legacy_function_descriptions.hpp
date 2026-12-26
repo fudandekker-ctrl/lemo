@@ -23,13 +23,11 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb/common/string_util.hpp>
 #include "lemo/catalyst/function_identifier.hpp"
-#include "lemo/catalyst/catalog/function_resources.hpp"
 #include "lemo/catalyst/expressions/expression_info.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 namespace lemo::execution::command {
 namespace function_description_detail {
 using IdentifierFields = std::tuple<std::string, std::optional<std::string>, std::optional<std::string>>;
-using ResourceFields = std::vector<std::pair<catalyst::FunctionResourceType, std::u16string>>;
 inline IdentifierFields store_identifier(catalyst::FunctionIdentifier id) {
     (void)catalyst::FunctionIdentifier(id.func_name, id.database, id.catalog);
     return {std::move(id.func_name), std::move(id.database), std::move(id.catalog)};
@@ -44,88 +42,7 @@ inline std::string option_json(const std::optional<std::string> &text) { return 
 inline std::string identifier_json(const IdentifierFields &id) {
     return "{\"funcName\":" + catalyst::AnyTreeNode::quote_json(std::get<0>(id)) + ",\"database\":" + option_json(std::get<1>(id)) + ",\"catalog\":" + option_json(std::get<2>(id)) + '}';
 }
-inline ResourceFields store_resources(std::vector<catalyst::FunctionResource> resources) {
-    ResourceFields stored;
-    for (auto &resource : resources) {
-        (void)catalyst::function_resource_type_name(resource.resource_type);
-        stored.emplace_back(resource.resource_type, std::move(resource.uri));
-    }
-    return stored;
 }
-inline std::vector<catalyst::FunctionResource> resources(const ResourceFields &stored) {
-    std::vector<catalyst::FunctionResource> result;
-    for (const auto &resource : stored) result.push_back({resource.first, resource.second});
-    return result;
-}
-inline std::string resources_json(const ResourceFields &resources) {
-    constexpr char hex[] = "0123456789abcdef";
-    std::string result = "[";
-    for (const auto &resource : resources) {
-        if (result.size() > 1) result += ',';
-        std::string uri = "\"";
-        for (uint16_t unit : resource.second) {
-            uri += "\\u";
-            for (int shift = 12; shift >= 0; shift -= 4) uri += hex[(unit >> shift) & 15];
-        }
-        uri += '\"';
-        result += "{\"resourceType\":" + catalyst::AnyTreeNode::quote_json(catalyst::function_resource_type_name(resource.first)) + ",\"uri\":" + uri + '}';
-    }
-    return result + ']';
-}
-}
-class CreateFunctionCommand final : public LeafRunnableCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<function_description_detail::IdentifierFields, std::string, function_description_detail::ResourceFields, bool, bool, bool> fields; };
-    friend struct catalyst::NodeFactory<CreateFunctionCommand>;
-    static GCArgs prepare(PlanningOwnerAccess &access, catalyst::FunctionIdentifier identifier, std::string function_class_name, std::vector<catalyst::FunctionResource> resources, bool is_temp, bool ignore_if_exists, bool replace) {
-        auto origin = capture_origin();
-        auto children = catalyst::LeafLike<RunnableCommand>::prepare_children(access, {});
-        return {std::move(origin), std::move(children), {function_description_detail::store_identifier(std::move(identifier)), std::move(function_class_name), function_description_detail::store_resources(std::move(resources)), is_temp, ignore_if_exists, replace}};
-    }
-public:
-    CreateFunctionCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    catalyst::FunctionIdentifier identifier() const { return function_description_detail::identifier(fields_.get<0>()); }
-    const std::string & function_class_name() const { return fields_.get<1>(); }
-    std::vector<catalyst::FunctionResource> resources() const { return function_description_detail::resources(fields_.get<2>()); }
-    bool is_temp() const { return fields_.get<3>(); }
-    bool ignore_if_exists() const { return fields_.get<4>(); }
-    bool replace() const { return fields_.get<5>(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("CreateFunctionCommand LP has no enabled function consumer"); }
-    void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "CreateFunctionCommand"; }
-    std::string arg_string(int32_t) const override { return function_description_detail::identifier_json(fields_.get<0>()); }
-    std::string code_arguments() const override {
-        return arg_string(0) + ',' + quote_json(function_class_name()) + ',' + function_description_detail::resources_json(fields_.get<2>()) + ',' +
-            (is_temp() ? "true" : "false") + ',' + (ignore_if_exists() ? "true" : "false") + ',' + (replace() ? "true" : "false");
-    }
-    JsonFields json_fields() const override { return {{"identifier", function_description_detail::identifier_json(fields_.get<0>())}, {"className", quote_json(function_class_name())}, {"resources", function_description_detail::resources_json(fields_.get<2>())}, {"isTemp", is_temp() ? "true" : "false"}, {"ignoreIfExists", ignore_if_exists() ? "true" : "false"}, {"replace", replace() ? "true" : "false"}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        if (!children.empty()) throw std::invalid_argument("CreateFunctionCommand is a leaf");
-        auto access = CurrentAccess::get();
-        return catalyst::NodeFactory<CreateFunctionCommand>::make(access, identifier(), function_class_name(), resources(), is_temp(), ignore_if_exists(), replace());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("CreateFunctionCommand has no expressions");
-        return copy_with_children({});
-    }
-    bool same_parameters(const catalyst::LogicalPlan &plan) const override { return fields_.get<0>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<0>() && fields_.get<1>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<1>() && fields_.get<2>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<2>() && fields_.get<3>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<3>() && fields_.get<4>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<4>() && fields_.get<5>() == static_cast<const CreateFunctionCommand &>(plan).fields_.get<5>(); }
-    size_t parameter_hash() const override {
-        size_t hash = 0;
-        const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-        add(function_description_detail::identifier_hash(fields_.get<0>()));
-        add(std::hash<std::string>{}(function_class_name()));
-        add(fields_.get<2>().size()); for (const auto &resource : fields_.get<2>()) { add(size_t(resource.first)); add(std::hash<std::u16string>{}(resource.second)); }
-        add(is_temp());
-        add(ignore_if_exists());
-        add(replace());
-        return hash;
-    }
-private:
-    catalyst::PlanningFields<function_description_detail::IdentifierFields, std::string, function_description_detail::ResourceFields, bool, bool, bool> fields_;
-};
 class DropFunctionCommand final : public LeafRunnableCommand {
 private:
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<function_description_detail::IdentifierFields, bool, bool> fields; };
@@ -179,48 +96,6 @@ protected:
     }
 private:
     catalyst::PlanningFields<function_description_detail::IdentifierFields, bool, bool> fields_;
-};
-class RefreshFunctionCommand final : public LeafRunnableCommand {
-private:
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<std::optional<std::string>, std::string> fields; };
-    friend struct catalyst::NodeFactory<RefreshFunctionCommand>;
-    static GCArgs prepare(PlanningOwnerAccess &access, std::optional<std::string> database_name, std::string function_name) {
-        auto origin = capture_origin();
-        auto children = catalyst::LeafLike<RunnableCommand>::prepare_children(access, {});
-        return {std::move(origin), std::move(children), {std::move(database_name), std::move(function_name)}};
-    }
-public:
-    RefreshFunctionCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    const std::optional<std::string> & database_name() const { return fields_.get<0>(); }
-    const std::string & function_name() const { return fields_.get<1>(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("RefreshFunctionCommand LP has no enabled function consumer"); }
-    void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "RefreshFunctionCommand"; }
-    std::string arg_string(int32_t) const override { return function_description_detail::option_json(database_name()) + ',' + quote_json(function_name()); }
-    std::string code_arguments() const override { return arg_string(0); }
-    JsonFields json_fields() const override { return {{"databaseName", function_description_detail::option_json(database_name())}, {"functionName", quote_json(function_name())}}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        if (!children.empty()) throw std::invalid_argument("RefreshFunctionCommand is a leaf");
-        auto access = CurrentAccess::get();
-        return catalyst::NodeFactory<RefreshFunctionCommand>::make(access, database_name(), function_name());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("RefreshFunctionCommand has no expressions");
-        return copy_with_children({});
-    }
-    bool same_parameters(const catalyst::LogicalPlan &plan) const override { return fields_.get<0>() == static_cast<const RefreshFunctionCommand &>(plan).fields_.get<0>() && fields_.get<1>() == static_cast<const RefreshFunctionCommand &>(plan).fields_.get<1>(); }
-    size_t parameter_hash() const override {
-        size_t hash = 0;
-        const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-        add(database_name().has_value()); if (database_name()) add(std::hash<std::string>{}(*database_name()));
-        add(std::hash<std::string>{}(function_name()));
-        return hash;
-    }
-private:
-    catalyst::PlanningFields<std::optional<std::string>, std::string> fields_;
 };
 class DescribeFunctionCommand final : public LeafRunnableCommand {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children;

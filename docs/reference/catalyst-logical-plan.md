@@ -79,8 +79,8 @@
 | 59 | `CacheTable` | `CacheTableExec` | 已有 V2 分派，传递原表 LP、多段标识、lazy 和选项；物化由实际 CacheManager 与缓存宿主负责。 本轮静态核对，未编译或运行。 |
 | 60 | `CacheTableAsSelect` | `CacheTableAsSelectExec` | 已有 V2 分派，传递临时视图名、原查询 LP、SQL 原文、lazy、选项和临时函数快照；创建视图和物化由现有 PP 委托宿主。 本轮静态核对，未编译或运行。 |
 | 61 | `UncacheTable` | `UncacheTableExec` | 已有 V2 分派，从 LP 的 table getter 读取分析后隐藏的表；临时视图采用非级联，其余采用级联，匹配 Spark 的缓存失效边界。 本轮静态核对，未编译或运行。 |
-| 62 | `CreateIndex` + `ResolvedTable` | `CreateIndexExec` | 已接 Spark V2 分派，要求 SupportsIndex，保留名称、类型、IF NOT EXISTS、已解析列路径与逐列和全局属性。Iceberg 1.10.0 SparkTable 未声明该接口；索引执行由实际 connector 承担。未编译或运行。 |
-| 63 | `DropIndex` + `ResolvedTable` | `DropIndexExec` | 已接 Spark V2 分派，要求 SupportsIndex，保留名称和 IF EXISTS。Iceberg 1.10.0 SparkTable 未声明该接口；索引执行由实际 connector 承担。未编译或运行。 |
+| 62 | `CreateIndex` + `ResolvedTable` | `CreateIndexExec` | 范围外。已移除[目录索引命令](#removed-catalog-index)。 |
+| 63 | `DropIndex` + `ResolvedTable` | `DropIndexExec` | 范围外。已移除[目录索引命令](#removed-catalog-index)。 |
 | 64 | `Project` | `ProjectExec` | BasicOperators 现传递原投影列表和 LP 的 AliasProjectionOptions，修复普通策略丢失分区/排序推导选项的问题。V2 扫描取出投影的组合仍由其策略处理。 未编译或运行。 |
 | 65 | `Filter` | `FilterExec` | 普通 BasicOperators 已传递谓词与 PlanLater child；V2 扫描策略将剩余谓词交给 FilterExec。 未编译或运行。 |
 | 66 | `Sort` | `SortExec` | 普通 BasicOperators 已传递排序表达式、global 与 PlanLater child；带有界全局排序时 SpecialLimits 可优先选择 TakeOrderedAndProjectExec。 未编译或运行。 |
@@ -249,20 +249,20 @@
 | 229 | `ShowCreateTableCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 230 | `ShowCreateTableAsSerdeCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 231 | `AlterViewSchemaBindingCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留视图标识及绑定模式；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 232 | `ShowViewsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留数据库名、pattern 和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 232 | `ShowViewsCommand` | ExecutedCommandExec | 范围外。已移除[旧视图列举](#removed-legacy-show-views)。 |
 | 233 | `CreateSQLFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数描述及 IgnoreCachedData 角色；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 234 | `CreateFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、类名与资源声明；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 234 | `CreateFunctionCommand` | ExecutedCommandExec | 范围外。已移除[旧函数加载与刷新](#removed-legacy-function-loading)。 |
 | 235 | `DescribeFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数名、扩展选项及描述输出；数据库限定函数名始终包含 spark_catalog，名称大小写继续服从 caseSensitive；旧 v1IdentifierNoCatalog 开关已删除。实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 237 | `ShowFunctionsCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
-| 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 238 | `RefreshFunctionCommand` | ExecutedCommandExec | 范围外。已移除[旧函数加载与刷新](#removed-legacy-function-loading)。 |
 | 239 | `CreateViewCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；NativeReadSession 可保留显式供应的宿主，持久视图可委派给 MetadataViewCommandHost；生产入口仍须供应有权限的目录映射和解析作用域。未编译或运行。 |
 | 240 | `AlterViewAsCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；NativeReadSession 可保留显式供应的宿主，持久视图可委派给 MetadataViewCommandHost；生产入口仍须供应有权限的目录映射和解析作用域。未编译或运行。 |
 | 241 | `CurrentNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 捕获活动 catalog 与当前 namespace，真实 ResolvedNamespace 随父命令继续分派。 本轮静态核对，未编译或运行。 |
 | 242 | `UnresolvedNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 使用原名称段定位 catalog，支持且请求元数据时加载属性；父命令消费所得 ResolvedNamespace。 本轮静态核对，未编译或运行。 |
 | 243 | `UnresolvedIdentifier` | ResolvedIdentifier → 命令 PP | ResolveCatalogs 保留目录与标识符归属，允许临时视图时保留其 FakeSystemCatalog 特殊路径。 本轮静态核对，未编译或运行。 |
 | 244 | `UnresolvedFunctionName` | ResolvedPersistentFunc / ResolvedNonPersistentFunc | ResolveFunctions 解析临时/非持久或 catalog 持久函数；只提供父命令输入，具体函数命令分派独立。 本轮静态核对，未编译或运行。 |
-| 245 | `ResolvedPersistentFunc` | 父命令 → ExecutedCommandExec | ResolveFunctions 保留 FunctionCatalog、标识符与函数实例。已解析会话目录目标已有 DropFunction、RefreshFunction 和 DescribeFunction 分派；DescribeFunction 要求 V1 元数据。生产函数目录及命令执行仍未闭合。未编译或运行。 |
+| 245 | `ResolvedPersistentFunc` | 父命令 → ExecutedCommandExec | ResolveFunctions 保留 FunctionCatalog、标识符与函数实例。已解析会话目录目标已有 DropFunction 和 DescribeFunction 分派；DescribeFunction 要求 V1 元数据。生产函数目录及命令执行仍未闭合。未编译或运行。 |
 | 246 | `ResolvedNonPersistentFunc` | DescribeFunctionCommand → ExecutedCommandExec | ResolveFunctions 将内置或临时的标量函数和表值函数元数据包装为 V1Function。DescribeFunction 分派消费已解析描述；已有命令使用 ExpressionInfo 生成描述行。原生读取使用的 BoundSessionCatalog 已沿 SessionCatalog 查询既有虚拟运算符说明。配置注册表的会话可从未解析名称查找标量或表函数，已启用目录命令的原生会话优先查询既有 Catalyst 注册表及虚拟运算符，再从当前 DuckDB 会话的 [duckdb_functions](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/system/duckdb_functions.cpp#L638-L700) 读取系统函数重载、参数、返回类型和说明。此路径只提供描述信息，函数绑定仍由原有路径处理。未编译或运行。 |
 | 247 | `ResolvedPersistentView` | 父命令 → ExecutedCommandExec | 现有 legacy_view_identifier 已接受单层命名空间的会话目录持久视图，并交给绑定模式及属性命令。生产 ResolveRelations 尚不能生成持久视图描述；ALTER VIEW AS 另缺分析期转换与命令消费。 未编译或运行。 |
 | 248 | `ResolvedTempView` | 父命令 → ExecutedCommandExec | ResolveRelations 可生成临时视图描述，现有绑定模式及属性分派可提取至多一层命名空间的临时视图标识。DROP VIEW 使用 ResolveCatalogs 生成的 FakeSystemCatalog 标识；ALTER VIEW AS 仍缺分析期转换与命令消费。 未编译或运行。 |
@@ -294,10 +294,10 @@
 | 274 | `ForStatement` | 输入查询和循环体的 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
 | 275 | `ErrorCondition` | 无独立 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
 | 276 | `ExceptionHandler` | 处理体语句 PP | 范围外。已移除[脚本控制流与动态 SQL](#legacy-sql-scripting)的本地描述。 |
-| 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。按固定 Spark ResolveSessionCatalog 保留会话目录单层数据库约束、pattern 与原输出属性。现有 ShowViewsCommand 的执行宿主仍待接入。 未编译或运行。 |
-| 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留已限定的数据库和函数名。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
+| 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 范围外。已移除[旧视图列举](#removed-legacy-show-views)。 |
+| 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 范围外。已移除[旧函数加载与刷新](#removed-legacy-function-loading)。 |
 | 279 | `DescribeFunction` | DescribeFunctionCommand → ExecutedCommandExec | 已解析的内置、临时和 V1 会话持久函数按固定 Spark ResolveSessionCatalog 合同将原 ExpressionInfo 和 extended 标志交给现有命令。已启用目录命令的原生 Analyzer 在解析目标后生成旧命令，分析阶段即声明 function_desc，独立物理策略沿同一转换处理已解析目标。外部目录与缺少 V1 元数据的目标明确拒绝。上游 DataSourceV2FunctionSuite 验证外部目录拒绝。命令已复用原生文本结果适配器，返回名称、可选类名、用途和扩展用途。现有 QueryExecution 使用分析阶段的 function_desc 发布结果，已启用目录命令的原生会话可按未限定名称读取 DuckDB 系统函数说明。生产命令入口的权限映射与持久函数目录仍待接入。未编译或运行。 |
-| 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留类名、资源、IF NOT EXISTS 和 replace，使用原限定标识。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
+| 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 范围外。已移除[旧函数加载与刷新](#removed-legacy-function-loading)。 |
 | 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 按固定 Spark ResolveSessionCatalog，将已解析会话目录的持久函数交给现有工厂，保留 SQL 文本、参数、返回类型、语言和全部注册选项。本地在物理策略转换，命令 run 仍缺 SQL 函数注册宿主。未编译或运行。 |
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。旧命令的临时函数路径已通过会话注册表执行，保护内置函数并保留 IF EXISTS。持久函数删除仍缺生产函数目录。未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 范围外。已移除[本地命令路径](#removed-analyze-tables)。 |
@@ -421,13 +421,13 @@ commandName、allowTemp/allowTempView 与 suggestAlternative 分别保存，默�
 
 ### 命名空间与目录控制命令描述
 
-新增 [十个 UnaryCommand 定义](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_catalog_commands.hpp)：
+新增 [九个 UnaryCommand 定义](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_catalog_commands.hpp)：
 CreateNamespace、DropNamespace、SetNamespaceProperties、SetNamespaceLocation、CommentOnNamespace、
-SetCatalogAndNamespace、RefreshTable、RefreshFunction、DropTable、RenameTable。
+SetCatalogAndNamespace、RefreshTable、DropTable、RenameTable。
 实读固定 v2Commands.scala 各完整声明与 Command.scala；核对 DDLParserSuite 的 rename/
 refresh/comment 用例，以及 CreateNamespaceParserSuite、DropNamespaceParserSuite、
 AlterNamespaceSetPropertiesParserSuite、AlterNamespaceSetLocationParserSuite 的实际构造，
-未执行上游测试。保留 child/name/namespace 对应、原字段与默认值（这十类额外参数均需
+未执行上游测试。保留 child/name/namespace 对应、原字段与默认值（这九类额外参数均需
 显式提供），不在描述中预先执行 IF EXISTS/CASCADE/PURGE、名称变换或目录修改。
 
 Command 的空 output/producedAttributes、dummy stats、COMMAND pattern 与按 child 的
@@ -439,9 +439,9 @@ child 替换回环、tags、相等/hash 及真实 Analyzer/Optimizer Before/Afte
 
 ### 其余基础目录控制命令描述
 
-新增 [十一个 UnaryCommand 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_control_commands.hpp)：
+新增 [十个 UnaryCommand 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_control_commands.hpp)：
 RecoverPartitions、LoadData、TruncateTable、DropView、RepairTable、SetViewProperties、
-UnsetViewProperties、SetTableSerDeProperties、DropIndex、AnalyzeTable、AnalyzeColumn。
+UnsetViewProperties、SetTableSerDeProperties、AnalyzeTable、AnalyzeColumn。
 实读固定 v2Commands.scala:1128–1158/1213–1228/1268–1272/1307–1323/1389–1420/1503–1511，
 以及 DDLParserSuite 的 drop view、view properties、analyze、load data、drop index 构造用例；
 未执行上游测试，未找到的直接节点单测不作覆盖声明。沿用真实 UnaryCommand 父角色，
@@ -461,11 +461,11 @@ AnalyzeTable 的分区值 None 与空字符串分别保存，UnsetViewProperties
 
 ### SHOW 输出描述
 
-新增 [五个 SHOW 命令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_show_commands.hpp)：
-ShowTablesExtended、ShowViews、ShowFunctions、ShowCreateTable、ShowColumns，以及固定源
+新增 [四个 SHOW 命令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_show_commands.hpp)：
+ShowTablesExtended、ShowFunctions、ShowCreateTable、ShowColumns，以及固定源
 ShowTablesUtils.getOutputAttrs 帮助方法。实读固定 v2Commands.scala 的完整声明与
 ShowTablesUtils/各 companion 默认输出、Command.scala 和四个 ShowTables/ShowColumns/
-ShowCreateTable/ShowFunctionsParserSuite，以及 DDLParserSuite 的 SHOW VIEWS 构造案例；
+ShowCreateTable/ShowFunctionsParserSuite；
 相关上游测试仅作取证，未执行。
 
 默认输出保留原列名、顺序、非空性与每次构造的新 Attribute ExprId；Spark StringType/
@@ -475,7 +475,7 @@ BooleanType 分别适配既有 DuckDB VARCHAR/BOOLEAN，不新增本地数据计
 分段与 ShowFunctions 的两个 scope 标志分别保存；ShowCreateTable.asSerde 默认 false。
 
 实例断言覆盖默认输出、显式输出、复制、哈希、表达式替换及拒绝。普通绑定读取的 Analyzer 和
-Optimizer Before/After 仍拒绝这五个命令。开启 `catalog_commands` 并具备函数目录的会话可单独接入
+Optimizer Before/After 仍拒绝这四个命令。开启 `catalog_commands` 并具备函数目录的会话可单独接入
 [ShowFunctions](spark-plan.md#show-functions-definition)，该路径待运行验证。
 
 ### RelationTimeTravel 描述
@@ -521,16 +521,13 @@ UNRESOLVED_IDENTIFIER pattern；辅助构造提供空 children，并将 identifi
 
 ### 函数命令及目录关系描述增量
 
-新增 [DescribeFunction/CreateFunction/CreateUserDefinedFunction](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_function_commands.hpp)、
+新增 [DescribeFunction/CreateUserDefinedFunction](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_function_commands.hpp)、
 [UnresolvedCatalogRelation/TemporaryViewRelation/ResolvedPersistentView/ResolvedTempView](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp)。
 
-实际核读固定 v2Commands.scala 的三个函数声明、RoutineLanguage.scala 与 functionResources.scala、
-DDLParserSuite 的 DESCRIBE/CREATE FUNCTION 及 CreateSQLFunctionParserSuite 的实际字段构造。
+实际核读固定 v2Commands.scala 的两个函数声明、RoutineLanguage.scala、
+DDLParserSuite 的 DESCRIBE FUNCTION 及 CreateSQLFunctionParserSuite 的实际字段构造。
 SQL UDF 字段无额外默认值或互斥约束，None/空串/Some(false)
 分别保存；既有 RoutineLanguage::SQL 对应上游唯一的 LanguageSQL，原生无效枚举值在准备期拒绝。
-FunctionResource 继续保留既有 UTF-16 单元表示，含重复项与未配对 surrogate，不在描述里加载
-类或资源；className 字段的 C++ getter 使用 function_class_name，避免覆盖树节点运行时类名接口。
-诊断 JSON 按代码单元转义。
 
 目录关系依据 interface.scala:1055–1074、v2ResolutionPlans.scala 的完整定义与
 LeafNodeWithoutStats、Analyzer.lookupTableOrView 消费，以及 AnalysisTest 的临时视图元数据构造；
@@ -545,8 +542,8 @@ Identifier 值实现，CatalogPlugin 则保留真正的 GC 图引用和对象身
 Identifier.cpp 的现有工厂、展示、相等/hash 实现编译归属更正到 plans（analysis 仍已公开依赖 plans），
 匹配既有模块合同与固定 Spark sql/api 值接口归属；实现和 API 未改，不让 LP 为值类型反向链接 analysis。
 诊断文本标识元数据对象，完整 CatalogTable 仍由类型化 getter/复制/相等/hash 合同持有；
-不新增通用元数据 wire 格式或 Java/Scala 运行依赖。断言覆盖上述正常/拒绝、Option、资源字符串、
-隐藏计划和字段复制，独立准入入口覆盖 50 个节点、150 项检查，已通过聚焦运行验证。
+不新增通用元数据 wire 格式或 Java/Scala 运行依赖。现有断言保留可选字段、隐藏计划、
+字段复制和原生读取准入检查。本次清理后尚未编译或运行。
 
 ## 标准 SQL 的逐算子补全
 
@@ -1648,10 +1645,13 @@ Spark 4.0.1 的 `resources.scala:30–125` 通过 Session 资源加载器和 Spa
 保留单个子计划，执行时要求已解析的命名空间和支持命名空间操作的目录。
 
 ### Session catalog 函数命令 LP 描述
+<a id="removed-legacy-function-loading"></a>
+Spark 4.0.1 的 `functions.scala` 通过会话目录创建类名式函数和刷新函数，解析用例见 `DDLParserSuite`。
+本地这两个命令只会抛出未实现错误，已移除 `CreateFunction`、`RefreshFunction`、对应旧命令和专用分派。
+保留函数目录与 SQL UDF 共用的资源类型、函数标识和 DuckDB 注册路径。
 
-[函数命令](../../modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp)
-保留函数标识符和资源声明。`CreateFunctionCommand` 和 `RefreshFunctionCommand` 仍有规划入口，
-但 `run` 会拒绝执行。`DropFunctionCommand` 仅支持通过会话目录删除未限定名称的临时函数。
+[保留的函数命令](../../modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp)
+中，`DropFunctionCommand` 仅支持通过会话目录删除未限定名称的临时函数。
 `DescribeFunctionCommand` 持有 `ExpressionInfo`，通过字符串结果运行时返回描述。
 SQL 函数另由 [CreateUserDefinedFunctionCommand 工厂](../../modules/query/execution/include/lemo/execution/command/create_sql_function_command.hpp)创建。
 
@@ -1714,7 +1714,11 @@ PipeOperator 保持分析边界，OrderedJoin 保持 join reorder 的内部描�
 
 ### Session catalog 视图展示
 
-[ShowViewsCommand](../../modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp) 接收 V2 策略传入的数据库名、匹配模式和显式输出列。复制保留属性标识，表达式替换仍要求 Attribute。命令的目录查询和结果格式化未接通。
+<a id="removed-legacy-show-views"></a>
+Spark 4.0.1 的 `views.scala` 使用会话目录列举视图，`DataSourceV2SQLSuite` 覆盖目录不支持时的拒绝。
+本地旧 `ShowViews` 与 `ShowViewsCommand` 没有可执行的目录后端，已移除。
+Spark SQL [解析器](../../modules/frontend/spark_sql/src/adapter.cpp)和 [CLI](../../modules/frontend/spark_sql/src/cli.cpp)
+继续直接处理 `SHOW VIEWS`，按模式列出本次调用的临时视图。
 
 <a id="legacy-catalog-commands"></a>
 ### 旧版目录命令（范围外）
@@ -1723,7 +1727,7 @@ PipeOperator 保持分析边界，OrderedJoin 保持 join reorder 的内部描�
 
 - **数据库与表维护**　上游 `command/ddl.scala` 和 `command/tables.scala` 通过会话目录执行数据库增删改查、按现有表建表、重命名、清空表和按表名刷新。移除本地旧命令不影响 V2 命名空间、表操作或按路径刷新缓存。
 - **单表统计**　移除旧的表、列和分区分析命令。Spark 的 `AnalyzeTableCommand` 与 `AnalyzeTablesCommand` 分别调用统计工具。全库命令见[移除说明](#removed-analyze-tables)，原生统计路径见[优化器统计](optimizer-statistics.md)。
-- **表信息展示**　移除 V1 的列描述、表列表、表属性、列列表和分区列表命令。保留 V2 计划和会话目录的视图展示命令。
+- **表信息展示**　移除 V1 的列描述、表列表、表属性、列列表和分区列表命令。CLI 仍可列出临时视图。
 - **建表与临时视图**　上游 `datasources/ddl.scala` 的 CreateTable 经 DataSourceAnalysis 转换为具体建表命令。CreateTempViewUsing 按 provider 解析数据源并登记视图。Lemo 已移除这两个描述、CreateTableCommand、CreateDataSourceTableCommand 及仅供它们使用的 SaveMode 枚举。V2 CreateTable、CTAS 和带查询的视图命令仍保留。
 - **列、分区与加载**　上游 `command/ddl.scala` 和 `command/tables.scala` 负责增加和修改列、变更 SerDe、增删和重命名分区、修复分区、设置位置及加载数据。`PlanResolutionSuite` 的 SET LOCATION 案例区分 V1 命令与 V2 节点。这里只移除旧命令，保留 V2 逻辑描述及正式表写入路径。
 - **元数据展示**　上游 `tables.scala` 和 `DescribeRelationJsonCommand.scala` 负责描述表或查询、生成 JSON 元数据和 SHOW CREATE 结果。已移除这些命令及专属基类。监督命令的参数下移仍由 `ExplainCommand` 和通用规则测试覆盖，SET 和 RESET 描述保留。
@@ -1869,21 +1873,12 @@ ResolvedFieldName 的 path/完整 StructField 按既有 qualification owned，�
 两项实际 Analyzer/Optimizer 三阶段拒绝已通过聚焦与独立审查。无表修改消费者。
 
 
-### CREATE INDEX 元数据描述
+<a id="removed-catalog-index"></a>
+### Spark 目录索引命令（已移除）
 
-新增 [CreateIndex](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/create_index.hpp)，
-实读固定 v2Commands.scala:1487–1500、Analyzer.scala:3950–3959 的字段解析消费，
-对应上游取证为 catalyst DDLParserSuite:2515–2531（未运行）。保 UnaryCommand/table child
-与六个必传字段；columns 为有序 Seq[(FieldName, Map)]，不能压成按 FieldName 去重的 map。
-各槽属性与全局 properties 分开 owned，空/重复列、空 indexType、原始大小写均不改写。
-resolved 恰为 table resolved 且所有 FieldName resolved，不读取元数据表达式的 dataType/nullable。
-补读固定 QueryPlan.scala:221–251/280–302 后，独立审查纠正了最初实现的 tuple 展开错误：
-源通用表达式遍历/mapExpressions 不递归 Tuple2，故 expressions 应为空；Analyzer 通过显式
-columns.map/copy 解析字段。测试验证通用 transform 的 callback 调用数为零、节点保持原身份，
-另用显式 columns copy 构造已解析声明，不把 tuple 头暴露给通用改写。GC 沿既有 vector/pair
-traits trace，不增加非托管引用；读取 property map 使用已拥有值直接复制，不扩展通用 FieldRead。
-完整构造字段进入结构相等/hash/native 诊断。实例、空/重复/属性隔离、解析前后/clone 及真实
-三 gate 拒绝已通过修正后的聚焦与独立复审。
+Spark 4.0.1 的 `DataSourceV2Strategy` 通过 `SupportsIndex` 判断表是否支持索引管理。
+本地没有实现该接口的生产表，两个执行体均未实现。已移除逻辑节点、分派、
+[物理节点及专用接口](spark-plan.md#create-index-definition)。PG 的索引和文件扫描索引保持原样。
 不迁移字段解析规则、目录索引 API 或索引构建消费者。
 
 

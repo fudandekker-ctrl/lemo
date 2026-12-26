@@ -3,7 +3,6 @@
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
-#include "lemo/catalyst/plans/logical/create_index.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -19,7 +18,6 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/variable_reference.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
 #include "lemo/execution/command/table_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
@@ -80,8 +78,6 @@
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
-#include "lemo/execution/datasources/v2/drop_index_exec.hpp"
-#include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
@@ -1570,16 +1566,6 @@ void resolved_view_command_planning(Borrow<Session> session) {
     const auto active = session->activate_query();
     const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
     const auto catalog = make<DefinitionCatalog>("spark_catalog");
-    const auto ns = make<c::ResolvedNamespace>(catalog, std::vector<std::string>{"MiXed"},
-        c::ResolvedNamespace::Properties{});
-    const auto show = make<c::ShowViews>(ns, std::optional<std::string>{"a*"});
-    const auto show_pp = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(show).at(0));
-    check(bool(show_pp), "view strategy must return ExecutedCommandExec");
-    const auto show_cmd = access.cast<const cmd::ShowViewsCommand>(show_pp->cmd());
-    check(show_cmd && show_pp->session() == session && show_cmd->database_name() == "MiXed" &&
-        show_cmd->table_identifier_pattern() == std::optional<std::string>{"a*"} && show_pp->output() == show->output(),
-        "SHOW VIEWS planning hands the original output identities and pattern to the V1 command");
-
     const auto ident = c::Identifier::of({"MiXed"}, "V");
     const auto drop = make<c::DropView>(make<c::ResolvedIdentifier>(catalog, ident), true);
     const auto drop_pp = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(drop).at(0));
@@ -2139,150 +2125,6 @@ void set_catalog_and_namespace_definition(Borrow<Session> session) {
         failing_manager->mutations == std::vector<std::string>{"catalog", "catalog", "namespace"},
         "failed command remains uncached and retries setters in source order before caching success");
     rejects<std::invalid_argument>([&] { make<Set>(session, Borrow<c::CatalogManager>{}, std::nullopt, std::nullopt); });
-}
-class DefinitionIndexTable final : public c::Table, public c::index::SupportsIndex {
-    using GCArgs = std::tuple<std::string>;
-    friend struct c::NodeFactory<DefinitionIndexTable>;
-    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
-public:
-    DefinitionIndexTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args)) {}
-    std::string name() const override { ++calls; return fields_.get<0>(); }
-    c::PlanSchema schema() const override {
-        ++calls;
-        return with_key ? c::PlanSchema{{{"key", d::LogicalType::INTEGER, true, {}, {}}}} : c::PlanSchema{};
-    }
-    std::set<c::TableCapability> capabilities() const override { ++calls; return {}; }
-    void create_index(const std::string &, const Columns &, const ColumnsProperties &, const Properties &) const override { ++calls; }
-    void drop_index(const std::string &) const override { ++calls; }
-    bool index_exists(const std::string &) const override { ++calls; return false; }
-    Indexes list_indexes() const override { ++calls; return {}; }
-    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsIndex::Trace(visitor); fields_.Trace(visitor); }
-    mutable int calls = 0;
-    mutable bool with_key = false;
-private:
-    c::PlanningFields<std::string> fields_;
-};
-void drop_index_definition(Borrow<Session> session) {
-    using Drop = e::datasources::v2::DropIndexExec;
-    using IndexSupport = c::index::SupportsIndex;
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop>);
-    static_assert(std::is_abstract_v<IndexSupport> && !std::is_base_of_v<e::SparkPlan, IndexSupport>);
-    check(std::string(IndexSupport::PROP_TYPE) == "type", "SupportsIndex retains its source reserved type property");
-    auto access = e::CurrentAccess::get();
-    auto table = make<DefinitionIndexTable>("table");
-    auto capability = access.cast<const IndexSupport>(table);
-    auto plan = make<Drop>(session, capability, "MixedCaseIndex", false);
-    check(access.same_identity(plan->table(), table) && plan->index_name() == "MixedCaseIndex" && !plan->ignore_if_not_exists() &&
-        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
-        plan->produced_attributes().empty() && plan->references().empty(),
-        "DropIndex preserves index-capable table, exact name, flag and empty command contracts");
-    auto copied = access.cast<const Drop>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
-        access.same_identity(copied->table(), table) && copied->index_name() == plan->index_name() &&
-        copied->ignore_if_not_exists() == plan->ignore_if_not_exists() && copied->session() == session,
-        "DropIndex clone preserves all source parameters, capability identity and inherited Session");
-    auto same = make<Drop>(session, capability, "MixedCaseIndex", false);
-    auto other_table = make<DefinitionIndexTable>("table");
-    auto other_identity = make<Drop>(session, access.cast<const IndexSupport>(other_table), plan->index_name(), false);
-    auto other_name = make<Drop>(session, capability, "mixedcaseindex", false);
-    auto ignored = make<Drop>(session, capability, plan->index_name(), true);
-    auto empty_name = make<Drop>(session, capability, "", true);
-    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
-        !other_identity->fast_equals(*plan) && !other_name->fast_equals(*plan) && !ignored->fast_equals(*plan) &&
-        ignored->ignore_if_not_exists() && empty_name->index_name().empty(),
-        "DropIndex equality includes table identity, case-sensitive name and ignore flag without adding parser constraints");
-    int expression_visits = 0;
-    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
-    check(expression_visits == 0 && mapped->fast_equals(*plan), "DropIndex has no expression fields");
-    for (auto candidate : {plan, ignored, empty_name}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("DropIndexExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "DropIndex mock rejects independently of the ignore flag and does not pretend to remove an index");
-    }
-    check(table->calls == 0 && other_table->calls == 0, "DropIndex definition operations and mock never call index providers");
-    rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<IndexSupport>{}, "index", false); });
-    // Source FieldReference is a case class. A Map keyed by equivalent field
-    // references must not become an address-keyed map in the connector API.
-    auto field = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "column"});
-    auto equivalent = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "column"});
-    auto other_field = make<c::connector::FieldReference>(std::vector<std::string>{"nested.column"});
-    IndexSupport::ColumnsProperties column_props;
-    column_props.emplace(access.cast<const c::connector::NamedReference>(field), IndexSupport::Properties{{"encoding", "value"}});
-    auto found = column_props.find(access.cast<const c::connector::NamedReference>(equivalent));
-    check(found != column_props.end() && found->second.at("encoding") == "value" &&
-        column_props.find(access.cast<const c::connector::NamedReference>(other_field)) == column_props.end(),
-        "SupportsIndex column-property map respects NamedReference value equality and segment boundaries");
-}
-void create_index_definition(Borrow<Session> session) {
-    using Create = e::datasources::v2::CreateIndexExec;
-    using Props = Create::Properties;
-    using Columns = Create::Columns;
-    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create>);
-    auto access = e::CurrentAccess::get();
-    auto table = make<DefinitionIndexTable>("table");
-    auto capability = access.cast<const c::index::SupportsIndex>(table);
-    auto first = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "first"});
-    auto second = make<c::connector::FieldReference>(std::vector<std::string>{"second"});
-    const Props original{{"type", "property_type"}, {"Key", ""}, {"key", "value"}};
-    Columns input{{first, Props{{"encoding", "first"}}}, {second, Props{}}, {first, Props{{"encoding", "last"}}}};
-    Props properties = original;
-    auto plan = make<Create>(session, capability, "MixedIndex", "BTREE", false, input, properties);
-    input[0].second["encoding"] = "external mutation";
-    properties["type"] = "external mutation";
-    const auto columns = plan->columns();
-    check(access.same_identity(plan->table(), table) && plan->index_name() == "MixedIndex" && plan->index_type() == "BTREE" &&
-        !plan->ignore_if_exists() && plan->properties() == original && columns.size() == 3 &&
-        columns[0].first == first && columns[1].first == second && columns[2].first == first &&
-        columns[0].second.at("encoding") == "first" && columns[1].second.empty() && columns[2].second.at("encoding") == "last" &&
-        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
-        plan->produced_attributes().empty() && plan->references().empty(),
-        "CreateIndex preserves six raw fields, case-sensitive properties and ordered duplicate columns without runtime conversions");
-    auto copied = access.cast<const Create>(plan->clone());
-    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
-        access.same_identity(copied->table(), table) && copied->columns()[0].first == first && copied->columns()[2].first == first &&
-        copied->properties().at("type") == "property_type", "CreateIndex clone preserves raw maps, duplicate slots and managed identities");
-    auto same_first = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "first"});
-    auto same_second = make<c::connector::FieldReference>(std::vector<std::string>{"second"});
-    Columns equivalent{{same_first, Props{{"encoding", "first"}}}, {same_second, Props{}}, {same_first, Props{{"encoding", "last"}}}};
-    Props reordered; reordered.emplace("key", "value"); reordered.emplace("type", "property_type"); reordered.emplace("Key", "");
-    auto same = make<Create>(session, capability, "MixedIndex", "BTREE", false, equivalent, reordered);
-    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code(),
-        "CreateIndex compares NamedReference values and map entries independently of object or insertion history");
-    auto other_table = make<DefinitionIndexTable>("table");
-    auto other_identity = make<Create>(session, access.cast<const c::index::SupportsIndex>(other_table), "MixedIndex", "BTREE", false, columns, original);
-    auto other_name = make<Create>(session, capability, "mixedindex", "BTREE", false, columns, original);
-    auto other_type = make<Create>(session, capability, "MixedIndex", "", false, columns, original);
-    auto ignored = make<Create>(session, capability, "MixedIndex", "BTREE", true, columns, original);
-    Columns reordered_columns{columns[1], columns[0], columns[2]};
-    auto other_order = make<Create>(session, capability, "MixedIndex", "BTREE", false, reordered_columns, original);
-    Columns changed_column = columns; changed_column[2].second["encoding"] = "different";
-    auto other_column_properties = make<Create>(session, capability, "MixedIndex", "BTREE", false, changed_column, original);
-    auto other_properties = make<Create>(session, capability, "MixedIndex", "BTREE", false, columns, Props{{"type", "different"}});
-    check(!other_identity->fast_equals(*plan) && !other_name->fast_equals(*plan) && !other_type->fast_equals(*plan) &&
-        !ignored->fast_equals(*plan) && !other_order->fast_equals(*plan) && !other_column_properties->fast_equals(*plan) &&
-        !other_properties->fast_equals(*plan), "CreateIndex structural equality includes all six fields and each ordered column-property pair");
-    auto empty = make<Create>(session, capability, "", "", true, Columns{}, Props{});
-    check(empty->index_name().empty() && empty->index_type().empty() && empty->columns().empty() && empty->properties().empty(),
-        "CreateIndex does not introduce parser constraints or infer properties at construction");
-    int expression_visits = 0;
-    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
-    check(expression_visits == 0 && mapped->fast_equals(*plan), "CreateIndex connector NamedReferences are not Catalyst expression fields");
-    for (auto candidate : {plan, other_type, ignored, empty}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("CreateIndexExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "CreateIndex mock never builds an index or treats ignored/empty input as success");
-    }
-    check(table->calls == 0 && other_table->calls == 0 && plan->properties() == original,
-        "CreateIndex definition and mock neither call providers nor overwrite the original type property");
-    rejects<std::invalid_argument>([&] { make<Create>(session, Borrow<c::index::SupportsIndex>{}, "name", "", false, Columns{}, Props{}); });
-    rejects<std::invalid_argument>([&] { make<Create>(session, capability, "name", "", false,
-        Columns{{Borrow<c::connector::NamedReference>{}, Props{}}}, Props{}); });
 }
 class DefinitionDeletableTable final : public c::Table, public c::SupportsDeleteV2 {
     using GCArgs = std::tuple<std::string>;
@@ -3963,10 +3805,6 @@ void persistent_function_strategy_dispatch(Borrow<Session> session) {
     const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
     const auto catalog = make<DefinitionFunctionCatalog>("spark_catalog");
     const auto id = c::Identifier::of({"MiXed"}, "f.a`b");
-    const auto name = make<c::ResolvedIdentifier>(catalog, id);
-    const std::vector<c::FunctionResource> resources{{c::FunctionResourceType::FILE, u"file:///Mixed path"},
-        {c::FunctionResourceType::JAR, u"file:///f.jar"}};
-    const auto declaration = make<c::CreateFunction>(name, "example.Function", resources, true, false);
     const auto only = [&](c::LogicalPlan::Ptr logical) {
         const auto candidates = strategy->apply(logical);
         check(candidates.size() == 1, "resolved persistent function command has one candidate");
@@ -3974,37 +3812,23 @@ void persistent_function_strategy_dispatch(Borrow<Session> session) {
         check(physical && physical->session() == session, "function command retains active Session");
         return physical;
     };
-    const auto created = cast<cmd::CreateFunctionCommand>(only(declaration)->cmd());
     const std::vector<std::string> parts{"spark_catalog", "MiXed", "f.a`b"};
-    check(created && created->identifier().name_parts() == parts && created->function_class_name() == "example.Function" &&
-        created->resources() == resources && !created->is_temp() && created->ignore_if_exists() && !created->replace(),
-        "persistent CREATE FUNCTION retains raw qualified identifier, class/resources and flags");
     const auto info = make<c::ExpressionInfo>(std::optional<std::string>{"example.Function"}, std::string{"f.a`b"});
     const auto function = make<c::V1Function>(info);
     const auto persistent = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(catalog), id, function);
     const auto dropped = cast<cmd::DropFunctionCommand>(only(make<c::DropFunction>(persistent, true))->cmd());
     check(dropped && dropped->identifier().name_parts() == parts && dropped->if_exists() && !dropped->is_temp(),
         "persistent DROP FUNCTION retains qualified identity and IF EXISTS without becoming temporary");
-    const auto refreshed = cast<cmd::RefreshFunctionCommand>(only(make<c::RefreshFunction>(persistent))->cmd());
-    check(refreshed && refreshed->database_name() == std::optional<std::string>{"MiXed"} && refreshed->function_name() == "f.a`b",
-        "REFRESH FUNCTION retains resolved raw database and function name");
     const auto external = make<DefinitionFunctionCatalog>("external");
     const auto external_function = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(external), id, function);
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateFunction>(make<c::ResolvedIdentifier>(external, id),
-        "example.Function", resources, false, false)); });
     rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropFunction>(external_function, false)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::RefreshFunction>(external_function)); });
     for (const auto &ns : std::vector<std::vector<std::string>>{{}, {"a", "b"}}) {
         const auto invalid_id = c::Identifier::of(ns, "f.a`b");
         const auto invalid_function = make<c::ResolvedPersistentFunc>(access.cast<const c::FunctionCatalog>(catalog), invalid_id, function);
-        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateFunction>(make<c::ResolvedIdentifier>(catalog, invalid_id),
-            "example.Function", resources, false, false)); });
         rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropFunction>(invalid_function, false)); });
-        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::RefreshFunction>(invalid_function)); });
     }
     const auto unresolved = make<c::UnresolvedFunctionName>(std::vector<std::string>{"f"}, "FUNCTION", true, std::optional<std::string>{});
-    check(strategy->apply(make<c::CreateFunction>(unresolved, "example.Function", resources, false, false)).empty() &&
-        strategy->apply(make<c::DropFunction>(unresolved, false)).empty() && strategy->apply(make<c::RefreshFunction>(unresolved)).empty(),
+    check(strategy->apply(make<c::DropFunction>(unresolved, false)).empty(),
         "function strategy declines unresolved identifiers instead of loading or executing a function");
 }
 
@@ -4135,47 +3959,6 @@ void namespace_strategy_dispatch(Borrow<Session> session) {
         strategy->apply(make<c::DropNamespace>(unresolved, false, false)).empty(), "namespace commands decline unresolved target before provider lookup");
     check(catalog->calls == baseline && !catalog->exists && catalog->create_calls == 0,
         "namespace strategy constructs metadata without provider creation, mutation or lookup");
-}
-
-void index_strategy_dispatch(Borrow<Session> session) {
-    const auto active = session->activate_query();
-    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
-    const auto catalog = make<DefinitionTableCatalog>("index-catalog");
-    const auto table = make<DefinitionIndexTable>("indexed"); table->with_key = true;
-    const auto id = c::Identifier::of({"db"}, "t");
-    const auto target = make<c::ResolvedTable>(catalog, id, table,
-        c::LogicalPlan::Attributes{make<c::AttributeReference>("key", d::LogicalType::INTEGER, true)});
-    const auto field = make<c::ResolvedFieldName>(std::vector<std::string>{}, c::StructField{"key", d::LogicalType::INTEGER, true, {}});
-    const c::CreateIndex::Properties column_properties{{"order", "descending"}}, properties{{"kept", "MiXed"}};
-    const auto command = make<c::CreateIndex>(target, "idx.a`b", "btree", true,
-        c::CreateIndex::Columns{{field, column_properties}}, properties);
-    check(command->resolved(), "index declaration has resolved target and column metadata");
-    const auto baseline = table->calls;
-    const auto candidates = strategy->apply(command);
-    check(candidates.size() == 1, "CREATE INDEX has one physical candidate");
-    const auto create = cast<e::datasources::v2::CreateIndexExec>(candidates[0]);
-    check(create && create->table() == table && create->session() == session && create->index_name() == "idx.a`b" &&
-        create->index_type() == "btree" && create->ignore_if_exists() && create->properties() == properties,
-        "CREATE INDEX strategy preserves provider role, session, raw name/type/flag and properties");
-    const auto columns = create->columns();
-    check(columns.size() == 1 && columns[0].first->field_names() == std::vector<std::string>{"key"} &&
-        columns[0].second == column_properties, "resolved index field becomes actual connector reference with column properties");
-    const auto dropped = strategy->apply(make<c::DropIndex>(target, "idx.a`b", true));
-    check(dropped.size() == 1, "DROP INDEX has one physical candidate");
-    const auto drop = cast<e::datasources::v2::DropIndexExec>(dropped[0]);
-    check(drop && drop->table() == table && drop->session() == session && drop->index_name() == "idx.a`b" &&
-        drop->ignore_if_not_exists(), "DROP INDEX preserves exact identity and IF EXISTS flag");
-    const auto unresolved = make<c::UnresolvedFieldName>(std::vector<std::string>{"key"});
-    check(strategy->apply(make<c::CreateIndex>(target, "pending", "btree", false,
-        c::CreateIndex::Columns{{unresolved, column_properties}}, properties)).empty(), "unresolved index field declines before physical construction");
-    const auto no_role = make<c::ResolvedTable>(catalog, id, make<DefinitionTable>("plain"), c::LogicalPlan::Attributes{});
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::CreateIndex>(no_role, "i", "btree", false,
-        c::CreateIndex::Columns{}, properties)); });
-    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(make<c::DropIndex>(no_role, "i", false)); });
-    const auto pending = make<c::UnresolvedTable>(std::vector<std::string>{"db", "t"}, "INDEX");
-    check(strategy->apply(make<c::CreateIndex>(pending, "i", "btree", false, c::CreateIndex::Columns{}, properties)).empty() &&
-        strategy->apply(make<c::DropIndex>(pending, "i", false)).empty(), "unresolved index targets decline before provider role lookup");
-    check(table->calls == baseline && catalog->calls == 0, "index strategy never creates, drops, lists or loads indexes/tables");
 }
 
 void alter_property_strategy_dispatch(Borrow<Session> session) {
@@ -4481,7 +4264,6 @@ void contracts(){
     create_replace_strategy_dispatch(session);
     ctas_strategy_dispatch(session);
     alter_property_strategy_dispatch(session);
-    index_strategy_dispatch(session);
     namespace_strategy_dispatch(session);
     table_description_strategy_dispatch(session);
     unsupported_v2_command_routes(session);
@@ -4524,8 +4306,6 @@ void contracts(){
     catalog_control_command_execution(session);
     refresh_resource_command_execution(session);
     set_catalog_and_namespace_definition(session);
-    drop_index_definition(session);
-    create_index_definition(session);
     delete_from_table_definition(session);
     rename_table_definition(session);
     alter_table_definition(session);

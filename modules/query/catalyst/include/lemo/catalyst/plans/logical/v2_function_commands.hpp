@@ -17,7 +17,6 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/plans/logical/command.hpp"
-#include "lemo/catalyst/catalog/function_resources.hpp"
 #include "lemo/catalyst/catalog/user_defined_function.hpp"
 
 namespace lemo::catalyst {
@@ -138,96 +137,5 @@ private:
     std::string ignore_if_exists_json() const { return std::string(ignore_if_exists() ? "true" : "false"); }
     std::string replace_json() const { return std::string(replace() ? "true" : "false"); }
     PlanningFields<std::optional<std::string>, std::string, std::optional<std::string>, std::optional<std::string>, std::optional<std::string>, std::optional<bool>, std::optional<bool>, RoutineLanguage, bool, bool, bool> fields_;
-};
-
-class CreateFunction final : public UnaryCommand {
-private:
-    using StoredResources = std::vector<std::pair<FunctionResourceType, std::u16string>>;
-    struct GCArgs {
-        PreparedOrigin origin;
-        UnaryLike<Command>::PreparedChildren children;
-        std::tuple<std::string, StoredResources, bool, bool> fields;
-    };
-    friend struct NodeFactory<CreateFunction>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, std::string class_name,
-            std::vector<FunctionResource> resources, bool if_exists, bool replace) {
-        Children raw_children{std::move(child)};
-        auto origin = capture_origin();
-        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
-        StoredResources stored;
-        stored.reserve(resources.size());
-        for (auto &resource : resources) stored.emplace_back(resource.resource_type, std::move(resource.uri));
-        return {std::move(origin), std::move(children), {std::move(class_name), std::move(stored), if_exists, replace}};
-    }
-public:
-    CreateFunction(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    const std::string &function_class_name() const { return fields_.get<0>(); }
-    std::vector<FunctionResource> resources() const {
-        std::vector<FunctionResource> result;
-        result.reserve(fields_.get<1>().size());
-        for (const auto &resource : fields_.get<1>()) result.push_back({resource.first, resource.second});
-        return result;
-    }
-    bool if_exists() const { return fields_.get<2>(); }
-    bool replace() const { return fields_.get<3>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
-    std::string node_name() const override { return "CreateFunction"; }
-    std::string arg_string(int32_t) const override { return quote_json(function_class_name()) + ',' + resources_json() + ',' + (if_exists() ? "true" : "false") + ',' + (replace() ? "true" : "false"); }
-    std::string code_arguments() const override {
-        return child()->as_code() + ',' + arg_string(0);
-    }
-    JsonFields json_fields() const override {
-        return {{"child", child()->to_json()}, {"className", quote_json(function_class_name())}, {"resources", resources_json()},
-            {"ifExists", if_exists() ? "true" : "false"}, {"replace", replace() ? "true" : "false"}};
-    }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        auto access = CurrentAccess::get();
-        return NodeFactory<CreateFunction>::make(access, children.at(0), function_class_name(), resources(), if_exists(), replace());
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("CreateFunction has no expression fields");
-        return copy_with_children({child()});
-    }
-    bool same_parameters(const LogicalPlan &plan) const override {
-        const auto &other = static_cast<const CreateFunction &>(plan);
-        return function_class_name() == other.function_class_name() && fields_.get<1>() == other.fields_.get<1>() &&
-            if_exists() == other.if_exists() && replace() == other.replace();
-    }
-    size_t parameter_hash() const override {
-        size_t hash = std::hash<std::string>{}(function_class_name());
-        const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-        add(fields_.get<1>().size());
-        for (const auto &resource : fields_.get<1>()) {
-            add(static_cast<size_t>(resource.first));
-            add(std::hash<std::u16string>{}(resource.second));
-        }
-        add(if_exists()); add(replace());
-        return hash;
-    }
-private:
-    // Diagnostic JSON preserves Java string code units, including unpaired
-    // surrogates. Resource loading/conversion is a later consumer's concern.
-    static std::string uri_json(const std::u16string &uri) {
-        constexpr char hex[] = "0123456789abcdef";
-        std::string result = "\"";
-        for (uint16_t unit : uri) {
-            result += "\\u";
-            for (int shift = 12; shift >= 0; shift -= 4) result += hex[(unit >> shift) & 15];
-        }
-        return result + '\"';
-    }
-    std::string resources_json() const {
-        std::string result = "[";
-        for (const auto &resource : fields_.get<1>()) {
-            if (result.size() > 1) result += ',';
-            result += "{\"resourceType\":" + quote_json(function_resource_type_name(resource.first)) +
-                ",\"uri\":" + uri_json(resource.second) + '}';
-        }
-        return result + ']';
-    }
-    PlanningFields<std::string, StoredResources, bool, bool> fields_;
 };
 } // namespace lemo::catalyst
