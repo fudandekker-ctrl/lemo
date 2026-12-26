@@ -161,10 +161,10 @@
 | 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 142 | `CreateTempViewUsing` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
 | 143 | `InsertIntoDataSourceDirCommand` | ExecutedCommandExec | 范围外。已移除[旧数据源写入命令](#legacy-data-source-writes)。 |
-| 144 | `InsertIntoDir` | 上游目录写入命令 | 仅保留逻辑描述，未提供 Hive 目录写入。 |
+| 144 | `InsertIntoDir` | 上游目录写入命令 | 范围外。已移除[旧数据源读写入口](#legacy-source-plans)的本地描述。 |
 | 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
-| 147 | `InsertIntoStatement` | 上游数据源写入命令 | 不经旧文件写入命令执行。正式表写入的输入交接见[受管内表事务](../design/managed-tables.md)。 |
+| 147 | `InsertIntoStatement` | 上游数据源写入命令 | 范围外。已移除[旧数据源读写入口](#legacy-source-plans)的本地描述。 |
 | 148 | `UnresolvedCatalogRelation` | LogicalRelation / HiveTableRelation → 扫描 PP | 阻塞。固定 Spark FindDataSourceTable 以目录表和 options 查缓存或解析 V1 relation，再选数据源或 Hive 表；本地缺同等目录与关系解析接线，尚无稳定的已解析扫描输入。 本轮静态核对，未编译或运行。 |
 | 149 | `HiveTableRelation` | HiveTableScanExec | 现有 Planner 可将真实 Hive 关系叶节点、原输出属性和活动 Session 交给 HiveTableScanExec。直接 Filter 可把整个条件确定、无异常且无子查询时仅引用分区列的项交给扫描，保留原 Filter 复核；直接 Project 或 Project→Filter 可按原关系列序裁剪扫描输出，保留投影、过滤所需列及原外层算子。多层别名规范化、零列扫描及本地 PP 执行宿主仍待接入。原生读准入未变。本轮静态核对，未编译或运行。 |
 | 150 | `UnresolvedRelation` | 解析后的关系 → 对应扫描 PP | CTESubstitution 可先替换 CTE 引用；Analyzer 的 ResolveRelations 或单遍 Resolver 查找具体关系。PP 由解析后的关系决定，未找到关系时保持分析失败。V1 关系的扫描限制见 LogicalRelation。 本轮静态核对，未编译或运行。 |
@@ -191,11 +191,11 @@
 | 171 | `MultiResult` | MultiResultExec | 按固定 Spark BasicOperators 逐个生成 PlanLater，保留所有子计划的顺序和空列表。PP 沿用末子计划输出和既有空结果处理。 本轮静态核对，未编译或运行。 |
 | 172 | `SingleStatement` | 语句自身的 LP → 对应 PP | 阻塞。SQL scripting 解释器应按语句作用域提取并提交子树，现有 SingleStatement 只保留包裹描述，缺该消费路径。 本轮静态核对，未编译或运行。 |
 | 173 | `CompoundBody` | 语句结果 → MultiResultExec | 阻塞。CompoundBody 是脚本作用域入口，缺有序执行、变量作用域和异常处理的解释器。MultiResult 的接线只消费显式构造的结果树。 本轮静态核对，未编译或运行。 |
-| 174 | `SetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留原键值与活动 Session，配置读写归命令。 本轮静态核对，未编译或运行。 |
-| 175 | `ResetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留可选键和活动 Session，IgnoreCachedData 仍由逻辑命令角色表达。 本轮静态核对，未编译或运行。 |
+| 174 | `SetCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
+| 175 | `ResetCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
 | 176 | `ExplainCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留被解释计划和 ExplainMode，SupervisingCommand 仍持有自己的子计划，BasicOperators 不预执行该查询。 本轮静态核对，未编译或运行。 |
 | 177 | `DescribeQueryCommand` | ExecutedCommandExec | 范围外。已移除[旧版目录命令](#legacy-catalog-commands)的本地描述。 |
-| 178 | `ClearCacheCommand` | ExecutedCommandExec | LeafRunnableCommand 分派交接清缓存命令和活动 Session，保留 IgnoreCachedData，未在策略中持有或改变缓存。 本轮静态核对，未编译或运行。 |
+| 178 | `ClearCacheCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
 | 179 | `ExternalCommandExecutor` | ExecutedCommandExec | LeafRunnableCommand 分派仅交接原命令及活动 Session，provider 的选择与调用仍由命令承担。 本轮静态核对，未编译或运行。 |
 | 180 | `AddJarsCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
 | 181 | `AddFilesCommand` | ExecutedCommandExec | 范围外。[Spark 资源命令](#spark-resource-commands)的本地描述已移除。 |
@@ -254,7 +254,7 @@
 | 234 | `CreateFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、类名与资源声明；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 235 | `DescribeFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数名、扩展选项及描述输出；数据库限定函数名始终包含 spark_catalog，名称大小写继续服从 caseSensitive；旧 v1IdentifierNoCatalog 开关已删除。实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 237 | `ShowFunctionsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留 pattern、作用域选项和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 237 | `ShowFunctionsCommand` | ExecutedCommandExec | 范围外。已移除[旧会话命令](#legacy-session-commands)的本地描述。 |
 | 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 239 | `CreateViewCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；NativeReadSession 可保留显式供应的宿主，持久视图可委派给 MetadataViewCommandHost；生产入口仍须供应有权限的目录映射和解析作用域。未编译或运行。 |
 | 240 | `AlterViewAsCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；NativeReadSession 可保留显式供应的宿主，持久视图可委派给 MetadataViewCommandHost；生产入口仍须供应有权限的目录映射和解析作用域。未编译或运行。 |
@@ -277,7 +277,7 @@
 | 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | ResolveRelations 先拒绝同名临时视图，再用扩展后的标识符委派 catalog，保留 catalog/table/identifier 给父命令；缺表时保留未解析。SessionCatalog 提供持久视图元数据时，按实际视图标识拒绝表专用 DDL；生产 catalog provider 仍待装配。 本轮静态核对，未编译或运行。 |
 | 258 | `UnresolvedView` | ResolvedTempView / ResolvedPersistentView → 父命令 PP | ResolveRelations 按固定 Spark 顺序优先查临时视图并遵守 allowTemp；目录查到普通表时给出视图类型错误。会话目录提供匹配的持久元数据时生成 ResolvedPersistentView；NativeReadSession 可供应独立授权的 LoadCurrentView 查询，类型化适配保留视图身份和旧位置。生产入口仍须装配读取授权，外部 catalog 仍拒绝 V1 视图查询。本轮静态核对，未编译或运行。 |
 | 259 | `UnresolvedTableOrView` | ResolvedTable / ResolvedTempView / ResolvedPersistentView → 父命令 PP | ResolveRelations 优先查临时视图，按 allowTempView 拒绝或保留标识和元数据；其余优先检查会话目录的持久视图元数据，随后使用现有表查找。持久元数据 provider 和剩余父命令待接入。 本轮静态核对，未编译或运行。 |
-| 260 | `UnresolvedDataSource` | 已解析数据源 LP → 对应扫描 PP | 阻塞。固定 Spark ResolveDataSource 先拒绝 Hive 文件 API 和非 legacy 模式下 path/paths 选项与位置参数并用，再按 provider 尝试可读 V2 表并回退 V1。本地 FixedSourceResolver 只接受已注册来源或托管表身份，不能消费原始 provider、路径、schema 与 options；直接把路径解释为表名会绕过来源绑定和授权。需先确认批量文件来源宿主及路径授权边界，再交接现有扫描 LP。 本轮静态核对，未编译或运行。 |
+| 260 | `UnresolvedDataSource` | 已解析数据源 LP → 对应扫描 PP | 范围外。已移除[旧数据源读写入口](#legacy-source-plans)的本地描述。 |
 | 261 | `UpdateTable` | ReplaceData / WriteDelta → 对应 PP | BasicOperators 沿固定 Spark 明确拒绝未改写的 UpdateTable。ResolveReferences 分别从目标关系解析赋值键、赋值值和条件，复用赋值专用解析去除嵌套字段的顶层别名。ResolveRowLevelCommandAssignments 为支持行级改写的表对齐类型及可空性已满足的顶层赋值，未赋值列保留原值，重复目标列报错。RewriteUpdateTable 可将已对齐且 connector 提供整组替换能力的 UPDATE 改写为 ReplaceData，保留未匹配行和按规则更新的元数据列。含子查询的条件使用 UNION 合并命中行与 false/NULL 时保留的原行，两支共享操作表并去重读关系属性。支持行增量的 connector 走 WriteDelta。直接更新保留被修改的原行标识，拆分模式通过 Expand 为命中行生成 DELETE/REINSERT，并分别建立行、行标识及元数据投影。默认值、嵌套赋值、写入转换及生产 Iceberg provider 仍待接入。 本轮静态核对，未编译或运行。 |
 | 262 | `MergeIntoTable` | AppendData 或 MergeRows + ReplaceData / WriteDelta → 对应 PP | BasicOperators 沿固定 Spark 明确拒绝未改写的 MergeIntoTable。DeduplicateRelations 在源子树无缺失引用时消除源与目标的重复 ExprId。ResolveReferences 按动作绑定目标键和源侧或目标侧表达式，展开 UPDATE SET * 和 INSERT *，保留跳过 schema 解析的目标。未解析的赋值列按该赋值实际作用域报告候选名称。现有 V2 策略接收已改写的 MergeRows 及写入节点；兼容的顶层 UPDATE 和具备全部目标列的 INSERT 按目标列顺序对齐，UPDATE 的未赋值列保留原值；已处理的动作拒绝重复赋值。任一动作需要默认值、嵌套赋值或写入转换时，整条 MERGE 保留待后续规则处理；已对齐且仅有一个 NOT MATCHED INSERT 的 V2 MERGE 使用源侧过滤、LeftAnti Join 与按位置 AppendData，沿普通追加写入策略规划。仅有多条 NOT MATCHED INSERT 时，在 LeftAnti Join 上按 SQL 顺序生成 MergeRows Keep 指令，再交给 AppendData。MergeRowsExec 已接入原生 RDD 和 Task111 片段，实际生产 Iceberg 写入仍待接通。支持整组重写且无需重复匹配检查时，已有 MERGE 改写构建外连接、顺序动作、未修改目标行的回写与 ReplaceData。无需重复匹配检查的增量分支按 connector 选择直接 UPDATE 或 DELETE/REINSERT，并通过原行 ID、数据和元数据投影接到 WriteDelta。需要重复匹配检查时，在目标侧的连接前 Project 生成分区内行 ID，禁止复制目标侧，并向 MergeRows 传递基数检查标记。Task112 从实际 Region 分区绑定 ID。生产 Iceberg 行级读写和端到端运行证据仍待接，见下方行增量提交与读取边界。 本轮静态核对，未编译或运行。 |
 | 263 | `catalyst.analysis.SQLFunctionNode` | child 的 PP | FinishAnalysis 调用 EliminateSQLFunctionNode，移除函数体 wrapper，保留已生成的函数体子树；原生读入口仍不接收未降低 wrapper。 本轮静态核对，未编译或运行。 |
@@ -365,21 +365,12 @@ PP 缺失时保留真实 LP 定义，构造、复制和树改写不伪造执行�
 节点族准入；未经逐项核对，清单中的规划状态保持待核实。未解析中间节点须先经真正的
 分析降低，不能仅为通过执行门禁把 `resolved` 改成 true；默认 planner 无候选仍明确失败。
 
-### DataFrameDropColumns 与 InsertIntoDir 定义
+### DataFrameDropColumns 定义
 
-首批新增 [DataFrameDropColumns](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_frame_drop_columns.hpp)
-与 [InsertIntoDir](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_dir.hpp)。
-固定依据为 basicLogicalOperators.scala:255–267/764–780、cteOperators.scala:190–194；
-实读 ResolveDataFrameDropColumns、DataFrameSuite 的缺列 drop 与 InsertSuite 的
-SPARK-33294 未解析输入用例。用例仅作取证，未将其运行结果或分析/写入实现算入本次交付。
-
-前者保持原 dropList/child、空 output、始终 unresolved、两种 child 行数上界及
-DF_DROP_COLUMNS pattern；缺列可以保留未解析表达式。后者保持 isLocal/storage/provider/
-child/overwrite（默认 true）、空 output/metadata、始终 unresolved 和真实 CTEInChildren。
-storage 的六项声明值拆为安全 owned 字段，不保存 I/O 或执行对象；这不是新的 wire 格式。
-两个节点的复制、表达式替换、字段身份/相等/hash 与 CTE 包装由既有 logical_plan 测试扩展；
-native ingress 测试补 Analyzer/Optimizer Before/After 拒绝断言，不引入分析规则或 PP。
-**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**，不是 DataFrame drop 或目录写入已可运行。
+[DataFrameDropColumns](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_frame_drop_columns.hpp)
+对照 Spark 4.0.1 的 `basicLogicalOperators.scala` 第 255–267 行。该节点保存原始 dropList 和 child，
+输出为空，始终未解析，沿用 child 的总行数和分区行数上界，并带有 `DF_DROP_COLUMNS` 标记。
+缺列可保留为未解析表达式。逻辑计划用例检查字段、复制和表达式替换，原生读入口用例检查准入拒绝。
 
 ### MultiResult 与 UnresolvedTranspose 定义
 
@@ -1672,42 +1663,21 @@ CatalystSerde/Encoder 生成、AppendColumns/TypedFilter 及 hint 规则不因�
 
 Spark 4.0.1 的 `resources.scala:30–125` 通过 Session 资源加载器和 SparkContext 添加或列举 JAR、文件及归档，解析用例见 `SparkSqlParserSuite.scala:558–579`。Lemo 没有构造这六个命令的生产入口，原有 `run` 均直接拒绝执行，已移除专属描述和夹具。通用 `RunnableCommand` 分派、数据源文件枚举和 `RefreshResource` 保留。
 
-### 目录控制与清缓存命令 LP 描述
+### 目录控制命令
 
-新增 [SetCatalogCommand、SetNamespaceCommand、ShowCatalogsCommand、ShowCurrentNamespaceCommand、UnsetNamespacePropertiesCommand、ClearCacheCommand](../../modules/query/execution/include/lemo/execution/command/catalog_control_descriptions.hpp)，
-复核 UnaryRunnableCommand 与 IgnoreCachedData 组成。实读对应固定源独立命令文件、
-cache.scala、IgnoreCachedData.scala 和 commands.scala；上游 core DDLParserSuite 的
-SHOW CURRENT NAMESPACE/SET CATALOG/SHOW CATALOGS 与 SparkSqlParser 的 namespace
-属性清理入口作取证，未运行会话或缓存操作。
-
-保 catalogName、namespace 片段、pattern 的 None/空串区别、ident 与 propKeys。
-两个 SHOW 的 body output 单实例稳定、复制新建且不计 Product expressions/相等/hash；
-CURRENT NAMESPACE 是零参 case class，ClearCache 是持有真实 IgnoreCachedData 角色的
-per-host 单例。属性命令保 UnaryRunnableCommand 的单 child，字符串不提前规范化。
-源 run 的目录/缓存副作用未迁移；LP 三阶段拒绝，直接 run 也在访问
-session 前明确拒绝。无新增目录或缓存状态权威，测试不改变运行环境。
-本六项及两角色已通过独立审查与聚焦合同/准入及 run guard 验证。
+[目录控制命令](../../modules/query/execution/include/lemo/execution/command/catalog_control_descriptions.hpp)
+中的 `SetCatalogCommand`、`SetNamespaceCommand`、`ShowCatalogsCommand` 和 `ShowCurrentNamespaceCommand`
+使用活动会话的目录管理器。`SHOW CURRENT NAMESPACE` 需要字符串结果运行时，
+`SHOW CATALOGS` 只在目录列表非空时需要该运行时。`UnsetNamespacePropertiesCommand`
+保留单个子计划，执行时要求已解析的命名空间和支持命名空间操作的目录。
 
 ### Session catalog 函数命令 LP 描述
 
-新增 [CreateFunctionCommand、DescribeFunctionCommand、DropFunctionCommand、ShowFunctionsCommand、RefreshFunctionCommand](../../modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp)。
-实读固定 functions.scala:49–236、identifiers.scala:142–158、functionResources.scala、
-ExpressionInfo.java 与 ResolveSessionCatalog:456–496；core DDLParserSuite 的临时函数
-CREATE/DROP 与 Catalyst DDLParserSuite 的 DESCRIBE/SHOW/REFRESH 字段案例作取证，
-未运行函数注册、资源加载、目录查找或刷新。
-
-FunctionIdentifier 保 funcName/database/catalog 三值和 Option presence，堆内分解为
-closed owned tuple，getter 重建不可共享的原生值；资源同已有 v2 节点保类型与完整 UTF-16
-URI（含 unpaired surrogate）。Describe 持有真实 GC ExpressionInfo 身份，其 function_desc
-VARCHAR NOT NULL 为 body val，复制生成新属性；Show 的显式 output 则是必填构造字段，
-保属性身份并参与 expressions/相等/hash，不擅自替换为默认 schema。原 bool 组合与原始
-字符串保留，运行期目录限制不提前放进构造器。新增字段、option/身份、类型替换、
-复制/hash/tag、诊断 URI 与真实准入/run guard 断言，本五项已通过独立静态审查与聚焦实例/真实准入验证。
-
-按 LP-only 范围保留执行差异：源 run 的注册、DROP/REFRESH、格式化查询和会话访问不迁移；
-真实 LP gate 拒绝，直接 run 在访问 session 之前报 no enabled function consumer。
-没有新 registry、类加载器、PP 或函数执行路径。
-
+[函数命令](../../modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp)
+保留函数标识符和资源声明。`CreateFunctionCommand` 和 `RefreshFunctionCommand` 仍有规划入口，
+但 `run` 会拒绝执行。`DropFunctionCommand` 仅支持通过会话目录删除未限定名称的临时函数。
+`DescribeFunctionCommand` 持有 `ExpressionInfo`，通过字符串结果运行时返回描述。
+SQL 函数另由 [CreateUserDefinedFunctionCommand 工厂](../../modules/query/execution/include/lemo/execution/command/create_sql_function_command.hpp)创建。
 
 ### 数据库统计与资源刷新命令
 
@@ -1813,16 +1783,17 @@ Analyzer 及优化前后的 Optimizer 校验接纳合格的 CollectMetrics，物
 准入验证只覆盖对应的逻辑阶段。
 
 
-### 配置命令描述
+<a id="legacy-session-commands"></a>
+### 旧会话命令（范围外）
 
-[SetCommand 和 ResetCommand](../../modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp) 对照 Spark 4.0.1 的 `SetCommand.scala:41–235` 及 `SparkSqlParserSuite.scala:57–83`。
+Spark 4.0.1 的 `SetCommand.scala`、`cache.scala` 和 `functions.scala` 分别处理会话配置、缓存清空和函数枚举。
+本地对应的四个旧命令没有生产构造入口，原 `run` 均直接抛错，已连同专用夹具移除。
 
-SetCommand 的 kv Option(pair(key,Option(value))) 原值保留，只有 Some(-v,None)
-输出四列，其他输出 key/value；所有列 VARCHAR NOT NULL。output 是构造体 body val，
-每实例稳定、clone 新建属性、排除 Product expressions/相等/hash。固定 hivevar:([^=]+)
-全匹配用前缀/非空/无等号的等价字符判定，不新增 regex 引擎；函数只解析固定模式。
-源 runFunc 的配置读取/写入/脱敏/环境查找不迁移，构造不解析 reducer 数字。
-Reset 保 config Option presence、空输出与真实 IgnoreCachedData 角色。
+- [Spark SQL 前端](../../modules/frontend/spark_sql/src/adapter.cpp)直接处理已支持的 `SET` 和 `RESET`。
+  [回归脚本](../../scripts/spark_sql_regression.py)仍需识别上游结果中的 `SetCommand`。
+- [缓存管理器](../../modules/query/execution/src/cache_manager.cpp)保留 `clear_cache`，其他命令仍可使用 `IgnoreCachedData`。
+- [V2 策略](../../modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp)将已解析命名空间的 `ShowFunctions` 交给
+  [ShowFunctionsExec](../../modules/query/execution/src/datasources/v2/show_functions_exec.cpp)，其 `run` 尚未实现。
 
 ### CTE 引用、定义与包装的逐项核对
 
@@ -2083,32 +2054,17 @@ annotations 时显式拒绝，不猜名称。没有增加通用类型推导、Ja
 `runs/test-runner/20261201T153246Z-96fddf5c/report.json`；不增加 V2 写入 PP/执行或分析批次。
 
 
-### InsertIntoStatement 与 ParsedStatement 角色
+<a id="legacy-source-plans"></a>
+### 旧数据源读写入口（范围外）
 
-新增 [InsertIntoStatement/ParsedStatement/UnaryParsedStatement/LeafParsedStatement](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp)，
-实读固定 statements.scala:43–56/171–191、TreeNode.scala:201/789–829、LogicalPlan.scala:49。
-ParsedStatement 保空 output、final resolved=false 与 CTEInChildren；单子/叶形状保实际继承。
-INSERT 保七字段及 byName=false 默认，只有 query 为普通 child，table 是强引用 Product
-字段，不属于 children/innerChildren/expressions。metadataOutput 仍沿普通 query child；
-不因 output 为空抹除源 metadata 传递。三个 require 依源顺序检查 overwrite+IF NOT EXISTS、
-static partition Option 存在性及 BY NAME/指定列互斥；Some(empty) 是静态分区，空 map
-的 forall 为 true，列名重复或 present-empty 不在此归一化。
+Spark 4.0.1 的 `statements.scala` 和 `basicLogicalOperators.scala` 分别定义表插入和目录写入的未解析计划。
+Lemo 的解析和规划代码没有构造 `InsertIntoStatement` 或 `InsertIntoDir`，已移除两者及只用于前者的
+`ParsedStatement`、`LeafParsedStatement`、`UnaryParsedStatement`。V2 写入和视图继续复用 `CTEInChildren`。
+正式 `TableOutput` 的交接见[受管内表事务](../design/managed-tables.md)。
 
-withCTEDefs 通过单子 copy 只包装 query，空 defs 也包装；普通 child rewrite 保 table 原身份。
-clone 则实读源 Product 的 containsChild 结构相等 set：若 hidden table 与 query 结构相等，
-两者各自 clone；不等时 table 保原身份。专门 clone 包装保根 Origin/tags，避免与普通 child
-替换混用。typed native Product 不提供任意 Scala Any iterator；本具体节点的 partition map
-值为 Option[String]。实读 SQLConf.scala:6742–6757、Utils.scala:2757–2785：redact 只匹配
-String 值，不能因为 key 为 PASSWORD 就把 Option[String] 错当 String 替换，诊断保留
-None/Some(empty)/Some(value) 的区分。没有新增通用 metadata/value codec 或 JVM 正则依赖。
-
-上游 PlanParserSuite:426–454 及 DDLParserSuite:1545–1585 的 insert/overwrite/partition/
-指定列形状已阅读、未运行；实读 Analyzer.scala:1144–1160/1273–1298 的显式 table 解析和
-V2 写入转换，均未接入。新增本地正常/拒绝、hidden Product clone 的同指针与结构相等反例、
-Origin/tag、CTE 与实际三阶段拒绝断言，另用纯描述夹具核对 LeafParsedStatement。
-本批一个具体节点及三个角色已通过独立快照 74 审查与四项聚焦检查，报告为
-`runs/test-runner/20261201T153731Z-488a72f4/report.json`；不扩展写入分析或 PP/执行。
-
+Spark 的 `ResolveDataSource` 消费读取 API 生成的 `UnresolvedDataSource`，校验 Hive 和路径选项冲突并解析 provider。
+Lemo 的 [FixedSourceResolver](../../modules/query/integration/include/lemo/cli/fixed_sources.hpp)
+按来源绑定解析，不消费该节点。已移除只在测试中构造的读取描述及其夹具，保留现有来源绑定与扫描路径。
 
 ### Generate 既有合同核对与旧式视图绑定命令
 
@@ -2227,30 +2183,6 @@ opaque identity hash、完整 command/options，不输出地址或引入 JVM 类
 runner 身份/原始 options、无后端拒绝及两节点真实三阶段门禁断言。
 仅运行节点/准入、模块边界和文档聚焦检查；既有带后端的完整 QueryExecution/command_exec
 路径未在本批执行，完整 SQL ingress 宿主已有独立编译缺口仍见上节。聚焦与独立审查已完成（`runs/test-runner/20261201T165134Z-0bd29d9c/report.json`）。
-
-### UnresolvedDataSource 批处理描述
-
-新增 [UnresolvedDataSource](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/unresolved_data_source.hpp)，
-固定依据为 sql/core 的 UnresolvedDataSource.scala:25–40 完整声明；实读 UnresolvedLeafNode、
-CaseInsensitiveMap.scala 全文与 ResolveDataSource.scala 的 batch 消费分支。保留 format、
-Option[StructType]、case-insensitive options、isStreaming、保序 paths 五字段；None schema
-与 Some(empty schema) 区分，format/path 可空、paths 可重复，永远 unresolved、空 output、
-children/innerChildren/expressions。simpleString 忽略 maxFields，按源只报 format、streaming 位
-与路径数量；完整 native Product code/JSON 保留 schema 字段/嵌套注释、原始 options 与 paths。
-
-本任务不纳入 streaming 路径，新构造器明确拒绝 streaming=true。原始 schema 以既有 owned
-PlanSchema/DuckDB 计算类型及 TypeAnnotations 保存；Scala CaseInsensitiveMap[String] 字段
-使用已有只读 CaseInsensitiveStringMap 值适配，不另造 options 执行状态。保留原始键和规范键
-相等性，非 ASCII key 的 ROOT 折叠仍显式拒绝；不宣称 Scala immutable map 的全套更新 helper
-已经移植。原始重复规范键的有序 map 选值与 JVM 不确定迭代差异沿已有合同；完整 schema
-诊断只渲染编译期注释，复用已有 metadata formatter 的可表示域/显式拒绝，不是 Task row codec。
-
-构造时不检查 hive provider、path/paths option 冲突，不查文件、不推断 schema；这些是源
-ResolveDataSource 的规则行为。本机三阶段门禁继续拒绝此节点，未添加分析规则/PP。
-源 CaseInsensitiveMapSuite:20–65 与 DataFrameReaderWriterSuite:1289–1305 已读，未运行；
-它们说明 options/解析消费者，不能冒称直接覆盖 LP clone。聚焦断言新增 schema None/empty、
-类型/元数据脱离调用方、重复路径、完整身份/clone/Origin/tag、源 simpleString、构造延迟校验、
-streaming 拒绝和真实三阶段门禁；独立审查无发现。`runs/test-runner/20261201T165424Z-921d451b/report.json` 的准入/模块/文档通过，formal 的 JSON 换行转义预期修正后由 `runs/test-runner/20261201T165618Z-73192a2c/report.json` 的 formal/文档通过覆盖；生产代码未变。
 
 ### V2PartitionCommand 与六个分区描述
 

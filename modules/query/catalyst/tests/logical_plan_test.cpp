@@ -31,14 +31,12 @@
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
-#include "lemo/catalyst/plans/logical/unresolved_data_source.hpp"
 #include "lemo/execution/command/explain_command.hpp"
 #include "lemo/execution/command/external_command_executor.hpp"
 #include "lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
 #include "lemo/catalyst/sql_conf_helper.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
-#include "lemo/catalyst/plans/logical/insert_into_statement.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
@@ -47,7 +45,6 @@
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
-#include "lemo/execution/command/configuration_descriptions.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
@@ -91,7 +88,6 @@
 #include "lemo/catalyst/plans/logical/v2_control_commands.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/plans/logical/data_frame_drop_columns.hpp"
-#include "lemo/catalyst/plans/logical/insert_into_dir.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
@@ -363,8 +359,7 @@ void resolution_and_metadata() {
     catch(const c::NameResolutionError &e){check(e.condition=="UNRESOLVED_COLUMN.WITH_SUGGESTION" && e.sql_state=="42703" && e.parameters.at("proposal")=="`x`","metadata errors keep source condition/state and distinct logical proposals");}
 }
 void unresolved_basic_nodes() {
-    // Fixed basicLogicalOperators.scala:255-267/764-780 and
-    // cteOperators.scala:190-194, not execution expectations from these LPs.
+    // Fixed basicLogicalOperators.scala:255-267.
     const auto input = make<c::Range>(0, 10, 1, 3);
     const auto replacement = make<c::Range>(0, 4, 1, 2);
     const auto missing = make<c::UnresolvedAttribute>(std::vector<std::string>{"missing"});
@@ -393,42 +388,6 @@ void unresolved_basic_nodes() {
     check(drop->clone()->fast_equals(*drop) && drop->clone()->hash_code() == drop->hash_code() &&
         !drop->fast_equals(*copied), "drop equality and hashing include child and expressions");
     check(!make<c::DataFrameDropColumns>(Exprs{}, input)->resolved(), "empty drop list still requires analysis");
-
-    c::CatalogStorageFormat storage{std::string("file:///declared/output"), std::string("input"),
-        std::string("output"), std::string("serde"), true, {{"compression", "codec"}}};
-    const auto insert = make<c::InsertIntoDir>(true, storage, std::optional<std::string>{"parquet"}, input);
-    check(insert->is_local() && insert->overwrite() && insert->storage() == storage && insert->provider() == "parquet",
-        "InsertIntoDir retains all storage declaration fields and source overwrite default");
-    check(!insert->resolved() && insert->output().empty() && insert->metadata_output().empty() &&
-        insert->expressions().empty() && !insert->max_rows(),
-        "InsertIntoDir has source unresolved, empty output/metadata/expressions and unknown row bound");
-    insert->set_tag_value(tag, std::string("insert"));
-    const auto changed = cast<const c::InsertIntoDir>(insert->with_new_children({replacement}));
-    check(changed && changed->child() == replacement && changed->storage() == storage &&
-        changed->provider() == insert->provider() && changed->is_local() && changed->overwrite() &&
-        changed->get_tag_value(tag) == "insert", "insert child copy preserves its full declaration and tags");
-    const auto definition = make<c::CTERelationDef>(input);
-    const auto attached = cast<const c::InsertIntoDir>(insert->with_cte_defs({definition}));
-    const auto with_cte = attached ? cast<const c::WithCTE>(attached->child()) : c::PlanningBorrow<const c::WithCTE>{};
-    check(with_cte && with_cte->plan() == input && with_cte->cte_defs()[0] == definition &&
-        attached->storage() == storage && !attached->resolved(), "InsertIntoDir keeps source CTEInChildren composition");
-    check(insert->clone()->fast_equals(*insert) && insert->clone()->hash_code() == insert->hash_code(),
-        "insert clone retains structural equality and hash");
-    for (unsigned field = 0; field < 9; ++field) {
-        auto altered = storage;
-        if (field == 0) altered.location_uri.reset();
-        if (field == 1) altered.input_format.reset();
-        if (field == 2) altered.output_format.reset();
-        if (field == 3) altered.serde.reset();
-        if (field == 4) altered.compressed = false;
-        if (field == 5) altered.properties["compression"] = "other";
-        const auto other = make<c::InsertIntoDir>(field == 6 ? false : true, altered,
-            field == 7 ? std::optional<std::string>{} : insert->provider(), input, field != 8);
-        check(!insert->fast_equals(*other), "every insert declaration field participates in equality");
-    }
-    auto detached = insert->storage();
-    detached.properties.clear();
-    check(insert->storage().properties == storage.properties, "storage getter cannot mutate the LP declaration");
 }
 void remaining_small_descriptions() {
     // MultiResult.scala:22-31 and unresolved.scala:1148-1156.
@@ -1737,7 +1696,6 @@ void catalog_control_description_contracts() {
     const auto catalogs = make<command::ShowCatalogsCommand>(std::optional<std::string>{""});
     const auto current = make<command::ShowCurrentNamespaceCommand>();
     const auto unset = make<command::UnsetNamespacePropertiesCommand>(target, std::vector<std::string>{"key", "key", ""});
-    const auto clear = command::ClearCacheCommand::instance();
     check(catalog->catalog_name() == "catalog with spaces" && name_space->name_space() == std::vector<std::string>({"a.b", ""}) &&
         catalogs->pattern().has_value() && catalogs->pattern()->empty() && unset->ident() == target &&
         unset->prop_keys() == std::vector<std::string>({"key", "key", ""}),
@@ -1746,8 +1704,6 @@ void catalog_control_description_contracts() {
         catalogs->output().size() == 1 && catalogs->output()[0]->name() == "catalog" &&
         current->output().size() == 2 && current->output()[0]->name() == "catalog" && current->output()[1]->name() == "namespace",
         "show catalog/current namespace preserve optional presence and exact source body output columns");
-    check(clear == command::ClearCacheCommand::instance() && clear->clone() == clear &&
-        dynamic_cast<const c::IgnoreCachedData *>(&*clear), "ClearCacheCommand preserves case-object identity per host and actual IgnoreCachedData role");
     const c::TreeNodeTag<std::string> tag{"catalog-control-copy"};
     const std::pair<Ptr, const char *> commands[] = {
         {catalog, "SET CATALOG requires the active session catalog manager"},
@@ -1755,7 +1711,6 @@ void catalog_control_description_contracts() {
         {catalogs, "SHOW CATALOGS requires the active session catalog manager"},
         {current, "SHOW CURRENT NAMESPACE requires the active session catalog manager"},
         {unset, "UNSET NAMESPACE PROPERTIES requires a resolved namespace"},
-        {clear, "ClearCacheCommand LP has no enabled command consumer"},
     };
     for (const auto &[plan, message] : commands) {
         const auto *runnable = dynamic_cast<const command::RunnableCommand *>(&*plan);
@@ -1780,8 +1735,8 @@ void catalog_control_description_contracts() {
                 copied->with_new_children({target})->fast_equals(*plan), "namespace property child copy preserves raw property keys");
         } else check(plan->children().empty(), "other catalog controls are leaves");
     }
-    check(catalog->output().empty() && name_space->output().empty() && unset->output().empty() && clear->output().empty(),
-        "catalog setters/unset/cache-clear have source empty output");
+    check(catalog->output().empty() && name_space->output().empty() && unset->output().empty(),
+        "catalog setters/unset have source empty output");
 }
 
 void legacy_function_description_contracts() {
@@ -1818,29 +1773,12 @@ void legacy_function_description_contracts() {
         !describe->output()[0]->nullable() && describe->output()[0]->metadata() == c::Metadata{} &&
         describe->expressions().empty() && !describe->fast_equals(*make<command::DescribeFunctionCommand>(other_info, true)),
         "describe function stores ExpressionInfo object identity and generated body schema rather than treating it as Product output");
-    const auto custom = make<c::AttributeReference>("custom", d::LogicalType::INTEGER, true);
-    const auto show = make<command::ShowFunctionsCommand>("DB", std::optional<std::string>{""}, false, false, Attrs{custom});
-    check(show->db() == "DB" && show->pattern().has_value() && show->pattern()->empty() && !show->show_user_functions() &&
-        !show->show_system_functions() && show->output() == Attrs({custom}) && show->expressions().to_vector() == Exprs({custom}) &&
-        make<command::ShowFunctionsCommand>("", std::optional<std::string>{}, true, true, Attrs{})->output().empty(),
-        "legacy show functions requires and retains explicit output and independent source flags, including empty/nondefault schema");
-    const auto other_output = make<c::AttributeReference>("other", d::LogicalType::BIGINT, false);
-    const auto rewritten = cast<const command::ShowFunctionsCommand>(show->transform_expressions_down(
-        [&](const Expr &expr) -> std::optional<Expr> { if (expr == custom) return other_output; return {}; }));
-    check(rewritten->output()[0] == other_output && rewritten->db() == "DB" && rewritten->pattern() == show->pattern() &&
-        !rewritten->show_user_functions() && !rewritten->show_system_functions(),
-        "show function output expression rewrite preserves all non-expression fields");
-    rejects([&] { show->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
-        if (expr == custom) return make<c::Literal>(d::Value(1));
-        return {};
-    }); }, "output requires Attribute");
     const c::TreeNodeTag<std::string> tag{"legacy-function-description-copy"};
     const std::pair<Ptr, const char *> commands[] = {
         {create, "CreateFunctionCommand LP has no enabled function consumer"},
         {drop, "DROP TEMPORARY FUNCTION requires an unqualified name"},
         {refresh, "RefreshFunctionCommand LP has no enabled function consumer"},
         {describe, "DESCRIBE FUNCTION requires a command string result runtime"},
-        {show, "ShowFunctionsCommand LP has no enabled function consumer"},
     };
     for (const auto &[plan, message] : commands) {
         const auto *runnable = dynamic_cast<const command::RunnableCommand *>(&*plan);
@@ -1853,7 +1791,6 @@ void legacy_function_description_contracts() {
             "legacy function copy preserves complete metadata, structural hash and tags");
         if (plan == describe) check(clone->output()[0]->expr_id() != describe->output()[0]->expr_id() &&
             cast<const command::DescribeFunctionCommand>(clone)->info() == info, "describe clone recreates body output but shares source ExpressionInfo");
-        if (plan == show) check(clone->output()[0] == custom, "show clone preserves constructor output identity");
     }
     check(create->output().empty() && drop->output().empty() && refresh->output().empty(), "function mutation/refresh descriptions have empty source output");
 }
@@ -2196,45 +2133,6 @@ void distribution_and_observation_contracts() {
         check(plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code() && plan->output() == child->output(),
             "distribution/sample/observation clones retain their complete structural descriptor");
     }
-}
-
-void configuration_description_contracts() {
-    namespace command = lemo::execution::command;
-    using KV = command::SetCommand::KeyValue;
-    const auto all = make<command::SetCommand>(KV{});
-    const auto verbose = make<command::SetCommand>(KV{{"-v", std::nullopt}});
-    const auto assign = make<command::SetCommand>(KV{{"-v", std::string{}}});
-    const auto invalid_reducers = make<command::SetCommand>(KV{{"mapred.reduce.tasks", std::string{"not an integer"}}});
-    check(!all->kv() && assign->kv()->second->empty() &&
-        invalid_reducers->kv()->second == "not an integer",
-        "SET retains absent and present-empty declarations and defers value validation to run");
-    for (const Ptr &plan : {Ptr(all), Ptr(verbose), Ptr(assign), Ptr(invalid_reducers)}) {
-        const auto output = plan->output();
-        const auto clone = plan->clone();
-        const auto copied_output = clone->output();
-        const std::vector<std::string> expected_names = plan == verbose
-            ? std::vector<std::string>{"key", "value", "meaning", "Since version"}
-            : std::vector<std::string>{"key", "value"};
-        check(output.size() == expected_names.size() && copied_output.size() == expected_names.size() &&
-            same_attrs(plan->output(), output) && plan->expressions().empty() &&
-            plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
-            "SET body output is stable per instance, complete on copy and excluded from Product identity/expressions");
-        for (size_t i = 0; i < expected_names.size(); ++i) {
-            for (const auto &attr : {output[i], copied_output[i]})
-                check(attr->name() == expected_names[i] && attr->data_type() == d::LogicalType::VARCHAR &&
-                    !attr->nullable() && attr->metadata().empty(), "SET complete output matches its fixed source schema");
-            check(output[i]->expr_id() != copied_output[i]->expr_id(), "SET copy freshens every body output attribute");
-        }
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled configuration consumer");
-    }
-    check(command::SetCommand::variable_name("hivevar:a\nb") == "a\nb" &&
-        !command::SetCommand::variable_name("hivevar:") && !command::SetCommand::variable_name("hivevar:a=b") &&
-        !command::SetCommand::variable_name("HIVEVAR:a"), "fixed hivevar regex helper preserves full-match semantics and case");
-    const auto reset = make<command::ResetCommand>(std::optional<std::string>{""});
-    check(reset->config().has_value() && reset->config()->empty() && reset->output().empty() && reset->expressions().empty() &&
-        dynamic_cast<const c::IgnoreCachedData *>(reset.operator->()) && reset->fast_equals(*reset->clone()) &&
-        !reset->fast_equals(*make<command::ResetCommand>(std::optional<std::string>{})), "RESET retains option presence and actual IgnoreCachedData role");
-    rejects([&] { reset->run({}); }, "no enabled configuration consumer");
 }
 
 void cte_description_contracts() {
@@ -2739,77 +2637,6 @@ void v2_ctas_description_contracts() {
     catch (const c::AnalysisException &error) { check(error.condition == "AMBIGUOUS_COLUMN_OR_FIELD" && error.sql_state == "42702" && error.parameters.at("n") == "2", "duplicate query columns report source ambiguity rather than selecting first"); }
 }
 
-class ParsedLeafProbe final : public c::LeafParsedStatement {
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
-    friend struct c::NodeFactory<ParsedLeafProbe>;
-    static GCArgs prepare(c::PlanningOwnerAccess &access) { return {capture_origin(), c::LeafLike<c::ParsedStatement>::prepare_children(access, {})}; }
-public:
-    ParsedLeafProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafParsedStatement(access, std::move(args.origin), std::move(args.children)) {}
-    std::string node_name() const override { return "ParsedLeafProbe"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-protected:
-    Exprs expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children) const override { return make<ParsedLeafProbe>(); }
-    Ptr copy_with_expressions(Exprs) const override { return make<ParsedLeafProbe>(); }
-    bool same_parameters(const c::LogicalPlan &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
-};
-void insert_into_statement_contracts() {
-    using Statement = c::InsertIntoStatement;
-    const auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER);
-    const auto qm = make<c::AttributeReference>("query_metadata", d::LogicalType::INTEGER);
-    const auto tm = make<c::AttributeReference>("table_metadata", d::LogicalType::INTEGER);
-    const auto query = make<TestLeaf>(1200, Attrs{a}, Attrs{qm});
-    const auto table = make<TestLeaf>(1201, Attrs{a}, Attrs{tm});
-    const Statement::PartitionSpec partition{{"dynamic", std::nullopt}, {"static", ""}, {"PASSWORD", "secret retained inside Option"}};
-    const std::vector<std::string> columns{"a", "a", ""};
-    c::Origin declared; declared.line = 42;
-    c::Origin foreign; foreign.line = 99;
-    const auto statement = c::CurrentOrigin::with_origin(declared, [&] { return make<Statement>(table, partition, columns, query, false, false); });
-    check(dynamic_cast<const c::ParsedStatement *>(&*statement) && dynamic_cast<const c::UnaryParsedStatement *>(&*statement) &&
-        dynamic_cast<const c::CTEInChildrenMarker *>(&*statement) && statement->table() == table && statement->query() == query && statement->child() == query &&
-        statement->partition_spec() == partition && statement->user_specified_cols() == columns && !statement->overwrite() && !statement->if_partition_not_exists() && !statement->by_name() &&
-        statement->children().size() == 1 && statement->children()[0] == query && statement->inner_children().empty() && statement->expressions().empty() &&
-        statement->output().empty() && !statement->resolved() && statement->metadata_output() == Attrs{qm} && !statement->max_rows(),
-        "parsed INSERT preserves seven fields, query-only child/metadata traversal and always-unresolved source roles");
-    const auto replacement = make<c::OneRowRelation>();
-    const auto rewritten = cast<const Statement>(statement->with_new_children({replacement}));
-    check(rewritten->table() == table && rewritten->query() == replacement && rewritten->partition_spec() == partition && rewritten->user_specified_cols() == columns &&
-        !rewritten->resolved() && statement->query() == query, "ordinary child replacement changes only query and retains hidden table field");
-    const auto wrapped = cast<const Statement>(statement->with_cte_defs({}));
-    const auto cte = cast<const c::WithCTE>(wrapped->query());
-    check(cte && cte->plan() == query && cte->cte_defs().empty() && wrapped->table() == table && wrapped->partition_spec() == partition,
-        "ParsedStatement CTE role wraps only query even when definitions are empty");
-    const c::TreeNodeTag<std::string> tag{"insert-clone"};
-    statement->set_tag_value(tag, std::string("kept"));
-    const auto clone = cast<const Statement>(c::CurrentOrigin::with_origin(foreign, [&] { return statement->clone(); }));
-    check(clone != statement && clone->table() == table && clone->query() != query && clone->fast_equals(*statement) && clone->hash_code() == statement->hash_code() &&
-        clone->origin().line == declared.line && clone->get_tag_value(tag) == std::optional<std::string>{"kept"},
-        "INSERT Product clone preserves unrelated hidden table identity and root origin/tags while cloning query");
-    const auto same = make<Statement>(query, Statement::PartitionSpec{}, std::vector<std::string>{}, query, true, true, true);
-    const auto same_clone = cast<const Statement>(same->clone());
-    check(same_clone->table() != query && same_clone->query() != query && same_clone->table() != same_clone->query() && same_clone->fast_equals(*same),
-        "source containsChild membership clones a hidden table equal to query independently from the query Product slot");
-    const auto equal_table = query->clone();
-    const auto equal = make<Statement>(equal_table, Statement::PartitionSpec{}, std::vector<std::string>{}, query, false, false);
-    const auto equal_clone = cast<const Statement>(equal->clone());
-    check(equal_table != query && equal_table->fast_equals(*query) && equal_clone->table() != equal_table && equal_clone->query() != query && equal_clone->fast_equals(*equal),
-        "containsChild uses structural membership rather than pointer identity for hidden Product plan cloning");
-    const auto statics = make<Statement>(table, Statement::PartitionSpec{{"p", ""}}, std::vector<std::string>{}, query, true, true);
-    check(statics->if_partition_not_exists() && statics->partition_spec().at("p")->empty(), "Some(empty) is a static partition value, distinct from None");
-    rejects([&] { make<Statement>(table, partition, columns, query, false, true); }, "only valid in INSERT OVERWRITE");
-    rejects([&] { make<Statement>(table, partition, columns, query, true, true); }, "only valid with static partitions");
-    rejects([&] { make<Statement>(table, partition, columns, query, false, false, true); }, "only valid without specified cols");
-    check(statement->as_code().find("secret retained inside Option") != std::string::npos && statement->to_json().find("\"dynamic\":null") != std::string::npos &&
-        statement->to_json().find("\"static\":\"\"") != std::string::npos,
-        "Option[String] map values remain source non-string Product values, with None and Some(empty) distinct in native diagnostics");
-    const auto leaf = make<ParsedLeafProbe>();
-    check(dynamic_cast<const c::ParsedStatement *>(&*leaf) && leaf->children().empty() && leaf->output().empty() && !leaf->resolved() && leaf->with_cte_defs({}) == leaf,
-        "LeafParsedStatement composes the same actual unresolved/empty-output/CTE base without inventing a runnable command");
-}
-
 void legacy_view_binding_contracts() {
     using Command = lemo::execution::command::AlterViewSchemaBindingCommand;
     const c::TableIdentifier name("view", "db", "catalog");
@@ -3050,46 +2877,6 @@ void text_command_description_contracts() {
         "external Product compares actual runner identity and original options, and diagnoses every field");
     rejects([&] { external->run({}); }, "no installed text result backend");
     check(runner->calls == 0, "description refusal occurs before external plugin execution");
-}
-
-void unresolved_data_source_description_contracts() {
-    using Source = c::UnresolvedDataSource;
-    const auto metadata = c::MetadataBuilder().put("note", std::string("source\nmetadata")).build();
-    const auto nested_type = duckdb::LogicalType::STRUCT({{"native", duckdb::LogicalType::INTEGER}});
-    const auto facts = c::TypeAnnotations::struct_type(nested_type, {{"native", duckdb::LogicalType::INTEGER, false, metadata}});
-    c::PlanSchema schema{{{"duplicate", nested_type, false, metadata, facts}, {"duplicate", duckdb::LogicalType::VARCHAR, true, {}}}};
-    const auto original_schema = schema;
-    const std::vector<std::string> paths{"first\npath", "", "first\npath"};
-    const c::CaseInsensitiveStringMap options({{"PaTh", "conflicting/path"}, {"custom", "OpaqueCase"}});
-    c::Origin where; where.line = 51;
-    const auto plan = c::CurrentOrigin::with_origin(where, [&] { return make<Source>("hive", std::optional<c::PlanSchema>(schema), options, false, paths); });
-    schema.fields[0].name = "caller-mutated";
-    check(plan->format() == "hive" && plan->user_specified_schema()->fields == original_schema.fields &&
-        plan->options().as_case_sensitive_map() == options.as_case_sensitive_map() && plan->options().get("PATH") == "conflicting/path" &&
-        plan->paths() == paths && !plan->is_streaming() && !plan->resolved() && plan->output().empty() &&
-        plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty(),
-        "unresolved source owns five declarations; provider/path/schema policies are deferred to actual analysis");
-    const auto expected = "UnresolvedDataSource format: hive, isStreaming: false, paths: 3 provided";
-    check(plan->to_string() == expected && plan->simple_string(0) == expected && plan->simple_string(1000) == expected &&
-        plan->as_code().find("OpaqueCase") != std::string::npos && plan->to_json().find("containsNull") != std::string::npos &&
-        plan->to_json().find("source\\u000ametadata") != std::string::npos && plan->to_json().find("first\\u000apath") != std::string::npos,
-        "source simpleString reports only count while native full Product diagnostics retain schema annotations/options/paths");
-    const c::TreeNodeTag<std::string> tag{"unresolved-source-clone"}; plan->set_tag_value(tag, std::string("kept"));
-    const auto clone = cast<const Source>(plan->clone());
-    check(clone && clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->origin().line == where.line &&
-        clone->get_tag_value(tag) == "kept" && clone->as_code() == plan->as_code(), "source leaf clone preserves all Product fields and Origin/tags");
-    const auto absent = make<Source>("", std::optional<c::PlanSchema>{}, c::CaseInsensitiveStringMap{}, false, std::vector<std::string>{});
-    const auto empty = make<Source>("", std::optional<c::PlanSchema>(c::PlanSchema{}), c::CaseInsensitiveStringMap{}, false, std::vector<std::string>{});
-    check(!absent->user_specified_schema() && empty->user_specified_schema() && empty->user_specified_schema()->fields.empty() &&
-        !absent->fast_equals(*empty) && absent->simple_string() == "UnresolvedDataSource format: , isStreaming: false, paths: 0 provided",
-        "None schema is distinct from Some(empty), empty format/paths remain legal declarations");
-    const auto equivalent = make<Source>("hive", std::optional<c::PlanSchema>(original_schema),
-        c::CaseInsensitiveStringMap({{"path", "conflicting/path"}, {"CUSTOM", "OpaqueCase"}}), false, paths);
-    check(plan->fast_equals(*equivalent) && plan->hash_code() == equivalent->hash_code() &&
-        !plan->fast_equals(*make<Source>("parquet", std::optional<c::PlanSchema>(original_schema), options, false, paths)) &&
-        !plan->fast_equals(*make<Source>("hive", std::optional<c::PlanSchema>(original_schema), options, false, std::vector<std::string>{""})),
-        "folded options equality and format/ordered duplicate paths participate in Product identity");
-    rejects([&] { make<Source>("parquet", std::optional<c::PlanSchema>{}, c::CaseInsensitiveStringMap{}, true, paths); }, "streaming UnresolvedDataSource");
 }
 
 c::PlanningBorrow<const c::LocalRelationData> partition_identity_data(const lemo::NativePlanningConnection &owner, const std::string &sql) {
@@ -6231,5 +6018,5 @@ void hive_relation_description_contracts() {
         "Hive configuration scope restores the original SQLConf identity");
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();show_views_description_contracts();distribution_and_observation_contracts();configuration_description_contracts();cte_description_contracts();drop_temp_view_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();show_views_description_contracts();distribution_and_observation_contracts();cte_description_contracts();drop_temp_view_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();scripting_control_description_contracts();text_command_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();inline_tvf_transpose_diagnostic_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();rewrite_update_delta_contracts();rewrite_single_insert_merge_contracts();rewrite_group_merge_contracts();rewrite_delta_merge_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

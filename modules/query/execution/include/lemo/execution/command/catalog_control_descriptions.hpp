@@ -24,7 +24,6 @@
 #include "lemo/catalyst/catalog/supports_namespaces.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
-#include "lemo/catalyst/plans/logical/ignore_cached_data.hpp"
 namespace lemo::execution::command {
 class SetCatalogCommand final : public LeafRunnableCommand {
 private:
@@ -273,38 +272,5 @@ private:
         return text + ']';
     }
     catalyst::PlanningFields<std::vector<std::string>> fields_;
-};
-class ClearCacheCommand final : public LeafRunnableCommand, public catalyst::IgnoreCachedData {
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
-    friend struct catalyst::NodeFactory<ClearCacheCommand>;
-    static GCArgs prepare(PlanningOwnerAccess &access) {
-        return {capture_origin(), catalyst::LeafLike<RunnableCommand>::prepare_children(access, {})};
-    }
-public:
-    ClearCacheCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)) {}
-    static PlanningBorrow<const ClearCacheCommand> instance() {
-        auto access = CurrentAccess::get();
-        return access.host_service<ClearCacheCommand>("logical.clear_cache_command", [](PlanningOwnerAccess &owner) {
-            return catalyst::NodeFactory<ClearCacheCommand>::make(owner);
-        });
-    }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("ClearCacheCommand LP has no enabled command consumer"); }
-    std::string node_name() const override { return "ClearCacheCommand"; }
-    std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        if (!children.empty()) throw std::invalid_argument("ClearCacheCommand is a leaf");
-        return instance();
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        if (!expressions.empty()) throw std::invalid_argument("ClearCacheCommand has no expressions");
-        return instance();
-    }
-    bool same_parameters(const catalyst::LogicalPlan &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
 };
 } // namespace lemo::execution::command

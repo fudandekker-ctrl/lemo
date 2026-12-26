@@ -310,7 +310,7 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 096 | 范围外 | ReplaceDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:283 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
 | 097 | 范围外 | WriteDeltaExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:308 | V2ExistingTableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
 | 098 | 范围外 | WriteToDataSourceV2Exec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:329 | V2TableWriteExec | 物理外壳已删除；逻辑描述保留，已准备命令在策略层明确拒绝，见[边界](#v2-table-write-definition)。 |
-| 099 | 待讨论 | DebugExec | sql/core/src/main/scala/org/apache/spark/sql/execution/debug/package.scala:232 | UnaryExecNode, CodegenSupport | **调试消费与统计合同待接。** **单 child 定义/派生指标状态及接口已翻译**；行执行与 dumpStats 明确 mock，codegen 输入/生成/消费、列式/广播保源委托；未安装 debug 用户入口或 evaluator，见[定义边界](#debug-exec-definition)。 本轮源码核对：列式和广播已委托 child；行执行和 dump_stats 明确拒绝，缺采集行数和每列运行时类型并由调试入口汇总的执行宿主。；OPERATOR-DebugExec |
+| 099 | 待讨论 | DebugExec | sql/core/src/main/scala/org/apache/spark/sql/execution/debug/package.scala:232 | UnaryExecNode, CodegenSupport | 已移除无生产入口的[调试节点及专用指标](#debug-exec-definition)。OPERATOR-DebugExec 的看板说明待同步。 |
 | 100 | 方案成型 | BroadcastExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala:125 | BroadcastExchangeLike | PP 委托 native backend 生成同查询的 build 声明；原 DAG 选中输出后由 NativeJobExecution 收集元数据，DuckDB 在 Worker 消费。登记、失效和通知次数的校验见[广播收集](spark-scheduler.md#native-broadcast-collection-job)。超时、容量及 null-aware Join 准入待独立核验。；OPERATOR-BroadcastExchangeExec |
 | 101 | 方案成型 | ReusedExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala:48 | LeafExecNode | 复用规则生成包装，包装重写输出属性并委托同一 Exchange 的普通、列式和广播入口。真实多消费者共享同一 Task 输出、失败取消及保留期限仍需匹配制品验证。；OPERATOR-ReusedExchangeExec |
 | 102 | 方案成型 | ShuffleExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala:188 | ShuffleExchangeLike | native backend 支持 Single、合资格 Hash，以及安装采样绑定并校验原 Exchange 与实际 parent 的 Range；AQE 有 CoalescedPartitionSpec 读取链。无键 RoundRobin 的限定准入与 Hash 单桶边界见[编译合同](../design/planning/compilation.md#pp-输入合同与-stage-读取方式)。任意键、其他分区规格及重试/FetchFailed/取消组合尚未验收。OPERATOR-ShuffleExchangeExec |
@@ -2763,70 +2763,16 @@ C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列�
 
 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 本次未编译、未运行测试。
 
-<a id="debug-set-accumulator-definition"></a>
-### DebugExec 前置：SetAccumulator（独立定义）
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:210–230 的 SetAccumulator 全文、随后 DebugExec 的 ColumnMetrics/tupleCount/columnStats 注册与访问关系已核读；DebuggingSuite 的 DataFrame/Dataset debug、广播/列式委托观测断言也已核读，未运行。该类属于 SQL execution.debug，不能误放入通用 RDD util 核心，也不能用返回 vector 快照的 CollectionAccumulator 替代源 live Set。
-
-[SetAccumulator<T>](../../modules/query/execution/include/lemo/execution/debug/set_accumulator.hpp)继承既有 [AccumulatorV2](rdd-core.md#accumulator-core)，保留 isZero、copy、reset、add、merge、value 六方法，不自行注册 Context。value 每次返回同一个可变集合对象：调用者增删及 reset 对所有原别名可见；copy 创建独立集合，只复制 membership，不复用原集合或复制原注册元信息。merge 通过 typed other.value 求并集、去重，允许其他兼容 AccumulatorV2 子类及 self merge，不增加 concrete-class cast 限制；null other value 在 native 以明确 logic_error 适配 JVM null failure。
-
-源 Collections.synchronizedSet(java.util.HashSet) 用 native detail::SynchronizedSet 引用适配，内部 std::unordered_set 与逐方法可重入互斥；原 SetAccumulator<T> 的输出类型映射为 shared_ptr<SynchronizedSet<T>>，不映射成值快照。显式 snapshot 只供 copy/merge 迭代及 driver 观察，保留 public value 的活对象身份。元素域须提供其 native 等价/hash；可空域通过 optional<T> 表达，空字符串与 null 不合并；unordered 遍历顺序与源 HashSet 一样不作稳定顺序承诺。这里不是完整 java.util.Set/JDK 泛型对象桥，也未新增通用任意 JVM 对象/T 的解析与比较域。C++ per-method 锁与迭代 snapshot 是容器适配；并发 copy/merge 的逐步交错/Java iterator 失效行为不作完全等价认证，没有运行并发测试。
-
-原始 Set 对象/指针仍无直接 PlanningNativePolicy/Qualification；经后续封闭 lease 才可在规划字段中持有。它仅含运行指标状态，未保存数据批次/行值、编码器、callbacks、Task/Session 或新的指标传输协议。后续 [DebugMetricLease](#debug-metric-lease-definition)、[ColumnMetrics/数组](#debug-column-metrics-definition)及 [DebugExec](#debug-exec-definition)已分别补齐定义；本增量不提供任意 shared_ptr 进入 GC 图的权限，未安装 debug 用户入口或 source runtime-type 采集。源 Accumulator 的 transport/Attempt 选择/失败接纳规则仍由原 owner 负责，不因本集合类而开放。
-
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实 typed 基类、空初值、live value/erased facade 同一身份、add 去重、外部 live 修改、独立 copy、reset 不换别名、跨具体类 merge、self merge、copyAndReset 与 optional 元素域 null/empty 的定义断言；预期来自上述六方法源码，未用当前 actual 反推。C++ 未编译/未运行；静态检查与独立源码 review 仅认证所覆盖的定义范围。DebugExec 节点定义见后续增量；其实际运行、四个自定义 PP 替换、R/Arrow 可变数组/广播引用域、Sort 资源/V2/渲染待决仍未闭合。
-
-<a id="debug-metric-lease-definition"></a>
-### DebugExec 前置：Long/Set 指标的封闭规划引用
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:238–246 的普通 LongAccumulator/SetAccumulator 注册，SparkContext.scala 的 register(acc)/longAccumulator，以及 AccumulatorV2.scala:50–64 的注册全文已核读。源默认 **name=None、countFailedValues=false**；Debug 的普通计数器不能用 SQLMetric 的强制 internal/SQL 标记替换，尽管两者该 failed-values 配置同为 false。没有引入新的失败任务指标接纳政策。
-
-[DebugMetricLease](../../modules/query/execution/include/lemo/execution/debug/debug_metric_lease.hpp)是内部 C++ 所有权适配器，不是额外 Spark PP 或 accumulator 类型。它只允许两种精确具体类型：TupleCountLease 持现有 util::LongAccumulator，ElementTypesLease 持前置 SetAccumulator<optional<string>>；后者将源 Scala String 的 null 保留为独立成员。唯一工厂 create_registered 接受短暂的实际 SparkContext&，内部 make_shared 精确构造已知类，再调用既有 register_accumulator(context, None, false)，成功后才返回引用。缺少 Context 不伪造默认对象，注册/cleaner 失败原样传播，不发布 lease。
-
-私有构造函数不接受外部 shared_ptr；没有 acquire(pointer)、deleter、callback、子类或可变 native handle 注入入口。内部 const shared_ptr 的对象与控制块来源均由唯一工厂固定，getter 返回该原始实际计数器，字段复制保持同一 original 身份；新工厂调用创建独立注册项。只有两个精确 lease 类型具有显式 NativeQualification，原始 Long/Set 指针及泛型 accumulator 均无规划字段资格。validate 检查完整引用；不把外部 AccumulatorContext 后续移除注册身份等同于 GC 所有权失效，因此不增加全局 registry 生命周期权威。
-
-两种计数器的闭包仅含 native scalar/string/optional、数值原子、封闭集合与互斥锁及本身 shared 控制块，没有规划 Borrow/Member、Session、Context、Task 或任意函数对象。Source Set 泛型的其他 T 不因这个资格声明而被放行；当前单独的 SetAccumulator 仍可在规划堆外使用。计数器实际值继续由原 AccumulatorV2/AccumulatorContext 维护，不建立一份影子值、通用 codec、Task I/O 或独立传输/提交事实。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增实际 planning-heap holder，将两个 qualified lease 放入 PlanningFields/Trace；使用原真实 Session/backend/SparkContext 夹具，核对原始实际注册身份、空名称/false 标记、初始值、普通 internal/metadata 标记、live 更新、nullable 成员、lease copy 与 fresh factory 的不同身份，以及无默认/无外部 pointer 构造资格。C++ 未编译/未运行，释放本地 Context handle 的断言只证明 holder 仍持有 counter，不证明 Session/服务整体生命周期已测试。
-
-上述 lease 已由 [DebugExec](#debug-exec-definition) 的实际派生字段使用，构造顺序与 fresh scope/cells 也已组装；此 lease 的普通值复制仍不等于源 ColumnMetrics.copy 或 DebugExec.copy。dumpStats/类型采集、失败/取消/恢复与真实行执行/Task transport 都未支持；GC 回收及注册失败运行场景未验证。静态检查和独立审查仅覆盖各次定义范围。
-
-<a id="debug-column-metrics-definition"></a>
-### DebugExec 前置：ColumnMetrics 与固定长度引用数组
-
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:238–246 的内嵌零字段 case class 与 Array.fill 调用已核读。另按 Spark 使用的 Scala 2.13.16 核读 SyntheticMethods.scala 的 thatTest/equalsCaseClassMethod、Unapplies.scala 的 caseClassCopyMethod、ExplicitOuter.scala 的外部参数生成，以及 Array.scala 的 empty/fill 全实现。内嵌类的相等检查不能只用普通 isInstanceOf；同一外部实例的零字段 case 值相等，不同外部实例不相等；生成的 copy 新建同一外部实例中的类，重新执行 eager 初始化。Array.fill 的参数为 by-name，每个正数槽独立求值；n<=0 返回新空数组且不求值，不能套 Java newArray 的负长度错误。均未运行 Scala/JVM oracle。
-
-[debug_column_metrics.hpp](../../modules/query/execution/include/lemo/execution/debug/debug_column_metrics.hpp)的 DebugColumnMetrics 是 [DebugExec](#debug-exec-definition).ColumnMetrics 的 native 定义。内部 ColumnMetricsScope 是隐含 outer 的 native 适配：一份独立 managed 身份加原始 Session Member，只提供此内部类实际观察的外部身份与 sparkContext，不是第二个 PP/Session/Context，也不以 Session 相等代替外部实例相等。它使所有可能抛异常的 GC 分配与实际指标注册都在 prepare 完成，构造函数只做 noexcept 移动，无须保存半构造父对象或在 cppgc 构造内分配。每个 DebugExec.prepare 都新建 scope，节点与其内嵌指标通过同一 managed 身份关联，不保存半构造父对象指针。Source JVM 的隐式父对象布局/完整强引用保留集合没有机械复制，也未认证完整 Scala path-dependent 静态类型或反射接口。
-
-ColumnMetrics 保持零个显式 case 字段、ColumnMetrics() 诊断、零 product arity 与 productElement 越界拒绝；equal 只读取相同 scope 身份，hash 对所有无字段实例为相同 native prefix hash，和 mutable 指标内容无关（不承诺 Scala Murmur 数值逐位一致）。elementTypes 由现有 ElementTypesLease 每次在 scope 所持实际 Session/Context 中新建并注册，None 名称/false failed-values；copy 沿原 scope 再构造一套空指标，**不是**复制 SetAccumulator 的已有 membership，也不切换调用者活动 Session。缺实际 Session/Context 或 provider/注册失败明确传播，原对象不被修改；没有默认 Context 或伪指标。
-
-DebugColumnStatsArray 仅为 ColumnMetrics 的 fixed-length managed 引用数组适配，不是一个通用 Array/JVM 对象桥。只允许该具体 managed 类型或 null 的槽、Int 索引、固定长度、边界检查和原地替换；借用别名看到同一数组变化，clone_array 返回独立数组但保留原元素引用，不新增注册。该合同对应 [JLS 17 数组成员与 clone](https://docs.oracle.com/javase/specs/jls/se17/html/jls-10.html#jls-10.7)。snapshot 只是当前 owner 帧内的引用读适配，不把公开数组变成值序列；DebugExec getter 直接返回该数组身份。Native out_of_range/length_error 对应索引/表示域失败，不改变 Source Array.fill 的 n<=0 规则。完整 JVM 协变数组检查、任意其他元素域和序列化未移植。
-
-所有持久引用都走同一 planning heap 的 Member/PlanningFields/Trace：scope→实际 Session、ColumnMetrics→scope/封闭 Set lease、数组→各 ColumnMetrics；未放行任意 shared_ptr、跨 owner Borrow 或 callback。fill 中创建的对象沿既有当前帧 pin 机制保持存活，未增加 collector/root/跨线程入口；数组赋值仍由 owner 帧串行访问，不认证 JVM 无同步数据竞争的逐步行为或 GC 回收运行。对象仅描述运行指标，无业务行/批次、Task I/O 或第二份指标值。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的实际 Session/Context 夹具覆盖：同 Session 不同 outer 身份、同 outer 不同对象/计数器但 case 值相等、zero product、A/B 活动 Session 下 copy 的原 scope 注册与新空 cell、fill 多次 eager 初始化、空/负 fill 不求值、数组身份/浅克隆/live cell/槽替换/null/bounds、缺 Session/失败 copy 保留原值。断言来源为上述 Spark/Scala/JLS，C++ 未编译/未运行；不把源码断言或静态检查说成 oracle 通过。
-
-这些具体类型已由 [DebugExec](#debug-exec-definition) 的原嵌套类型 alias/派生字段使用；节点复制新建 scope/数组/cells。运行 evaluator、类型收集、Task transport、错误/取消/恢复和 debug 用户入口仍未支持，四个自定义 PP 与 Sort/渲染待决均未关闭。
-
 <a id="debug-exec-definition"></a>
-### DebugExec（自身定义完成；行执行/dumpStats mock）
+### DebugExec（已移除）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:232–305 全节点、DebugQuery.debug:176–193 包装/调用入口及 DebugEvaluatorFactory 全文已核读；DebuggingSuite 的基本 debug、codegen 输出及 SPARK-28537 广播/列式零计数观察用例已核对，未运行。采用单 child case 字段、UnaryExecNode with CodegenSupport 的真实组合；其源码入口是 Dataset debug 工具包装执行计划，不应伪造一条 SparkPlanner 选择策略代替。
+Spark 4.0.1 的 `debug/package.scala` 中，`DebugQuery.debug()` 将物理节点包装为 `DebugExec`。
+`DebugEvaluatorFactory` 逐行计数，用每列的 `SetAccumulator` 收集非空值的运行时类型，
+最后由 `dumpStats` 输出。广播和列式执行直接交给子计划。
 
-[DebugExec](../../modules/query/execution/include/lemo/execution/debug/debug_exec.hpp)直接继承 UnaryExecNode，保留同一规划根及调试字段 Trace。child 是唯一结构字段；tupleCount、numColumns、columnStats、原 Session/隐含 outer scope 及指标值都不入 case key/hash/JSON。output、outputPartitioning、supportsColumnar 委托 child；outputOrdering、producedAttributes、references、required distributions/orderings 与 metrics 保留源默认。特别是普通 tupleCount/elementTypes 不加入 SQL metrics map，原 resetMetrics 不重置这两个调试状态。
-
-[构造](../../modules/query/execution/src/debug/debug_exec.cpp)先沿既有图合同验证非空 child，再捕获当前实际 Session、每实例新建 outer scope，注册普通 LongAccumulator；其后先读取 child.output.size 作为 numColumns，再独立读取第二次作为 Array.fill 长度，逐槽注册新 ColumnMetrics。两个读取不合并、不强制相等，保持合法 child 动态 getter 的源时序。普通计数器和 Set 使用实际 Context、name=None/countFailedValues=false，空列仍有一个 tupleCount 注册、零个 ColumnMetrics。超出源 Int 的 native 表示域明确 length_error；没有默认 Session/Context 或伪注册。所有分配/可能异常发生在 prepare，managed 构造只 noexcept 移动。
-
-原 public tupleCount/numColumns/columnStats 的 getter 保留对应 native 类型；column_stats 返回同一个 mutable managed 数组引用，ColumnMetrics 为前置类型的嵌套 alias，make_column_metrics 是 new instance.ColumnMetrics() 的 C++ 拼写。scope 携带实际 Session 与每实例身份，不以 Session/结构相等代替原外部实例身份；同一节点新建内嵌类和其 copy 保持原 scope，新的 PP copy 则重建 scope/空 counters/数组。公开 makeCopy 由已有根 hook 激活原非空 Session，clone/换 child 从当前 Session 构造；无活动 Session 的 clone 沿源 eager 失败，同 child 改写仍返回原节点而不构造。
-
-Debug 的代码生成角色 cast、inputRDDs/produce/consume 委托已删除。doExecuteColumnar/doExecuteBroadcast 仍委托 child 的实际列式和广播入口，普通计数器及失败传播保留。
-
-protected doExecute 与 public dumpStats 都在 evaluator、配置、child 行执行、计数/类型采集或显示输出前明确 definition-only 拒绝。源码行路径会逐行 tupleCount.add(1)、非 null 值记录运行类名并返回原 row；dumpStats 会读取当前 SQLConf/display/schema 并打印统计。这些运行/显示行为、PartitionEvaluator/Task transport、Dataset debug 工具入口和取消/错误/恢复尚未移植。本轮没有安装用户 API、Worker/Stage/RDD 分派或 JVM 生产依赖，也不把列式/广播的接口委托等同端到端支持。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增真实 Session/Context 与 metadata-only codegen child 夹具：在两次 output getter 中观察 tuple 已注册且尚无列指标，返回不同大小验证时序；检查唯一根/角色/可见性、字段/默认合同、ordinary counters 与 SQL metrics 隔离、outer 关系、fresh tree copy、A/B 注册归属、无 Session、相同/不同 child、数组身份/派生状态不入 key、非 codegen cast 失败，以及精确行/dump mock 与实际列式/广播子入口失败传播。夹具对全部数据模式抛异常，不返回伪 RDD/行/广播，不实例化 codegen Context。C++ 未编译/未运行；只将静态脚本/独立源码审查的实际范围作为证据，不认证整体调用链运行。
-
-原生表示保留前置类型所声明的差异：未机械复制 JVM 完整隐式父对象强引用图、Scala path-dependent 静态类型/反射或逐位 hash，array 只由同一 planning owner 的 Member/Trace 保存与变更；GC 回收/并发 interleaving 仍无运行证据。SparkPlan 全局 Session/conf 与 tree-rendering 根合同也不因此宣称完成。四个自定义 PP 以及 Sort 资源等尚未确认的事项未替换或关闭。
-
+Lemo 没有构造该包装的生产入口。原有行执行和统计输出会直接抛错，只有测试使用该包装。
+本地已移除节点、列指标、专用计数器与注册引用。通用累加器和 SQL 指标保留，
+[QueryStage 和 ReusedExchange 的广播转发](spark-aqe.md)仍由 `QueryStage.StageContract` 覆盖。
 
 <a id="v2-command-composition-decision"></a>
 <a id="v2-command-composition"></a>

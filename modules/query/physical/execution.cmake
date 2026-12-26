@@ -6,7 +6,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/command/v2/drop_variable_exec.cpp
   modules/query/execution/src/command/v2/set_variable_exec.cpp
   modules/query/execution/src/command/v2/create_variable_exec.cpp
-  modules/query/execution/src/debug/debug_exec.cpp
   modules/query/execution/src/sample_exec.cpp
   modules/query/execution/src/native_scalar/native_scalar_eval_exec.cpp
   modules/query/execution/src/native_scalar/native_function_evals.cpp

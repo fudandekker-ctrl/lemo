@@ -49,8 +49,6 @@
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
-#include "lemo/execution/debug/debug_exec.hpp"
-#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
@@ -747,13 +745,6 @@ public:
     CreationSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
     auto configuration() const { return fields_.get<0>().get().get(); }
-    void enable_debug_context() const { debug_context_ = true; }
-    std::shared_ptr<lemo::SparkContext> spark_context() const override {
-        if (!debug_context_) return QueryExecutionSession::spark_context();
-        static const auto context = lemo::NativeSparkContext::create_native_safe(
-            +[]() -> lemo::util::CallSite { return {"broadcast forwarding fixture", "qualified payload"}; });
-        return context;
-    }
     std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
     aq::AdaptiveRulesHolder::Ptr adaptive_rules_holder() const override {
         auto rules = c::CurrentAccess::get().local(fields_.get<2>());
@@ -797,20 +788,9 @@ public:
     void check_for_batch(LogicalPtr) const override { throw Error("unused creation fixture batch checker"); }
     void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw Error("unused creation fixture analysis error"); }
 private:
-    mutable bool debug_context_ = false;
     mutable c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
         cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>, cppgc::Member<const e::SparkPlanner>> fields_;
 };
-void debug_broadcast_forwarding() {
-    const auto session=make<CreationSession>();
-    session->enable_debug_context();
-    const auto input=make<Input>(Attributes{attribute()},Children{},true,false,true);
-    auto active=session->activate_query();
-    const auto wrapper=make<e::debug::DebugExec>(input);
-    check(std::any_cast<TestValue>(wrapper->execute_broadcast_value()).value==23 &&
-        std::any_cast<TestValue>(wrapper->execute_broadcast_value()).value==23 && input->broadcasts==1,
-        "Debug preserves qualified native payload and initializes the child broadcast once");
-}
 class CreationPlan final : public aq::AdaptiveSparkPlanExec {
     struct GCArgs { BaseGCArgs base; std::tuple<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields; };
     friend struct c::NodeFactory<CreationPlan>;
@@ -3597,15 +3577,6 @@ TEST(QueryStage, StageContract) {
     host.close();
 }
 
-TEST(QueryStage, DebugBroadcastForwarding) {
-    lemo::execution::PlanningHeapHost host;
-    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
-        stage_fixture::debug_broadcast_forwarding();
-    });
-    host.collect();
-    host.close();
-}
-
 TEST(QueryStage, ConcreteShuffleStage) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](lemo::execution::PlanningOwnerAccess &) {
@@ -3897,7 +3868,7 @@ int main(int argc, char **argv) {
     if (argc == 2) {
         const std::string mode = argv[1];
         if (mode == "--broadcast-forwarding") {
-            testing::GTEST_FLAG(filter) = "QueryStage.StageContract:QueryStage.DebugBroadcastForwarding";
+            testing::GTEST_FLAG(filter) = "QueryStage.StageContract";
         } else if (mode == "--broadcast-hash-key-admission") {
             testing::GTEST_FLAG(filter) = "QueryStage.LogicalStageStrategy";
         } else if (mode == "--adaptive-dpp-planning") {

@@ -1784,16 +1784,11 @@
       "line": 764,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_dir.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T115624Z-d61f598f/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "View",
@@ -3384,28 +3379,11 @@
       "line": 171,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "closed typed native Product fields; arbitrary Scala Any productIterator is not a public native API",
-        "source Option[String] partition-map values are not String values and remain unchanged by diagnostic redaction",
-        "native diagnostic formatting, owned metadata and native invalid_argument rather than JVM require exception type"
-      ],
-      "verification_evidence": {
-        "report": "runs/test-runner/20261201T153731Z-488a72f4/report.json",
-        "independent_review_snapshot": "/tmp/lemo-lp-d7d9-review-74",
-        "tests": [
-          "catalyst_logical_plan",
-          "catalyst_logical_descriptions",
-          "module_boundaries",
-          "documentation"
-        ]
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "CommentOnTable",
@@ -5765,23 +5743,11 @@
       "line": 25,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/unresolved_data_source.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "retained_differences": [
-        "batch-only declaration; streaming=true explicitly rejected rather than importing streaming resolution",
-        "Scala immutable CaseInsensitiveMap[String] field maps to existing immutable native string-map value in its ASCII-key domain; original keys and normalized equality retained, helper update API not claimed",
-        "Spark StructType maps to owned PlanSchema with fixed DuckDB computational types and immutable field/type annotations; no source provider, inference, parser or new type computation",
-        "native full Product schema diagnostic renders annotation metadata; uses existing metadata formatter qualification/refusal, not JVM byte rendering or row codec"
-      ],
-      "verification_evidence": {
-        "admission_boundaries_documentation": "runs/test-runner/20261201T165424Z-921d451b/report.json",
-        "contracts_documentation": "runs/test-runner/20261201T165618Z-73192a2c/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-unresolved-data-source"
     },
     {
       "name": "ExternalRDD",
@@ -6088,16 +6054,11 @@
       "line": 41,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T133057Z-97a90a69/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-session-command"
     },
     {
       "name": "ResetCommand",
@@ -6112,16 +6073,11 @@
       "line": 214,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T133057Z-97a90a69/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-session-command"
     },
     {
       "name": "SetNamespaceCommand",
@@ -6228,16 +6184,11 @@
       "line": 26,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/catalog_control_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T125258Z-a70a0a14/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-session-command"
     },
     {
       "name": "ExplainCommand",
@@ -6742,16 +6693,11 @@
       "line": 166,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings-lp-only-run-disabled",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
-      "verification_evidence": {
-        "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T130417Z-2813a8ed/report.json"
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-legacy-session-command"
     },
     {
       "name": "RefreshFunctionCommand",
@@ -8540,28 +8486,11 @@
       "line": 43,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "abstract-role-only",
-      "retained_differences": [
-        "closed typed native Product fields; arbitrary Scala Any productIterator is not a public native API",
-        "source Option[String] partition-map values are not String values and remain unchanged by diagnostic redaction",
-        "native diagnostic formatting, owned metadata and native invalid_argument rather than JVM require exception type"
-      ],
-      "verification_evidence": {
-        "report": "runs/test-runner/20261201T153731Z-488a72f4/report.json",
-        "independent_review_snapshot": "/tmp/lemo-lp-d7d9-review-74",
-        "tests": [
-          "catalyst_logical_plan",
-          "catalyst_logical_descriptions",
-          "module_boundaries",
-          "documentation"
-        ]
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "LeafParsedStatement",
@@ -8576,28 +8505,11 @@
       "line": 55,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "abstract-role-only",
-      "retained_differences": [
-        "closed typed native Product fields; arbitrary Scala Any productIterator is not a public native API",
-        "source Option[String] partition-map values are not String values and remain unchanged by diagnostic redaction",
-        "native diagnostic formatting, owned metadata and native invalid_argument rather than JVM require exception type"
-      ],
-      "verification_evidence": {
-        "report": "runs/test-runner/20261201T153731Z-488a72f4/report.json",
-        "independent_review_snapshot": "/tmp/lemo-lp-d7d9-review-74",
-        "tests": [
-          "catalyst_logical_plan",
-          "catalyst_logical_descriptions",
-          "module_boundaries",
-          "documentation"
-        ]
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "UnaryParsedStatement",
@@ -8612,28 +8524,11 @@
       "line": 56,
       "scope": "included",
       "exclusion_reason": null,
-      "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp"
-      ],
-      "definition_status": "translated-source",
-      "contract_status": "independent-source-review-no-findings",
-      "verification_status": "focused-lp-contract-and-admission-passed",
-      "physical_admission": "abstract-role-only",
-      "retained_differences": [
-        "closed typed native Product fields; arbitrary Scala Any productIterator is not a public native API",
-        "source Option[String] partition-map values are not String values and remain unchanged by diagnostic redaction",
-        "native diagnostic formatting, owned metadata and native invalid_argument rather than JVM require exception type"
-      ],
-      "verification_evidence": {
-        "report": "runs/test-runner/20261201T153731Z-488a72f4/report.json",
-        "independent_review_snapshot": "/tmp/lemo-lp-d7d9-review-74",
-        "tests": [
-          "catalyst_logical_plan",
-          "catalyst_logical_descriptions",
-          "module_boundaries",
-          "documentation"
-        ]
-      }
+      "local_candidates": [],
+      "definition_status": "removed",
+      "contract_status": "out-of-scope",
+      "verification_status": "not-applicable",
+      "physical_admission": "removed-file-write-path"
     },
     {
       "name": "AlterTableCommand",

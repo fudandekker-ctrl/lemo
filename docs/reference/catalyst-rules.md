@@ -1718,7 +1718,7 @@ Hybrid同步借用`const Analyzer&`，生命周期由调用方保证；继承的
 
 CTESubstitutionSettings只承载查询名称比较器；默认沿既有DuckDB Identifier比较，调用者可注入同一查询的确切比较器。本项目处于开发阶段，已删除CTE的LEGACY/EXCEPTION路线、专属错误工厂以及`spark.sql.legacy.ctePrecedencePolicy`、`spark.sql.legacy.inlineCTEInCommands`的SQLConf注册、typed getter和Spark SQL CLI入口；旧配置不再选择解析行为。SQLConf仍按通用合同允许保存未注册字符串，但没有CTE消费者，CLI对这两个保留命名空间中的未知设置拒绝SET/RESET。其他功能仍使用的LegacyBehaviorPolicy不在本次删除范围。
 
-C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/cte_operators.hpp)以与现有Predicate相同的marker加模板表达源trait运行时分类，with_cte_defs仍只有原children包装职责；未增加DML执行、提交或数据读写。ParsedStatement、InsertIntoDir、RelationTimeTravel和PlanWithUnresolvedIdentifier当前未定义，因此相应原case尚未移植；尤其后两者的time-travel拒绝与延迟planBuilder包装，必须在引入对应永久节点时补齐后再启用，不能用节点名字符串或泛型fixture冒充。CTESubstitution 已在默认 Substitution 批次中，以上特殊路径仍需相应节点支持。
+[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/cte_operators.hpp) 通过标记类型和模板提供子计划包装能力。[旧数据源写入描述](catalyst-logical-plan.md#legacy-source-plans)移除后，V2 写入和视图仍使用该接口。[CTESubstitution](../../modules/query/catalyst/src/analysis/cte_substitution.cpp) 继续在默认 Substitution 批次中处理 CTE，不承担数据写入或提交。
 
 ### 固定测试与验证范围
 
@@ -1730,7 +1730,7 @@ C++的[CTEInChildren](../../modules/query/catalyst/include/lemo/catalyst/plans/l
 |---|---|
 | Analyzer 前置批次 / analysis | Substitution 是四个前置批次的首批，后续顺序见[默认批次表](#analyzer-default-batches)。 |
 | ResolveWithCTE及递归UnionLoop解析 / analysis | [永久规则](#resolve-with-cte)已有，包括输出传播、四种shape、数量与位置检查；CheckAnalysis已有自引用位置检查调用，递归执行仍待完成，不以recursive=true当执行能力 |
-| ParsedStatement/InsertIntoDir、时间旅行与延迟标识符case / LP描述、analysis | 对应节点缺失；新增时补源collectCommands与substituteCTE特定分支及保护测试，当前不启用或假匹配 |
+| 时间旅行与延迟标识符 / analysis | CTESubstitution 的遍历条件包含相应模式，仍缺 RelationTimeTravel 的专用拒绝分支、PlanWithUnresolvedIdentifier 的延迟构造包装及对应测试。 |
 | 完整PG/native目录与配置装配 / frontend、analysis | 保持CTE优先于目录、查询内一致比较器和错误语义，不能由组件fixture推导真实SQL已经分析成功 |
 
 <a id="substitution-batch"></a>
@@ -2595,7 +2595,7 @@ Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清�
 
 [检查主体测试](../../modules/query/catalyst/tests/check_analysis_body_test.cpp)使用未override检查体的Checker，验证真实生命周期、错误字段/Origin、top-down尾逗号（含starRemoved接口）、聚合select检查顺序/GROUP BY ALL、Grouping延迟、missingInput类别、重复Join、metrics逐节点及跨子查询同名、扩展检查与最终门禁、typed非确定性许可。常量与grouping使用真实CatalystExpressionCompiler/DuckDB绑定，LIMIT含native bound Cast；缺失依赖、求值失败和结果类型损坏均有拒绝断言。fixture不配置ordering/set兼容，不把这些域写成已验证。
 
-尚未运行覆盖的场景包括完整window/generator组合、CreateVariable默认值、更多Unpivot诊断、嵌套结构/别名/collation集合兼容及ordering能力拒绝。缺少的源节点（InsertIntoStatement、V2写/DDL、水印、TABLE参数、Python节点、SQL参数等）按其模块补齐后接对应分支；当前不接受未resolved计划或以缩减默认Analyzer绕过。下一主干为默认Resolution批次与原生能力组合、完整Optimizer/QueryExecution阶段；不能由检查体局部验证宣称生产SQL或Task执行闭合。
+尚未运行覆盖的场景包括完整window/generator组合、CreateVariable默认值、更多Unpivot诊断、嵌套结构/别名/collation集合兼容及ordering能力拒绝。缺少的源节点（V2写/DDL、水印、TABLE参数、Python节点、SQL参数等）按其模块补齐后接对应分支；当前不接受未resolved计划或以缩减默认Analyzer绕过。下一主干为默认Resolution批次与原生能力组合、完整Optimizer/QueryExecution阶段；不能由检查体局部验证宣称生产SQL或Task执行闭合。
 
 
 诊断中的SQL/类型文本沿已有DuckDB描述渲染，不承诺与Spark逐字相同。例如Literal.sql委托固定DuckDB 2.0.0 `Value::ToSQLString`（`modules/foundation/common/src/types/value.cpp:1734–1741`），有类型NULL显示为`NULL::INTEGER`；列标识符建议仍按源toSQLId引用。该差异不改变错误类别、SQLSTATE、错误优先级或接受条件。

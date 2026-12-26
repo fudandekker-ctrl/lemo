@@ -1464,16 +1464,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。
 
-
-`execution/debug/set_accumulator.hpp` 属既有 `lemo_spark_execution`：源 SQL debug helper 复用 `lemo::util::AccumulatorV2`，header-only 容器引用适配不新增模块、执行阶段、规划 native qualification 或 codec；定义边界与 DebugExec 剩余范围见 [PP owner](spark-plan.md#debug-set-accumulator-definition)。
-
-`execution/debug/debug_metric_lease.hpp` 属既有 `lemo_spark_execution`，仅对精确的普通 Long/nullable-string Set counter 所有权类型提供封闭 NativeQualification；不修改 RDD accumulator、全局 registry、Context 或 Task 协议，不放行任意 shared_ptr。实际 source 依据与剩余 DebugExec 定义见 [PP owner](spark-plan.md#debug-metric-lease-definition)。
-
-`execution/debug/debug_column_metrics.hpp` 属既有 `lemo_spark_execution`，依赖已有 Session、planning heap 与闭合指标 lease；仅为 ColumnMetrics 的隐式外部身份及特定 fixed-length 引用数组提供 native 定义，不新增 PP、模块、Task/collector 入口或通用对象桥。源依据、表示差异及未组装 DebugExec 的范围见 [PP owner](spark-plan.md#debug-column-metrics-definition)。
-
-`execution/debug/debug_exec.hpp` 与 `src/debug/debug_exec.cpp` 属既有 `lemo_spark_execution`，只组合原 Unary/Codegen 角色及三个已审查的 Debug 前置类型；scope 读取的 Session 供原复制 hook 使用，没有新建 Session 栈、Stage/Task 或业务 I/O。自身定义、接口委托与运行 mock 见 [PP owner](spark-plan.md#debug-exec-definition)。
-
-
 `execution/datasources/v2/v2_command_exec.hpp/.cpp` 的 V2 角色与单根组合模板、SetVariable 的 UnaryLike 适配以及 InsertAdaptiveSparkPlan 的同计划视图识别均归既有 `lemo_spark_execution`。LeafV2 继续是 LeafLike[SparkPlan]；公共模板可组合真实 LeafExecNode/UnaryExecNode，不增加模块、计划包装、执行阶段或 wire 合同。Session/完成结果仍沿原 managed Member/Trace 与原 DuckDB backend，采用已确认的显式角色→计划视图；字段、缓存、失败/复制及未编译边界见 [V2 公共组合 owner](spark-plan.md#v2-command-composition)。
 
 
@@ -1503,7 +1493,7 @@ Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示�
 
 
 
-`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp`、`configuration_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
+`execution/command/catalog_control_descriptions.hpp` 、`legacy_function_descriptions.hpp` 、`database_descriptions.hpp` 、`table_descriptions.hpp` 、`table_listing_descriptions.hpp` 、`legacy_table_metadata_descriptions.hpp` 与 `create_sql_function_command.hpp` 沿既有 `lemo_spark_execution` 的逻辑命令描述归属，
 命令的分派与执行资格见 [LogicalPlan 对照](catalyst-logical-plan.md)。其中 [RefreshResource](catalyst-logical-plan.md#数据库统计与资源刷新命令) 复用活动会话的缓存管理器。
 实例合同测试仅 PRIVATE 链接原 execution 库以消费该 owning header，不建立产品
 Catalyst plans→execution 的依赖。
@@ -1535,10 +1525,6 @@ SQLFunctionNode/SQLTableFunction 的诊断补齐留在既有 analysis 实现归�
 组合既有 AnalysisOnlyCommand/CTE/TableSpec 描述。partition reference 的私有 struct
 元数据查找不调用分析服务或执行器；不增加 plans→analysis/execution 实现依赖。
 
-`plans/logical/insert_into_statement.hpp` 归 `lemo_catalyst_plans`，
-组合已存在 CTE/LogicalPlan 形状和 closed native map 字段，不依赖写入执行模块。
-隐藏 table 是受 GC 管理的 Product 计划字段；不增加第二套 SQL 或写入协议。
-
 `execution/command/alter_view_schema_binding_command.hpp` 归 `lemo_spark_execution`
 既有命令描述层，复用 owned TableIdentifier 与 plans 的 ViewSchemaMode。Generate 的完整
 诊断留在原 `lemo_catalyst_plans` 实现，不增加计算或规划模块依赖。
@@ -1555,8 +1541,6 @@ collation self-type 沿既有 v2_view_commands.hpp。execution 的
 没有解释器、Row/value serde、外部 Throwable owner 或 analysis/execution 实现依赖。
 
 两个已有文本命令的 LP 独立构造、opaque plugin 字段与无后端拒绝归 `lemo_spark_execution` 的 `command/explain_command.hpp/.cpp`、`external_command_executor.hpp/.cpp`；没有新增模块依赖。合同和验证边界见 [LP 命令描述](catalyst-logical-plan.md#explaincommand-与-externalcommandexecutor-描述)。
-
-`catalyst/plans/logical/unresolved_data_source.hpp` 归 `lemo_catalyst_plans`，仅保存批处理来源声明并拒绝 streaming，复用既有 PlanSchema/options/metadata 描述，不承担 provider 查找、文件发现或 schema 推断；见 [LP 合同](catalyst-logical-plan.md#unresolveddatasource-批处理描述)。
 
 `catalyst/analysis/partition_spec.hpp` 与 `catalyst/plans/logical/v2_partition_commands.hpp` 归 `lemo_catalyst_plans`；PartitionSpec 的 identity 复用既有 LocalRelationData 受管只读原生存储，六个命令仅声明表达式与表 child，不新增 analysis 实现依赖、InternalRow runtime 或分区写入执行。见 [V2 分区 LP](catalyst-logical-plan.md#v2partitioncommand-与六个分区描述)。
 
