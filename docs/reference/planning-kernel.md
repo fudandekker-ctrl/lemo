@@ -62,7 +62,7 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText` 和 `PlainBoolean` 分别保持 VARCHAR 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText`、`PlainBlob` 和 `PlainBoolean` 分别保持 VARCHAR、BLOB 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
 
 LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
 
@@ -71,6 +71,17 @@ SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原
 [签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的参数转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
 
 例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
+
+查询内建函数 BIN、UNHEX、ENCODE_UTF8 和 DECODE_UTF8 在默认、PG、Spark 及 Spark RTRIM 环境中共享以下物理实现。绑定和恢复时核对固定 DuckDB 2.0.0 的函数族，再检查选中重载的实际槽位和行为。普通目录中同名的函数不能替代已绑定的查询内建函数。
+
+| 逻辑函数 | 精确签名 | DuckDB 工厂 | 查询入口行为 |
+|---|---|---|---|
+| BIN | BIGINT → VARCHAR | `BinFun::GetFunctions` | Spark 前端先转换为 BIGINT，查询内建不开放 DuckDB 的字符串重载 |
+| UNHEX | VARCHAR → BLOB | `UnhexFun::GetFunction` | 先用 REGEXP_FULL_MATCH 验证十六进制字符。非法文本返回 BLOB 类型的 NULL，输入表达式本身的错误继续抛出 |
+| ENCODE_UTF8 | VARCHAR → BLOB | `EncodeFun::GetFunction` | 按 UTF-8 字节返回 |
+| DECODE_UTF8 | BLOB → VARCHAR | `DecodeFun::GetFunctions` | 只开放严格单参解码。非法 UTF-8 报错 |
+
+对应 DuckDB 的 `extension/core_functions/scalar/string/hex.cpp`、`blob/encode.cpp` 与 `test/sql/function/string/hex.test`、`blob/encode.test`。Spark 4.0.1 的 `mathExpressions.scala`、`MathExpressionsSuite` 提供 BIN 的 LongType 输入和 UNHEX 默认容错对照。`stringExpressions.scala`、`StringExpressionsSuite` 中的字符集选项仅取已有的 UTF-8 路径。`scalar_binary_restore` 覆盖跨连接恢复，`scalar_binary_boundaries` 覆盖错误输入、同名函数和越界重载。
 
 例如 `repeat('X', strpos('a花', '花'))`，内部 INSTR 计算 BIGINT 位置，STRPOS 对外为 INTEGER，REPEAT 将次数转回 BIGINT。两个转换都保留在逻辑计划中。`scalar_type_adaptation_restore` 在另一连接核对原生签名和结果，`scalar_type_adaptation_rejections` 检查跳过转换时的拒绝行为。
 
@@ -84,8 +95,8 @@ SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原
 
 | DuckDB 内核错误模式 | 逻辑函数 |
 |---|---|
-| `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、REVERSE、REPLACE、CONCAT_WS、LIKE、NOT LIKE |
-| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD、SUBSTRING |
+| `CANNOT_ERROR` | TRIM、LTRIM、RTRIM、INSTR、HEX、BIN、ENCODE_UTF8、REVERSE、REPLACE、CONCAT_WS、LIKE、NOT LIKE |
+| `CAN_THROW_RUNTIME_ERROR` | REPEAT、LEFT、RIGHT、LPAD、RPAD、SUBSTRING、UNHEX、DECODE_UTF8 |
 
 DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`，执行时可能因非法转义报错。物理行为通过 `ScalarErrorGuard::MayThrow` 保守标记该风险，禁止优化器因另一个参数为 NULL 提前消除整个调用。该保护只能增加错误约束。见 [LIKE](#bound-like) 和 `scalar_pattern_behavior`。
 

@@ -47,7 +47,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-on
 固定DuckDB SDK还导出 `source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp`，供native adapter核对真实builtin原型。bootstrap/cancellation/诊断SDK及独立包均沿原入口携带该文件；新增输出参与回执/密封校验，旧只读安装缺失时明确拒绝，不能手补或修改其它checkout。独立包额外核固定归档及该文件SHA256，CMake沿DuckDB类型target传递include根；只增加声明出口，不复制计算内核或更换引擎版本。范围、具名证据与未验证平台见[Least必要接缝](../reference/catalyst-expressions.md#least-native-prerequisite)。 Like/MultiLike接缝另需固定`core_functions/scalar/list_functions.hpp`，由独立包的同一checksum staging表导出，供首次绑定核对list_value/list_transform真实builtin；不修改既有只读SDK、不改变bootstrap/引擎二进制配方。具体资格与恢复范围归[Like owner](../reference/catalyst-expressions.md#like-family)。 FLOAT/DOUBLE normalizer另按同一固定校验和staging表导出`core_functions/scalar/math_functions.hpp`，核对真实isnan原型；不复制ABI声明、不改变引擎二进制配方或旧只读SDK，来源与限定范围归[浮点owner](../reference/catalyst-expressions.md#floating-point-normalization)。
 
 
-文本 REPEAT 按同一独立包 checksum staging 表导出 `core_functions/scalar/string_functions.hpp`，用于认证固定原生文本内核；不改变引擎版本或旧只读 SDK。资格、来源和未验证边界归 [REPEAT LP owner](../reference/planning-kernel.md#bound-repeat)。
+独立包按固定校验和导出 `core_functions/scalar/string_functions.hpp` 和 `core_functions/scalar/blob_functions.hpp`。前者提供 REPEAT、HEX、BIN、UNHEX 等函数的工厂声明，后者提供 UTF-8 编解码工厂声明。导出清单参与 SDK 身份计算，保留原引擎版本和旧只读 SDK。绑定资格见 [物理重载行为](../reference/planning-kernel.md#scalar-behavior) 和 [REPEAT LP owner](../reference/planning-kernel.md#bound-repeat)。
 
 固定字段 DATE EXTRACT 按同一表导出 `core_functions/scalar/date_functions.hpp`，认证 DatePart 的实际选中 overload；仅增加固定归档声明出口，不修改旧只读 SDK 或引擎版本。来源、重绑和未验证边界见 [DATE EXTRACT LP owner](../reference/planning-kernel.md#bound-date-extract)。
 

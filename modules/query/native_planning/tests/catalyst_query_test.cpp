@@ -9645,6 +9645,95 @@ void register_scalar_contract_cases() {
             }
         });
     });
+    register_ingress("scalar_binary_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const LogicalType text{LogicalTypeId::Varchar}, bytes{LogicalTypeId::Blob};
+            const auto encode = cases::call("encode_utf8", {cases::text("花")}, bytes);
+            const auto hex = cases::call("hex", {encode}, text);
+            const auto unhex = cases::call("unhex", {hex}, bytes);
+            const auto decode = cases::call("decode_utf8", {unhex}, text);
+            for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Postgres174V1,
+                    NativeQueryDialect::Spark401V1, NativeQueryDialect::Spark401RtrimV1}) {
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                auto query = scalar_constant_query(decode);
+                query.dialect = dialect;
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                const auto output = [&](const NativeQuery &input) {
+                    const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(input)));
+                    auto project = planning_cast<const c::Project>(plan);
+                    return planning_cast<const c::Alias>(project->project_list()[0])->child();
+                };
+                using Apply = c::ApplyFunctionExpression;
+                const auto verify = [&](const c::Expression::Ptr &node, const char *name, const char *physical,
+                        const d::LogicalType &input, const d::LogicalType &result, bool fallible) {
+                    auto call = planning_cast<const Apply>(node);
+                    ASSERT_TRUE(call);
+                    cases::bound<Apply>(name, physical, NativeScalarKernel::Catalog)(*call);
+                    auto definition = call->function();
+                    EXPECT_TRUE(definition->deterministic() && definition->allows_constant_folding());
+                    EXPECT_TRUE(definition->propagates_null_arguments() && call->null_intolerant());
+                    EXPECT_EQ(definition->throwable(), fallible);
+                    auto restored = restore_native_scalar_function(recovered, *definition);
+                    EXPECT_EQ(restored->GetReturnType(), result);
+                    const auto &slots = restored->Cast<d::BoundFunctionExpression>().GetChildren();
+                    ASSERT_EQ(slots.size(), 1u);
+                    EXPECT_EQ(slots[0]->GetReturnType(), input);
+                };
+                const auto root = output(query);
+                const auto &str = d::LogicalType::VARCHAR;
+                const auto &blob = d::LogicalType::BLOB;
+                verify(root, "DECODE_UTF8", "main.decode", blob, str, true);
+                ASSERT_EQ(root->children().size(), 1u);
+                auto guard = planning_cast<const c::If>(root->children()[0]);
+                ASSERT_TRUE(guard);
+                verify(guard->true_value(), "UNHEX", "main.unhex", str, blob, true);
+                ASSERT_EQ(guard->true_value()->children().size(), 1u);
+                auto to_hex = guard->true_value()->children()[0];
+                ASSERT_EQ(to_hex->children().size(), 1u);
+                auto encoded = to_hex->children()[0];
+                verify(encoded, "ENCODE_UTF8", "main.encode", str, blob, false);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                EXPECT_EQ(compiler.evaluate_constant(root), d::Value("花"));
+                auto binary = scalar_constant_query(cases::call("bin", {integer_expression(13)}, text));
+                binary.dialect = dialect;
+                auto bin = output(binary);
+                verify(bin, "BIN", "main.bin", d::LogicalType::BIGINT, str, false);
+                EXPECT_EQ(compiler.evaluate_constant(bin), d::Value("1101"));
+            }
+        });
+    });
+    register_ingress("scalar_binary_boundaries", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            freeze_native_binding_environment(connection);
+            const c::AnnotatedType str{d::LogicalType::VARCHAR}, blob{d::LogicalType::BLOB};
+            rejects([&] { (void)bind_native_query_builtin(connection, "BIN", {str}); }, "BIN no compatible physical UDF");
+            rejects([&] { (void)bind_native_query_builtin(connection, "UNHEX", {blob}); }, "UNHEX no compatible physical UDF");
+            rejects([&] { (void)bind_native_query_builtin(connection, "ENCODE_UTF8", {blob}); }, "ENCODE_UTF8 no compatible");
+            rejects([&] { (void)bind_native_query_builtin(connection, "DECODE_UTF8", {str}); }, "DECODE_UTF8 no compatible");
+            rejects([&] { (void)bind_native_query_builtin(connection, "DECODE_UTF8", {blob, str}); },
+                "DECODE_UTF8 invalid UDF argument count");
+            auto generic = bind_native_scalar_function(connection, "main", "bin", {{d::LogicalType::BIGINT}});
+            EXPECT_FALSE(is_native_bin_function(*generic));
+            const LogicalType text{LogicalTypeId::Varchar}, bytes{LogicalTypeId::Blob};
+            const auto unhex = [&](const char *s) { return cases::call("unhex", {cases::text(s)}, bytes); };
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+            const auto evaluate = [&](const Expression &input) {
+                const auto plan = admitted_scalar_query(connection, scalar_constant_query(input));
+                auto project = planning_cast<const c::Project>(plan);
+                return compiler.evaluate_constant(planning_cast<const c::Alias>(project->project_list()[0])->child());
+            };
+            EXPECT_EQ(evaluate(cases::call("hex", {unhex("123")}, text)), d::Value("0123"));
+            auto malformed = evaluate(unhex("GG"));
+            EXPECT_TRUE(malformed.IsNull());
+            EXPECT_EQ(malformed.type(), d::LogicalType::BLOB);
+            EXPECT_TRUE(evaluate(cases::call("encode_utf8", {null_expression(text)}, bytes)).IsNull());
+            const auto invalid = cases::call("decode_utf8", {unhex("FF")}, text);
+            rejects([&] { (void)evaluate(cases::call("unhex", {invalid}, bytes)); }, "invalid UTF8");
+        });
+    });
     register_ingress("scalar_hex_overload_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             d::Connection origin(fixture.database), recovered(fixture.database);

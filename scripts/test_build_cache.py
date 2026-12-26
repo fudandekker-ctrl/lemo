@@ -893,7 +893,8 @@ class Contracts(unittest.TestCase):
         required = {path for path in required if not path.startswith('src/include')}
         self.assertTrue(required)
         exports = set(native_package.DUCKDB_SOURCE_HEADERS)
-        # StringRepeat authenticates the fixed core scalar declaration in sealed SDKs.
+        # Physical scalar bindings authenticate the fixed factory declarations in sealed SDKs.
+        self.assertIn('extension/core_functions/include/core_functions/scalar/blob_functions.hpp', exports)
         self.assertIn('extension/core_functions/include/core_functions/scalar/string_functions.hpp', exports)
         self.assertIn('extension/core_functions/include/core_functions/scalar/date_functions.hpp', exports)
         self.assertLessEqual(required, exports)

@@ -475,7 +475,11 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->name == "rpad") return Id::Rpad;
     if (value->name == "repeat") return Id::Repeat;
     if (value->name == "strpos") return Id::Instr;
+    if (value->name == "encode_utf8") return Id::EncodeUtf8;
+    if (value->name == "decode_utf8") return Id::DecodeUtf8;
     if (value->name == "hex") return Id::Hex;
+    if (value->name == "bin") return Id::Bin;
+    if (value->name == "unhex") return Id::Unhex;
     if (value->name == "btrim") return Id::Trim;
     if (value->name == "ltrim") return Id::Ltrim;
     if (value->name == "rtrim") return Id::Rtrim;
@@ -917,14 +921,32 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             types.emplace_back(children[i]->data_type(), children[i]->type_annotations());
         }
 
+        const auto apply_catalog = [&](const char *name, bool (*matches)(const c::NativeScalarFunction &)) {
+            auto definition = bind_native_query_builtin(connection_, name, std::move(types));
+            require(matches(*definition), "Catalyst ingress requires the selected native catalog signature");
+            return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
+        };
+
         // Keep the actual native result on the specialized node. An alias
         // conversion belongs outside it, including for nested expressions.
         const auto result = [&]() -> c::Expression::Ptr {
             switch (*id) {
-            case Id::Hex: {
-                auto definition = bind_native_query_builtin(connection_, "HEX", std::move(types));
-                require(is_native_hex_function(*definition), "Catalyst ingress HEX requires the native HEX signature");
-                return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, std::move(children));
+            case Id::EncodeUtf8: return apply_catalog("ENCODE_UTF8", is_native_utf8_encoding_function);
+            case Id::DecodeUtf8: return apply_catalog("DECODE_UTF8", is_native_utf8_decoding_function);
+            case Id::Hex: return apply_catalog("HEX", is_native_hex_function);
+            case Id::Bin: return apply_catalog("BIN", is_native_bin_function);
+            case Id::Unhex: {
+                // Guard decoding so malformed hex yields NULL without masking input errors.
+                const c::AnnotatedType text(d::LogicalType::VARCHAR);
+                auto validator = bind_native_query_builtin(connection_, "REGEXP_FULL_MATCH", {text, text});
+                require(is_native_full_match_function(*validator), "Catalyst ingress UNHEX requires native validation");
+                consume_entries(4);
+                auto pattern = c::NodeFactory<c::Literal>::make(access, d::Value("[0-9A-Fa-f]*"));
+                auto valid = c::NodeFactory<c::ApplyFunctionExpression>::make(access, validator,
+                    c::Expression::Children{children[0], pattern});
+                auto decoded = apply_catalog("UNHEX", is_native_unhex_function);
+                auto null = c::NodeFactory<c::Literal>::make(access, d::Value(signature.native_result()));
+                return c::NodeFactory<c::If>::make(access, valid, decoded, null);
             }
             case Id::Substring:
                 return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2],
@@ -1086,29 +1108,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             "Catalyst ingress BASE64 requires plain BLOB");
         return c::NodeFactory<c::Base64>::make(access, child, value->name == "base64_chunked");
     }
-    if (value->kind == ExpressionKind::Scalar &&
-        (value->name == "encode_utf8" || value->name == "decode_utf8")) {
-        const bool encode = value->name == "encode_utf8";
-        const auto source = encode ? d::LogicalType::VARCHAR : d::LogicalType::BLOB;
-        require(value->children.size() == 1, "Catalyst ingress UTF-8 conversion requires one operand");
-        auto child = scalar(value->children.front(), visible);
-        require(child->data_type().EqualsIncludingCollation(source) && !child->type_annotations(),
-            "Catalyst ingress UTF-8 conversion input type does not match");
-        auto definition = bind_native_query_builtin(connection_, encode ? "ENCODE_UTF8" : "DECODE_UTF8",
-            {c::AnnotatedType(source)});
-        require(encode ? is_native_utf8_encoding_function(*definition) : is_native_utf8_decoding_function(*definition),
-            "Catalyst ingress UTF-8 conversion requires its native signature");
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
-    }
-    if (value->kind == ExpressionKind::Scalar && value->name == "bin") {
-        require(value->children.size() == 1, "Catalyst ingress BIN requires one operand");
-        auto child = scalar(value->children[0], visible);
-        require(child->data_type() == d::LogicalType::BIGINT && !child->type_annotations(),
-            "Catalyst ingress BIN requires plain BIGINT");
-        auto definition = bind_native_query_builtin(connection_, "BIN", {c::AnnotatedType(d::LogicalType::BIGINT)});
-        require(is_native_bin_function(*definition), "Catalyst ingress BIN requires the native BIN signature");
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child});
-    }
     if (value->kind == ExpressionKind::Scalar && value->name == "format_spark_date") {
         require(value->children.size() == 1, "Catalyst ingress date formatting requires one operand");
         auto child = scalar(value->children.front(), visible);
@@ -1138,26 +1137,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         consume_entries(1);
         auto pattern = c::NodeFactory<c::Literal>::make(access, d::Value(numeric_text_pattern));
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, definition, c::Expression::Children{child, pattern});
-    }
-    if (value->kind == ExpressionKind::Scalar && value->name == "unhex") {
-        require(value->children.size() == 1, "Catalyst ingress UNHEX requires one operand");
-        auto child = scalar(value->children[0], visible);
-        require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
-            "Catalyst ingress UNHEX requires plain VARCHAR");
-        const c::AnnotatedType text(d::LogicalType::VARCHAR);
-        auto validator = bind_native_query_builtin(connection_, "REGEXP_FULL_MATCH", {text, text});
-        auto decoder = bind_native_query_builtin(connection_, "UNHEX", {text});
-        require(is_native_full_match_function(*validator) && is_native_unhex_function(*decoder),
-            "Catalyst ingress UNHEX requires native validation and decoding signatures");
-        // Guard decoding so malformed hex yields NULL without masking input errors.
-        consume_entries(4);
-        auto pattern = c::NodeFactory<c::Literal>::make(access, d::Value("[0-9A-Fa-f]*"));
-        auto valid = c::NodeFactory<c::ApplyFunctionExpression>::make(access, validator,
-            c::Expression::Children{child, pattern});
-        auto decoded = c::NodeFactory<c::ApplyFunctionExpression>::make(access, decoder,
-            c::Expression::Children{child});
-        auto null = c::NodeFactory<c::Literal>::make(access, d::Value(d::LogicalType::BLOB));
-        return c::NodeFactory<c::If>::make(access, valid, decoded, null);
     }
     if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
         require(value->children.size()==1,"Catalyst ingress text length requires one operand");

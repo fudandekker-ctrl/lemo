@@ -20,6 +20,7 @@
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
+#include <core_functions/scalar/blob_functions.hpp>
 #include <core_functions/scalar/math_functions.hpp>
 #include <core_functions/scalar/string_functions.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -407,12 +408,12 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Divide, "DIVIDE", 2, 2},
     {Id::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2},
     {Id::LambdaIndex, "LAMBDA_INDEX", 1, 1, udf::domains(Domain::Int64, Domain::ZeroBasedIndex)},
-    {Id::EncodeUtf8, "ENCODE_UTF8", 1, 1, udf::domains(Domain::Text)},
-    {Id::DecodeUtf8, "DECODE_UTF8", 1, 1, udf::domains(Domain::Binary)},
+    {Id::EncodeUtf8, "ENCODE_UTF8", 1, 1},
+    {Id::DecodeUtf8, "DECODE_UTF8", 1, 1},
     {Id::Hex, "HEX", 1, 1},
-    {Id::Bin, "BIN", 1, 1, udf::domains(Domain::Int64)},
+    {Id::Bin, "BIN", 1, 1},
     {Id::MakeDate, "MAKE_DATE", 3, 3, udf::domains(Domain::Int64)},
-    {Id::Unhex, "UNHEX", 1, 1, udf::domains(Domain::Text)},
+    {Id::Unhex, "UNHEX", 1, 1},
     {Id::FullMatch, "REGEXP_FULL_MATCH", 2, 2, udf::domains(Domain::Text)},
     {Id::ReverseCodepoints, "REVERSE_CODEPOINTS", 1, 1},
     {Id::NormalizeDate, "NORMALIZE_DATE_TEXT", 1, 1},
@@ -474,11 +475,22 @@ constexpr MappedScalar replace_overloads[] = {
         {{Param::PlainText, Param::PlainText, Param::PlainText}, ScalarResult::PlainText}, strict_text}};
 constexpr MappedScalar reverse_overloads[] = {
     {single_function_family<duckdb::ReverseFun::GetFunction>, unary_text, strict_text}};
+constexpr ScalarSignature text_to_blob{{Param::PlainText}, ScalarResult::PlainBlob};
+constexpr ScalarSignature blob_to_text{{Param::PlainBlob}, ScalarResult::PlainText};
+constexpr ScalarSignature bigint_to_text{{Param::PlainBigInt}, ScalarResult::PlainText};
+constexpr MappedScalar encode_utf8_overloads[] = {
+    {single_function_family<duckdb::EncodeFun::GetFunction>, text_to_blob, strict_text}};
+constexpr MappedScalar decode_utf8_overloads[] = {
+    {duckdb::DecodeFun::GetFunctions, blob_to_text, fallible_text}};
 constexpr MappedScalar hex_overloads[] = {
     {duckdb::HexFun::GetFunctions, unary_text, strict_text},
-    {duckdb::HexFun::GetFunctions, {{Param::PlainBlob}, ScalarResult::PlainText}, strict_text},
-    {duckdb::HexFun::GetFunctions, {{Param::PlainBigInt}, ScalarResult::PlainText}, strict_text},
+    {duckdb::HexFun::GetFunctions, blob_to_text, strict_text},
+    {duckdb::HexFun::GetFunctions, bigint_to_text, strict_text},
 };
+constexpr MappedScalar bin_overloads[] = {
+    {duckdb::BinFun::GetFunctions, bigint_to_text, strict_text}};
+constexpr MappedScalar unhex_overloads[] = {
+    {single_function_family<duckdb::UnhexFun::GetFunction>, text_to_blob, fallible_text}};
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", MappedOverloads{like_overloads}}},
     {Id::NotLike, {"not_like_escape", MappedOverloads{not_like_overloads}}},
@@ -506,12 +518,12 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::Direct, K::LambdaIndexDirect}, {Domain::ZeroBasedIndex}},
     {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::SubtractOne, K::LambdaIndexSubtractOne},
         {Domain::Int64}},
-    {Id::EncodeUtf8, {"encode", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
-    {Id::DecodeUtf8, {"decode", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Binary}},
+    {Id::EncodeUtf8, {"encode", MappedOverloads{encode_utf8_overloads}, K::Catalog}},
+    {Id::DecodeUtf8, {"decode", MappedOverloads{decode_utf8_overloads}, K::Catalog}},
     {Id::Hex, {"hex", MappedOverloads{hex_overloads}, K::Catalog}},
-    {Id::Bin, {"bin", CatalogResult{Type::VARCHAR}, K::Catalog}, {Domain::Int64}},
+    {Id::Bin, {"bin", MappedOverloads{bin_overloads}, K::Catalog}},
     {Id::MakeDate, {"make_date", CatalogResult{Type::DATE}, K::Catalog}, {Domain::Int64}},
-    {Id::Unhex, {"unhex", CatalogResult{Type::BLOB}, K::Catalog}, {Domain::Text}},
+    {Id::Unhex, {"unhex", MappedOverloads{unhex_overloads}, K::Catalog}},
     {Id::FullMatch, {"regexp_full_match", CatalogResult{Type::BOOLEAN}, K::Catalog}, {Domain::Text}},
     {Id::ReverseCodepoints, {"reverse_codepoints", codepoint_reverse_template, K::Expression}},
     {Id::NormalizeDate, {"normalize_date_text", date_text_normalization_template, K::Expression}},
@@ -536,8 +548,7 @@ const ScalarProvider &select_scalar_provider(duckdb::Connection &connection, con
 }
 Domain scalar_domain(Id id, const std::vector<catalyst::AnnotatedType> &types) {
     switch (id) {
-    case Id::EncodeUtf8: case Id::DecodeUtf8: case Id::Bin:
-    case Id::MakeDate: case Id::Unhex: case Id::FullMatch: case Id::LambdaIndex:
+    case Id::MakeDate: case Id::FullMatch: case Id::LambdaIndex:
         if (!types.empty()) {
             const auto &first = types.front().native_type;
             for (const auto &type : types)
@@ -975,35 +986,39 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_query
     throw std::invalid_argument("unknown query scalar UDF");
 }
 
-bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &function) {
+static bool is_mapped_catalog_function(const catalyst::NativeScalarFunction &function, Id id) {
     const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->implementation() == ScalarId::EncodeUtf8 &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR)} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
-}
-
-bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->implementation() == ScalarId::DecodeUtf8 &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BLOB)} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
-}
-
-bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    if (!native || native->implementation() != ScalarId::Hex ||
-        !(native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR))) return false;
+    if (!native || native->implementation() != id || native->kernel() != K::Catalog) return false;
     const auto types = native->input_types();
-    for (const auto &entry : hex_overloads)
-        if (entry.signature.cost(types, ScalarMatch::Exact)) return true;
+    for (const auto &entry : physical_udfs) {
+        if (entry.logical != id || entry.provider.kernel != K::Catalog) continue;
+        const auto *overloads = std::get_if<MappedOverloads>(&entry.provider.binder);
+        if (!overloads) continue;
+        for (const auto &candidate : *overloads)
+            if (candidate.signature.cost(types, ScalarMatch::Exact) &&
+                    native->result_type() == catalyst::AnnotatedType(candidate.signature.native_result())) return true;
+    }
     return false;
 }
 
+bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &function) {
+    return is_mapped_catalog_function(function, Id::EncodeUtf8);
+}
+
+bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &function) {
+    return is_mapped_catalog_function(function, Id::DecodeUtf8);
+}
+
+bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
+    return is_mapped_catalog_function(function, Id::Hex);
+}
+
 bool is_native_bin_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    return native && native->implementation() == ScalarId::Bin &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BIGINT)} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
+    return is_mapped_catalog_function(function, Id::Bin);
+}
+
+bool is_native_unhex_function(const catalyst::NativeScalarFunction &function) {
+    return is_mapped_catalog_function(function, Id::Unhex);
 }
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_codepoint_reverse(duckdb::Connection &connection) {
@@ -1042,14 +1057,6 @@ bool is_native_make_date_function(const catalyst::NativeScalarFunction &function
     return native && native->implementation() == ScalarId::MakeDate &&
         native->input_types() == std::vector<catalyst::AnnotatedType>{integer, integer, integer} &&
         native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::DATE);
-}
-
-bool is_native_unhex_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
-    return native && native->implementation() == ScalarId::Unhex &&
-        native->input_types() == std::vector<catalyst::AnnotatedType>{text} &&
-        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
 }
 
 bool is_native_full_match_function(const catalyst::NativeScalarFunction &function) {
@@ -1382,8 +1389,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Snapshot:
         case ScalarId::Count:
             throw std::invalid_argument("invalid persisted scalar UDF identity");
-        case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8:
-        case ScalarId::Bin: case ScalarId::MakeDate: case ScalarId::Unhex: case ScalarId::FullMatch:
+        case ScalarId::MakeDate: case ScalarId::FullMatch:
         case ScalarId::ReverseCodepoints: case ScalarId::NormalizeDate: case ScalarId::FormatDate:
             // Rebuilt from the typed provider and compared with the complete
             // original snapshot above, including dialect, children and result.
@@ -1401,6 +1407,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         case ScalarId::Left: case ScalarId::Right: case ScalarId::Reverse:
         case ScalarId::Lpad: case ScalarId::Rpad: case ScalarId::Replace:
         case ScalarId::Repeat: case ScalarId::Instr: case ScalarId::Hex:
+        case ScalarId::EncodeUtf8: case ScalarId::DecodeUtf8: case ScalarId::Bin: case ScalarId::Unhex:
         case ScalarId::Trim: case ScalarId::Ltrim: case ScalarId::Rtrim:
             throw std::invalid_argument("missing scalar argument mapping");
         }
