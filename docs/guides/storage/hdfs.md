@@ -8,9 +8,9 @@
 
 含原生写入依赖的构建使用 `python3 scripts/prepare_dev.py --with-hdfs-writer`。依赖固定为社区 `duckdb-hdfs` 提交 `3fb20ef426a65b78c620ba79a8c23da6d8d45bc2` 的 Rust 客户端桥接、其 Cargo.lock 固定的 `hdfs-native` 提交 `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72`，以及工作区内的 Rust 1.88.0 工具链；DuckDB 保持 2.0.0。只接入编码字节写入，不加载社区的元信息 SQL 函数或替换现有读取后端。
 
-在 `cluster` 且结果根为 HDFS 时，含该依赖的 Worker 默认使用 native 写入；`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=native` 显式要求此能力，未构建则拒绝启动。`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=webhdfs` 保留先本地封存、选中后上传的兼容路径；未包含可选依赖且未显式要求 native 的旧部署仍走兼容路径。RPC 地址由 `LEMO_STORAGE_HDFS_RPC_ENDPOINT=host:port` 指定，逻辑 namespace、WebHDFS 清理端点及用户沿用现有配置；需要额外 Hadoop 配置时使用独立的 `HADOOP_CONF_DIR`。
+在 `cluster` 且结果根为 HDFS 时，含该依赖的 Worker 默认使用 native 写入；`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=native` 显式要求此能力，未构建则拒绝启动。`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=webhdfs` 保留先本地封存、选中后上传的兼容路径；未包含可选依赖且未显式要求 native 的旧部署仍走兼容路径。两种方式都需要 Worker 配置 WebHDFS 清理端点，见[任务执行配置](#任务执行配置)。额外 Hadoop 配置使用独立的 `HADOOP_CONF_DIR`。
 
-Master 通过 Task75 的 `result_port` 明确 SELECT 最终输出端口。只有该端口由 DuckDB 原生 Parquet writer 直接写入独占 HDFS 候选文件，没有本地 Parquet 数据副本；本地仍有候选清单、Shuffle、Broadcast、spill 和日志。写入必须关闭成功才能形成候选回执，Master 仍选择唯一有效 Attempt；RetainResult 只固定已选候选，不重新编码或上传。消费仍校验完整 SHA256，再走既有原生读取和有界结果批次。
+原生写出时，Master 通过 [`TaskSpec`](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp) 的 `result_port` 指定 SELECT 最终输出端口。只有该端口由 DuckDB 原生 Parquet writer 直接写入独占 HDFS 候选文件，没有本地 Parquet 数据副本；本地仍有候选清单、Shuffle、Broadcast、spill 和日志。写入必须关闭成功才能形成候选回执，Master 仍选择唯一有效 Attempt；RetainResult 只固定已选候选，不重新编码或上传。消费仍校验完整 SHA256，再走既有原生读取和有界结果批次。
 
 Worker 候选所有者在派发 CREATE 前登记责任，`overwrite=false`；已存在的文件不能被覆盖或由本次失败清理删除。候选按实际编码字节占用独立 8 GiB/4096 条预算，已选结果继续受原保留预算约束。CREATE 前先检查已存在对象；CREATE 在连接重试与 NameNode 切换两层均禁止自动重发，其他操作沿用原重试。CREATE 派发后发生未知错误时，不推断本次未创建，也不凭文件存在删除它：继续保留责任，需取得所有权证据或由操作者处理独占前缀。原生调用取消只让对应 Task 退出等待，在途 RPC 持有独立字节和候选责任，排空后再由现有 reaper 删除。固定原生客户端的发送、ACK 与心跳子任务在错误出口均须中断并等待退出，不能以丢弃 JoinHandle 当作排空。未选中候选未排空或删除失败时 Query 保持 draining；已交付结果租约独立于 Query 关闭。全部产物/结果/传输读者退出、删除成功后才归还相应额度。
 
@@ -85,15 +85,22 @@ HdfsReadSession::request_stop() 永久停止本会话的后端请求；析构撤
 
 ## 任务执行配置
 
-每个执行进程配置以下环境变量（不会写入任务协议）：
+在实际读取 HDFS 的进程中分别配置环境，包括访问仓库的 metastore、执行读取的 Master 和 Worker。任务协议只传逻辑 URI。下例使用[默认 libhdfspp 后端](#libhdfspp-默认读取后端)，把示例 IPv4 地址换成可达的 NameNode RPC 地址。
 
 ```sh
-export LEMO_STORAGE_HDFS_RPC_ENDPOINT=192.0.2.10:8020
-# 使用 WebHDFS 兼容读取或需要 WebHDFS 结果清理时配置：
-# export LEMO_STORAGE_HDFS_WEB_ENDPOINT=http://namenode:9870
 export LEMO_STORAGE_HDFS_AUTHORITY=warehouse
 export LEMO_STORAGE_HDFS_USER=reader
+export LEMO_STORAGE_HDFS_RPC_ENDPOINT=192.0.2.10:8020
 ```
+
+选择 WebHDFS 兼容读取时，保留同一 authority 和用户，并设置以下两项。仅配置 Web 端点不会切换[读取后端](../../../modules/storage/files/src/hdfs_read_backend.cpp)。
+
+```sh
+export LEMO_STORAGE_HDFS_READ_BACKEND=webhdfs
+export LEMO_STORAGE_HDFS_WEB_ENDPOINT=http://namenode:9870
+```
+
+**读、写和清理分别配置。** 在 HDFS 上保留 SELECT 结果时，即使用原生读写，Worker 也要设置 `LEMO_STORAGE_HDFS_WEB_ENDPOINT` 供[候选文件清理](../../../modules/cluster/worker/src/hdfs_results.cpp)使用。原生写入优先使用 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`，未指定时使用结果 URI 的 authority。只需 WebHDFS 清理时，保持读取后端不变。结果写入由 `LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND` 选择，受管表写入另见 [HDFS 内表 warehouse](../tables/internal.md#hdfs-内表-warehouse)。
 
 TaskInput.uri 使用 `hdfs://warehouse/data/part.parquet`，path 为空、bytes 为 0；由精确 Schema 约束的任务读取。一个进程目前只映射一个 authority。USER 可省略；不支持 Kerberos。HDFS-only Task 扫描使用原生文件系统，不读取或校验 S3 凭据；HDFS-only FileIO 与结果读取也不激活 httpfs；原生依赖取消适配及构建来源见[S3 读取取消](s3.md#读取取消)。混合来源任务分别配置所需读取器。
 
@@ -142,7 +149,9 @@ psql "$LEMO_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
 
 
-Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--master-catalog-table` 是 Catalog 表身份定位；参数存在不证明每种 Catalog/存储组合都能读取。本地来源同样采用 metastore 内表和标准初始化。HDFS 业务表写入仍按本文开头的支持边界处理，普通 SELECT 的临时结果保留走独立合同。
+[外部 Iceberg 目录](../tables/external-catalog.md#用-sql-读取和写入)可通过 `iceberg-hadoop-hdfs` 发现 HDFS 仓库中的表，也可通过 REST 或静态索引定位。外部表只读，写入目标须为受管内表。
+
+旧 Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--master-catalog-table` 是 Catalog 表身份定位；参数存在不证明每种 Catalog/存储组合都能读取。本地来源同样采用 metastore 内表和标准初始化。HDFS 业务表写入仍按本文开头的支持边界处理，普通 SELECT 的临时结果保留走独立合同。
 
 旧独立 Iceberg CLI 验证脚本已随入口退役，其 Catalog 空/非空表构造、结果比对及 WebHDFS Worker RPC 取消夹具也已退出当前测试程序。过去的验证不作为当前制品覆盖；不得从保留的生产 Catalog/回填 API 推断这条旧 CLI 链路仍在执行。
 
@@ -167,7 +176,7 @@ Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 
 
 HDFS 默认读取部署须使用 `python3 scripts/prepare_dev.py --with-hdfspp` 构建；不含 SDK 的构建仍可用于非 HDFS 工作负载或显式 WebHDFS 读取。统一 runner 按固定来源准备 checkout 自己的 `.deps/test-runner/hdfspp-3.4.2`；`--hdfspp-root` 是经过来源校验的只读覆盖，`--hdfspp-archive-cache` 仅复用校验一致的下载归档。SDK 是 Hadoop 3.4.2 内的 libhdfspp（其库自身版本号为 0.1.0），不是 JNI libhdfs，也不引入 JVM。来源固定为 Hadoop commit `84e8b89ee2ebe6923691205b9e171badde7a495c`，依赖 Boost 1.84.0、上游测试固定的 GoogleTest commit `703bd9caab50b139428cea1aaff9974ebee5742e`，SHA256 由 `scripts/bootstrap_hdfspp.py` 唯一维护。Protobuf 复用既有校验过的 gRPC 前缀；部署包校验 SDK 收据并携带来源及许可。
 
-运行配置示例（作用于执行读取的 master、Worker 或独立工具；第一项可省略）：
+运行配置示例（作用于执行读取的 metastore、Master、Worker 或独立工具；第一项可省略）：
 
 ```text
 LEMO_STORAGE_HDFS_READ_BACKEND=libhdfspp

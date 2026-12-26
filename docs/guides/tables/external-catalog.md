@@ -14,24 +14,32 @@
 
 源目录、元信息和数据文件属于外部系统。挂接、卸载、删除内表和内表 GC 均不获得外部数据的管理权。外部写入、表 DDL、HMS 与 JDBC Catalog 未开放。
 
-使用现有 ASCII 大小写敏感名称规则，发现仅列举合法名称的直接子目录，跳过符号链接；直接访问符号链接 namespace/table 或 metadata/.hoodie 目录明确拒绝。挂接时将可访问的 warehouse 保存为规范化绝对路径。Catalog 列表/配置描述不要求远端可用，库表发现与 refresh 要求源目录可访问；不可达返回 IO，不能返回空列表或 exists=false。存在性按来源标记判断，格式能力或详细定义是否合法由 describe 明确报告。
+本地 Hadoop 和 Hudi 目录使用现有 ASCII 大小写敏感名称规则，发现仅列举合法名称的直接子目录，跳过符号链接；直接访问符号链接 namespace/table 或 metadata/.hoodie 目录明确拒绝。挂接时将可访问的 warehouse 保存为规范化绝对路径。
+
+Catalog 列表/配置描述不要求远端可用，库表发现与 refresh 要求源目录可访问；不可达返回 IO，不能返回空列表或 exists=false。存在性按来源标记判断，格式能力或详细定义是否合法由 describe 明确报告。
 
 ## 用 SQL 读取和写入
 
-先给 metastore、Master 与 Worker 配置同一来源的读权限。本地路径须在这些进程中指向相同文件。HDFS 使用现有 nameservice 与 RPC 配置，也可显式配置 WebHDFS。S3 复用现有对象存储配置。仓库 URI 精确到目录，末尾不加斜杠。不同来源使用独立别名。
+先给 metastore、Master 与 Worker 配置同一来源的读权限。本地路径须在这些进程中指向相同文件。[HDFS](../storage/hdfs.md#任务执行配置) 默认使用 libhdfspp，也可显式选择 WebHDFS。[S3](../storage/s3.md#配置) 需要为读取元信息的 metastore 配置凭据。仓库 URI 精确到目录，末尾不加斜杠。以下 SQL 只使用 `lake`。若需要额外挂接 `sales`，先配置 [REST 服务](#rest-与固定发布)。
 
 ```sh
 lemo metadata-catalog HOST:PORT attach lake iceberg-hadoop-hdfs hdfs://warehouse/iceberg attach-lake
-lemo metadata-catalog HOST:PORT attach sales iceberg-rest s3://bucket/warehouse attach-sales
+# lemo metadata-catalog HOST:PORT attach sales iceberg-rest s3://bucket/warehouse attach-sales
 lemo metadata-namespace HOST:PORT create local business create-business
 ```
 
-启动 Master 时指定 `--master-metadata-endpoint HOST:PORT`、`--master-catalog-table sales_input=lake.tpcds.store_sales` 和 `--master-managed-namespace business=local.business`，并按现有部署流程授权 PG 角色。通过 PG 的 bind 命令或下面的函数创建映射。函数返回的 DDL 需由同一数据库执行，psql 可用 `\gexec`。示例假定已通过受管 DDL 创建列顺序和类型匹配的两张目标表。
+启动 Master 时指定 `--master-metadata-endpoint HOST:PORT`、`--master-catalog-table sales_input=lake.tpcds.store_sales` 和 `--master-managed-namespace business=local.business`，并按现有部署流程授权 PG 角色。
+
+用 [PG bind 命令](../deployment/frontend.md#一次部署常驻运行)或以下 SQL 创建映射，二选一。调用 [`lemo_source_ddl`](../../../modules/frontend/postgres/src/pg/resident.c) 需要 PG 超级用户权限。函数返回建外部表的 DDL，psql 通过 `\gexec` 在同一数据库执行。
 
 ```sql
-CREATE SCHEMA external_tpcds;
-CREATE SCHEMA business;
+CREATE SCHEMA IF NOT EXISTS external_tpcds;
 SELECT pg_catalog.lemo_source_ddl('external_tpcds','store_sales','sales_input') \gexec
+```
+
+映射建好后，用有读写权限的业务角色执行以下 SQL。示例假定已通过受管 DDL 创建列顺序和类型匹配的 `business.store_sales` 和 `business.keys`。两条 INSERT 独立提交，第二条会扫描第一张目标表中所有符合条件的行，包括先前写入的行。
+
+```sql
 INSERT INTO business.store_sales SELECT * FROM external_tpcds.store_sales;
 INSERT INTO business.keys SELECT CAST(ss_item_sk + 1 AS BIGINT)
 FROM business.store_sales WHERE ss_item_sk IS NOT NULL;
@@ -41,7 +49,7 @@ FROM business.store_sales WHERE ss_item_sk IS NOT NULL;
 
 `iceberg-rest` 从 metastore 环境变量 `LEMO_METADATA_ICEBERG_REST_ENDPOINT` 取得服务根地址（HTTPS，无尾斜杠，不含 /v1，测试可用 HTTP 127.0.0.1）。可将 `LEMO_METADATA_ICEBERG_REST_TOKEN_FILE` 指向进程可读的私有 Bearer token 文件。调用 v1/config，传入挂载的 warehouse URI，采用返回的 prefix，分页列举单层 namespace 和表，通过 LoadTable 取得 metadata-location。只使用预配置的存储权限，暂不支持 OAuth 令牌交换、临时凭证下发或服务端跳转。要求表位置位于仓库内，元信息位于表的 metadata/ 下。版本选择以 URI 摘要定位，再校验完整 URI、UUID 和 snapshot，历史引用必须仍在当前定义或 metadata-log 中。
 
-`iceberg-static` 供不可变的本地、HDFS 或 S3 发布目录使用。发布方在仓库根写入下列 Lemo 索引，引用标准 Iceberg 元信息。每次换版发布新目录并重新挂接。不要原地改写已发布文件。
+`iceberg-static` 供不可变的本地、HDFS 或 S3 发布目录使用。发布方在仓库根目录的 `catalog.json` 中写入下列索引，引用标准 Iceberg 元信息。每次换版发布新目录并重新挂接。不要原地改写已发布文件。
 
 ```json
 {"tables":[{"namespace":"tpcds","name":"store_sales","metadata-location":"s3://bucket/warehouse/tpcds/store_sales/metadata/v1.metadata.json"}]}
@@ -95,11 +103,17 @@ python3 scripts/demo_external_catalog.py \
 
 ## Iceberg 定位与版本
 
-调用原生 iceberg-cpp TableMetadataUtil 读取文件，直接映射 Schema 与 PartitionSpec；不维护第二份定义。沿 HadoopTableOperations 的版本提示与后继探测方式定位：必须存在可解析的正整数 version-hint.text 和对应 vN.metadata.json，然后检查连续后继版本，使用最新连续已发布文件。允许提示滞后，不枚举 UUID 文件挑选最大值；准备中的 UUID 临时文件不会变成当前版本。
+调用原生 iceberg-cpp TableMetadataUtil 读取文件，直接映射 Schema 与 PartitionSpec；不维护第二份定义。`source_identity` 是原生表 UUID，`definition_version` 是元信息文件 URI，snapshot 对应原生快照。revision 的含义由[连接器](../../../modules/catalog/metastore/src/external_catalog.cpp)决定。
 
-Iceberg Hadoop 连接器只接受未压缩 JSON。没有 hint、压缩当前/后继版本、缺失提示版本均明确失败，不回退为另一种目录，不静默使用旧版本。未实现原生 HadoopTableOperations 缺失 hint 时的目录恢复分支。当前 revision 是 Hadoop metadata 文件版本，snapshot 是原生 snapshot，两者分开。source_identity 是原生 table UUID，definition_version 是对应不可变文件 URI；分区规格描述不授权扫描或写入。
+- Hadoop 使用 metadata 文件版本号。必须有正整数 `version-hint.text` 和对应的 `vN.metadata.json`，再向后探测连续版本。允许提示滞后，不按 UUID 文件名挑选版本。
+- REST 由定义 URI 的摘要计算 revision，按[当前定义或保留的历史定义](#rest-与固定发布)核对完整 URI。
+- 静态目录的 revision 固定为 1。固定读取还要匹配索引中的完整 `metadata-location`，不能只比较 revision。
+
+Iceberg Hadoop 连接器只接受未压缩 JSON。没有 hint、压缩当前/后继版本、缺失提示版本均明确失败，不回退为另一种目录，不静默使用旧版本。未实现原生 HadoopTableOperations 缺失 hint 时的目录恢复分支。分区规格描述不授权扫描或写入。
 
 ## Hudi 原生描述与身份限制
+
+`hudi-cow-local` 只提供发现和当前定义描述，拒绝指定历史版本或请求扫描。独立的 [`hudi-read`](open-tables.md#固定读取的实现与成本) 可生成固定读取记录，不能用于 PG 绑定。
 
 Hudi 连接器通过固定 Hudi 1.0.2 bridge 的 `describe TABLE OUTPUT` 读取 hoodie.properties、active completed timeline 和 commit Schema；空表使用原生创建 Schema。缺少 Schema 明确拒绝，不能退回读取 Parquet footer。pending action、非 COW、非表版本 8、分区表和既有不支持类型明确拒绝。调用使用参数数组启动已部署 Java launcher，不运行 Python/Maven，不拼接 shell 命令；bridge 超过 30 秒返回 IO。
 

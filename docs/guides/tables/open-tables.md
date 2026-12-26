@@ -6,8 +6,8 @@
 
 | 来源 | 当前入口 | 保证与限制 |
 |---|---|---|
-| 普通 Parquet | 常驻 master 登记来源后通过 PG 查询 | 固定显式输入，执行 SELECT，生成结果；可发布到一个不存在的新文件。无表级 append/overwrite、快照或多文件事务承诺 |
-| Hudi | 原生读取/写入适配 API，以及 `hudi-status/resume/abort` 管理命令 | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者、bulk insert；非 PG 直接 DML |
+| 普通 Parquet | 用 `cluster-import-files` 导入受管内表，再通过 PG 查询 | 文件清单只用于这次导入。底层单文件发布只写不存在的新文件，不提供表级 append/overwrite、快照或多文件事务 |
+| Hudi | 外部目录发现和描述、独立建表与固定读取命令、已有写入的状态查询与恢复 | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者。Java bridge 支持 bulk insert，PG 不直接读写 Hudi |
 
 Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行业务写入。独立 Spark 3.5.7 + Hudi 1.0.2 仅作为互操作测试 oracle。源版本调研基线为 `release-1.0.2` / `2abfbc14032ccf4aeb1dea34ed3a05cb1f9f00b3`；运行依赖使用 Maven 发布制品。
 
@@ -27,11 +27,11 @@ Maven 地址在 `modules/catalog/adapters/hudi/settings.xml`，版本在两个 `
 
 oracle 仅供互操作测试；`hudi_oracle_session` 自检只用受控进程替身核对会话所有权和超时，不启动 JVM，也不证明 Hudi 数据互操作。旧 `file_tables` / `hudi_cow` / `hudi_distributed` SQL 编排入口已退出，不能通过重新配置旧测试名恢复产品能力。保留的场景与测试选择见本页末尾及[统一入口](../../testing/runner.md)。
 
-普通 Parquet 查询使用常驻 master 的来源注册和 PG 映射，见[SQL 指南](../sql.md)。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT；旧独立 SQL 命令的 `--alias` 等参数不属于当前管理接口。
+Master 的来源参数绑定目录表或受管命名空间，不能直接登记普通 Parquet 路径。已有文件按[批量 Parquet 初始化](internal.md#批量-parquet-初始化)导入，查询见[SQL 指南](../sql.md)。[外部 Hudi 目录](external-catalog.md#hudi-原生描述与身份限制)可以描述表，但不接受固定版本请求或扫描。
 
 ## 使用
 
-独立 `file-sql` / `hudi-sql` 及直接指定 Worker 的派发入口已退役。业务 SQL 只通过常驻 master；保留的表格式 API、原生写入回调和管理命令不等于已经补齐这些来源的常驻 SQL 接入。
+独立 `file-sql` / `hudi-sql`、`--alias` 和直接指定 Worker 的派发入口已退役。业务 SQL 通过常驻 Master 执行。
 
 文件表的底层读写 API 继续保留；当前没有接受文件清单或 Worker 地址的独立 SQL 命令。源文件在查询期间须保持不变，文件发布本身不代表表事务提交。
 
@@ -57,9 +57,9 @@ export LEMO_STORAGE_HUDI_BRIDGE_PATH="$HUDI_DIR/run"
 
 ## 固定读取的实现与成本
 
-适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
+首次生成记录时，适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
 
-保留的读取适配 API 直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹。原生编译在注册固定来源时以物理 Schema 建立代理，再用结构化列投影恢复用户字段顺序、名称和类型；PG 与 SQL 始终使用用户 Schema。布局只在编译时注入，序列化片段保留物理输入及普通投影，Worker 继续逐文件严格核对完整物理列名和类型。历史非原生保存计划沿用编译后的类型化输入投影。`_hoodie_*` 不进入 SQL 可见 Schema；不改变任务协议、Worker 算子或 receipt/提交权威。
+`hudi-read` 在 `.wire` 中分别写出用户 Schema、物理 Schema 和原生 COW Parquet 文件清单，最多 10000 个文件。复用记录时校验表路径、配置摘要和原文件，不重新选择最新 instant。历史 SQL 原型曾在编译时按物理 Schema 注册来源，再用投影恢复用户列，隐藏 `_hoodie_*` 元字段。当前管理命令到生成读取记录为止。
 
 读取记录路径由 `hudi-read TABLE RECEIPT` 的调用方指定，对应 `.wire` 使用 `LEMO_HUDI_READ 2`，不生成 `.data/` 用户列副本。已有记录由适配 API 校验后复用；旧 SQL 命令的 `--read-receipt` 参数不作为当前调用方式。重试应沿固定清单，不重新解析 latest。文件 SHA-256 仍会读取原文件字节，不表示零拷贝、无预读或正式 SQL 接入已经完成。
 
@@ -67,19 +67,19 @@ export LEMO_STORAGE_HUDI_BRIDGE_PATH="$HUDI_DIR/run"
 
 ## 写入、确认与恢复
 
-保留的原生 bulk insert 适配将调用方提供的 Parquet 输入转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`；单次最多 100000 行，显式检查记录及全局错误。旧 SQL 编排曾先生成单个 `result.parquet`，其 `--write bulk-insert` 参数已随独立 SQL 入口退役，不是当前常驻 PG 写入能力。
+Java bridge 的 `write TABLE OPDIR OP INPUT` 将调用方提供的 Parquet 输入转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`；单次最多 100000 行，显式检查记录及全局错误。旧 SQL 编排曾先生成单个 `result.parquet`，其 `--write bulk-insert` 参数已随独立 SQL 入口退役，不是当前常驻 PG 写入能力。
 
-原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。适配进程由匹配版本的 Hudi bridge launcher 启动，等待标准输入的一行 `commit`；原生 API 调用方负责该交接，不能据此推导已退役的 SQL 写入命令仍可用。提交成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
+`lemo` 没有发起新写入的 `hudi-write` 命令。处理已有操作时，先查询状态。确认原 Java 进程已退出后，再根据目标选择恢复或放弃。下表中的 `TABLE` 和 `OPDIR` 分别指原表目录和含 `operation.properties` 的原操作目录。
 
-```sh
-./build/test-runner/lemo hudi-status /absolute/orders /absolute/original-job/hudi-operation
-./build/test-runner/lemo hudi-resume /absolute/orders /absolute/original-job/hudi-operation
-./build/test-runner/lemo hudi-abort /absolute/orders /absolute/original-job/hudi-operation
-```
+| 命令 | 行为 |
+|---|---|
+| `lemo hudi-status TABLE OPDIR` | 只查询。返回 `committed=INSTANT`、`rolledback=INSTANT` 或 `unresolved=本地状态`。已回滚只表示该次尝试已撤销。 |
+| `lemo hudi-resume TABLE OPDIR` | 已提交则确认原结果。可恢复的未提交操作先处理旧尝试，再校验保留的输入，沿用操作身份创建新 instant 并提交。不会重新执行 SQL。 |
+| `lemo hudi-abort TABLE OPDIR` | 已提交则拒绝。否则在确认旧尝试已回滚或没有待处理的 instant 后，将逻辑操作标为 `aborted`，此后不能恢复写入。 |
 
-恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。原生 completed rollback metadata 确认某次尝试已回滚时，status 可返回 `rolledback=INSTANT`，它不表示整个逻辑操作已放弃。
+**执行 `hudi-resume` 可能直接提交数据。** [管理命令](../../../modules/application/src/open_table_execution.cpp)在启动 Java 前就为子进程的标准输入写好一行 `commit`。[Java Writer](../../../modules/catalog/adapters/hudi/src/main/java/org/lemo/hudi/Main.java) 保存 `ready` 后在同一存活客户端上读取该命令并提交，无需手工输入。提交后必须从原生 completed commit metadata 重新确认操作 ID 和请求摘要。
 
-原执行已退出时，resume 根据 pending instant、原生 pending rollback plan 或 completed rollback metadata 决定继续原生回滚还是确认已回滚，然后从保留输入生成新原生 instant，沿用逻辑操作身份。回滚已完成但本地记录未更新时，不再仅因旧 pending instant 消失而停在 Unknown。不是复用旧 WriteStatus 的跨进程续交，不重新计算 SQL。已提交操作拒绝 abort；输入、操作记录或原生证据丢失则停止，不能换身份盲目重放。原生 rollback 入口在该版本已 deprecated，后续升级须重新验证。
+恢复先查 active/archived timeline，当前 head 前进不会触发重复插入。对尚未确认提交的旧 instant，依据 pending instant、pending rollback plan 或 completed rollback metadata 执行或确认回滚。证据不足时保留现场，不能凭本地状态或超时判定失败。恢复不会跨进程复用旧 WriteStatus。原生 rollback 入口在该版本已 deprecated，后续升级须重新验证。
 
 计算输出、操作记录、表内操作目录登记和读记录均须保留。适配不实现广泛 orphan 删除，也不回收原生文件。CLI 的 Ctrl-C/断线不代表原生写入被撤销；确认 Java 进程已退出后再恢复，状态以原生证据为准。
 
@@ -87,7 +87,7 @@ export LEMO_STORAGE_HUDI_BRIDGE_PATH="$HUDI_DIR/run"
 
 静态 Worker 列表与 `hudi-dispatch` 协调入口已删除，不再提供独立的分布式 SQL 写入命令。历史原型与验证边界见[原工作项](../../work-items/hudi-distributed-writer.md)，不能作为当前部署操作指南。
 
-原生表输出回调和管理 API 保留。对历史操作，status/abort 继续按原生持久证据确认；未完成的旧分布式操作不重新调度或恢复执行，resume 会明确拒绝。已确认提交的回执仍是确认依据，不能因查询入口退役而删除操作现场。
+对历史操作，status/abort 继续按原生持久证据确认；未完成的旧分布式操作不重新调度或恢复执行，resume 会明确拒绝。已确认提交的回执仍是确认依据，不能因查询入口退役而删除操作现场。
 
 ## 未完成功能与待验证事项
 
@@ -95,7 +95,7 @@ export LEMO_STORAGE_HUDI_BRIDGE_PATH="$HUDI_DIR/run"
 
 | 事项 | 当前状态 | 后续完成条件 |
 |---|---|---|
-| 常驻 Catalog/PG 入口 | 普通 Parquet 可显式注册后通过 PG 查询；Hudi 尚无常驻 Catalog 自动绑定或 PG 直接读写入口 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
+| 常驻 Catalog/PG 入口 | 普通 Parquet 导入内表后可通过 PG 查询。外部 Hudi 只有发现和描述能力 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
 | 物理多机及远端存储 | Hudi 仅同机共享绝对路径；本地文件锁不能外推成跨机器围栏 | 选定存储与原生锁/协调机制，处理旧 Worker 活写、网络分区及提交未知，原生引擎复验 |
 | 正式写入交接 | 旧分布式 SQL 编排及其镜像、固定写分片描述仅属于历史原型，不能作为当前执行路径 | 正式接入时沿既有 Stage/Attempt 和原生提交权威明确输出交接、任务粒度及恢复；成本另行测量 |
 | Hudi 格式扩展 | MOR、分区、upsert/delete/overwrite、Schema 演进、DECIMAL/嵌套类型未接入；metadata table 索引目标拒绝分布式写入 | 每项单独确定原生 API、索引/日志/维护副作用、Schema 与算子支持，使用原生引擎双向验证 |
