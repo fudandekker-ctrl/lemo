@@ -92,7 +92,11 @@ BeginReadTransaction 请求新增 expected_table_id；生产执行从固定来�
 
 Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提供者类别为 internal，底层类型仍是 `sqlite-iceberg`；新增外部提供者类别为 external，类型见[外部目录](../guides/tables/external-catalog.md)。旧 managed 标志只表达已有写入管理归属，不代表挂接了第三方连接器。
 
-表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
+表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。
+
+`table.describe` 和 `layout.describe` 分别表示可获取表描述和布局。受管表的[描述接口](../../modules/catalog/metastore/src/iceberg/provider_description.hpp)只列这两项，实际读取由受管事务授权。[外部目录](../../modules/catalog/metastore/src/external_catalog.cpp)对 Iceberg v2 另列 `table.scan`，文件能否读取仍取决于[固定快照规划与文件校验](../guides/tables/external-catalog.md#固定读取边界)。Hudi 不声明扫描能力。上述标志均不授予外部写入权限。
+
+Catalog 能力列举目录操作，`empty`、`unpartitioned-v2` 等后缀表达约束，现有管理的其他拒绝条件仍生效。
 
 未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BLOB、FLOAT、DOUBLE、TIME、UUID，其他类型明确返回 Unsupported。受管固定读取要求 Iceberg v2 及唯一分区规格，可使用无分区、受支持的单列 identity，或基于 TIMESTAMP/TIMESTAMPTZ 的单列 day。数据文件使用 Parquet，delete files 拒绝。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
 

@@ -1,6 +1,6 @@
 # 前端实现参考
 
-本文描述当前源码与调用链；职责与不变量见[前端设计](../design/frontend.md)，部署见[指南](../guides/deployment/frontend.md)，SQL 支持范围见[能力矩阵](../development/capabilities.md)。
+本文描述 PostgreSQL 前端的源码与调用链。Spark SQL 本地 CLI 的会话与提交入口见 [cli.cpp](../../modules/frontend/spark_sql/src/cli.cpp)。职责与不变量见[前端设计](../design/frontend.md)，部署见[指南](../guides/deployment/frontend.md)，SQL 支持范围见[能力矩阵](../development/capabilities.md)。
 
 ```text
 psql / libpq → 常驻 PG 17.4
@@ -24,7 +24,7 @@ PG 侧内部职责由现有入口分工。`resident.c` 初始化时注册准入�
 
 生产扩展采用 PG Portal core 补丁，在分派层接管业务查询，绕过 PG Executor/CustomScan。PG 17.4 的原生权限、会话和客户端协议保留，后端结果通过 Portal 返回。
 
-生产模块链接 `lemo_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。业务 SQL 经常驻 PG 提交，Worker 执行 master 分派的任务；模块目标与源码归属见[模块参考](modules.md)。
+生产模块链接 `lemo_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。PG 客户端的业务 SQL 经常驻 PG 提交，Worker 执行 master 分派的任务；模块目标与源码归属见[模块参考](modules.md)。
 
 ## 绑定、缓存与权限的源码依据
 
@@ -75,8 +75,12 @@ Simple/Extended、Describe、generic/custom 缓存及 NULL/text/binary 绑定须
 <a id="insert-target-projection-followup"></a>
 ## 新建类型表的 INSERT target projection 待核查
 
-状态：L2 专项分析，待分配。`pg_iceberg_schema_recovery` 在 `metadata_create_sql_cases.py` 的六列 `basic_column_types` 创建、目录身份、字段类型和 Describe 断言通过后，执行 `INSERT INTO created.basic_column_types AS target SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', -12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1` 返回 0A000：`INSERT target mapping/defaults/generated columns are unsupported`。PG UT 候选与将五个改动的前端生产文件恢复到 HEAD `fe2a0a148` 的控制制品均复现。控制报告为 `runs/pg-ut-baseline-matrix/report/report.html`；这不是完整干净 HEAD 测试，支持用例保留当前夹具修正。
+**待核实（L2）**　`8ebf47dff` 的 [plan_insert()](../../modules/frontend/postgres/src/pg/plan_adapter.c) 仍要求按列序直接引用输入 Var。自 `d074e3ed3` 调整写法后，现有 [create_basic_column_lifecycle](../../scripts/metadata_create_sql_cases.py) 属于 `pg_iceberg_sql_ddl`，使用 `CAST(-12.34 AS NUMERIC(12,2))`。该用例在 2026-12-14 的本地制品（lemo 摘要前缀 `ff8215b88f1f`）上通过，未覆盖下述原写法。现有 [Schema 恢复专项](../testing/runner.md#iceberg-schema-recovery) 不执行此用例。
 
-`pg/plan_adapter.c` 的 `plan_insert()` 要求每个目标 TargetEntry 是按顺序的 Var，且不是 dropped/generated/identity 列。窄诊断已采集 PG rewritten Query：前五列为 Var，第六列为内置 NUMERIC typmod 转换 FuncExpr（函数 OID 1703、目标 NUMERIC(12,2)），因非纯 Var 被拒绝；日志在 `runs/pg-iceberg-apdalwn9/frontend/postgres.log`，正式失败报告为 `runs/pg-ut-insert-shape/report.html`。固定 PG 17.4 的 [INSERT 分析](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/analyze.c)、[目标赋值转换](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_target.c)和 [typmod coercion 识别](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/nodes/nodeFuncs.c)保留目标转换；不能通过删除转换或放松列序/身份校验修复。NUMERIC [实现](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c)与[回归用例](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numeric.sql)提供先定标、再检查溢出的语义依据。本轮只核查来源，没有移植 PG ModifyTable 或 NUMERIC 执行器。
+复核时需在同一制品上对照两种写法的 PG 改写结果，检查第六列是否仍需目标转换，并核对写入结果、精度和溢出行为。
 
-独立 `pg_iceberg_create_recovery` 已运行通过 CREATE 竞争、退出、名称/Schema 冲突、PG/metadata 重启及 retired 身份围栏，报告为 `runs/test-runner/20261213T044705Z-34ca8b4d/report.html`；它不执行前置类型写入和动态数据生命周期，不能证明上述六列写入正确。用户最新将目标收回到直接 UT，E2E 后续修复另行处理；尚未验证的目标适配产品修改已撤回，当前机制未修复。
+**历史复现**　当时的 `pg_iceberg_schema_recovery` 在 `metadata_create_sql_cases.py` 的六列 `basic_column_types` 创建、目录身份、字段类型和 Describe 断言通过后，执行 `INSERT INTO created.basic_column_types AS target SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', -12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1` 返回 0A000：`INSERT target mapping/defaults/generated columns are unsupported`。PG UT 候选与将五个改动的前端生产文件恢复到 HEAD `fe2a0a148` 的控制制品均复现。控制报告为 `runs/pg-ut-baseline-matrix/report/report.html`；这不是完整干净 HEAD 测试，当时的支持用例保留了夹具修正。
+
+`pg/plan_adapter.c` 的 `plan_insert()` 要求每个目标 TargetEntry 是按顺序的 Var，且不是 dropped/generated/identity 列。窄诊断已采集 PG rewritten Query：前五列为 Var，第六列为内置 NUMERIC typmod 转换 FuncExpr（函数 OID 1703、目标 NUMERIC(12,2)），因非纯 Var 被拒绝；日志在 `runs/pg-iceberg-apdalwn9/frontend/postgres.log`，正式失败报告为 `runs/pg-ut-insert-shape/report.html`。固定 PG 17.4 的 [INSERT 分析](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/analyze.c)、[目标赋值转换](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_target.c)和 [typmod coercion 识别](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/nodes/nodeFuncs.c)保留目标转换；不能通过删除转换或放松列序/身份校验修复。NUMERIC [实现](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c)与[回归用例](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numeric.sql)提供先定标、再检查溢出的语义依据。当时只核查来源，没有移植 PG ModifyTable 或 NUMERIC 执行器。
+
+独立 `pg_iceberg_create_recovery` 已运行通过 CREATE 竞争、退出、名称/Schema 冲突、PG/metadata 重启及 retired 身份围栏，报告为 `runs/test-runner/20261213T044705Z-34ca8b4d/report.html`；它不执行前置类型写入和动态数据生命周期，不能证明上述六列写入正确。当时未验证的目标适配修改已撤回。

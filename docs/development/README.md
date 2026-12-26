@@ -1,6 +1,6 @@
 # 研发入口
 
-正常查询沿 PG 前端、C++ Master 规划与调度、Worker DuckDB 执行的主链路运行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
+[PG 前端和 Spark SQL 本地 CLI](../guides/sql.md) 将类型化查询交给 C++ master 规划和调度，由 Worker 内的 DuckDB 执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
 
 | 阅读目标 | 正文入口 |
 |---|---|
@@ -23,9 +23,8 @@
 
 | 问题 | 唯一正文 |
 |---|---|
-| 新建类型表的 INSERT target projection | [前端待核查](../reference/frontend.md#insert-target-projection-followup) |
-| Task83 空写入交接 | [Task 协议待核查](../reference/protocols/task.md#task83-empty-table-output-handoff) |
-| generic set-scope 的 producer occurrence | [RDD 字段身份待核查](../reference/rdd-core.md#generic-set-scope-producer-occurrence) |
+| PG INSERT 目标列的 NUMERIC 隐式转换 | [前端待核查](../reference/frontend.md#insert-target-projection-followup) |
+| 集合查询历史失败的字段身份与空输入证据 | [RDD 证据边界](../reference/rdd-core.md#generic-set-scope-producer-occurrence) |
 | 子查询约束的日期广播裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-subquery-partition-pruning) |
 | 共享周聚合的日期分区裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-shared-aggregate-partition-pruning) |
 | 受管分区裁剪的性能与恢复验证 | [Runtime Filter 验证待办](../reference/optimizer-framework.md#runtime-filter-partition-pruning-validation) |

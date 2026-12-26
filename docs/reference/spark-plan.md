@@ -2066,7 +2066,7 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 
 真实零域沿现有 native RDD → computation → EP 交接。零分区窄链没有可融合的 Task，只保留编译后的 schema/cutoff 事实；未承载 Exchange 且不是结果的零域 computation 不另立可调度 Stage。真实零 map 的 Hash/Gather writer 保留 Stage、Exchange、输出 schema 与原 bucket 域。SharedShuffleRead 的 `[0,0)` 只在该 producer Stage 的冻结 Task 域确实为空时合法；此时 task_id=0 是未使用的编码槽，绝不据其查找 Task、选择 Attempt 或产生块。非空域仍要求实际首 map 锚与完整、不重叠覆盖。
 
-DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）由原片段分析和恢复重证为 RowLocal；不把 DummyScan 或空输入全局聚合当作此证明。已核读 `PhysicalEmptyResult` 的 `SupportsPartitioning=true` 声明，局部空执行仍由 DuckDB 承担。可执行的无源空分区要求 [Task83](protocols/task.md)，旧 Worker 在派发前拒绝；零 Task Stage 不需要 Worker。
+DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）由原片段分析和恢复重证为 RowLocal；不把 DummyScan 或空输入全局聚合当作此证明。已核读 `PhysicalEmptyResult` 的 `SupportsPartitioning=true` 声明，局部空执行仍由 DuckDB 承担。可执行的无源空分区按[本地校验类别 83](protocols/task.md#task83-empty-table-output-handoff)检查绑定，派发兼容性由[统一 Task 外壳](protocols/task.md#统一-task-外壳)决定。零 Task Stage 不需要 Worker。
 
 原 TaskSetManager 的空 TaskSet 完成事件、DAGScheduler 轮次和 OutputTracker 的空选中集合建立完成及 generation，不增加零域状态权威。消费者仍等待原 Stage ready，然后在派发边界使用已有 typed-empty 输入；不会向 Worker 发送零 map metadata RPC。零 Partial maps → Gather → 一个真实 Final reducer 仍交 DuckDB 合并/最终化，不能从 rows=0 统计或 C++ 默认值制造 COUNT 结果。带分组的 reducer 域保持原 bucket 数。
 

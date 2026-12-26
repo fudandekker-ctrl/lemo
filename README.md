@@ -1,10 +1,10 @@
 # Lemo
 
-Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。PostgreSQL 前端沿用 PG 的协议、会话、解析绑定和权限检查，业务查询以 DuckDB 计算语义为基准。
+Lemo 是分布式 OLAP SQL 引擎，由 C++ 负责全局规划和调度，DuckDB 负责任务内计算。可以通过[常驻 PostgreSQL 前端](docs/guides/deployment/frontend.md#一次部署常驻运行)提交查询，也可以在可信环境中使用 [Spark SQL 本地 CLI](docs/guides/deployment/frontend.md#spark-sql-本地-cli) 直连 master。
 
 ## 架构与当前范围
 
-PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有关系语义；C++ master 负责关系优化、分布式规划、调度、恢复和 AQE；Worker 内 DuckDB 负责局部计算。新内部表采用标准 Iceberg 与原生事务，由独立元信息服务管理；外部表保留来源权威，旧自有内表格式已移除。详见[总体设计](docs/design/README.md)。
+前端按各自的方言和授权规则解析、绑定查询，生成统一的 NativeQuery。master 负责关系优化、分布式规划、调度、恢复和 AQE。Worker 内的 DuckDB 执行计算。内部表采用标准 Iceberg 与原生事务，由 metastore 管理。外部表由来源系统管理，旧自有内表格式已移除。详见[总体设计](docs/design/README.md)。
 
 当前支持范围只在[SQL 能力矩阵](docs/development/capabilities.md)维护，进展与验证边界见[开发状态](docs/development/README.md)。支持某个接口或累计查询正确，不代表完整 Spark/PG 兼容、最新制品完整回归、物理多机或生产容量证明。
 
@@ -30,15 +30,18 @@ lemo 与历史 Spark 三轮均一致的 SQL 为 65/99。Q8、Q14、Q49 执行成
 
 ## 构建与演示
 
-需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0、PostgreSQL 17.4 和 gRPC 1.76.0，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和测试 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
+需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0、PostgreSQL 17.4 和 gRPC 1.76.0，安装脚本校验摘要。PG 客户端需要常驻 PG 前端，PG 模块不链接 DuckDB。Python 用于环境准备、部署和测试。
 
-```sh
-python3 scripts/prepare_dev.py
-```
+按用途选择一条构建命令。
 
-Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/reference/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
+| 用途 | 命令 |
+|---|---|
+| 首次部署示例，包含独立 metastore | `python3 scripts/prepare_dev.py --with-metadata` |
+| 日常开发，构建主程序与 PG 模块 | `python3 scripts/prepare_dev.py` |
 
-开发准备和编译固定使用上面的入口，制品在 `build/test-runner/`；只需依赖环境时加 `--dependencies-only`。默认从独立用户缓存消费已校验的依赖包，删除旧 worktree 不影响包。首次制包、依赖或工具链变化需要额外时间；源码改变后的项目编译/链接也不属于几秒环境命中的承诺。根 CMake 拒绝绕过受管入口的直接配置。
+构建 metastore 需要 C++23 工具链，详细依赖见[首次部署教程](docs/guides/getting-started.md#1-准备环境和固定依赖)。Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/reference/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
+
+开发准备和编译固定使用上面的入口，主程序与 PG 模块在 `build/test-runner/`，独立 metastore 在 `.deps/test-runner/metadata-build/`；只需依赖环境时加 `--dependencies-only`。默认从独立用户缓存消费已校验的依赖包，删除旧 worktree 不影响包。首次制包、依赖或工具链变化需要额外时间；源码改变后的项目编译/链接也不属于几秒环境命中的承诺。根 CMake 拒绝绕过受管入口的直接配置。
 
 注册检查和测试统一使用 `python3 scripts/run_tests.py`，与开发入口使用同一依赖包。可用 `--list` 预览选择，通过 `--suite ut|it|e2e|tooling|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
 
@@ -46,13 +49,13 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 ## 常驻集群示例
 
-构建后，按[首次部署教程](docs/guides/getting-started.md)生成演示数据、启动 master 和两个 Worker、部署常驻 PG frontend，并用 psql 核对第一条 SQL 的结果。
+构建后，按[首次部署教程](docs/guides/getting-started.md)生成演示数据，启动 metastore、master 和两个 Worker，将 Parquet 导入受管内表，再部署常驻 PG 前端并用 psql 核对查询结果。
 
 集群配置和优化开关见[集群指南](docs/guides/deployment/cluster.md)。认证、表绑定和升级隔离见[常驻 frontend](docs/guides/deployment/frontend.md)。
 
 ## 表与元信息入口
 
-内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
+内部表采用标准 Iceberg v2，由 metastore 管理。仓库存储选项、Parquet 读写、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。第三方 Iceberg 和 Hudi 的接入范围见[外部目录指南](docs/guides/tables/external-catalog.md)。
 
 ## 代理工作流程
 

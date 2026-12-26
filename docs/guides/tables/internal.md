@@ -290,7 +290,7 @@ Catalog 和 TM 仍在同一个 `lemo-metadata` 进程，使用同一 SQLite 数�
 
 CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehouse configuration_version managed`；Namespace 为 `catalog name properties`；表描述为 `catalog namespace name table_id format ownership metadata location revision snapshot schema_id schema`。属性采用 `count key value...`；Schema 采用既有版本化字段编码。C++ 应使用 `MetadataCatalog`、`MetadataNamespace`、`MetadataTableInfo`，不解析 CLI 文本。
 
-`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，执行仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。表描述的 ownership 区分自有表与外部表；外部 Iceberg/Hudi Catalog 已支持元信息发现和描述，但不声明分区数据扫描或业务写入能力，具体连接器与限制见[外部目录指南](external-catalog.md)。
+`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，受管内表执行时仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。表描述的 `ownership` 区分受管内表与外部表。外部 Iceberg 的固定快照读取和 Hudi 的元信息限制见[外部目录指南](external-catalog.md)。
 
 ## 持久化、原子提交与恢复
 

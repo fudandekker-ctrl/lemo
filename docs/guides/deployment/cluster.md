@@ -2,7 +2,7 @@
 
 参数统一查阅[配置与参数参考](../../reference/configuration.md)。产品名称与协议统一为 Lemo，不提供旧产品名称兼容入口。参数作用域映射见配置参考。
 
-默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
+默认 master 接收自有计划和固定来源，SQL 入口见[前端部署指南](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
 需要重复部署独立 Linux/Docker 集群时，使用[统一部署脚本](script.md)；版本打包、动态库检查、分发与验收在那里维护。
 
@@ -15,7 +15,7 @@
 `lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
 独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
 
-默认生成上述正式制品；可选的同进程宿主使用同一 `lemo` 的 `standalone` 入口，准备方式见下节。
+使用 `python3 scripts/prepare_dev.py --with-metadata` 准备上述制品。同进程宿主使用 `lemo standalone`，准备方式见下节。
 运行时环境变量仅使用 `LEMO_` 前缀；PG 配置使用 `lemo.*`，SQL 管理函数使用 `lemo_*`。
 参数后缀的作用域映射见[配置参考](../../reference/configuration.md#迁移与兼容边界)。
 
@@ -25,7 +25,7 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 旧 PG 数据目录及旧服务状态、业务存储不自动迁移，不可直接替换二进制后原地启动；应准备匹配的新部署及数据。
 仓库中的部署配置使用新名称，现有远端路径与服务并未因此自动迁移，执行前须准备实际对应的资源。
 
-首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
+下文以常驻 PG 前端为例。首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 metastore、master、Worker、PG 和扩展制品。PG 入口需要仓库固定且带 Portal 补丁的 PG，系统已有 PostgreSQL 不能直接视为兼容替代。
 
 启动前确定以下内容：
 
@@ -102,7 +102,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 
 跨机器使用互相可达的真实地址和 `--master-advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
-业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
+可信本地调用也可用 [Spark SQL CLI](frontend.md#spark-sql-本地-cli) 直连 master。PG 的初始化、绑定和停服步骤只适用于 PG 部署。
 
 ## 部署验收与停止顺序
 
@@ -131,7 +131,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 
 ## 显式 NativeQuery 提交
 
-调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--master-frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
+调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--master-frontend-role` 授权；服务端仍核对固定来源和查询合同。直接提交 SQL 时按 [SQL 使用指南](../sql.md)选择前端。以下示例提交已编译的查询文件。
 
 ```sh
 ./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --query-native-plan-file query.native --query-principal reader

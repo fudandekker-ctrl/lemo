@@ -260,7 +260,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 | 交接 | 源码入口 |
 |---|---|
-| Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责单语句解析、允许来源检查、`NativeQuery` 构造和结果游标消费；依赖公共查询合同与 cluster client |
+| Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责会话内语句解析、读来源和写目标检查、`NativeQuery` 构造、写入提交与结果游标消费；依赖公共查询合同与 cluster client |
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
 | 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，生产查询通过 C++ Spark 规划应用编译，[physical_rdd.cpp](../../modules/query/lowering/physical/src/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
 | 计划校验与比较 | [typed_execution.cpp](../../modules/query/plan/src/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../modules/query/plan/src/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../modules/query/plan/include/lemo/plan/comparison.hpp) 比较执行定义，[adaptive/validated_plan.hpp](../../modules/query/adaptive/contracts/include/lemo/adaptive/validated_plan.hpp) 补充 AQE 版本身份 |
@@ -864,7 +864,7 @@ Describe、Explain 和 Fetch 使用 protobuf 错误字段及 `ResultFetchError`�
 
 ### 查询提交与执行
 
-ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。CLI 的 cluster-submit/cluster-sql 要求 `--query-native-plan-file` 和 `--query-principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
+ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。`cluster-submit` 和 `cluster-sql` 接收 `--query-native-plan-file` 和 `--query-principal`。SQL 文本由[常驻 PG](frontend.md) 或 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 解析、鉴权和绑定。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
 
 LogicalPlan 保存全局来源描述；查询结果 Schema 由根 NativeQueryBlock 拥有。查询载荷使用单一当前布局，始终校验全部字段且不读取旧布局；native_analysis_only 禁止分析模板进入执行，PlanHandle 直接读取其查询的分析标志。
 

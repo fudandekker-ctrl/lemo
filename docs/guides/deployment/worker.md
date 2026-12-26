@@ -51,7 +51,7 @@ Worker 注册后，从另一个终端查询统计。
 ./build/test-runner/lemo worker-stats 127.0.0.1:19091
 ```
 
-master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 通过 PG frontend 提交。master 的集群提交接口接收已编译的 NativeQuery。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
+master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 通过[前端](../sql.md)提交给 master。master 的集群提交接口接收已编译的 NativeQuery。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
 
 ## 模块与调用链
 

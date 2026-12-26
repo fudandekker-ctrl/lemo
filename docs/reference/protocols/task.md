@@ -193,8 +193,6 @@ Task 使用一份结构化任务描述。`current_task_protocol=3` 仅表示外�
 <a id="task75显式查询结果端口"></a>
 <a id="task76受管表候选写入"></a>
 <a id="task80-表更新命中计数"></a>
-<a id="task83-empty-table-output-handoff"></a>
-<a id="task83-空写入交接待核查"></a>
 <a id="保留侧-join-血缘格式50--task61"></a>
 <a id="分区内-expandformat82--task93"></a>
 <a id="分布式-offset-only"></a>
@@ -256,6 +254,15 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 表输出使用固定的 `TableOutput`。identity 源与固定分区规格互斥，规格字段数由列表表达；matched-row 计数与物理表 Schema 的关系由绑定校验直接核对。`destination` 是原操作目录，`upload_registry` 沿原候选上传登记；Task 仍只产生候选，完整选中集合经表适配取得提交证据后才报告表写成功。详见[受管表写入交接](../../design/managed-tables.md#与前端计算的交接)。
 
 读取 Schema 在每个 `TaskInput` 中独立保存，以固定字段 ID 验证文件映射，不靠路径或显示名称推断。没有映射时保存零列 Schema；存在映射也不能绕过当前计算形态的准入限制。
+
+<a id="task83-empty-table-output-handoff"></a>
+<a id="task83-空写入交接待核查"></a>
+
+#### 无源空结果与受管表写入
+
+[Task 校验](../../../modules/cluster/protocol/src/task.cpp)拒绝直接给无源空计算（本地校验类别 83）附加 `table_output`。[写入准备](../../../modules/query/integration/src/query_write_preparation.cpp)对受管追加和显式分区覆盖先检查单 Stage、单 Task 的无源片段，恢复原生计划，剥离可选的单输入投影和过滤后，确认根节点是无子节点的空结果。满足条件时，按原输出 Schema 绑定显式空输入，再附加表输出并重新校验计划。零行 Attempt 的封存及提交见[受管表合同](../../design/managed-tables.md#显式分区覆盖)。
+
+原 `INSERT INTO dates.events SELECT DATE '1970-01-01', user_id FROM business.input WHERE false` 曾在 Task 校验处被拒绝。[DATE 分区用例](../../../scripts/metadata_partition_sql_cases.py)在空表和已有数据时都检查零行追加后元信息位置不变。`pg_iceberg_sql_ddl_partition_identity` 的 `identity_date` 在 2026-12-14 本地制品（lemo 摘要前缀 `ff8215b88f1f`）上通过。该证据限于当时的日期分区追加场景。
 
 ### 输出布局与显式空块
 

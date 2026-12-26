@@ -12,12 +12,12 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 
 ### 跑起系统并完成查询
 
-1. [首次部署教程](guides/getting-started.md)：准备固定依赖并构建，启动 master 和 Worker，部署 PG、绑定演示表并运行第一条 SQL。
+1. [首次部署教程](guides/getting-started.md)：构建并启动 metastore、master 和 Worker，初始化受管演示表，部署 PG、绑定表并运行第一条 SQL。
 2. [frontend 部署](guides/deployment/frontend.md)：按实际部署核对连接配置、角色权限和 Foreign Table 绑定。
-3. [SQL 使用](guides/sql.md)：选择 PG 客户端或 CLI，确认结果位置与排序语义；支持形状按[能力矩阵](development/capabilities.md)核对。
+3. [SQL 使用](guides/sql.md)：选择 PG 客户端或 Spark SQL 本地 CLI，确认结果位置与排序语义；支持形状按[能力矩阵](development/capabilities.md)核对。
 4. [集群排查](guides/deployment/cluster.md#启动后的检查与常见故障)：用成员、查询状态和诊断区分部署、执行与消费问题；查询失败后的重新提交及原生表提交边界见[查询失败指南](guides/recovery.md)。
 
-完成标准是目标查询返回预期结果，不以启动命令没有报错代替。内部表、Iceberg、S3/HDFS 和控制台按下方主题入口追加阅读，不要求首次使用全部部署。
+完成标准是目标查询返回预期结果，不以启动命令没有报错代替。教程使用本地受管 Iceberg 内表。外部目录、S3/HDFS 和控制台可按需查阅。
 
 ### 理解系统与正确性边界
 
@@ -108,7 +108,7 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 
 ## 部署和操作指南
 
-- 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)、[独立部署脚本](guides/deployment/script.md)。
+- 服务：[PG 前端与 Spark SQL 本地 CLI](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)、[独立部署脚本](guides/deployment/script.md)。
 - [查询参数评估与验收](reference/query-parameters.md)汇总各阶段的参数、控制范围、设计取舍与逐项验收证据。
 - [查询自适应决策与验收](reference/adaptive-decisions.md)记录本地基线、已知阻塞、候选决策和单项交付条件。
 - [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：编译规则、默认值、配置与回退。

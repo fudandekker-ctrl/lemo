@@ -2,7 +2,7 @@
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
 对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
-例如 PostgreSQL Frontend（`frontend pg`）。当前实现 PostgreSQL 前端，沿用 PG 的协议、会话、解析绑定及权限检查。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。 Spark SQL 本地 CLI（`frontend spark-sql`）及其接入范围见[前端部署指南](../guides/deployment/frontend.md#spark-sql-本地-cli)。
+现有入口为 PostgreSQL 前端（`frontend pg`）和 [Spark SQL 本地 CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)（`frontend spark-sql`）。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
@@ -17,7 +17,7 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 ## 目标与语义边界
 
-lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；Spark SQL CLI 解析并绑定受限的单语句 SELECT，两种前端使用同一个类型化查询入口；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+Lemo 面向批处理 OLAP SQL。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。两种前端都将查询绑定为 NativeQuery，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
 
 长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 与写入语句的输入查询统一使用 C++ Spark 规划。写入沿既有 Worker Writer 和 Catalog/TM 提交，不表示 Spark writer 家族已完整迁移。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
 
@@ -52,24 +52,25 @@ Lemo 不提供 Dataset 任意对象函数、对象 iterator/group 执行及 JVM 
 
 ## 外部脚本执行边界
 
-外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。
+批处理 SQL 不执行外部脚本，ScriptTransformation 不在迁移范围内。这一边界不限制普通 SQL 函数、部署脚本或 SQL scripting 控制描述。
 
 ## 函数执行范围
 
-DuckDB 承担局部原生函数计算。未接通的 Pandas/Arrow 批处理 Map、group/cogroup、Pandas 聚合/窗口和 R 算子不属于当前迁移目标；不为这些节点引入跨语言 runner 或运行环境。既有逻辑函数描述仅用于原生绑定或明确拒绝，不能据其 Python 命名宣称支持 Python 用户代码。NativeScalarEvalExec 沿既有窄 RDD 与封闭 Task 投影执行真实 NativeScalarFunction，保留类型、参数、求值顺序和输出身份校验；本次改动未编译或运行验收。
+DuckDB 承担局部原生函数计算。未接通的 Pandas/Arrow 批处理 Map、group/cogroup、Pandas 聚合/窗口和 R 算子不属于当前迁移目标；不为这些节点引入跨语言 runner 或运行环境。既有逻辑函数描述仅用于原生绑定或明确拒绝，不能据其 Python 命名宣称支持 Python 用户代码。[原生标量执行](../reference/spark-plan.md#native-scalar-eval)沿窄 RDD 与封闭 Task 投影执行 NativeScalarFunction，保留类型、参数、求值顺序和输出身份校验。
 
 ## 数据源 Read / Write 边界
 
 Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连接器兼容。Read 固定来源身份、Schema 和分片，支持的下推由明确能力协商；Write 准备写入模式与输入要求，Worker 生成候选输出，Catalog/事务层继续拥有提交、中止及恢复权威。
 
-生产读取使用 DataSourceRelation / DataSourceScanRelation 描述，写入准备统一由 WritePreparation 组织。文件布局、分区值转换、排序和字段身份重绑属于内部文件写入适配，不构成第二代接入体系。历史 Spark 类名及内部适配目录不代表另一个对外连接器合同；保留的未接通描述节点不因此获得生产准入。源码收敛未编译、未运行测试，不扩大 SQL 或表写入能力声明。
+生产读取使用 DataSourceRelation / DataSourceScanRelation 描述，写入准备统一由 WritePreparation 组织。文件布局、分区值转换、排序和字段身份重绑属于内部文件写入适配，不构成第二代接入体系。历史 Spark 类名及内部适配目录不代表另一个对外连接器合同；保留的未接通描述节点不因此获得生产准入。实际 SQL 与表写入范围见[能力矩阵](../development/capabilities.md#原生-insert-select-接入)。
 
 ## 角色和状态权威
 
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
-| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
+| frontend / Spark SQL CLI | 本地会话、语句解析、来源与写目标授权检查、结果消费 | 使用部署配置的角色直接连接 master，不提供独立多用户认证 |
+| adapter | 将各前端的类型、字段、作用域和消费语义转换为自有描述，保留方言差异 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布；标准受管内表候选文件直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
@@ -79,11 +80,12 @@ Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连
 | Shuffle | Exchange 布局、块解析、数据访问和释放；有效位置与统计引用 OutputTracker | 使用调度选中输出，不另选 Attempt |
 | 入口组合层 | 注入来源解析、身份授权和表提交回调，组装角色与适配器 | 不另建关系规划、任务调度或表头权威 |
 
-角色不要求一一对应进程。基本计算部署为多个 frontend、一个 master 和多个 worker；内置 Shuffle 随现有计算角色运行，没有独立 Shuffle 服务。元信息角色的 standalone/common 部署目标与当前实现差距见[元信息设计](metadata.md#部署模式与同一实现)；当前目录/元信息实现提供独立 C++23 服务，使用相应 Catalog 或表能力时另行部署；入口层组合 transaction 回调不意味着它与元信息服务必须同进程。实际支持见[元信息服务](../reference/metadata-service.md)。万级成员的组件分工、扩展机制和待验证问题见[大规模组群架构](master.md#large-cluster-architecture)。物理多机、HA 和容量需独立验证。
+角色不要求一一对应进程。基本计算部署为多个 frontend、一个 master 和多个 worker；内置 Shuffle 随现有计算角色运行，没有独立 Shuffle 服务。在 [common 模式](metadata.md#部署模式与同一实现)下，metastore 是独立的 C++23 服务。在 standalone 模式下，metastore 与 master 在同一进程运行，目录与事务职责保持不变。实际支持见[元信息服务](../reference/metadata-service.md)。万级成员的组件分工、扩展机制和待验证问题见[大规模组群架构](master.md#large-cluster-architecture)。物理多机、HA 和容量需独立验证。
 
 ```mermaid
 flowchart LR
     C[PG 客户端] <--> F[frontend / PG 与语义 adapter]
+    CLI[Spark SQL 本地 CLI 与语义 adapter]
     subgraph MASTER[C++ master]
         M[查询服务 / 规划 / 调度 / 协调]
         R[结果游标与读取适配]
@@ -91,6 +93,8 @@ flowchart LR
     end
     F -->|固定读取 / 自有计划 / 取消| M
     R -->|有界结果批次 / 消费错误| F
+    CLI -->|类型化查询 / 写入请求| M
+    R -->|有界结果批次| CLI
     M -->|Task 与 Attempt| W[Worker / DuckDB]
     W -->|状态 / 候选输出元信息| M
     W -->|选中结果分区按需传输| R
@@ -106,13 +110,13 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-生产规划主链路为 `PG Query → owned 查询描述 → Catalyst LP → Spark 优化与物理准备 → RDD/Stage/Task → Worker DuckDB`。PG 与 adapter 保留绑定、权限、身份及消费语义；DuckDB 提供计算语义绑定与局部计算，C++ Spark 链决定全局关系与分布式方案。
+生产规划主链路为 `前端绑定 → NativeQuery → Catalyst LP → Spark 优化与物理准备 → RDD/Stage/Task → Worker DuckDB`。前端与 adapter 保留绑定、权限、身份及消费语义。DuckDB 提供计算语义绑定与局部计算，C++ Spark 链决定全局关系与分布式方案。
 
 阶段与决策权的唯一总览见[查询规划](planning.md)；字段和属性模型见[数据描述](data-description.md)，物理合同见[物理计划](physical-plan.md)，具体 Binder、原生对象和 codec 接入见[内核参考](../reference/planning-kernel.md)。支持范围以[能力矩阵](../development/capabilities.md)为准。
 
 ## 一次查询的端到端阅读路径
 
-以按客户地区汇总订单金额、取金额最高的十个地区为例。`orders` 和 `customers` 表示已配置且获授权的来源；SQL 仅用于解释职责，不是新增能力声明、运行示例或固定物理计划。
+以下以 PG 客户端提交的查询为例，按客户地区汇总订单金额，取金额最高的十个地区。`orders` 和 `customers` 表示已配置且获授权的来源；SQL 仅用于解释职责，不是新增能力声明、运行示例或固定物理计划。
 
 ```sql
 SELECT c.region, SUM(o.amount) AS total
@@ -155,7 +159,7 @@ LIMIT 10;
 
 | 交接 | 必须交付的内容 | 接收与失败边界 |
 |---|---|---|
-| PG → adapter → master | 已绑定关系、完整输出 Schema、字段/作用域、参数值、必要求值边界及身份上下文 | Describe 与执行结果类型一致；不传 PG 运行句柄。能力不支持明确拒绝，不回退业务 Executor；详见[frontend](frontend.md) |
+| 前端 → adapter → master | 已绑定关系、完整输出 Schema、字段与作用域、参数值、求值边界及身份上下文 | 能力不支持时明确拒绝。[PG 入口](frontend.md)保持 Describe 与执行结果类型一致，不传 PG 运行句柄，不回退业务 Executor。[Spark SQL CLI](../guides/deployment/frontend.md#spark-sql-本地-cli) 按部署授权读写 |
 | 表适配 → 执行准备 | 与绑定 Schema 匹配的固定来源身份/版本、文件或合法范围及来源稳定性条件 | 首次执行刷新读取上下文，Schema 不匹配须重新准备；进入执行后重试不追随 latest。多表分别固定不构成跨表一致快照；详见[元信息](metadata.md) |
 | master 关系规划 → 分区规划 | 完成必须降低的语义、物理输入要求/输出保证、Dataset/RDD 与字段映射 | 统计用于策略，不能证明分布；具体化核对完整输入域和布局，再生成 Stage/Task；详见[数据分层](data-description.md) |
 | DAG → TaskScheduler → Registry/Backend | 就绪 Stage 轮次、固定 TaskSet、Attempt 和目标 Worker 身份 | DAG 决定依赖与补算，TaskScheduler 决定执行选择，Registry 原子预留容量，Backend 传输；派发未知保留占用可能性；详见[master](master.md) |

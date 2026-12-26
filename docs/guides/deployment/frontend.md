@@ -1,14 +1,17 @@
-# 常驻 PostgreSQL frontend
+<a id="常驻-postgresql-frontend"></a>
+# PostgreSQL 前端与 Spark SQL 本地 CLI
 
 参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
-当前生产入口采用 Portal 引擎。职责和约束见[前端设计](../../design/frontend.md)；P05/P06 的历史实施与验证见[工作项索引](../../work-items/README.md)。本页不承诺完整 PostgreSQL 兼容。
+PG 客户端使用下文的常驻服务和 Portal。可信本地调用可直接跳到 [Spark SQL 本地 CLI](#spark-sql-本地-cli)，无需初始化 PG。
+
+PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06 的历史实施与验证见[工作项索引](../../work-items/README.md)。本页不承诺完整 PostgreSQL 兼容。
 
 ## 一次部署、常驻运行
 
-先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。输入须是实际存在的受支持 Parquet 文件。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录执行。
+本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。输入须是实际存在的受支持 Parquet 文件。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录执行。
 
-在第一个终端启动 master。
+在不同终端依次启动 metastore 和 master。
 
 ```sh
 ./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/metastore
@@ -16,15 +19,13 @@
 ./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-metadata-endpoint 127.0.0.1:19093 --master-internal-table orders=local.default.orders --master-frontend-role "$(id -un)"
 ```
 
-使用 prepare_dev.py --with-metadata 准备服务；Worker 注册后，通过[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 local.default.orders，再绑定前端。数据及 Schema 由 metastore 提供。
-
 在另一个终端启动 Worker。
 
 ```sh
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
 ```
 
-待 Worker 注册后，在第三个终端部署 frontend、绑定表并查询。示例显式使用与 master 白名单相同的 PG 用户。
+待 Worker 注册后，按[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 `local.default.orders`，再在新终端部署 PG 前端、绑定表并查询。示例显式使用与 master 白名单相同的 PG 用户。
 
 ```sh
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
