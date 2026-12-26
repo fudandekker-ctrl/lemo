@@ -25,7 +25,6 @@
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include "lemo/native_planning/task.hpp"
-#include "lemo/native_planning/scan_preparation.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
@@ -861,7 +860,6 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         if (computation) install_native_metrics(connection, root, computation->metrics());
         else install_native_metrics(connection, root, task_metrics_bindings(fragment));
         if(sample_spec)range_sample=std::make_unique<NativeRangeSampleState>(*connection.context,*sample_spec,*spec.input_partition);
-        if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (partition_writer) partition_writer->order_input(connection, root);

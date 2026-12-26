@@ -191,16 +191,15 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         } else if (sample) {
             const auto selected = sample_partition ? sample_partition : partition;
             plan->root = restore_task_node(local, sample->fragment(), external, internal, metadata,
-                &plan->shared_references, selected, nullptr, nullptr, sample.get());
+                &plan->shared_references, selected, nullptr, sample.get());
         } else if (partition) {
             if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
-            bool freeze_joins = false;
             plan->root = restore_task_tree(local,node.fragment,{}, {}, {},
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
-                node.fragment.range_input ? partition : std::optional<uint32_t>{}, {}, {}, {}, freeze_joins);
+                node.fragment.range_input ? partition : std::optional<uint32_t>{}, {}, {}, {});
         } else {
             plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
-                &plan->shared_references, {}, nullptr, indexes.enabled ? &indexes : nullptr);
+                &plan->shared_references, {}, indexes.enabled ? &indexes : nullptr);
         }
         plan->binding_environment=capture_native_binding_environment(local);
         plan->types = plan->root->types;
@@ -218,8 +217,6 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         }
         plans.push_back(std::move(plan));
     }
-    // The local optimizer must retain the selected Join associations throughout
-    // the region, just as it already does for a selected broadcast Map tree.
     inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
     d::unique_ptr<d::LogicalOperator> root;
     std::map<d::TableIndex,uint32_t> root_references;

@@ -20,7 +20,6 @@ lemo_module(lemo_native_fragment
   modules/query/native_fragment/src/task.cpp
   modules/query/native_fragment/src/task_file_inputs.cpp
   modules/query/native_fragment/src/task_compilation.cpp
-  modules/query/native_fragment/src/task_scan_filters.cpp
   modules/query/native_fragment/src/task_region_restore.cpp
   modules/query/native_fragment/src/distribution.cpp
   modules/query/native_fragment/src/state.cpp

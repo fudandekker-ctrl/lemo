@@ -51,6 +51,7 @@
 #include <duckdb/optimizer/optimizer_extension.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <filesystem>
+#include <optional>
 #include <unistd.h>
 #include <algorithm>
 #include <functional>
@@ -66,12 +67,32 @@ using lemo::NativeFragment;
 using lemo::NativeFragmentInput;
 using lemo::NativeFragmentSource;
 using Rows = std::vector<std::vector<std::string>>;
+// Use bound scan identities, not EXPLAIN text or assumed physical operator names.
+using JoinPair = std::pair<d::idx_t, d::idx_t>;
+std::vector<JoinPair> leaf_join_pairs(d::LogicalOperator &root) {
+    std::vector<JoinPair> pairs;
+    const auto visit = [&](const auto &self, d::LogicalOperator &op) -> std::optional<d::idx_t> {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET)
+            return op.Cast<d::LogicalGet>().table_index.index;
+        if (op.children.size() == 1) return self(self, *op.children[0]);
+        if (op.type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            const auto left = self(self, *op.children[0]);
+            const auto right = self(self, *op.children[1]);
+            if (left && right) pairs.emplace_back(*left, *right);
+        }
+        return {};
+    };
+    visit(visit, root);
+    return pairs;
+}
 struct ScanFilterObservation : d::ClientContextState {
     bool dynamic_scan = false;
     bool pruned_scan = false;
+    std::vector<JoinPair> pairs;
 };
 void observe_scan_filters(d::OptimizerExtensionInput &input, d::unique_ptr<d::LogicalOperator> &root) {
     auto state = input.context.registered_state->GetOrCreate<ScanFilterObservation>("lemo_filter_test");
+    state->pairs = leaf_join_pairs(*root);
     const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
             auto &get = op.Cast<d::LogicalGet>();
@@ -704,8 +725,15 @@ void ordered_join_contracts() {
             NativeFileInput input;input.port=source.port;input.locations={path};
             input.parquet_read_schema=source.schema;mapped_inputs.push_back(std::move(input));
         }
-        auto mapped_result=owner.Query(d::make_uniq<d::LogicalPlanStatement>(
-            restore_native_task(owner,task,mapped_inputs)));
+        auto mapped = restore_native_task(owner, task, mapped_inputs);
+        size_t sorts = 0;
+        const auto count_orders = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) ++sorts;
+            for (auto &child : op.children) self(self, *child);
+        };
+        count_orders(count_orders, *mapped);
+        require(sorts == (outer == 2 ? 0u : 1u), "Task retained Join input sorts or lost its output order");
+        auto mapped_result=owner.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(mapped)));
         auto mapped_rows=collect(*mapped_result);
         std::vector<std::pair<Key,Key>> mapped_keys;
         for (const auto &row : mapped_rows)
@@ -2312,6 +2340,55 @@ void map_join_execution_contracts() {
     execute(receiver,"COPY (SELECT i::BIGINT k,(i%7)::BIGINT v,'P'::VARCHAR city FROM range(512) t(i)) TO "+
         sql_string(probe_path)+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
     register_filter_observer(receiver);
+    // Keep the distributed probe and both complete inputs fixed. The first
+    // local pair and the hash build need not follow their submitted positions.
+    const auto large_path = (directory/"large.parquet").string();
+    const auto small_path = (directory/"small.parquet").string();
+    execute(receiver, "COPY (SELECT i k,i v,'S'::VARCHAR city FROM range(0,503,251) t(i)) TO " +
+        sql_string(small_path) + " (FORMAT PARQUET)");
+    execute(receiver, "COPY (SELECT i k,i%503 v,'L'::VARCHAR city FROM range(65536) t(i)) TO " +
+        sql_string(large_path) + " (FORMAT PARQUET)");
+    for (bool three : {false, true}) {
+        const auto statement = [&](const std::string &a, const std::string &b, const std::string &c) {
+            return "SELECT a.k,b.v" + std::string(three ? ",c.city" : "") + " FROM " + a +
+                " a JOIN " + b + " b ON a.k=b.k" + (three ? " JOIN " + c + " c ON b.v=c.k" : "");
+        };
+        auto graph = lemo::test::bind_fragment(owner, parse(owner, statement("lemo_fragment_input_1()",
+            "lemo_fragment_input_2()", "lemo_fragment_input_3()")));
+        std::vector<uint32_t> complete{1};
+        if (three) complete.push_back(3);
+        const auto native = serialize_native_map_fragment(owner, graph, 2, complete);
+        auto output = native_intermediate_schema(graph.types);
+        for (size_t i = 0; i < output.size(); ++i) output[i].name = native.names[i];
+        auto task_sources = sources;
+        if (!three) task_sources.pop_back();
+        const auto task = native_task_fragment(native, task_sources, std::move(output));
+        const auto left = three ? large_path : small_path;
+        std::vector<NativeFileInput> local{{1,{left},false,{}},{2,{large_path},false,{}}};
+        if (three) local.push_back({3,{small_path},false,{}});
+        const auto parquet = [](const std::string &p) { return "read_parquet(" + sql_string(p) + ")"; };
+        auto expected = collect(*receiver.Query(statement(parquet(left), parquet(large_path), parquet(small_path))));
+        std::sort(expected.begin(), expected.end());
+        require(!expected.empty(), "local Join choice fixture is empty");
+        for (bool enabled : {false, true}) {
+            execute(receiver, enabled ? "SET disabled_optimizers=''" :
+                "SET disabled_optimizers='join_order,build_side_probe_side'");
+            auto root = restore_native_task(receiver, task, local);
+            auto before = leaf_join_pairs(*root);
+            auto observation = receiver.context->registered_state->GetOrCreate<ScanFilterObservation>("lemo_filter_test");
+            observation->pairs.clear();
+            auto actual = collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root))));
+            std::sort(actual.begin(), actual.end());
+            require(actual == expected, "local Join choice changed the row bag");
+            const auto &after = observation->pairs;
+            require(before.size() == 1 && after.size() == 1, "Task hid the native Join graph");
+            if (!enabled) require(before == after, "disabled local Join rules changed the pair");
+            else if (three) require(std::minmax(before[0].first,before[0].second) !=
+                std::minmax(after[0].first,after[0].second), "local optimizer could not change Join order");
+            else require(before[0] == JoinPair(after[0].second, after[0].first),
+                "local optimizer could not switch the build to the small input");
+        }
+    }
     for (bool empty : {false,true}) {
         execute(receiver,"COPY (SELECT k::BIGINT k,v::BIGINT v,city::VARCHAR city FROM "
             "(VALUES (256,1,'B'),(256,2,'B'),(259,3,'B'),(NULL,4,'B')) t(k,v,city)"+
@@ -2409,10 +2486,20 @@ void pruned_map_filter_contracts() {
     NativeExecutionRegionNode sibling{2, left, {{1, 0, 1}}};
     NativeExecutionRegionNode join{3, fragment, {{1, 2, 0}, {2, 1, 0}}};
     const auto tree = make_native_region_base({{shared_node, sibling, join}, {{0, 3}}}, sources)->fragment();
+    // A local ORDER BY is observable through LIMIT even if the next
+    // consumer of the slice is an unordered relational Join.
+    execute(owner, "PRAGMA disable_optimizer");
+    auto slice_graph = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT * FROM lemo_fragment_input_2() ORDER BY c12 DESC LIMIT 1"));
+    auto slice_native = serialize_native_local_pipeline_fragment(owner, slice_graph);
+    const auto slice = native_task_fragment(slice_native, {sources[1]}, producer.output_schema);
+    NativeExecutionRegionNode sliced_node{1, slice, {{2, 0, 2}}};
+    const auto sliced = make_native_region_base({{sliced_node, consumer}, {{0, 2}}}, sources)->fragment();
+    auto sliced_root = restore_native_task(receiver, sliced, inputs);
+    const auto sliced_rows = collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(sliced_root))));
+    require(sliced_rows == Rows{{"0", "259", "0"}}, "Join lost the ORDER BY below a local LIMIT");
     auto expected_result=receiver.Query(sql(relations[0],relations[1]));
     auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
-    // Install the production callback before the test's post-optimization observer.
-    (void)restore_native_task(receiver,fragment,inputs);
     register_filter_observer(receiver);
     for (const auto *candidate : {&fragment,&region,&shared,&mixed,&tree}) for (unsigned mode=0;mode<4;++mode) {
         execute(receiver,mode==1?"SET disabled_optimizers='join_filter_pushdown'":
@@ -2424,7 +2511,7 @@ void pruned_map_filter_contracts() {
         auto actual_result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
         auto actual=collect(*actual_result);std::sort(actual.begin(),actual.end());
         require(actual==expected,"pruned Map/region filter changed the independent row bag");
-        require(observation->dynamic_scan==(mode==0),"pruned Map/region late filter or off contract differs");
+        require(observation->dynamic_scan==(mode==0),"pruned Map/region dynamic filter or off contract differs");
         if (mode==0) require(observation->pruned_scan,"wide filter fixture did not exercise column pruning");
         if (mode==2)execute(receiver,"PRAGMA enable_optimizer");
     }

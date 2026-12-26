@@ -22,13 +22,13 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references = nullptr,
-    std::optional<uint32_t> sample_partition = {}, bool *freeze_joins = nullptr,
+    std::optional<uint32_t> sample_partition = {},
     RegionIndexes *indexes = nullptr, const TaskComputationBase *checked = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_task_tree(d::Connection &, const NativeTaskFragment &,
     const std::vector<NativeFileInput> &, const NativeTaskOutputFactory &, std::shared_ptr<const TaskComputationBase>,
     std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,
     std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection>,
-    std::optional<uint32_t> sample_partition, bool &freeze_joins);
+    std::optional<uint32_t> sample_partition);
 d::unique_ptr<d::QueryNode> empty_file_query(const NativeFragmentSource &);
 d::unique_ptr<d::QueryNode> private_file_query(d::Connection &, const NativeFragmentSource &, const NativeFileInput &);
 void prepare_file_functions(d::Connection &, const NativeFragmentSource &, const NativeFileInput &);
@@ -57,5 +57,4 @@ private:
     NativeFragmentLayout layout_;
     std::optional<std::string> environment_;
 };
-void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root);
 } // namespace lemo::native_task_detail
