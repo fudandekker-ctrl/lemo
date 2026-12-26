@@ -208,6 +208,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [JoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala)、[PlannerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)。
 
+**当前结构与必要适配**　[通用规划器](catalyst-query-planner.md)按需展开候选，按对象身份替换占位。生产会话的策略顺序、扩展优先级和逻辑链接见 [SparkPlanner](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)。规划游标的跨帧访问和对象回收见[规划堆与游标](catalyst-query-planner.md#iterator-与-c-生命周期)。
 
 <a id="physical-core"></a>
 ### 物理树与查询阶段（physical-core）
@@ -243,7 +244,9 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [PartitioningSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[PlannerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)。
 
-**当前结构与必要适配：** 已核查 [physical_types.hpp](../../modules/query/plan/include/lemo/plan/physical_types.hpp) 的 DistributionRequirement/PartitioningGuarantee/OutputProperties 及 [physical_properties.cpp](../../modules/query/plan/src/physical_properties.cpp) 的 distribution_satisfies/ordering_satisfies。它们是现有端口/布局属性，仍服务旧生产链，不能换名后登记为上游移植。独立的[永久物理属性类](catalyst-physical-properties.md)已落在 `catalyst/plans/physical/`，归既有 lemo_catalyst_plans；首批 Distribution/Partitioning 与批处理 Single/Hash/Range/Coalesced/Collection ShuffleSpec 已进入合同验证。原生 hash/广播变换、KeyGrouped、EnsureRequirements 和生产消费者仍未接通。
+**当前结构与必要适配：** 已核查 [physical_types.hpp](../../modules/query/plan/include/lemo/plan/physical_types.hpp) 的 DistributionRequirement/PartitioningGuarantee/OutputProperties 及 [physical_properties.cpp](../../modules/query/plan/src/physical_properties.cpp) 的 distribution_satisfies/ordering_satisfies。这些属性描述执行端口与布局。独立的[永久物理属性类](catalyst-physical-properties.md)已落在 `catalyst/plans/physical/`，归既有 lemo_catalyst_plans；首批 Distribution/Partitioning 与批处理 Single/Hash/Range/Coalesced/Collection ShuffleSpec 已进入合同验证。[原生物理准备](catalyst-physical-properties.md#native-property-checks)已通过 EnsureRequirements 消费分布与排序要求。实际 Hash 路由和[广播构建](spark-plan.md#native-broadcast-join-rdd)须分别满足原生执行条件。
+
+[V2 扫描报告](spark-plan.md#v2-扫描报告的分区与排序)可以在逻辑计划中记录转换成功的分区键和顺序。[BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp) 仍拒绝非空的 key grouped 分区表达式或报告排序，不能据此省略必要 Shuffle 或 Sort。
 
 固定来源还包括 [broadcastMode.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/broadcastMode.scala)、[DistributionSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/DistributionSuite.scala) 和 [ShuffleSpecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/ShuffleSpecSuite.scala)。当前已读下表列出的实现合同和相应测试片段；目录清单、源码阅读及设计对应均不代表 C++ 实现或运行验证。
 

@@ -26,7 +26,9 @@ QueryPlan 是 `TreeNode<PlanType>` 的永久基类，PlanType 表示整个 Logic
 
 Scala Product 的自动字段发现改为显式 `expression_arguments` 与 `copy_with_expressions`。具体节点继续保存各自的 typed fields，不存一个通用可变 payload。可用 [expression_fields.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/expression_fields.hpp) 按声明顺序提取及重建表达式、optional 和 vector，保留空位置及嵌套形状；Map、类型、计划引用和其他非表达式参数保持不透明。按顺序逐字段调用 rewriter，再调用构造器，不能依赖 C++ 函数实参求值顺序。复制必须消费完替换项并保持非表达式构造参数；这些是编译器元数据操作，不是数据行编解码。
 
-PlanSchemaField 复用表达式基础的 [StructField](../../modules/query/catalyst/include/lemo/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。outputOrdering 的永久返回类型为 [SortOrder](catalyst-expressions.md#排序描述与满足关系)，其描述/满足关系已移植，原生能力校验与正式排序算子仍未闭合，不用普通表达式列表替代。
+PlanSchemaField 复用表达式基础的 [StructField](../../modules/query/catalyst/include/lemo/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。
+
+[QueryPlan::output_ordering](../../modules/query/catalyst/include/lemo/catalyst/plans/query_plan.hpp) 默认返回空的 [SortOrder](catalyst-expressions.md#排序描述与满足关系) 序列。具体节点声明它能保证的顺序。例如 [SortExec](../../modules/query/execution/include/lemo/execution/sort_exec.hpp) 返回自身排序键，分区描述仍取自孩子。[Project 的别名投影](catalyst-logical-plan.md#project-与别名排序投影)遇到无法保留的键时截断后续顺序。输出顺序能否满足父节点要求，与该键能否绑定到实际输入并由 DuckDB 执行，需要分别验证。
 
 当前 QueryPlan 七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）实际保存在同一个 `PlanningFields` tuple：身份集合使用明确的 Stored 数据体，表达式/子查询序列及 canonical 计划用 Member，schema 用已归一化的 native 值。公开 expressions/subqueries 返回持父 pin 的当前帧 view；集合按其 FieldRead 接口恢复当前帧门面，不把 Borrow、Root 或 producer 闭包存入缓存。Trace 只遍历已发布值，不执行计算。 当前约束推导、distinct-key投影、聚合验证/alias提取与聚合统计消费者亦使用当前帧Borrow和实际NodeFactory；原同步遍历、native资格校验和未知统计处理顺序不变。其实际支持和验证范围仍按各消费者 owner 及对应制品报告核对，不由缓存结构推定通过。
 
@@ -44,7 +46,7 @@ canonical 计划始终是独立计划对象并带标记。[SparkPlan 执行入�
 - 归一化名称和 ExprId、首个重复 ordinal、来源不同不相等、canonical 标记/缓存及不修改原根。
 - 两类 lazy helper 的并发计算/单对象发布、失败重试、空值拒绝和 producer 生命周期；表达式 optional/vector 的形状与 Map/类型排除。
 
-没有执行 Spark JVM 测试。尚未完成 QueryPlan 的 normalizePredicates（依赖 And 等具体表达式 canonicalization）、AnalysisException 专用 append 和 generateFieldString 等诊断辅助；[SubqueryExpression 抽象与 AnalysisHelper](catalyst-logical-plan.md)已有分析状态基础，具体Scalar/List/Exists永久节点及相应分析消费者已迁入，见[子查询owner](catalyst-logical-plan.md)；其生产执行/lowering、SortOrder完整类型能力、完整LogicalPlan/PhysicalPlan、统计与默认规则/生产入口仍按原模块继续闭合。这些未完成项不改变 QueryPlan 的长期字段和遍历接口，也不退回临时模型。
+没有执行 Spark JVM 测试。尚未完成 QueryPlan 的 normalizePredicates、AnalysisException 专用 append 和 generateFieldString 等诊断辅助；[SubqueryExpression 抽象与 AnalysisHelper](catalyst-logical-plan.md)已有分析状态基础，具体Scalar/List/Exists永久节点及相应分析消费者已迁入，见[子查询owner](catalyst-logical-plan.md)。读查询的[默认优化与物理准备](optimizer-framework.md)、[原生排序键](catalyst-expressions.md#排序描述与满足关系)和[统计消费](optimizer-statistics.md#实际消费者)分别记录实际入口和限制。通用 QueryPlan 测试不能证明任意子查询或物理计划都能执行。
 
 
 PlanSchema.data_type 的原生视图遵守固定 DuckDB STRUCT/TUPLE 合同：字段名全部非空且按引擎标识符规则唯一时使用 STRUCT，含空名或大小写等价重复名时使用 TUPLE；原始逻辑名字、metadata 与 NULL 性仍按位置保留在 fields。不会构造只在 release 下未触发 Verify 的非法具名 STRUCT。实际读取引擎 types.cpp 的 Verify 与 STRUCT/TUPLE；新增重复名字断言位于 catalyst_callable_cleanup，尚未运行 DuckDB debug 构建。QueryPlan.deterministic 按固定源码提供可覆盖接口，默认仍为本节点所有表达式与所有孩子的合取；AppendColumns 的后端 callable 覆盖见[对象 LP](catalyst-logical-plan.md#object-plans)。

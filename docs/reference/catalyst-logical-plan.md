@@ -793,8 +793,9 @@ Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求�
 
 排序 key 的原生门禁见[排序描述](catalyst-expressions.md#排序描述与满足关系)。未绑定 key 使 Sort unresolved；只有受原生支持的绑定描述才可通过该解析步骤，不能据此省去完整 CheckAnalysis/输入范围校验。Stats 的两个访客和 DistinctKeyVisitor 均按原分支返回孩子事实，保留 bytes、rowCount、列统计、runtime 与已知唯一键，不引入新的估算。Sort 的规范化保留 hint，与 Join 的忽略 hint 规则不同；当前 SortHint 只有抽象标记，C++ 用不可变对象引用表达，尚无具体提示的协议或物理策略消费。
 
-已核读固定 Sort 类全文、LogicalPlanSuite 的 SPARK-37961 local/global 边界、Basic/SizeOnly/DistinctKeyVisitor 的 Sort 分支及原 SortOrder 合同。catalyst_sort 使用正式 Sort 与测试数据源验证绑定门禁、输出/元信息、全局/局部边界、排序描述、约束/统计/唯一键透传、复制/提示保留、空 order、非法表达式替换及 Project 别名投影的绑定事实。原生复杂类型证据仅为能力分派，不是实际复杂数据排序验收；没有 Spark JVM、PG、分布式物理 Sort 或 Task 排序的运行证据。
+已核读固定 Sort 类全文、LogicalPlanSuite 的 SPARK-37961 local/global 边界、Basic/SizeOnly/DistinctKeyVisitor 的 Sort 分支及原 SortOrder 合同。catalyst_sort 使用正式 Sort 与测试数据源验证绑定门禁、输出/元信息、全局/局部边界、排序描述、约束/统计/唯一键透传、复制/提示保留、空 order、非法表达式替换及 Project 别名投影的绑定事实。原生复杂类型证据仅为能力分派，不是实际复杂数据排序验收；该夹具不运行 Spark JVM、PG、分布式物理 Sort 或 Task 排序。
 
+[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp) 将普通 Sort 的键、global 和待规划的孩子交给 [SortExec](../../modules/query/execution/src/sort_exec.cpp)。全局排序要求孩子满足 OrderedDistribution，局部排序使用 UnspecifiedDistribution。两者都声明排序输出并沿用孩子的分区描述。分布不足时由[物理准备](catalyst-physical-properties.md#native-property-checks)处理。带上限的全局排序还可能先由 [SpecialLimits](spark-plan.md#special-limits) 选择 TopK。
 
 规划图迁移分支已完成原catalyst_sort注册夹具适配：Source输出经FieldCodec/Trace，Sort/SortOrder及原生绑定节点均使用真实NodeFactory；SortHint同样以受管对象保原元数据身份。原18处check、4处rejects和全部字符串预期保持，未改产品排序机制或类型覆盖；collector2e89a208a的Range/Local/Sort首轮报告中本项构建及原场景执行通过；与Local后继修正无源依赖变化，复用本项证据，不代替完整排序族，新独立审查未执行。
 
@@ -889,6 +890,8 @@ HasPartitionExpressions 捕获有效 numShufflePartitions，并要求最终数�
 两个表达式节点均保留 partitionExpressions、optNumPartitions、optAdvisoryPartitionSize，后两者不能同时存在；不另加源节点未要求的 advisory 正值检查，输入/hint 校验仍在分析层。partitioning 是构造时建立的不可变属性描述，复制或表达式改写会重新生成；表达式仍由永久 QueryPlan 路径遍历，未把属性缓存当作第二份表达式参数。它们消费[永久物理属性类](catalyst-physical-properties.md)，不生成 Task 或原生 hash。
 
 三个具名统计访客按固定 BasicStats/SizeInBytesOnly 分支完整转交 child.stats，保留行/列/runtime 字段；三个 DistinctKeyVisitor 分支完整传递孩子键。元信息和约束沿 LogicalPlan/UnaryNode 默认传播；默认 maxRowsPerPartition 使用自身 maxRows，不改成孩子分区界。分区数不是行数，节点没有新增排序保证。
+
+[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp) 选择物理节点时，还要区分分区数是否显式指定。`Repartition(shuffle=false)` 走 CoalesceExec。普通 Shuffle 形式的 Repartition 使用 `REPARTITION_BY_NUM`。RepartitionByExpression 显式给出分区数时也使用该来源，未给出时按有无表达式分别选择 `REPARTITION_BY_COL` 或 `REBALANCE_PARTITIONS_BY_NONE`。RebalancePartitions 则按有无表达式选择 `REBALANCE_PARTITIONS_BY_COL` 或 `REBALANCE_PARTITIONS_BY_NONE`。两种表达式节点都向 ShuffleExchangeExec 传递可选的 advisory size。具体执行范围见[显式重分区](spark-plan.md#union-repartition)。
 
 实际核读上述完整源类、SQLConf.defaultNumShufflePartitions/numShufflePartitions 与默认值、三项统计/唯一键访客分支、DistinctKeyVisitorSuite 的 Repartition 场景及 CollapseRepartitionSuite 全文。[catalyst_repartition](../../modules/query/catalyst/tests/repartition_test.cpp)覆盖单/多分区、coalesce 拒绝、配置快照、mixed SortOrder 拒绝/数量 1 原分支、Rebalance 差异、可选字段与复制/改写、三个统计/唯一键/约束消费路径；[合并规则](catalyst-rules.md#collapserepartition)在真实 RuleExecutor 中验证。测试使用元信息数据源，没有真实分区数据、原生 shuffle/Range 路由、AQE 激活、完整 Task 或 PG SQL；Spark JVM suite 未运行。
 

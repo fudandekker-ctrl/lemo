@@ -322,11 +322,13 @@ MetadataAttribute 保留 `__metadata_col` 中的逻辑名，属性物理改名�
 
 ## 排序描述与满足关系
 
-实际核读固定 SortOrder.scala 的方向、NULL 顺序、SortOrder 和排序满足方法，并读取同文件 SortPrefix 确认其计算职责；未找到独立 SortOrderSuite。对应测试依据读取 JoinSuite 的 assertJoinOrdering 场景：SortMergeJoin 输出顺序通过等价键同时满足左右键，避免额外排序。当前只移植排序描述、满足关系与局部原生描述准备，不声明物理 Sort、分布要求或全部排序分析已经实现。
+实际核读固定 SortOrder.scala 的方向、NULL 顺序、SortOrder 和排序满足方法，并读取同文件 SortPrefix 确认其计算职责；未找到独立 SortOrderSuite。对应测试依据读取 JoinSuite 的 assertJoinOrdering 场景：SortMergeJoin 输出顺序通过等价键同时满足左右键，避免额外排序。本节说明排序描述、满足关系与局部原生键准备。逻辑节点和物理策略见 [Sort](catalyst-logical-plan.md#sort-逻辑节点)。
 
 方向与 NULL 顺序以封闭值对象表达四个 case object，Ascending 默认 NullsFirst，Descending 默认 NullsLast；不能让执行会话的默认 NULL 规则覆盖已确定描述。SortOrder 的普通孩子为 primary child ++ sameOrderExpressions，保留等价序列的顺序/重复并参与遍历、结构相等、规范化与复制；类型和 nullable 只取主键。描述 Unevaluable、非 foldable，不生成 C++ 求值或排序前缀；SortPrefix 的 Spark 计算/codegen 不迁入规划器，原生排序键由 DuckDB 拥有。
 
 `satisfies` 只比较 required.child 与**已有顺序**的任一孩子语义相等，同时要求方向和 NULL 顺序完全相同；required 自己的等价项不能反向证明满足。序列满足要求逐项前缀匹配，空要求成立，要求更长不成立，不是集合覆盖或任意换序。具体节点生成等价键时仍须证明其来源等价，本类不凭显示名称或相同类型建立等价。
+
+例如，已有顺序为 `(a ASC, b ASC)` 时，在 NULL 顺序一致的前提下可满足 `(a ASC)`。反过来，仅有 `(a ASC)` 无法满足两列要求，即使 `b` 是第一列的等价表达式，也不能补出第二个排序位置。[RangePartitioning 对 OrderedDistribution 的判断](catalyst-physical-properties.md#要求与输出保证)只比较较短前缀，两种检查分别用于排序和分布。
 
 **原生类型绑定：** Spark TypeUtils.checkForOrderingExpr 的职责由 DuckDB 原生能力提供。[order.cpp](../../modules/engine/duckdb/src/order.cpp)先使用 PushCollation 准备类型级主键，再通过原生 TypeVisitor 对每层嵌套类型调用 CreateSortKeyHelpers 的零行向量入口。实际核读 DuckDB 2.0.0 create_sort_key.cpp 的 Binder、SortKeyVectorData、GetSortKeyLength/ConstructSortKey 分派及 TypeVisitor：Binder 本身不验证全部编码分支；空父集合不会访问子值，因此必须逐层分派。这里只让原生内核决定支持类型，没有复制可排序类型表、编码算法或求值用户数据。
 
@@ -336,7 +338,7 @@ MetadataAttribute 保留 `__metadata_col` 中的逻辑名，属性物理改名�
 
 [sort_order_test.cpp](../../modules/query/catalyst/tests/sort_order_test.cpp) 经 catalyst_sort_order 验证满足关系、方向/NULL、等价序列、复制与未绑定拒绝。catalyst_duckdb 验证四种修饰符、会话默认隔离、nocase 准备键与原生 SQL ORDER BY 的序列一致、等价项不执行、缺失主键与未解析描述拒绝；调用现已先 bind_order。直接 create_sort_key(s COLLATE nocase) 不替代 ORDER BY 的 PushCollation，夹具保留该反例与显式 lower 准备。catalyst_sort 另验原生标量/DECIMAL/字符串/BLOB/List/Array/Struct/Map 的类型分派、ANY 及嵌套 ANY 拒绝、错误 collation、不可提前求值的 Cast、类型改写/重绑、真实 Sort 节点、统计与唯一键透传。本次同时核读原生 create_sort_key.test 的整数四修饰符/字符串场景及 ICU collation_sort_keys.test 的边界说明，未执行上游完整 suite 或 ICU 专项。
 
-上述证据是规划描述、原生类型门禁与局部键准备；没有 lemo 物理 Sort、范围分区/Shuffle 或完整 Task 的运行证明，不声明任意数据/类型排序或完整 Binder 已闭合。
+上述夹具只覆盖排序描述、原生类型检查与局部键准备。[原生 Sort 绑定](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)还要核对实际输入布局。`bind_sort_orders` 对缺少绑定的键先调用 `bind_order`，随后统一编译。若主键是 AttributeReference，编译结果必须仍是同一输入位置的直接列引用，返回类型连同排序规则都要匹配。即使类型名称不变，排序规则引入的函数包装也不能作为直接列引用。`NativeSortBinding::revalidate` 重新绑定并比对冻结的排序描述。实际执行证据见 [Sort RDD](rdd-core.md#native-sort-rdd)和[全局排序](rdd-core.md#native-ordinary-global-sort)。
 
 ## 带引用的属性名称拆分
 
