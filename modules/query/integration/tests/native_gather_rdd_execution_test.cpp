@@ -1360,17 +1360,19 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         child.join_root = 3;
         test::query_outputs(query, {{"key", key}, {"value", bind_column(2, "r", right.schema, "value")}});
     }
+    if (with_broadcast) {
+        check(!aggregate, "broadcast probe must be a Join");
+        query.relational->relations.push_back({3, "computed_build", "b", bound});
+        auto &child = query.native_blocks[0];
+        child.inputs.push_back({3, 0, "b", right.schema});
+        child.joins.push_back({3, 0, 0, NativeJoinKind::Inner, {}});
+        child.joins.push_back({0, 3, 4, NativeJoinKind::Inner, comparison_expression("=",
+            key, bind_column(3, "b", right.schema, "key"))});
+        child.join_root = 5;
+    }
     if (grouped_final) {
         check(!aggregate, "grouped Final fixture requires the actual Join as its input");
         auto &child = query.native_blocks[0];
-        if (with_broadcast) {
-            query.relational->relations.push_back({3, "computed_build", "b", bound});
-            child.inputs.push_back({3, 0, "b", right.schema});
-            child.joins.push_back({3, 0, 0, NativeJoinKind::Inner, {}});
-            child.joins.push_back({0, 3, 4, NativeJoinKind::Inner, comparison_expression("=",
-                key, bind_column(3, "b", right.schema, "key"))});
-            child.join_root = 5;
-        }
         const auto group = broadcast == BroadcastGrouping::Build ? bind_column(3, "b", right.schema, "key") :
             different_key ? bind_column(2, "r", right.schema, "value") : key;
         child.aggregation = true;
@@ -1452,8 +1454,9 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         if (!different_key) {
             auto parent = join->left_input();
             while (const auto narrow = cast<NativeNarrowPlanningRDD>(parent)) parent = narrow->parent();
-            check(aggregate ? bool(cast<NativeAggregatePlanningRDD>(parent)) : bool(cast<NativeJoinPlanningRDD>(parent)),
-                "computed SMJ must retain the actual aggregate or inner Join computation");
+            check(aggregate ? bool(cast<NativeAggregatePlanningRDD>(parent)) :
+                with_broadcast ? bool(cast<NativeBroadcastJoinPlanningRDD>(parent)) : bool(cast<NativeJoinPlanningRDD>(parent)),
+                "computed SMJ must retain the actual aggregate, broadcast or inner Join computation");
             check(parent->get_num_partitions() == join->get_num_partitions(),
                 "computed SMJ changed its parent's reducer domain");
         }
@@ -1489,19 +1492,24 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
         " UNION ALL SELECT 2::BIGINT,4::BIGINT) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
     const auto right = discover_parquet_table({file});
     const auto right_sql = "read_parquet(" + sql_string(file.string()) + ")";
-    for (bool aggregate : {false, true}) {
+    for (unsigned producer : {0U, 1U, 2U}) {
+        const bool aggregate = producer == 1, broadcast = producer == 2;
         size_t compatible_exchanges = 0;
         for (unsigned mode : {0U, 1U, 2U}) {
             const bool different_key = mode == 1, empty = mode == 2;
-            const auto built = compile_computed_merge(left, right, ComputedMergeCase{aggregate, different_key, empty});
+            ComputedMergeCase scenario{aggregate, different_key, empty};
+            if (broadcast) scenario.broadcast = BroadcastGrouping::Stream;
+            const auto built = compile_computed_merge(left, right, scenario);
             check(built.owner_closed && built.runtime.expired(),
                 "computed SMJ artifact retained its planning owner");
-            size_t exchanges = 0;
+            size_t exchanges = 0, broadcasts = 0;
             for (const auto &stage : built.execution.query.stages)
                 for (const auto &exchange : stage.exchanges) {
+                    if (exchange.kind == ExchangeKind::Broadcast) { ++broadcasts; continue; }
                     check(exchange.kind == ExchangeKind::Hash, "computed SMJ inserted an unrelated Exchange");
                     ++exchanges;
                 }
+            check(broadcasts == size_t(broadcast), "computed SMJ must retain exactly its declared broadcast");
             if (mode == 0) compatible_exchanges = exchanges;
             if (different_key)
                 check(exchanges > compatible_exchanges, "changed computed Join key must add a required Hash Exchange");
@@ -1509,7 +1517,8 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
             const auto child = aggregate ?
                 "SELECT key,count(*) AS value FROM " + input + " GROUP BY key" :
                 "SELECT l.key,r.value FROM " + left_sql + " l JOIN " + right_sql +
-                    " r ON l.key=r.key" + (empty ? " WHERE l.key=-999" : "");
+                    " r ON l.key=r.key" + (broadcast ? " JOIN " + right_sql + " b ON l.key=b.key" : "") +
+                    (empty ? " WHERE l.key=-999" : "");
             const auto expected = "SELECT d.key,d.value,r.value FROM (" + child + ") d JOIN " +
                 right_sql + " r ON d." + (different_key ? "value" : "key") + "=r.key";
             const auto expected_rows = oracle.query("SELECT * FROM (" + expected + ") expected");
@@ -1517,7 +1526,7 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
                 "computed SMJ fixture must distinguish nonempty routing from runtime-empty input");
             for (unsigned replay : {0U, 1U}) {
                 test::RegisteredCoordinator coordinator(directory.path /
-                    ("computed-smj-" + std::to_string(aggregate) + "-" + std::to_string(mode) + "-" +
+                    ("computed-smj-" + std::to_string(producer) + "-" + std::to_string(mode) + "-" +
                      std::to_string(replay)), {first, second});
                 const auto result = coordinator.execute(built.execution.query);
                 const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";

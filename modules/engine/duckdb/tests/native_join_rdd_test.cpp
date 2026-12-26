@@ -25,6 +25,7 @@
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "lemo/catalyst/plans/logical/data_source_scan_relation.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
@@ -419,8 +420,8 @@ void exercise(const TableDefinition &fixed) {
         rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),foreign_exchange->execute_broadcast_value());},
             "native broadcast declaration changed its actual build");
         {
-            // A legal Spark partitioning property does not by itself issue a
-            // native computed-input certificate for a shuffled consumer.
+            // The probe's actual Shuffle survives the broadcast. The build
+            // key is equivalent in Spark but lacks native bucket provenance.
             auto producer=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(
                 e::SparkPlan::Expressions{left_plan->output().at(0)},bhj->right_keys(),
                 test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,left_plan,exchange);
@@ -431,14 +432,79 @@ void exercise(const TableDefinition &fixed) {
                 e::SparkPlan::Expressions{producer->output().at(0)},e::SparkPlan::Expressions{right_plan->output().at(0)},
                 test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,producer,right_plan);
             check(e::exchange::ValidateRequirements::validate_node(*consumer),
-                "computed Broadcast rejection fixture must first satisfy real Shuffle requirements");
+                "computed Broadcast fixture must first satisfy real Shuffle requirements");
             const auto dependency=computed->dependencies()->front()->rdd_node();
-            bool unavailable=false;
-            try { (void)backend->shuffled_hash_join(consumer,computed,right); }
+            auto paired=test::native_rdd::cast<NativeJoinPlanningRDD>(
+                backend->shuffled_hash_join(consumer,computed,right));
+            check(paired && paired->computed_input(false) && !paired->computed_input(true) &&
+                paired->left_input()==computed && paired->right()==right &&
+                paired->input_hash_binding(false)->hash().equals(right->hash_binding()->hash()),
+                "computed Broadcast must retain the probe Hash and the actual input owners");
+            auto check_unavailable = [&](auto candidate, auto input, auto partner, const char *reason) {
+                check(e::exchange::ValidateRequirements::validate_node(*candidate),
+                    "negative broadcast fixture must first satisfy the physical requirements");
+                try { (void)backend->shuffled_hash_join(candidate,input,partner); }
+                catch (const e::UnsupportedNativePreparation &error) {
+                    if (std::string(error.what()).find(reason)!=std::string::npos) return;
+                    throw;
+                }
+                throw std::runtime_error("unqualified computed Broadcast input was accepted");
+            };
+            auto unsupported_outer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                consumer->left_keys(),consumer->right_keys(),test::native_rdd::make<c::LeftOuter>(),
+                c::BuildRight,std::nullopt,producer,right_plan);
+            check_unavailable(unsupported_outer,computed,right,"qualified computed Broadcast input");
+            auto extra_scan=physical_scan(fixed,splits);
+            auto extra_plan=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+                test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{extra_scan->output().at(0)},2),extra_scan);
+            auto extra=backend->shuffle_exchange(extra_plan,backend->data_source(extra_scan));
+            auto partner=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                consumer->right_keys(),e::SparkPlan::Expressions{extra_plan->output().at(0)},
+                test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,right_plan,extra_plan);
+            auto partner_input=backend->shuffled_hash_join(partner,right,extra);
+            auto mixed=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                consumer->left_keys(),consumer->right_keys(),test::native_rdd::make<c::Inner>(),
+                c::BuildRight,std::nullopt,producer,partner);
+            check_unavailable(mixed,computed,partner_input,"qualified computed partner");
+            // A shared first key can satisfy Spark's relaxed clustering while
+            // the native reader requires an exact two-column hash.
+            const e::SparkPlan::Expressions lk{producer->output().at(0),producer->output().at(1)};
+            const e::SparkPlan::Expressions rk{right_plan->output().at(0),right_plan->output().at(1)};
+            auto unsorted=test::native_rdd::make<e::joins::SortMergeJoinExec>(
+                lk,rk,consumer->join_type(),std::nullopt,producer,right_plan);
+            const auto order=unsorted->required_child_ordering();
+            auto sort_l=test::native_rdd::make<e::SortExec>(order.at(0),false,producer);
+            auto sort_r=test::native_rdd::make<e::SortExec>(order.at(1),false,right_plan);
+            auto partial=test::native_rdd::make<e::joins::SortMergeJoinExec>(
+                lk,rk,consumer->join_type(),std::nullopt,sort_l,sort_r);
+            check(e::exchange::ValidateRequirements::validate_node(*partial),
+                "partial-key fixture must first satisfy relaxed physical clustering");
+            auto lhs=backend->sort(sort_l,computed), rhs=backend->sort(sort_r,right);
+            bool rejected=false;
+            try { (void)backend->sort_merge_join(partial,lhs,rhs); }
             catch (const e::UnsupportedNativePreparation &error) {
-                unavailable=std::string(error.what()).find("qualified computed Broadcast input")!=std::string::npos;
+                rejected=std::string(error.what()).find("complete ordered Hash tuple")!=std::string::npos;
             }
-            check(unavailable && computed->dependencies()->front()->rdd_node()==dependency &&
+            check(rejected,"partial Hash proof must make the Broadcast candidate unavailable");
+            auto expanded=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                producer->right_keys(),consumer->right_keys(),test::native_rdd::make<c::Inner>(),
+                c::BuildRight,std::nullopt,producer,right_plan);
+            check_unavailable(expanded,computed,right,"actual Broadcast probe keys");
+            auto key=test::native_rdd::make<c::Coalesce>(c::Expression::Children{
+                left_plan->output().at(0),left_plan->output().at(0)});
+            auto inner=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(
+                e::SparkPlan::Expressions{key},bhj->right_keys(),test::native_rdd::make<c::Inner>(),
+                c::BuildRight,std::nullopt,left_plan,exchange);
+            auto nested=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(
+                producer->left_keys(),e::SparkPlan::Expressions{foreign_scan->output().at(0)},
+                test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,inner,foreign_exchange);
+            nested->bind_rdd_backend(backend);
+            auto nested_input=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(nested->execute());
+            auto nested_consumer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(
+                consumer->left_keys(),consumer->right_keys(),test::native_rdd::make<c::Inner>(),
+                c::BuildRight,std::nullopt,nested,right_plan);
+            check_unavailable(nested_consumer,nested_input,right,"direct inner Broadcast lineage");
+            check(computed->dependencies()->front()->rdd_node()==dependency &&
                 computed->declaration().parent()==computed->build()->native_core(),
                 "unqualified computed Broadcast input must reject the candidate without changing its producer");
         }

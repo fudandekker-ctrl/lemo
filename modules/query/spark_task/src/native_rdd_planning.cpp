@@ -1351,10 +1351,7 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
     }
     auto shuffle=access.cast<const NativeShuffledPlanningRDD>(input);
     if (!shuffle && access.cast<const NativeBroadcastJoinPlanningRDD>(input))
-        // Spark may preserve/expand probe partitioning across a Broadcast Join.
-        // This native consumer has not qualified that computed cutoff. Reject
-        // the optional candidate; do not manufacture a Hash reader or weaken
-        // the same-query/output checks performed by qualify_join_inputs.
+        // An unsupported Broadcast shape is never a synthetic Shuffle reader.
         throw e::UnsupportedNativePreparation("native shuffled Join lacks a qualified computed Broadcast input");
     if (!shuffle)
         throw std::invalid_argument("native Join requires actual Hash Shuffle lineage, found " +
@@ -1394,14 +1391,29 @@ bool is_single_key_full_outer_hash(e::PlanningBorrow<const e::joins::ShuffledHas
     return join && e::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) &&
         join->left_keys().size()==1 && join->right_keys().size()==1;
 }
-bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge, bool full_outer_hash) {
+bool direct_inner_broadcast(e::PlanningBorrow<const NativeBroadcastJoinPlanningRDD> broadcast) {
+    auto access = e::CurrentAccess::get();
+    const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(broadcast->region());
+    return join && access.cast<const c::Inner>(join->join_type()) && !broadcast->has_computed_keys();
+}
+bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, e::SparkPlan::Ptr consumer) {
     auto access = e::CurrentAccess::get();
     input = computed_join_input_base(input);
     if (!input) return false;
     if (access.cast<const NativeWindowPlanningRDD>(input)) return true;
+    const auto hash_consumer = access.cast<const e::joins::ShuffledHashJoinExec>(consumer);
+    const bool sort_merge = bool(access.cast<const e::joins::SortMergeJoinExec>(consumer));
+    if (const auto broadcast = access.cast<const NativeBroadcastJoinPlanningRDD>(input)) {
+        const bool inner_hash = hash_consumer && access.cast<const c::Inner>(hash_consumer->join_type()) &&
+            hash_consumer->left_keys().size() == 1 && hash_consumer->right_keys().size() == 1;
+        if (input->get_num_partitions() <= 1) return false;
+        if (!(sort_merge || inner_hash) || !direct_inner_broadcast(broadcast))
+            throw e::UnsupportedNativePreparation("native shuffled Join lacks a qualified computed Broadcast input");
+        return true;
+    }
     // A final grouped aggregate can retain its input Hash distribution.
     // The consuming plan still proves the exact key and bucket lineage.
-    if ((sort_merge || full_outer_hash) && access.cast<const NativeAggregatePlanningRDD>(input)) return true;
+    if ((sort_merge || is_single_key_full_outer_hash(hash_consumer)) && access.cast<const NativeAggregatePlanningRDD>(input)) return true;
     if (!sort_merge) {
         const auto join = access.cast<const NativeJoinPlanningRDD>(input);
         const auto hash = join ? access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) :
@@ -1437,11 +1449,43 @@ std::vector<uint32_t> join_key_ordinals(NativeBatchPlanningRDD::Ptr input,const 
     (void)native_physical::NativeHashContract(std::move(types));
     return result;
 }
-NativeHashShuffleBinding::Ptr join_input_hash(NativeBatchPlanningRDD::Ptr input,const e::SparkPlan::Expressions &keys) {
+NativeHashShuffleBinding::Ptr join_input_hash(NativeBatchPlanningRDD::Ptr input,
+        const e::SparkPlan::Expressions &keys, bool broadcast_pair = false) {
     auto access=e::CurrentAccess::get();
     const auto attrs=input->region()->output();const auto layout=prepare_native_rdd_output_layout(input);
     layout->validate_owner(*input);
     (void)join_key_ordinals(input,keys);
+    // BroadcastHashJoinExec can expand its partitioning to equivalent build
+    // keys. The native Broadcast node retains only actual probe columns.
+    // Follow direct projections back to the probe, including nested broadcasts.
+    auto source = input;
+    auto stream_keys = keys;
+    while (const auto broadcast = access.cast<const NativeBroadcastJoinPlanningRDD>(
+               computed_join_input_base(source))) {
+        if (!direct_inner_broadcast(broadcast))
+            throw e::UnsupportedNativePreparation("native shuffled Join requires direct inner Broadcast lineage");
+        broadcast->validate();
+        while (source != broadcast) {
+            const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source);
+            if (const auto project = ::lemo::native_project_view(narrow->region())) {
+                const auto ordinals = join_key_ordinals(source, stream_keys);
+                const auto fields = project->project_list();
+                for (size_t i = 0; i < ordinals.size(); ++i) {
+                    const auto field = fields.at(ordinals[i]);
+                    const auto alias = access.cast<const c::Alias>(field);
+                    stream_keys[i] = alias ? alias->child() : c::Expression::Ptr(field);
+                }
+            }
+            source = narrow->parent();
+        }
+        source = broadcast->stream();
+        const c::AttributeSeq probe(source->region()->output());
+        for (const auto &key : stream_keys) {
+            const auto attribute = access.cast<const c::AttributeReference>(key);
+            if (!attribute || probe.index_of(attribute->expr_id()) < 0)
+                throw e::UnsupportedNativePreparation("native shuffled Join requires actual Broadcast probe keys");
+        }
+    }
     std::function<e::PlanningBorrow<const c::HashPartitioning>(c::PartitioningPtr)> find;
     find=[&](c::PartitioningPtr value)->e::PlanningBorrow<const c::HashPartitioning> {
         if(const auto collection=access.cast<const c::PartitioningCollection>(value)) {
@@ -1453,7 +1497,12 @@ NativeHashShuffleBinding::Ptr join_input_hash(NativeBatchPlanningRDD::Ptr input,
         for(size_t i=0;i<keys.size();++i)if(!hash->expressions()[i]->semantic_equals(*keys[i]))return {};
         return hash;
     };
-    const auto hash=find(input->region()->output_partitioning());
+    const auto partitioning=input->region()->output_partitioning();
+    const auto hash=find(partitioning);
+    // Relaxed Spark clustering may accept a subset of the requested keys.
+    // Only a complete tuple qualifies a new Broadcast pair for native execution.
+    if (!hash && broadcast_pair && partitioning->num_partitions() == input->get_num_partitions())
+        throw e::UnsupportedNativePreparation("native Broadcast pair requires the complete ordered Hash tuple");
     require(bool(hash),"native computed Join requires its exact actual ordered Hash tuple");
     // A certificate names business occurrences. Transport may contain hidden
     // fields; its actual business-to-storage mapping is applied by the consumer.
@@ -1485,8 +1534,8 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         return;
     }
     const bool full_outer_hash=is_single_key_full_outer_hash(hash);
-    const bool computed_left=is_computed_join_input(left, bool(merge), full_outer_hash),
-        computed_right=is_computed_join_input(right, bool(merge), full_outer_hash);
+    const bool computed_left=is_computed_join_input(left, node),
+        computed_right=is_computed_join_input(right, node);
     if(!computed_left && !computed_right) {
         const auto l=join_shuffle(left),r=join_shuffle(right);
         if (hash) {
@@ -1513,12 +1562,22 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         "native computed Join requires paired actual partition domains");
     (void)join_key_ordinals(left,physical->left_keys());(void)join_key_ordinals(right,physical->right_keys());
     if(left->get_num_partitions()==1)return; // Complete input, not a synthetic Hash.
-    for (auto input : {left,right}) if (!is_computed_join_input(input,bool(merge),full_outer_hash)) {
+    const bool broadcast_pair = access.cast<const NativeBroadcastJoinPlanningRDD>(computed_join_input_base(left)) ||
+        access.cast<const NativeBroadcastJoinPlanningRDD>(computed_join_input_base(right));
+    for (auto input : {left,right}) if (!(input == left ? computed_left : computed_right)) {
+        const auto base = computed_join_input_base(input);
+        if (broadcast_pair && (access.cast<const NativeJoinPlanningRDD>(base) ||
+                               access.cast<const NativeAggregatePlanningRDD>(base)))
+            throw e::UnsupportedNativePreparation("native Broadcast pair lacks a qualified computed partner");
         const auto reader=join_shuffle(input);
-        if (hash) require(is_shuffled_hash_input(input,reader),
-            "native SHJ requires its actual Shuffle reader on the other input");
+        if (hash && !is_shuffled_hash_input(input,reader)) {
+            if (broadcast_pair)
+                throw e::UnsupportedNativePreparation("native Broadcast pair requires a column-only SHJ reader");
+            throw std::invalid_argument("native SHJ requires its actual Shuffle reader on the other input");
+        }
     }
-    const auto l=join_input_hash(left,physical->left_keys()),r=join_input_hash(right,physical->right_keys());
+    const auto l=join_input_hash(left,physical->left_keys(),broadcast_pair),
+        r=join_input_hash(right,physical->right_keys(),broadcast_pair);
     require(l->hash().equals(r->hash()),"native computed Join inputs have different native Hash families");
 }
 
@@ -1566,18 +1625,13 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD
 execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::right() const { return join_shuffle(right_input()); }
 bool NativeJoinPlanningRDD::computed_input(bool right) const {
     const auto input=right?right_input():left_input();
-    auto access=e::CurrentAccess::get();
-    const bool sort_merge = bool(access.cast<const e::joins::SortMergeJoinExec>(region()));
-    const bool full_outer_hash=is_single_key_full_outer_hash(access.cast<const e::joins::ShuffledHashJoinExec>(region()));
-    return single_input_domain() || is_computed_join_input(input, sort_merge, full_outer_hash);
+    return single_input_domain() || is_computed_join_input(input, region());
 }
 bool NativeJoinPlanningRDD::single_input_domain() const {
     auto access=e::CurrentAccess::get();
-    const bool sort_merge = bool(access.cast<const e::joins::SortMergeJoinExec>(region()));
-    const bool full_outer_hash=is_single_key_full_outer_hash(access.cast<const e::joins::ShuffledHashJoinExec>(region()));
     return left_input()->get_num_partitions()==1 && right_input()->get_num_partitions()==1 &&
-        (is_computed_join_input(left_input(), sort_merge, full_outer_hash) ||
-         is_computed_join_input(right_input(), sort_merge, full_outer_hash) ||
+        (is_computed_join_input(left_input(), region()) ||
+         is_computed_join_input(right_input(), region()) ||
          (is_complete_single_gather_join_input(left_input()) && is_complete_single_gather_join_input(right_input())) ||
          // Only qualify_join_inputs admits two Coalesced parents. Their
          // immutable identities distinguish this pair from one-bucket Hash.
