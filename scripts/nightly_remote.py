@@ -96,12 +96,14 @@ def site_config(path=None):
                 'stage_pytest_wheels'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache','metadata_dependency_cache') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_root','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache','metadata_dependency_cache') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
     if 'hdfs_dataset' in site:
         dataset = site['hdfs_dataset']
+        if 'table_write_backend' in dataset and dataset['table_write_backend'] != 'native':
+            raise ValueError('hdfs_dataset.table_write_backend must be native when specified')
         if not re.fullmatch(r'hdfs://[a-z0-9.-]+/(?:[A-Za-z0-9_-]+/)+', dataset['prefix']):
             raise ValueError('HDFS dataset requires a nameservice and an exact directory prefix')
         for key in ('hadoop', 'conf'):
@@ -736,6 +738,7 @@ class Deployment:
             (self.site.get(key), target, True) for key, target in (
                 ('dependencies', '/deps'), ('grpc_archives', '/grpc-cache'),
                 ('duckdb_root', '/duckdb-install'), ('hdfspp_root', '/hdfspp-install'),
+                ('hdfs_writer_root', '/hdfs-writer-install'),
                 ('hdfspp_archive_cache', '/hdfspp-archives'))
         ]
         dependency_mounts.append((self.site.get('grpc_prefix') or self.site.get('grpc_install'),
@@ -796,6 +799,7 @@ class Deployment:
                 (self.site.get('duckdb_root'), '--duckdb-root', '/duckdb-install'),
                 (self.site.get('grpc_prefix') or self.site.get('grpc_install'), '--grpc-prefix', '/grpc-install'),
                 (self.site.get('hdfspp_root'), '--hdfspp-root', '/hdfspp-install'),
+                (self.site.get('hdfs_writer_root'), '--hdfs-writer-root', '/hdfs-writer-install'),
                 (self.site.get('hdfspp_archive_cache'), '--hdfspp-archive-cache', '/hdfspp-archives')):
             if configured_path:
                 command += [option, mounted_path]
@@ -948,6 +952,8 @@ class Deployment:
                        LEMO_STORAGE_HDFS_WEB_ENDPOINT=config['nightly']['environment']['hdfs_web_endpoint'],
                        LEMO_STORAGE_HDFS_USER='bench',
                        LEMO_STORAGE_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
+            if s['hdfs_dataset'].get('table_write_backend') == 'native':
+                env['LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'] = 'native'
         if source:
             env['LEMO_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'lemo-trace':

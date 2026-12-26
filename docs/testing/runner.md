@@ -719,6 +719,8 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。站点可用正整数 `upload_timeout_seconds` 调整源码及准备文件上传的最低超时（默认 300 秒）；大文件仍取该值与按体积计算预算的较大者，超时仍作为准备失败返回，不跳过来源校验。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，按活动 NameNode 和 hdfs-site.xml 固定同一节点的 RPC 与 WebHDFS 端点。原生读取走 RPC，导入托管表的写入使用 WebHDFS，简单用户为 bench。测试阶段直接使用已安装配置和运行服务。
 
+HDFS 站点可用 `hdfs_writer_root` 指向远端完整的只读写入器安装目录，打包入口透传 `--hdfs-writer-root` 并沿用来源校验。默认使用 WebHDFS 导入受管表。可选的 `hdfs_dataset.table_write_backend` 仅接受 `native`，启用原生 HDFS 表写入，保留既有 WebHDFS 端点校验和原生读取配置。
+
 安装阶段等待 `lemo.ready` 包含托管表导入和 PG 外表注册。站点的 `lemo_ready_timeout_seconds` 默认为 180 秒，设为 0 时仅取消这段等待的总时限。客户端报错、容器退出或 OOM 仍会终止安装，单次导入、Spark 就绪和 SQL 执行的超时不变。
 
 完整 nightly 的单条 SQL 等待由站点 `nightly_query_timeout_seconds` 在安装时固定，默认 300 秒，支持 1–3540 秒。该值统一用于 PG 语句、Task 执行与准入、Spark 作业组取消和 DuckDB 中断。PG 客户端与 RPC 额外保留 60 秒，整轮等待按 SQL 数量和单条预算留出余量。预算超过 300 秒时，计时外的 Worker 空闲等待也使用该预算，否则仍为 60 秒。非默认值单列报告系列。单轮和 trace 不使用该覆盖。

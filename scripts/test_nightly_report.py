@@ -114,11 +114,12 @@ class NightlyReport(unittest.TestCase):
                     'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
                 }
                 if explicit:
-                    deployment.site.update(duckdb_root='/readonly/duckdb', grpc_install='/readonly/grpc')
+                    deployment.site.update(duckdb_root='/readonly/duckdb', grpc_install='/readonly/grpc',
+                                           hdfs_writer_root='/readonly/writer')
                 (Path(temp) / 'downloads').mkdir()
                 (Path(temp) / 'downloads/manifest.json').write_text('{}')
                 deployment.remote = Mock()
-                deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n/readonly/duckdb\n/readonly/grpc\n'
+                deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n/readonly/duckdb\n/readonly/grpc\n/readonly/writer\n'
                 deployment.launch = Mock(return_value='build')
                 deployment.docker = Mock(return_value='')
                 deployment.build_step = Mock(side_effect=RuntimeError('shared preflight rejected inputs'))
@@ -135,6 +136,11 @@ class NightlyReport(unittest.TestCase):
                 self.assertEqual('--grpc-prefix' in command, explicit)
                 self.assertEqual('--duckdb-root' in command, explicit)
                 mounts = deployment.launch.call_args.args[5]
+                self.assertIn('--with-hdfs-writer', command)
+                self.assertEqual('--hdfs-writer-root' in command, explicit)
+                self.assertEqual(('/readonly/writer', '/hdfs-writer-install', True) in mounts, explicit)
+                if explicit:
+                    self.assertEqual(command[command.index('--hdfs-writer-root') + 1], '/hdfs-writer-install')
                 self.assertEqual(deployment.launch.call_args.args[3], ','.join(map(str, range(16))))
                 self.assertEqual(deployment.launch.call_args.args[4], '48g')
                 self.assertIn(('/shared/native', '/native-cache', False), mounts)
@@ -703,6 +709,13 @@ class NightlyReport(unittest.TestCase):
         self.assertEqual(env['LEMO_STORAGE_HDFS_RPC_ENDPOINT'], '192.0.2.2:48400')
         self.assertEqual(env['LEMO_STORAGE_HDFS_READ_BACKEND'], 'libhdfspp')
         self.assertEqual(env['LEMO_STORAGE_HDFS_USER'], 'bench')
+        self.assertNotIn('LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND', env)
+        deployment.site['hdfs_dataset']['table_write_backend'] = 'native'
+        with self.assertRaisesRegex(RuntimeError, 'stop before launching'):
+            deployment.install({'mode': 'lemo-single-round', 'nightly': {'environment': {
+                'hdfs_web_endpoint': 'http://192.0.2.2:48401', 'hdfs_rpc_endpoint': '192.0.2.2:48400'}}})
+        self.assertEqual(deployment.start_compute.call_args.args[2],
+                         dict(env, LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='native'))
 
     def test_nightly_pg_client_keeps_its_process_environment(self):
         from unittest.mock import Mock, patch
