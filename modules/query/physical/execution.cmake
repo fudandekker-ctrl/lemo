@@ -24,7 +24,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/aggregating_accumulator.cpp
   modules/query/execution/src/collect_metrics_exec.cpp
   modules/query/execution/src/metric/sql_metrics.cpp
-  modules/query/execution/src/datasources/basic_write_job_stats_tracker.cpp
   modules/query/execution/src/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   modules/query/execution/src/datasources/v2/v2_expression_utils.cpp
   modules/query/execution/src/datasources/v2/push_down_utils.cpp

@@ -22,9 +22,6 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/collected_plan_result.hpp"
 #include "lemo/execution/metric/sql_metrics.hpp"
-#include "lemo/execution/datasources/basic_write_job_stats_tracker.hpp"
-#include "lemo/execution/command/command_root_path.hpp"
-#include "lemo/sql/save_mode.hpp"
 namespace lemo::execution::command {
 class DataWritingCommand : public catalyst::CTEInChildren<catalyst::UnaryCommand> {
     using Base = catalyst::CTEInChildren<catalyst::UnaryCommand>;
@@ -35,12 +32,9 @@ public:
     virtual std::vector<std::string> output_column_names() const = 0;
     Attributes output_columns() const { return logical_plan_output_with_names(query(), output_column_names()); }
     virtual metric::SQLMetricMap metrics(QueryExecutionSession::Ptr) const;
-    std::unique_ptr<datasources::BasicWriteJobStatsTracker> basic_write_job_stats_tracker(
-        QueryExecutionSession::Ptr, std::shared_ptr<const datasources::WriteFileStatsSource>) const;
     virtual CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr, SparkPlan::Ptr child) const = 0;
     static Attributes logical_plan_output_with_names(catalyst::LogicalPlan::Ptr, const std::vector<std::string> &);
     static void propogate_metrics(QueryExecutionSession::Ptr, const DataWritingCommand &, const metric::SQLMetricMap &);
-    static void assert_empty_root_path(const std::string &, sql::SaveMode, const CommandRootPathInspector &);
 protected:
     using Base::Base;
 private:

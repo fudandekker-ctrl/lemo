@@ -9,8 +9,6 @@
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
-#include "lemo/catalyst/connector/write/supports_overwrite_v2.hpp"
-#include "lemo/catalyst/connector/write/supports_dynamic_overwrite.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/catalog/functions/partition_transform_function.hpp"
@@ -1299,6 +1297,7 @@ TEST(SparkDataSourceV2Scan, ConnectorWritesRejectBeforeBuilder) {
         const std::vector<c::LogicalPlan::Ptr> commands{
             c::AppendData::by_position(target, query),
             c::OverwriteByExpression::by_position(target, query, c::Literal::true_literal()),
+            c::OverwriteByExpression::by_position(target, query, c::Literal::false_literal()),
             c::OverwritePartitionsDynamic::by_position(target, query),
             make<c::ReplaceData>(target, c::Literal::true_literal(), query, target,
                 c::ReplaceDataProjections{projection, {}}, std::optional<c::Expression::Ptr>{}),

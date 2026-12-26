@@ -1,6 +1,5 @@
 // Spark 4.0.1 WriteBuilder.java default anonymous Write adapter; Apache-2.0.
 #include "lemo/catalyst/connector/write/write_builder.hpp"
-#include "lemo/catalyst/connector/write/supports_overwrite_v2.hpp"
 #include "lemo/catalyst/catalog/supports_delete_v2.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 namespace lemo::catalyst::connector {
@@ -26,10 +25,6 @@ private:
 Write::Ptr WriteBuilder::build() const {
     auto access = CurrentAccess::get();
     return catalyst::NodeFactory<BuilderWrite>::make(access, local_self<WriteBuilder>());
-}
-WriteBuilder::Ptr SupportsOverwriteV2::truncate() const {
-    auto access = CurrentAccess::get();
-    return overwrite({catalyst::NodeFactory<filter::AlwaysTrue>::make(access)});
 }
 } // namespace lemo::catalyst::connector
 namespace lemo::catalyst {

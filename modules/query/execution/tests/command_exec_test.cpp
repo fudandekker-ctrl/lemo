@@ -100,19 +100,15 @@
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
-#include <filesystem>
+#include <map>
 #include <type_traits>
 #include <utility>
-#include <cstdlib>
-#include <fstream>
 #include <iostream>
-#include <unistd.h>
 namespace {
 namespace c=lemo::catalyst;
 namespace e=lemo::execution;
 namespace cmd=e::command;
 namespace d=duckdb;
-namespace fs=std::filesystem;
 template<class T> using Borrow=e::PlanningBorrow<const T>;
 template<class T,class...Args> Borrow<T> make(Args&&...args) {
     auto access=e::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);
@@ -2355,12 +2351,14 @@ public:
     std::string name() const override { ++metadata_reads; return fields_.get<0>(); }
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
-    bool can_delete_where(const Predicates &) const override { ++can_delete_calls; return true; }
+    bool can_delete_where(const Predicates &) const override { ++can_delete_calls; return allow_delete; }
     void delete_where(const Predicates &predicates) const override {
         ++delete_calls;
         if (fail_delete) throw std::runtime_error("fixture delete failure");
         last_predicate_count = predicates.size();
+        deleted_all = predicates.size() == 1 && bool(cast<c::connector::filter::AlwaysTrue>(predicates[0]));
     }
+    mutable bool allow_delete = true, deleted_all = false;
     mutable bool fail_delete = false;
     mutable size_t last_predicate_count = 0;
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsDeleteV2::Trace(visitor); fields_.Trace(visitor); }
@@ -2446,6 +2444,14 @@ void delete_from_table_definition(Borrow<Session> session) {
     check(recovered->row_count() == 0 && retry->execute_collect() == recovered &&
         table->delete_calls == 5 && failing_callback->calls == 2,
         "retry repeats uncached delete and refresh, then reuses only the successful result");
+    const auto truncatable = make<DefinitionDeletableTable>("truncatable");
+    truncatable->allow_delete = false;
+    check(!truncatable->truncate_table() && truncatable->can_delete_calls == 1 && truncatable->delete_calls == 0,
+        "table truncation respects a metadata delete refusal");
+    truncatable->allow_delete = true;
+    check(truncatable->truncate_table() && truncatable->can_delete_calls == 2 &&
+        truncatable->delete_calls == 1 && truncatable->deleted_all,
+        "table truncation uses one AlwaysTrue delete predicate without a write builder");
     rejects<std::invalid_argument>([&] { make<Delete>(session, Borrow<c::SupportsDeleteV2>{}, slots, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, Array::Ptr{}, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, slots, e::UnitFunction0::Ptr{}); });
@@ -5071,8 +5077,20 @@ void contracts(){
         "ordinary command clone copies its actual child and rebuilds lazy write metrics");
 
     check(actual_metrics.size()==6&&forwarded==actual_metrics&&write->metrics(session)==actual_metrics,"DataWriting source six registered metrics are shared by command and exec");
+    const std::map<std::string, std::string> expected_types{
+        {"numFiles", "sum"}, {"numOutputBytes", "size"}, {"numOutputRows", "sum"},
+        {"numParts", "sum"}, {"taskCommitTime", "timing"}, {"jobCommitTime", "timing"}};
+    for (const auto &[name, type] : expected_types) {
+        const auto &value = actual_metrics.at(name);
+        check(value->metric_type() == type && value->is_zero() &&
+            lemo::util::AccumulatorContext::get(value->id()) == value,
+            "write metrics retain their registered identity, type and initial value");
+    }
     actual_metrics.at("numFiles")->add(7);check(writing->metrics().at("numFiles")->value()==7,"physical metrics alias actual logical command accumulators");
-    auto target=e::datasources::BasicWriteJobStatsTracker::metrics(*context);cmd::DataWritingCommand::propogate_metrics(session,*write,target);
+    const auto target = write_clone->metrics(session);
+    check(target.at("numFiles")->is_zero() && target.at("numFiles") != actual_metrics.at("numFiles"),
+        "a cloned command creates independent metrics");
+    cmd::DataWritingCommand::propogate_metrics(session, *write, target);
     check(target.at("numFiles")->value()==7,"write metric propagation retains the source copy direction");
     shared_entry_points(writing,write_state,backend);check(write_state->observed_child()==physical,"writing command receives the exact planned physical child");
     auto v2_state=make<State>(rows);auto v2=make<V2>(v2_state,session);check(v2->produced_attributes()==v2->output_set(),"V2 produces its declared output");
@@ -5153,48 +5171,10 @@ void retained_v2_role_result() {
     check(connection.expired(), "last V2 role root releases completed native ownership");
     host.close();
 }
-struct Directory{fs::path path;Directory(){auto pattern=(fs::temp_directory_path()/"lemo-command-XXXXXX").string();check(mkdtemp(pattern.data()),"create command fixture directory");path=pattern;}~Directory(){std::error_code ignored;fs::remove_all(path,ignored);}};
-void path_guard(){
-    Directory dir;cmd::LocalCommandRootPathInspector files;
-    auto conf=c::NativeSQLConfLease::create();lemo::sql::internal::SQLConf::ExistingScope scope(conf.get());
-    struct RootProbe final : cmd::CommandRootPathInspector {
-        bool present = false, directory = false, nonempty = false;
-        mutable std::vector<std::string> calls;
-        bool exists(const std::string &) const override { calls.push_back("exists"); return present; }
-        bool is_directory(const std::string &) const override { calls.push_back("directory"); return directory; }
-        bool has_children(const std::string &) const override { calls.push_back("children"); return nonempty; }
-    } probe;
-    using Mode = lemo::sql::SaveMode;
-    for (auto mode : {Mode::Append, Mode::Overwrite, Mode::Ignore})
-        cmd::DataWritingCommand::assert_empty_root_path("metadata-only", mode, probe);
-    check(probe.calls.empty(), "non-ErrorIfExists modes never consult the filesystem inspector");
-    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
-    check(probe.calls == std::vector<std::string>{"exists"}, "missing root short-circuits directory/list lookup");
-    probe.calls.clear(); probe.present = true;
-    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
-    check(probe.calls == std::vector<std::string>({"exists", "directory"}), "regular file short-circuits list lookup");
-    probe.calls.clear(); probe.directory = true;
-    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
-    check(probe.calls == std::vector<std::string>({"exists", "directory", "children"}), "empty directory checks statuses in source order");
-    probe.calls.clear(); probe.nonempty = true;
-    rejects<c::AnalysisException>([&]{cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);});
-    check(probe.calls == std::vector<std::string>({"exists", "directory", "children"}),
-        "nonempty directory is always checked and rejected for ErrorIfExists");
-
-    cmd::DataWritingCommand::assert_empty_root_path((dir.path/"missing").string(),lemo::sql::SaveMode::ErrorIfExists,files);
-    cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),lemo::sql::SaveMode::ErrorIfExists,files);
-    {std::ofstream out(dir.path/"data");out<<"existing";}
-    bool failed=false;try{cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),lemo::sql::SaveMode::ErrorIfExists,files);}
-    catch(const c::AnalysisException &error){failed=error.condition=="_LEGACY_ERROR_TEMP_1241"&&error.parameters.at("tablePath")==dir.path.string();}
-    check(failed,"CTAS rejects an actually nonempty local directory using original error identity");
-    for(auto mode:{lemo::sql::SaveMode::Append,lemo::sql::SaveMode::Overwrite,lemo::sql::SaveMode::Ignore})cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),mode,files);
-    cmd::DataWritingCommand::assert_empty_root_path((dir.path/"data").string(),lemo::sql::SaveMode::ErrorIfExists,files);
-    rejects<std::invalid_argument>([&]{files.exists("hdfs://authority/path");});
-}
 }
 
 static int run_contract() {
-try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();path_guard();});retained_result();retained_v2_role_result();}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
+try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();});retained_result();retained_v2_role_result();}catch(const std::exception &error){ADD_FAILURE() <<error.what()<<'\n';return 1;}
     return 0;
 }
 
