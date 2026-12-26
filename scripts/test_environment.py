@@ -24,6 +24,12 @@ class EnvironmentError(RuntimeError):
     pass
 
 
+def pytest_install_arguments(requirements):
+    wheels = os.environ.get('LEMO_PYTEST_WHEEL_DIR')
+    offline = ['--no-index', '--find-links', wheels] if wheels else []
+    return ['--require-hashes', '--only-binary=:all:', *offline, '-r', requirements]
+
+
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -526,8 +532,8 @@ class Environment:
                     self.pytest_python = destination / 'bin/python'
                 local_path(self.root, destination)
                 self.command([builder, '-m', 'venv', destination])
-                self.command([self.pytest_python, '-m', 'pip', 'install', '--require-hashes',
-                              '--only-binary=:all:', '-r', self.pytest_requirements])
+                self.command([self.pytest_python, '-m', 'pip', 'install',
+                              *pytest_install_arguments(self.pytest_requirements)])
 
             require(pytest_ready, 'Managed pytest environment is missing or mismatched', prepare_pytest)
         if 'extensions' in features:

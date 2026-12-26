@@ -26,20 +26,35 @@ def command(args):
 
 
 def idle():
-    deadline = time.monotonic() + 60
+    # Auto-rewrite can still hold slots after the final import commits.
+    timeout = CONFIG.get('query_timeout_seconds', 300)
+    deadline = time.monotonic() + (timeout if timeout > 300 else 60)
+    rows = []
     while time.monotonic() < deadline:
         import shlex
         rows = [shlex.split(x) for x in command([BINARY, 'cluster-members', MASTER]).splitlines()[1:]]
         if len(rows) == CONFIG.get('worker_count', 2) and all(x[4] == 'alive' and x[-2:] == ['0', '0'] for x in rows):
             return
         time.sleep(.5)
-    raise RuntimeError('Workers did not become idle')
+    raise RuntimeError('Workers did not become idle: ' + str([(r[4], r[-2:]) for r in rows]))
 
 
 def write(path, data):
     tmp = path.with_suffix(path.suffix + '.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False))
     tmp.replace(path)
+
+
+def managed_source(name):
+    return 'managed:business:' + name
+
+
+def register_table(query, name):
+    def literal(value):
+        return "'" + value.replace("'", "''") + "'"
+    args = ','.join(map(literal, ('business', name, managed_source(name))))
+    ddl = query('SELECT pg_catalog.lemo_source_ddl(' + args + ')')[0][0]
+    query(ddl)
 
 
 def collect_explain(client, sql):
@@ -69,26 +84,24 @@ def main():
         command([BINARY,'metadata-namespace',catalog,'create','local','nightly','nightly-namespace'])
         for table in CONFIG['manifest']['tables']:
             files=[CONFIG['import_prefix']+entry['file'] for entry in table['files']]
-            initialize_parquet_table(BINARY,catalog,MASTER,'bench','managed:business:'+table['name'],
+            initialize_parquet_table(BINARY,catalog,MASTER,'bench',managed_source(table['name']),
                 'local.nightly.'+table['name'],'nightly-seed-'+table['name'],files,
                 [(field['name'],field['type'],True) for field in table['fields']],OUT,
                 partitions=16,timeout=1800)
         idle()
         client = Client(sock / '.s.PGSQL.56058')
-        client.socket.settimeout(360)
+        timeout = int(CONFIG.get('query_timeout_seconds', 300))
+        client.socket.settimeout(timeout + 60)
         def query(sql):
             rows, errors, _, _ = client.query(sql)
             if errors:
                 raise RuntimeError(str(errors))
             return rows
-        query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
+        query(f"SET statement_timeout='{timeout}s'; SET timezone='UTC'; SET lemo.query_partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
         if CONFIG.get('trace'):
             query('SET trace = on')
         for table in CONFIG['manifest']['tables']:
-            name = table['name']
-            # Manifest names are validated identifiers by the controller.
-            ddl = query("SELECT pg_catalog.lemo_source_ddl('business','" + name + "','" + name + "')")[0][0]
-            query(ddl)
+            register_table(query, table['name'])
         idle()
         (P / 'lemo.ready').write_text('ready')
         for round_id in CONFIG.get('rounds', range(4)):

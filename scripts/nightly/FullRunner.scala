@@ -18,6 +18,7 @@ object FullRunner {
     val mapper = new ObjectMapper()
     val config = mapper.readTree(Files.readAllBytes(Paths.get(root, "run.json")))
     val parquetPrefix = config.path("spark_parquet_prefix").asText("")
+    val queryTimeout = config.path("query_timeout_seconds").asLong(300L)
     val spark = SparkSession.builder.appName("lemo-nightly-" + config.get("run_id").asText()).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     val timer = Executors.newSingleThreadScheduledExecutor()
@@ -49,7 +50,7 @@ object FullRunner {
           val sql = new String(Files.readAllBytes(Paths.get(root, "dataset/queries/q%02d.sql".format(q))), StandardCharsets.UTF_8)
           spark.sparkContext.setJobGroup(name, name, true)
           val timedOut = new AtomicBoolean(false)
-          val cancel = timer.schedule(new Runnable { def run(): Unit = { timedOut.set(true); spark.sparkContext.cancelJobGroup(name) } }, 300, TimeUnit.SECONDS)
+          val cancel = timer.schedule(new Runnable { def run(): Unit = { timedOut.set(true); spark.sparkContext.cancelJobGroup(name) } }, queryTimeout, TimeUnit.SECONDS)
           val epoch = System.currentTimeMillis()
           val start = System.nanoTime()
           try {

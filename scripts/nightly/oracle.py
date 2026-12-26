@@ -34,7 +34,7 @@ def main():
             return {k: int(v) for k, v in (line.split(':') for line in Path('/proc/self/io').read_text().splitlines())}
         io_before = process_io() if config.get('trace') else None
         start = time.perf_counter()
-        timer = threading.Timer(300, connection.interrupt)
+        timer = threading.Timer(config.get('query_timeout_seconds', 300), connection.interrupt)
         timer.start()
         try:
             result = connection.execute(sql)

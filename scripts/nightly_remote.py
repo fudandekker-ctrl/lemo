@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import uuid
@@ -91,7 +92,8 @@ def site_config(path=None):
     site = read(path or os.environ.get('LEMO_NIGHTLY_SITE', DEFAULT_SITE))
     site.setdefault('downloads_dir', site['remote_parent'] + '/lemo-downloads')
     site['ports'].setdefault('metadata', 31693)
-    for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
+    for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference',
+                'stage_pytest_wheels'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
     for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache','metadata_dependency_cache') if k in site]):
@@ -124,6 +126,13 @@ def site_config(path=None):
     for key in ('build_cpus', 'build_jobs', 'upload_timeout_seconds'):
         if key in site and (type(site[key]) is not int or site[key] < 1):
             raise ValueError(key + ' must be a positive integer')
+    ready_timeout = site.get('lemo_ready_timeout_seconds', 180)
+    if type(ready_timeout) is not int or ready_timeout < 0:
+        raise ValueError('lemo_ready_timeout_seconds must be a nonnegative integer')
+    query_timeout = site.get('nightly_query_timeout_seconds', 300)
+    # PG socket and frontend RPC wait one extra minute, RPC is capped at 3600s.
+    if type(query_timeout) is not int or not 1 <= query_timeout <= 3540:
+        raise ValueError('nightly_query_timeout_seconds must be an integer in 1..3540')
     if memory_bytes(site['build_memory']) <= 0:
         raise ValueError('build_memory must be positive')
     resources = site['resources']
@@ -176,6 +185,39 @@ def cache_container_arguments(options):
     for key, value in options['environment'].items():
         arguments += ['-e', key + '=' + value]
     return arguments
+
+
+def stage_pytest_wheels(root, directory, remote, base, site):
+    """Supply only the locked pure-Python wheels to this package build."""
+    if not site.get('stage_pytest_wheels'):
+        return {}
+    requirements = root / 'scripts/e2e-pytest-requirements.txt'
+    expected = set()
+    for line in requirements.read_text().splitlines():
+        pin = re.fullmatch(r'[\w.-]+==[\w.]+\s+--hash=sha256:([0-9a-f]{64})', line)
+        if not pin:
+            raise ValueError('expected pinned pytest wheel and SHA-256')
+        expected.add(pin[1])
+    wheels = directory / 'pytest-wheels'
+    wheels.mkdir()
+    subprocess.run([sys.executable, '-m', 'pip', 'download', '--disable-pip-version-check',
+                    '--require-hashes', '--only-binary=:all:', '--no-deps', '--platform', 'any',
+                    '--python-version', '3.12', '--dest', wheels, '-r', requirements], check=True)
+    hashes = {}
+    for wheel in wheels.iterdir():
+        if wheel.is_symlink() or not re.fullmatch(r'[\w.-]+-py3-none-any\.whl', wheel.name):
+            raise ValueError('expected a universal pytest wheel')
+        hashes[wheel.name] = digest(wheel)
+    if not hashes or len(hashes) != len(expected) or set(hashes.values()) != expected:
+        raise ValueError('pytest wheel set differs from pinned SHA-256 values')
+    target = base + '/pytest-wheels'
+    remote.run(['mkdir', target])
+    for name in sorted(hashes):
+        remote.upload(wheels / name, target + '/' + name)
+    remote.run(['sha256sum', '-c', '-'], input=''.join(
+        checksum + '  ' + target + '/' + name + '\n' for name, checksum in hashes.items()))
+    write(directory / 'pytest-wheels.json', hashes)
+    return {'LEMO_PYTEST_WHEEL_DIR': '/work/pytest-wheels'}
 
 
 class Remote:
@@ -250,6 +292,30 @@ def resource_helper(site, source, request):
     return command
 
 
+def active_webhdfs_endpoint(remote, dataset, rpc, active_host):
+    """Use the same HA node for libhdfspp reads and table import writes."""
+    import xml.etree.ElementTree as ET
+    authority = urlsplit(dataset['prefix']).netloc
+    config = ET.fromstring(remote.run(['cat', dataset['conf'] + '/hdfs-site.xml']))
+    props = {p.findtext('name', '').strip(): p.findtext('value', '').strip()
+             for p in config.findall('property')}
+    nodes = props.get('dfs.ha.namenodes.' + authority, '').split(',')
+    ip, port = rpc.split(':')
+    matches = [node.strip() for node in nodes if node.strip() and
+               props.get('dfs.namenode.rpc-address.' + authority + '.' + node.strip())
+               in (rpc, active_host + ':' + port)]
+    if len(matches) != 1:
+        raise ValueError('expected one configured HA node for active RPC ' + rpc)
+    protocol = 'https' if props.get('dfs.http.policy') == 'HTTPS_ONLY' else 'http'
+    address = props.get('dfs.namenode.' + protocol + '-address.' + authority + '.' + matches[0], '')
+    match = re.fullmatch(r'([A-Za-z0-9_.-]+):(\d+)', address)
+    if not match or not 1 <= int(match[2]) <= 65535:
+        raise ValueError('missing or invalid WebHDFS address for active RPC ' + rpc)
+    # Preserve a configured TLS hostname for certificate validation.
+    host = ip if match[1] == '0.0.0.0' or (protocol == 'http' and match[1] == active_host) else match[1]
+    return protocol + '://' + host + ':' + match[2]
+
+
 def verify_hdfs_dataset(remote, site, checks):
     dataset = site['hdfs_dataset']
     authority = urlsplit(dataset['prefix']).netloc
@@ -264,6 +330,7 @@ def verify_hdfs_dataset(remote, site, checks):
     if len(addresses) != 1 or not 1 <= int(port) <= 65535:
         raise ValueError('expected one IPv4 RPC address for '+host)
     endpoint = str(ipaddress.IPv4Address(addresses.pop()))+':'+port
+    web_endpoint = active_webhdfs_endpoint(remote, dataset, endpoint, host)
     prefix = 'hdfs://'+endpoint+urlsplit(dataset['prefix']).path
     # Hash the exact files through the same NameNode that both workloads will use.
     verify = '''
@@ -279,7 +346,7 @@ fi
     remote.run(['xargs', '-r', '-n2', '-P4', 'bash', '-c', verify, 'verify-hdfs',
                 *hdfs, 'dfs', '-cat'],
                input='\n'.join(sha+'  '+prefix+file for sha, file in checks)+'\n', timeout=600)
-    return endpoint
+    return endpoint, web_endpoint
 
 
 def preflight(site):
@@ -330,7 +397,7 @@ def preflight(site):
            'disk':remote.run(['df','-Pk',site['remote_parent']]),'spark_release':release,
            'spark_jars_sha256':jars,'dataset_sha256':site['dataset_manifest_sha256']}
     if hdfs_endpoint:
-        facts['hdfs_rpc_endpoint'] = hdfs_endpoint
+        facts['hdfs_rpc_endpoint'], facts['hdfs_web_endpoint'] = hdfs_endpoint
     print('Nightly remote preflight OK: data, images, fixed archives and allocated ports; no containers/SQL started',flush=True)
     return facts
 
@@ -470,6 +537,7 @@ def snapshot(root,directory,previous=None,include_bundle=True):
 
 def make_config(root,site,directory,run_id,source_sha,facts):
     manifest=read(root/'scripts/nightly/dataset.json')
+    query_timeout = site.get('nightly_query_timeout_seconds', 300)
     metadata={'time':facts['time'],'series':'sf10-single-host-dynamic-resources-v2',
               'environment':{'host':site['host'],'topology':'single host, two Workers, two Spark Executors','images':site['images'],
                   'cpu_model':re.search(r'^Model name:\s+(.+)',facts['hardware'],re.M)[1],
@@ -484,21 +552,27 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                            'same read-only SF10 Parquet; repository SQL hashes verified',
                            'alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing',
                            'lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded',
-                           'AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
+                           f'AQE on; 16 partitions; {query_timeout}s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
                            'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
               'cohorts':read(root/'scripts/nightly/cohorts.json'),
               'planning_engine':'spark'}
     if site.get('hdfs_dataset'):
         metadata['series'] = 'sf10-hdfs-single-host-dynamic-resources-v1'
         metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
+        metadata['environment']['hdfs_web_endpoint'] = facts['hdfs_web_endpoint']
         metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
         metadata['procedure'][1] = 'lemo and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
     metadata['series'] += '-spark-planning'
+    if query_timeout != 300:
+        metadata['series'] += f'-timeout-{query_timeout}s'
+    if query_timeout > 300:
+        metadata['procedure'].append(f'Wait up to {query_timeout}s for idle Workers outside SQL timing')
     metadata['procedure'].append('lemo uses the C++ Spark planning engine; unsupported SQL fails without fallback')
     return {'output':str(directory.relative_to(root)),'driver':'builtin-nightly',
             'main_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
             'source_sha256':source_sha,'queries':list(range(1,100)),'rounds':[0,1,2,3],
-            'engines':['lemo','spark'],'nightly':metadata,'run_id':run_id}
+            'engines':['lemo','spark'],'nightly':metadata,'run_id':run_id,
+            'query_timeout_seconds':query_timeout}
 
 
 class Deployment:
@@ -540,7 +614,7 @@ class Deployment:
     def wait(self,filename,seconds,containers):
         if getattr(self, 'progress', None):
             self.progress.stage = '等待 '+filename
-        deadline=time.monotonic()+seconds
+        deadline = float('inf') if seconds is None else time.monotonic() + seconds
         while time.monotonic()<deadline:
             result=self.remote.run(['sh','-c','if test -f '+self.base+'/harness-error; then cat '+self.base+'/harness-error; elif test -f '+self.base+'/'+filename+'; then echo READY; fi'])
             if result.strip()=='READY':return
@@ -687,12 +761,13 @@ class Deployment:
         mounts += [mount for mount in configured if mount[0] in available]
         if self.site.get('hdfs_writer_git_bundle'):
             mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
+        pytest_env = stage_pytest_wheels(root, self.directory, self.remote, base, self.site)
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],
                           self.site.get('_build_cpu_affinity', r['control_cpus']),
                           self.site['build_memory'],mounts+java_mounts(self.site),
                           env={**(cache_settings['environment'] if cache_settings else {}),
-                               'LEMO_DOWNLOADS_DIR': '/downloads'}, network='host')
+                               'LEMO_DOWNLOADS_DIR': '/downloads', **pytest_env}, network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',
                     *(['1'] if transfer['delta'] else []),timeout=300)
         if transfer['bundle']:
@@ -787,10 +862,14 @@ class Deployment:
         container_env = {key: value for key, value in env.items()
                          if not key.startswith(('LEMO_',))}
         runtime_filter = config.get('runtime_filter')
+        timeout_ms = config.get('query_timeout_seconds', 300) * 1000
         options = {'--query-aqe-enabled': 'off' if runtime_filter is not None else 'on',
-                   '--task-execution-timeout-ms': 300000, '--task-admission-timeout-ms': 300000}
+                   '--task-execution-timeout-ms': timeout_ms, '--task-admission-timeout-ms': timeout_ms}
         if runtime_filter is not None:
             options['--query-optimizer-rule'] = 'runtime-filter=' + runtime_filter
+        if 'cbo_join_reorder' in config:
+            options['--query-cbo-enabled'] = 'on'
+            options['--query-cbo-join-reorder-enabled'] = config['cbo_join_reorder']
         catalog = f'{host}:{site["ports"]["metadata"]}'
         tables = read(self.directory/'run.json')['manifest']['tables']
         if source and site.get('extensions'):
@@ -846,7 +925,8 @@ class Deployment:
         if getattr(self, 'prepared_base', None):
             mounts += [(self.prepared_base+'/release','/work/release',True),
                        (self.prepared_base+'/source','/work/source',True)]
-        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','LEMO_FRONTEND_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
+        rpc_ms = (config.get('query_timeout_seconds', 300) + 60) * 1000
+        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','LEMO_FRONTEND_PG_RPC_TIMEOUT_MS':str(rpc_ms),'TMPDIR':'/work/worker'}
         source = s.get('object_source')
         if source:
             if config.get('mode') != 'lemo-trace':raise ValueError('object source requires selected-query observation')
@@ -865,6 +945,8 @@ class Deployment:
             source = {'prefix': prefix}
             env.update(LEMO_STORAGE_HDFS_READ_BACKEND='libhdfspp',
                        LEMO_STORAGE_HDFS_AUTHORITY=urlsplit(prefix).netloc,
+                       LEMO_STORAGE_HDFS_WEB_ENDPOINT=config['nightly']['environment']['hdfs_web_endpoint'],
+                       LEMO_STORAGE_HDFS_USER='bench',
                        LEMO_STORAGE_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
         if source:
             env['LEMO_EXTENSION_DIRECTORY']='/extensions'
@@ -881,10 +963,16 @@ class Deployment:
         write(self.directory/'run.json',run)
         self.remote.upload(self.directory/'run.json',b+'/run.json')
         # The client waits for two registered idle Workers before signalling ready.
+        # A detached exec can exit before Python installs its error handler.
+        # The long-lived control container does not reflect that exit.
+        client = ('python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1; '
+                  'rc=$?; if [ ! -f /work/lemo.ready ] && [ ! -s /work/harness-error ]; then '
+                  'echo "lemo client exited before readiness (status $rc), see logs/lemo.log" > /work/harness-error; '
+                  'fi; exit "$rc"')
         self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
                                  for arg in ('-e',f'{key}={value}')],control,
-                    'sh','-c','exec python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1')
-        self.wait('lemo.ready',180,workload)
+                    'sh','-c',client)
+        self.wait('lemo.ready', s.get('lemo_ready_timeout_seconds', 180) or None, workload)
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
         if not once:
             sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
@@ -911,17 +999,18 @@ class Deployment:
         workload, mounts = runtime['workload'], runtime['mounts']
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
         from nightly.cpu_profile import CPUProfile
+        round_seconds = max(33000, (config.get('query_timeout_seconds', 300) + 30) * len(config.get('queries', [])))
         with CPUProfile(self, config):
             for round_id in config['rounds']:
                 for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
                     print('Nightly %s R%d'%(engine,round_id),flush=True)
                     self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
-                    self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
+                    self.wait(engine+'-round'+str(round_id)+'.done',round_seconds,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):
             oracle=self.launch('oracle',s['images']['lemo'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
-            self.wait('oracle.done',33000,[oracle])
+            self.wait('oracle.done',round_seconds,[oracle])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
         extract_evidence(bundle, self.directory)

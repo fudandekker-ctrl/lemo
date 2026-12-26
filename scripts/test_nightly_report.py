@@ -564,9 +564,10 @@ class NightlyReport(unittest.TestCase):
         from nightly_remote import Deployment
         from start_role import launch_spec
         from parameter_names import NAMES
-        for object_source, has_extensions in ((None, False), ({'prefix': 'hdfs://fixture/tpcds/'}, True),
-                                              ({'prefix': 'hdfs://fixture/tpcds/'}, False)):
-            with self.subTest(object_source=object_source, extensions=has_extensions), tempfile.TemporaryDirectory() as temp:
+        hdfs = {'prefix': 'hdfs://fixture/tpcds/'}
+        for object_source, has_extensions, reorder in ((None, False, None), (hdfs, True, None),
+                (hdfs, False, None), (hdfs, False, 'on'), (hdfs, False, 'off')):
+            with self.subTest(source=object_source, extensions=has_extensions, reorder=reorder), tempfile.TemporaryDirectory() as temp:
                 deployment = object.__new__(Deployment)
                 deployment.directory = Path(temp)
                 deployment.base = '/remote/run'
@@ -590,6 +591,9 @@ class NightlyReport(unittest.TestCase):
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
+                if reorder:
+                    config['cbo_join_reorder'] = reorder
+                    config['query_timeout_seconds'] = 1800
                 env = {'HOME': '/home/bench', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000'}
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
@@ -610,6 +614,12 @@ class NightlyReport(unittest.TestCase):
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
                     self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
+                    for flag, expected in (('--query-cbo-enabled', 'on'), ('--query-cbo-join-reorder-enabled', reorder)):
+                        if reorder and not index:
+                            self.assertEqual(args.count(flag), 1)
+                            self.assertEqual(args[args.index(flag) + 1], expected)
+                        else:
+                            self.assertNotIn(flag, args)
                     if not index:
                         self.assertNotIn('--planning-engine', args)
                     if index:
@@ -621,8 +631,9 @@ class NightlyReport(unittest.TestCase):
                     else:
                         option = lambda name: NAMES['cli']['master'].get(name, name)
                         self.assertEqual(args[args.index(option('--aqe'))+1], 'off' if has_extensions else 'on')
-                        self.assertEqual(args[args.index(option('--task-timeout-ms'))+1], '300000')
-                        self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], '300000')
+                        timeout = '1800000' if reorder else '300000'
+                        self.assertEqual(args[args.index(option('--task-timeout-ms'))+1], timeout)
+                        self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], timeout)
                         self.assertEqual(args[args.index('--master-metadata-endpoint')+1],'192.0.2.10:33193')
                         self.assertEqual(args[args.index('--master-managed-namespace')+1],'business=local.nightly')
                         self.assertNotIn('--master-shared-table',args)
@@ -644,22 +655,54 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import Mock
         from nightly_remote import verify_hdfs_dataset
         remote = Mock()
+        props = {'dfs.ha.namenodes.fixture': 'n1,n2',
+                 'dfs.namenode.rpc-address.fixture.n1': 'nn1:48400',
+                 'dfs.namenode.http-address.fixture.n1': 'nn1:9870',
+                 'dfs.namenode.rpc-address.fixture.n2': '192.0.2.2:48400',
+                 'dfs.namenode.http-address.fixture.n2': '0.0.0.0:48401'}
+        def xml():
+            return '<configuration>' + ''.join(
+                f'<property><name>{k}</name><value>{v}</value></property>' for k,v in props.items()) + '</configuration>'
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 active\n',
-                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', '']
+                                  '192.0.2.2 STREAM nn2\n192.0.2.2 DGRAM\n', xml(), '']
         site = {'java': '/java', 'hdfs_dataset': {'prefix': 'hdfs://fixture/bench/sf10/',
                                                  'hadoop': '/hadoop', 'conf': '/conf'}}
         checksum = 'a' * 64
         endpoint = verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
-        self.assertEqual(endpoint, '192.0.2.2:48400')
+        self.assertEqual(endpoint, ('192.0.2.2:48400', 'http://192.0.2.2:48401'))
         self.assertEqual(remote.run.call_args.kwargs['input'],
                          checksum + '  hdfs://192.0.2.2:48400/bench/sf10/orders/part.parquet\n')
         self.assertTrue(remote.run.call_args.args[0][-3:] == ['/hadoop/bin/hdfs', 'dfs', '-cat'])
 
+        del props['dfs.namenode.http-address.fixture.n2']
+        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml()]
+        with self.assertRaisesRegex(ValueError, 'WebHDFS address'):
+            verify_hdfs_dataset(remote, site, [])
+        props['dfs.http.policy'] = 'HTTPS_ONLY'
+        props['dfs.namenode.https-address.fixture.n2'] = 'nn2:9871'
+        remote.run.side_effect = ['nn2:48400 active\n', '192.0.2.2 STREAM nn2\n', xml(), '']
+        self.assertEqual(verify_hdfs_dataset(remote, site, []), ('192.0.2.2:48400', 'https://nn2:9871'))
         remote.reset_mock()
         remote.run.side_effect = ['nn1:48400 standby\nnn2:48400 standby\n']
         with self.assertRaisesRegex(ValueError, 'expected one active NameNode'):
             verify_hdfs_dataset(remote, site, [(checksum, 'orders/part.parquet')])
         remote.run.assert_called_once()
+
+    def test_import_uses_webhdfs_and_keeps_native_read_endpoint(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        deployment = object.__new__(Deployment)
+        deployment.site = {'resources': {}, 'dataset': '/data', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'}}
+        deployment.base = '/remote/run'
+        deployment.start_compute = Mock(side_effect=RuntimeError('stop before launching'))
+        with self.assertRaisesRegex(RuntimeError, 'stop before launching'):
+            deployment.install({'nightly': {'environment': {'hdfs_web_endpoint': 'http://192.0.2.2:48401',
+                                                            'hdfs_rpc_endpoint': '192.0.2.2:48400'}}})
+        env = deployment.start_compute.call_args.args[2]
+        self.assertEqual(env['LEMO_STORAGE_HDFS_WEB_ENDPOINT'], 'http://192.0.2.2:48401')
+        self.assertEqual(env['LEMO_STORAGE_HDFS_RPC_ENDPOINT'], '192.0.2.2:48400')
+        self.assertEqual(env['LEMO_STORAGE_HDFS_READ_BACKEND'], 'libhdfspp')
+        self.assertEqual(env['LEMO_STORAGE_HDFS_USER'], 'bench')
 
     def test_nightly_pg_client_keeps_its_process_environment(self):
         from unittest.mock import Mock, patch
@@ -675,13 +718,56 @@ class NightlyReport(unittest.TestCase):
         with patch('nightly_remote.read',return_value={}), patch('nightly_remote.write'), \
              self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
             deployment.install({'mode': 'lemo-trace', 'shuffle_output_budgets': {'memory': 0}})
+        client = deployment.docker.call_args.args[-1]
         deployment.docker.assert_called_once_with(
             'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
             '-e', 'LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
-            'exec python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1',
+            client,
         )
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'logs').mkdir()
+            script = root / 'source/scripts/nightly/lemo_client.py'
+            script.parent.mkdir(parents=True)
+            command = ['sh', '-c', client.replace('/work/', './')]
+            error = root / 'harness-error'
+            script.write_text('raise SystemExit(23)')
+            self.assertEqual(subprocess.run(command, cwd=root).returncode, 23)
+            self.assertIn('status 23', error.read_text())
+            error.write_text('existing diagnostic')
+            self.assertEqual(subprocess.run(command, cwd=root).returncode, 23)
+            self.assertEqual(error.read_text(), 'existing diagnostic')
+            error.unlink()
+            script.write_text("open('lemo.ready', 'w').close()")
+            subprocess.run(command, cwd=root, check=True)
+            self.assertFalse(error.exists())
         deployment.wait.assert_called_once_with('lemo.ready', 180, ['control', 'worker0', 'worker1'])
+        deployment.site['lemo_ready_timeout_seconds'] = 0
+        with patch('nightly_remote.read', return_value={}), patch('nightly_remote.write'), \
+             self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
+            deployment.install({'query_timeout_seconds': 1800})
+        deployment.wait.assert_called_with('lemo.ready', None, ['control', 'worker0', 'worker1'])
+        self.assertIn('LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=1860000', deployment.docker.call_args.args)
+
+    def test_indefinite_ready_wait_still_checks_client_and_container_failure(self):
+        from unittest.mock import Mock, patch
+        from nightly_remote import Deployment
+        deployment = object.__new__(Deployment)
+        deployment.base = '/remote/run'
+        deployment.remote = Mock()
+        deployment.docker = Mock(return_value='true false')
+        with patch('nightly_remote.time.sleep'), patch('nightly_remote.time.monotonic', return_value=1e10):
+            deployment.remote.run.side_effect = ['', 'READY']
+            deployment.wait('lemo.ready', None, ['control'])
+            deployment.docker.assert_called_once()
+            deployment.remote.run.side_effect = ['import failed', '']
+            with self.assertRaisesRegex(RuntimeError, 'import failed'):
+                deployment.wait('lemo.ready', None, ['control'])
+            deployment.docker.return_value = 'false true'
+            with self.assertRaisesRegex(RuntimeError, 'container exited or OOM'):
+                deployment.wait('lemo.ready', None, ['control'])
 
     def test_object_trace_passes_the_mounted_extension_directory(self):
         from unittest.mock import Mock
@@ -825,6 +911,42 @@ class NightlyReport(unittest.TestCase):
             self.assertIn('<details><summary>基本信息与测试过程</summary>',page)
             self.assertNotIn('<h3>功能</h3>',page)
             self.assertNotIn('执行失败 SQL：',page)
+
+
+    def test_extended_idle_wait_requires_all_workers_to_drain(self):
+        import runpy
+        from unittest.mock import Mock, patch
+        for timeout in (300, 1800):
+            config = {'master_endpoint': 'fixture', 'query_timeout_seconds': timeout}
+            with patch.object(Path, 'read_text', return_value=json.dumps(config)):
+                client = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
+            idle = client['idle']
+            worker = 'a b c d alive 0 0\n'
+            command = Mock(side_effect=['header\n' + worker + 'a b c d alive 0 1\n', 'header\n' + worker * 2])
+            with patch.dict(idle.__globals__, command=command), patch('time.sleep'), \
+                 patch('time.monotonic', side_effect=[0, 1, 61]):
+                if timeout == 300:
+                    with self.assertRaisesRegex(RuntimeError, 'Workers did not become idle'):
+                        idle()
+                else:
+                    idle()
+                    self.assertEqual(command.call_count, 2)
+
+    def test_nightly_registers_the_managed_source_used_by_import(self):
+        import runpy
+        from unittest.mock import Mock, call, patch
+        with patch.object(Path, 'read_text', return_value=json.dumps({'master_endpoint': 'fixture'})):
+            client = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
+        query = Mock(return_value=[['generated DDL']])
+        client['register_table'](query, 'call_center')
+        self.assertEqual(query.call_args_list, [
+            call("SELECT pg_catalog.lemo_source_ddl('business','call_center','managed:business:call_center')"),
+            call('generated DDL')])
+        query.reset_mock()
+        query.side_effect = RuntimeError('source mapping failed')
+        with self.assertRaisesRegex(RuntimeError, 'source mapping failed'):
+            client['register_table'](query, "a'b")
+        query.assert_called_once_with("SELECT pg_catalog.lemo_source_ddl('business','a''b','managed:business:a''b')")
 
 
 class SelectedTrace(unittest.TestCase):

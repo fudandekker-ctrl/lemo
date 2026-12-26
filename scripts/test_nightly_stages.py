@@ -18,6 +18,104 @@ from run_tests import parser
 
 
 class StageContracts(unittest.TestCase):
+    def test_query_timeout_is_bound_to_the_full_nightly_series(self):
+        from nightly_remote import ROOT, site_config, make_config
+        site = site_config(ROOT / 'scripts/nightly/site.json')
+        facts = {'hardware': 'Model name: fixture\nCPU(s): 20', 'time': 'test',
+                 'memory': 'MemTotal: 128', 'os_release': 'fixture',
+                 'hdfs_rpc_endpoint': '192.0.2.2:48400', 'hdfs_web_endpoint': 'http://192.0.2.2:48401'}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'site.json'
+            for timeout in (0, -1, 3541, True, '1800'):
+                write(path, dict(site, nightly_query_timeout_seconds=timeout))
+                with self.assertRaisesRegex(ValueError, 'nightly_query_timeout_seconds'):
+                    site_config(path)
+            for timeout in (300, 1800, 3540):
+                write(path, dict(site, nightly_query_timeout_seconds=timeout))
+                config = make_config(ROOT, site_config(path), ROOT / 'runs/fixture', 'test', 'source', facts)
+                self.assertEqual(config['query_timeout_seconds'], timeout)
+                self.assertIn(f'{timeout}s query/task budget', ' '.join(config['nightly']['procedure']))
+                self.assertEqual('-timeout-' in config['nightly']['series'], timeout != 300)
+
+    def test_package_stages_only_verified_pytest_wheels(self):
+        from nightly_remote import stage_pytest_wheels
+        from test_environment import pytest_install_arguments
+        with tempfile.TemporaryDirectory() as temp, patch('subprocess.run') as download:
+            root = Path(temp)
+            requirements = root / 'scripts/e2e-pytest-requirements.txt'
+            requirements.parent.mkdir()
+            checksum = hashlib.sha256(b'locked').hexdigest()
+            requirements.write_text('pytest==8.4.2 --hash=sha256:' + checksum + '\n')
+            remote = Mock()
+            self.assertEqual(stage_pytest_wheels(root, root, remote, '/run', {}), {})
+            download.assert_not_called()
+            with patch.dict(os.environ, {'LEMO_PYTEST_WHEEL_DIR': ''}):
+                self.assertEqual(pytest_install_arguments(requirements),
+                                 ['--require-hashes', '--only-binary=:all:', '-r', requirements])
+            name = 'pytest-8.4.2-py3-none-any.whl'
+            def fetch(command, check):
+                self.assertTrue(check)
+                self.assertIn('--require-hashes', command)
+                (command[command.index('--dest') + 1] / name).write_bytes(b'locked')
+            download.side_effect = fetch
+            env = stage_pytest_wheels(root, root, remote, '/run', {'stage_pytest_wheels': True})
+            remote.upload.assert_called_once_with(root / 'pytest-wheels' / name, '/run/pytest-wheels/' + name)
+            remote.run.assert_called_with(['sha256sum', '-c', '-'],
+                                          input=checksum + '  /run/pytest-wheels/' + name + '\n')
+            self.assertEqual(read(root / 'pytest-wheels.json'), {name: checksum})
+            with patch.dict(os.environ, env):
+                self.assertEqual(pytest_install_arguments(requirements), [
+                    '--require-hashes', '--only-binary=:all:', '--no-index', '--find-links',
+                    '/work/pytest-wheels', '-r', requirements])
+
+    def test_package_rejects_wrong_pytest_wheel_before_upload_and_after_transfer(self):
+        from nightly_remote import stage_pytest_wheels
+        for corrupted in ('local', 'remote'):
+            with self.subTest(corrupted=corrupted), tempfile.TemporaryDirectory() as temp, patch('subprocess.run') as download:
+                root = Path(temp)
+                (root / 'scripts').mkdir()
+                checksum = hashlib.sha256(b'locked').hexdigest()
+                (root / 'scripts/e2e-pytest-requirements.txt').write_text('pytest==8.4.2 --hash=sha256:' + checksum + '\n')
+                wheel = root / 'pytest-wheels/pytest-8.4.2-py3-none-any.whl'
+                download.side_effect = lambda *a, **kw: wheel.write_bytes(b'bad' if corrupted == 'local' else b'locked')
+                remote = Mock()
+                remote.run.side_effect = ['', RuntimeError('remote SHA-256 failure')]
+                with self.assertRaisesRegex(ValueError if corrupted == 'local' else RuntimeError, 'SHA-256'):
+                    stage_pytest_wheels(root, root, remote, '/run', {'stage_pytest_wheels': True})
+                self.assertEqual(remote.upload.call_count, int(corrupted == 'remote'))
+                self.assertFalse((root / 'pytest-wheels.json').exists())
+
+    def test_join_reorder_is_only_selected_at_full_nightly_installation(self):
+        from run_tests import main
+        for args in ([], ['--nightly', '--prepare-only'], ['--nightly', '--nightly-deployment', 'fixture'],
+                     ['--tpcds-lemo-once', '--deploy-only'], ['--tpcds-trace', '2', '--deploy-only']):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main([*args, '--nightly-cbo-join-reorder', 'on']), 2)
+                self.assertIn('--nightly-cbo-join-reorder', errors.getvalue())
+
+    def test_join_reorder_records_distinct_nightly_series_and_preserves_default(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / 'package'
+            package.mkdir()
+            write(package / 'nightly-config.json', {'source_sha256': 'fixed', 'build_type': 'Release'})
+            write(package / 'build-workspace.json', {'image': 'build'})
+            site = {'images': {'build': 'build'}, '_allocation': {}, 'resources': {'worker_cpus': ['1','2']}}
+            for mode in (None, 'off', 'on'):
+                extra = ['--nightly-cbo-join-reorder', mode] if mode else []
+                args = parser().parse_args(['--nightly', '--deploy-only', *extra])
+                base = {'nightly': {'resources': {}, 'environment': {}, 'series': 'fixture', 'procedure': []}}
+                with self.subTest(mode=mode), patch.object(stages, 'make_config', return_value=base):
+                    config = stages.workload_config(root, site, root, 'fixture', package, args, {})
+                    if mode:
+                        self.assertEqual(config['cbo_join_reorder'], mode)
+                        self.assertEqual(config['nightly']['series'], 'fixture-cbo-join-reorder-' + mode)
+                        self.assertIn('cost-based join reorder ' + mode, config['nightly']['procedure'][-1])
+                    else:
+                        self.assertNotIn('cbo_join_reorder', config)
+                        self.assertEqual(config['nightly']['series'], 'fixture')
+                        self.assertEqual(config['nightly']['procedure'], [])
+
     def test_trace_rounds_are_positive_and_trace_only(self):
         from run_tests import main
         for selection in (['--trace-rounds','3'], ['--tpcds-trace','2','--trace-rounds','0']):
@@ -121,6 +219,14 @@ class StageContracts(unittest.TestCase):
                     site_config(path)
             site['upload_timeout_seconds'] = 1200;path.write_text(json.dumps(site))
             self.assertEqual(site_config(path)['upload_timeout_seconds'], 1200)
+            for value in (-1, False, '0', None):
+                site['lemo_ready_timeout_seconds'] = value
+                path.write_text(json.dumps(site))
+                with self.assertRaisesRegex(ValueError, 'lemo_ready_timeout_seconds'):
+                    site_config(path)
+            site['lemo_ready_timeout_seconds'] = 0
+            path.write_text(json.dumps(site))
+            self.assertEqual(site_config(path)['lemo_ready_timeout_seconds'], 0)
 
     def test_cpu_profile_passes_the_installed_round_budget(self):
         import shlex

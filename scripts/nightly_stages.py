@@ -90,6 +90,8 @@ def build_package(root, args):
 
 
 def workload_config(root, site, directory, run_id, package, args, facts):
+    if args.tpcds_lemo_once or args.tpcds_trace:
+        site = dict(site, nightly_query_timeout_seconds=300)
     config = make_config(root, site, directory, run_id,
                          read(package / 'nightly-config.json')['source_sha256'], facts)
     if args.tpcds_lemo_once:
@@ -118,6 +120,11 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
             'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
             'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
+    if args.nightly_cbo_join_reorder:
+        reorder = args.nightly_cbo_join_reorder
+        config['cbo_join_reorder'] = reorder
+        config['nightly']['series'] += '-cbo-join-reorder-' + reorder
+        config['nightly']['procedure'].append('lemo CBO on, AQE on, cost-based join reorder ' + reorder)
     config['nightly']['resources']['allocation'] = site['_allocation']
     package_config = read(package / 'nightly-config.json')
     config['nightly']['environment']['images'] = dict(site['images'],
@@ -186,6 +193,7 @@ def install_deploy(root, args):
             run = {'run_id': run_id, 'master_endpoint': site['host'] + ':' + str(site['ports']['master']),
                    'manifest': read(root / 'scripts/nightly/dataset.json'),
                    'oracle_module_sha256': site['oracle_module_sha256'], 'rounds': config['rounds'],
+                   'query_timeout_seconds': config['query_timeout_seconds'],
                    'queries': config['queries'], 'trace': bool(args.tpcds_trace),
                    'cpu_profile': bool(args.trace_cpu_profile),
                    'worker_count': len(site['resources']['worker_cpus'])}

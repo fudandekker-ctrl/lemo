@@ -707,6 +707,8 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或测试配置时，先释放旧部署，再用第二阶段生成新环境。
 
+完整 nightly 对比[成本连接重排](../guides/deployment/cluster.md#cbo-controls)时，用同一基础包分别安装两次。第一轮在上述 `install_deploy.py` 命令上追加 `--nightly-cbo-join-reorder off`，执行并结束该部署后，第二轮安装时改用 `--nightly-cbo-join-reorder on`。每轮照常用 `run_tests.py --nightly --nightly-deployment` 消费对应部署。两组均显式开启 Master 的 CBO 和 AQE，重排选择记录在 `nightly-config.json` 的 `cbo_join_reorder`、报告流程和独立系列中。未指定此参数时沿用生产默认值和原报告系列。该参数仅用于完整 nightly 的安装阶段。
+
 部署结束后，既有资源登记转交给运行中的本次实例，仍占用相应 CPU、内存及端口；执行阶段领取同一登记，拒绝重复消费或参数冲突。未启动测试时可显式取消：
 
 ```sh
@@ -715,7 +717,13 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 此命令只清理该部署，不执行 SQL，不删除共享依赖和基础包。旧 `run_tests.py --nightly --prepare-only` 兼容为第一阶段；旧 `--nightly` 不再自动部署，缺少 `--nightly-deployment` 会提示先安装。完整准备授权允许代理依次完成这三个阶段，但不包含归档授权。
 
-内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。站点可用正整数 `upload_timeout_seconds` 调整源码及准备文件上传的最低超时（默认 300 秒）；大文件仍取该值与按体积计算预算的较大者，超时仍作为准备失败返回，不跳过来源校验。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，解析并固定本次 HDFS RPC 端点。测试阶段直接使用已安装配置和运行服务。
+内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。站点可用正整数 `upload_timeout_seconds` 调整源码及准备文件上传的最低超时（默认 300 秒）；大文件仍取该值与按体积计算预算的较大者，超时仍作为准备失败返回，不跳过来源校验。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，按活动 NameNode 和 hdfs-site.xml 固定同一节点的 RPC 与 WebHDFS 端点。原生读取走 RPC，导入托管表的写入使用 WebHDFS，简单用户为 bench。测试阶段直接使用已安装配置和运行服务。
+
+安装阶段等待 `lemo.ready` 包含托管表导入和 PG 外表注册。站点的 `lemo_ready_timeout_seconds` 默认为 180 秒，设为 0 时仅取消这段等待的总时限。客户端报错、容器退出或 OOM 仍会终止安装，单次导入、Spark 就绪和 SQL 执行的超时不变。
+
+完整 nightly 的单条 SQL 等待由站点 `nightly_query_timeout_seconds` 在安装时固定，默认 300 秒，支持 1–3540 秒。该值统一用于 PG 语句、Task 执行与准入、Spark 作业组取消和 DuckDB 中断。PG 客户端与 RPC 额外保留 60 秒，整轮等待按 SQL 数量和单条预算留出余量。预算超过 300 秒时，计时外的 Worker 空闲等待也使用该预算，否则仍为 60 秒。非默认值单列报告系列。单轮和 trace 不使用该覆盖。
+
+构建机不能稳定访问 Python 包源时，站点可选 `"stage_pytest_wheels": true`，默认关闭。打包入口用本机 Python 的 pip 按 `scripts/e2e-pytest-requirements.txt` 下载固定的通用 wheel，核对 SHA-256 后上传到本次构建目录。远端再次核对摘要，按需创建 pytest 环境时仅使用这些文件和原有哈希锁。校验失败即终止打包。成功传输的文件摘要记录在 `pytest-wheels.json`，不更改共享依赖目录。
 
 远端原生注册测试是独立的开发验证入口，不运行 TPC-DS 或生成发布包：`run_tests.py --nightly --nightly-check-tests TEST... --prepare-only` 准备所选测试，`--execute-only` 执行现成程序。其来源及文件检查在相应操作内部完成，不需要另跑 `--check-only`。
 

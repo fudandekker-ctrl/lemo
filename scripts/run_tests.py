@@ -485,6 +485,8 @@ def parser():
     result.add_argument('--tpcds-lemo-once', dest='tpcds_lemo_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
+    result.add_argument('--nightly-cbo-join-reorder', choices=['on', 'off'],
+                        help='Set Master cost-based join reordering when installing a full nightly deployment')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--nightly-deployment', type=Path, help='Installed environment returned by install_deploy.py; test without building or deploying')
     result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
@@ -1403,6 +1405,10 @@ def _main(args):
     if (args.nightly_site or args.nightly_deployment or args.worker_count) and not (
             args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('nightly site/deployment/planning/worker options require a built-in SQL workflow', file=sys.stderr)
+        return 2
+    if args.nightly_cbo_join_reorder and not (args.deploy_only and args.nightly and
+            not args.tpcds_lemo_once and not args.tpcds_trace):
+        print('--nightly-cbo-join-reorder is only for full nightly installation', file=sys.stderr)
         return 2
     if args.deploy_only and (not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace)
                              or args.nightly_check_tests or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
