@@ -9,7 +9,7 @@ PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06
 
 ## 一次部署、常驻运行
 
-本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。输入须是实际存在的受支持 Parquet 文件。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录执行。
+本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。本例用 Parquet 初始化内表，已有符合示例 Schema 的内表时可跳过导入。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录以非 root 用户执行。
 
 在不同终端依次启动 metastore 和 master。
 
@@ -25,13 +25,19 @@ PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
 ```
 
-待 Worker 注册后，按[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 `local.default.orders`，再在新终端部署 PG 前端、绑定表并查询。示例显式使用与 master 白名单相同的 PG 用户。
+待 Worker 注册后，按[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 `local.default.orders`。使用教程数据时，可直接沿用[教程第 4 步](../getting-started.md#4-启动-common-角色并初始化内表)中的建命名空间、写 Schema、建表和导入命令，无需重复启动服务。
+
+在新终端部署 PG 前端、绑定表并查询。下例使用教程中的单行密码文件和 Master 已允许的 PG 用户。首次 `init` 要求 `runs/frontend` 尚不存在，部署目录和 socket 目录的父目录须存在且可写。
 
 ```sh
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
-./build/test-runner/lemo frontend pg init runs/frontend --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-password-file /secure/pg-password --frontend-pg-socket-directory /tmp/lemo-frontend --frontend-pg-port 55432 --frontend-pg-user "$(id -un)"
-./build/test-runner/lemo frontend pg start runs/frontend --frontend-pg-password-file /secure/pg-password
-./build/test-runner/lemo frontend pg bind runs/frontend --frontend-pg-binding-schema business --frontend-pg-binding-relation orders --frontend-pg-binding-source orders --frontend-pg-password-file /secure/pg-password
+PG_PASSWORD_FILE="$HOME/.lemo-first-sql-password"
+./build/test-runner/lemo frontend pg init runs/frontend \
+  --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" \
+  --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-password-file "$PG_PASSWORD_FILE" \
+  --frontend-pg-socket-directory /tmp/lemo-frontend --frontend-pg-port 55432 --frontend-pg-user "$(id -un)"
+./build/test-runner/lemo frontend pg start runs/frontend --frontend-pg-password-file "$PG_PASSWORD_FILE"
+./build/test-runner/lemo frontend pg bind runs/frontend --frontend-pg-binding-schema business --frontend-pg-binding-relation orders --frontend-pg-binding-source orders --frontend-pg-password-file "$PG_PASSWORD_FILE"
 "$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
   -h /tmp/lemo-frontend -p 55432 -U "$(id -un)" -d postgres \
   -c 'SELECT SUM(amount) FROM business.orders'
@@ -39,7 +45,10 @@ PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-
 
 密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--frontend-pg-user`，并在 master 配置相同的 `--master-frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
 
-init 只执行一次，复制构建模块、初始化 PG 数据目录、记录模块摘要和连接配置；start 常驻启动并首次安装函数/FDW，后续不重建。bind 通过 PG 原生函数读取 master 的固定来源 Schema，再创建空的 Foreign Table 映射，不导入业务数据。`status`/`stop` 管理该实例。普通查询不调用此 Python 工具、不启动子 PG。
+- `init` 复制模块、初始化 PG 数据目录，把模块摘要和连接配置写入 `frontend.json`。
+- `start` 按需启动 PG，再根据各自的完成标记安装基础函数和 FDW、DDL 恢复函数及写入回执函数。如果本次命令启动了 PG，安装失败时工具会尝试快速停库。使用 `start runs/frontend --frontend-pg-runtime-only-enabled` 会跳过 SQL 安装，此时可在 PG 运行后执行 `./build/test-runner/lemo frontend pg bootstrap runs/frontend --frontend-pg-password-file "$PG_PASSWORD_FILE"` 补齐缺项。
+- `bind` 需要 PG 超级用户。它读取 Master 来源的 Schema，按需创建本地 Schema，再执行 `CREATE FOREIGN TABLE`。同名关系已存在时会报错，重复绑定不会刷新映射。此步骤不导入数据。
+- `status` 和 `stop` 管理常驻实例。普通查询直接连接 PG。
 
 旧 Catalog RPC 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --master-catalog-table orders=CATALOG_NAME --master-extension-directory /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。Metadata 服务使用 `--master-metadata-endpoint ENDPOINT`，与旧 Catalog endpoint 互斥；受管内表须使用 Metadata。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
@@ -51,20 +60,22 @@ init 只执行一次，复制构建模块、初始化 PG 数据目录、记录�
 
 ## 查询路径与权限
 
-PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG 初始计划，在 PortalStart 分派至独立引擎，经 adapter 转公共计划；业务不生成 CustomScan，不调用 PG Executor。权限在编译及实际执行时显式复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。常规远端结果在 Worker 解码成有界类型化批次，Master 转发批次并维护游标。PG 通过类型输入函数和原生协议返回结果。接口见[frontend–master 协议](../../reference/protocols/frontend-master.md)。
+PG 负责解析、绑定、改写和初始规划。符合条件的简单查询可[复用会话内计划](../../design/frontend.md#简单查询的会话计划复用)。业务 SELECT 使用带外部执行标记的 PG 计划，`PortalStart` 在进入 PG Executor 前将它交给 adapter 转换成公共计划。业务查询不生成 CustomScan。编译和执行时分别复查权限。首次取行时，前端刷新固定读取上下文、核对 Schema 并提交计划。Master 按固定版本解析来源，分派 Stage 和 Task。常规远端结果由 Worker 解码成有界类型化批次，Master 转发批次并维护游标，PG 将结果转为客户端协议所需的值。接口见[frontend–master 协议](../../reference/protocols/frontend-master.md)。
 
 每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--query-result-consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
 
-SQL 客户端直接连接常驻 PG；需要显式计划时，可由 `pg_catalog.lemo_compile(text)` 获取 NativeQuery，再通过 master 的计划提交接口交接。没有 Python、私有 PG 或 master 重新解析 SQL 的回退。
+SQL 客户端直接连接常驻 PG。需要查看编译结果时，可调用 `pg_catalog.lemo_compile(text)`。它只接受一条引用已登记业务来源的 SELECT，SQL 最多 64 KiB。函数复查权限并返回编码后的 NativeQuery，不提交计算。需要显式交接时可通过 Master 的计划提交接口提交。
 
 
 ## 会话、事务与能力边界
 
 SQL 支持范围统一见[能力矩阵](../../development/capabilities.md)，类型与错误语义见[参考](../../reference/sql-semantics.md)。这里仅规定服务使用边界。
 
-业务读取仅允许 autocommit 或 `BEGIN READ ONLY`，且隔离级别为 READ COMMITTED。每次执行逐表取得固定读取上下文，单个查询不漂移到新 head；多个语句可看到不同业务版本，不承诺跨表原子快照或 PG REPEATABLE READ/Serializable。PG 本地事务仅管理 PG 元信息/会话；业务读取不会加入 PG 本地 WAL、锁或两阶段提交，PG COMMIT/ROLLBACK 不提交或回滚业务表写入。内部表新增受限自动提交 INSERT INTO … SELECT；它不加入 PG 本地事务，写入中断可能结果未知，需按操作 ID 核对，见[内部表使用说明](../tables/internal.md)。
+业务读取仅允许 autocommit 或 `BEGIN READ ONLY`，且隔离级别为 READ COMMITTED。每次执行逐表取得固定读取上下文，单个查询不漂移到新 head；多个语句可看到不同业务版本，不承诺跨表原子快照或 PG REPEATABLE READ/Serializable。PG 本地事务仅管理 PG 元信息/会话；业务读取不会加入 PG 本地 WAL、锁或两阶段提交，PG COMMIT/ROLLBACK 不提交或回滚业务表写入。
 
-缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
+受管内表写入要求可写的 READ COMMITTED 自动提交会话。除 `INSERT INTO … SELECT` 之外，还有受限的[显式分区覆盖](../tables/internal.md#持久化原子提交与恢复)、[单表 DELETE](../tables/internal.md#pg-单表-cow-delete) 和[单表 UPDATE](../tables/internal.md#pg-单表-cow-update)。写入中断时保留原操作 ID，按[内部表使用说明](../tables/internal.md#pg-写入的持久交接与恢复)核对结果，避免重复提交。
+
+缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。若在 PG 外修改了来源 Schema，管理员需同步本地映射并重新 PREPARE。经 PG 执行的[受管加列](../tables/internal.md#sql-新增可空列)另有映射更新与恢复流程。PG 不会自动收到远端 Catalog 的失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
 
 Portal 接管、权限、取消和租约的有效合同见[前端设计](../../design/frontend.md)，不由服务部署成功外推当前组合制品、性能或其他平台已验收。
 
@@ -112,17 +123,21 @@ PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核
 调用进程必须处于与这些配置相同的信任边界。CLI 适用于可信本地调用，
 没有独立的多用户认证。限定表名以点连接为 master 注册名，按配置精确匹配；列名也按来源 Schema 精确匹配。
 
+以下示例沿用上文的 Master 和 `orders` 来源。若独立部署，请换成该 Master 已通过 `--master-frontend-role` 允许的角色。Spark SQL 使用注册名 `orders`，PG 映射名 `business.orders` 只用于上面的 PG 示例。
 ```sh
 export LEMO_SPARK_SQL_MASTER=127.0.0.1:19090
-export LEMO_SPARK_SQL_ROLE=report_reader
+export LEMO_SPARK_SQL_ROLE="$(id -un)"
 export LEMO_SPARK_SQL_READ_SOURCES=orders
-lemo frontend spark-sql -e 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total
+./build/test-runner/lemo frontend spark-sql -e 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total
 FROM orders WHERE user_id > 0 GROUP BY user_id
 ORDER BY total DESC, user_id LIMIT 10'
 ```
 
-`lemo frontend spark-sql -f query.sql` 读取本地 SQL 文件，沿用 `-e` 的会话和授权。文件中的语句按顺序执行，首个错误终止本次调用。文件入口接受本地路径。
+`./build/test-runner/lemo frontend spark-sql -f query.sql` 从本地文件读取 SQL。每次调用使用独立会话，`-e` 和 `-f` 二选一。同一次调用中的语句按顺序执行，共享会话设置和临时视图，默认首个错误即终止。
 传入 `--hiveconf hive.cli.errors.ignore=true` 后，可在语句边界明确时报告错误并继续使用同一会话，退出码取最后一条语句的状态。无法定位后续语句边界或收到中断信号时终止。
+
+CLI 对每条读取查询只提交一次，等待查询成功后打开结果游标，按序取批输出，随后关闭游标并释放查询。提交回复丢失时不自动重提。取得查询 ID 后若消费失败或被中断，CLI 会尝试取消查询、关闭游标（若已发起打开请求）并释放查询。此前写到标准输出的行可能只是部分结果。
+
 `CURRENT_TIMEZONE()` 默认返回 `UTC`。`SET TIME ZONE 'Z'` 和 `SET spark.sql.session.timeZone=+00:00` 可显式选择等价的 UTC 标识，`RESET spark.sql.session.timeZone` 恢复默认值。其他时区、`LOCAL` 和 `INTERVAL` 形式尚未接入。
 
 `CREATE [OR REPLACE] TEMPORARY VIEW name [(column [COMMENT string_literal], ...)] AS query` 在当前 CLI 会话中登记查询定义，创建时执行来源授权与查询分析。后续语句可引用该视图，`ALTER VIEW name AS query` 可替换其定义和输出列，`DROP VIEW [IF EXISTS] name` 可删除它。`ALTER VIEW name RENAME TO new_name`（也可用 `ALTER TABLE`）重命名局部临时视图，目标须为未占用的单段视图名。其他视图中对旧名称的引用仍按原名称解析。上述命令也接受单段 `IDENTIFIER(...)` 名称。视图引用复用查询作用域，底层数据在执行时读取。
@@ -140,7 +155,7 @@ ORDER BY total DESC, user_id LIMIT 10'
 `TABLESAMPLE (n ROWS)` 在读取输入关系时应用行数限制，先于外层筛选、连接和聚合。n 须为可折叠、非 NULL、非负的 INT，`REPEATABLE (seed)` 对按行截取无影响。百分比和桶采样尚未接入。
 支持 SELECT、SELECT DISTINCT、VALUES 和 `TABLE source`，可使用行注释、嵌套块注释及分号分隔的多条语句。
 `IDENTIFIER(...)` 可在已接入的表名、列引用和无修饰函数名位置解析字符串字面量及由 `||` 或 `CONCAT` 拼接的常量名称。动态表名沿用来源和目标授权，动态函数名沿用对应函数的参数校验。
-同一次 `-e` 调用支持 SET 和 RESET。当前可设置 `lemo.sql.rtrim.enabled`、`spark.sql.ansi.enabled`、`spark.sql.groupByAliases`、`spark.sql.orderByOrdinal`、`spark.sql.groupByOrdinal` 和 `spark.sql.binaryOutputStyle`，对后续语句即时生效。
+同一次 `-e` 或 `-f` 调用支持 SET 和 RESET。可设置项包括 `lemo.sql.rtrim.enabled`、`spark.sql.ansi.enabled`、`spark.sql.groupByAliases`、`spark.sql.orderByOrdinal`、`spark.sql.groupByOrdinal` 和 `spark.sql.binaryOutputStyle`，对后续语句即时生效。
 单独执行 `SET` 时，按键名列出当前会话显式设置的配置。`RESET key` 清除指定项的显式设置，`RESET` 清除全部显式设置。已接入的键与值可用反引号包围。
 `spark.sql.ansi.doubleQuotedIdentifiers=true` 将普通双引号记号解释为标识符，单引号和带 `r` 前缀的字符串仍可用。默认值为 false。
 `spark.sql.timestampType` 默认为 `TIMESTAMP_LTZ`，也可设为 `TIMESTAMP_NTZ`。它控制 `TIMESTAMP '…'` 字面量与 `CAST(… AS TIMESTAMP)` 的类型。`TIMESTAMP(expr)` 是固定返回 LTZ 的转换函数，沿用已接入的 CAST 输入类型和 UTC 语义。
@@ -253,15 +268,14 @@ VALUES 也可作为 FROM 输入，默认列名为 col1、col2 等。当前支持
 
 `FROM RANGE(end)`、`RANGE(start, end[, step[, numPartitions]])` 接受整数常量表达式，输出非空 `BIGINT` 列 `id`，终点不包含在结果中。第四参数校验为正整数，实际分区由执行端决定。当查询要求 Range 输入 Stage 直接输出到 Exchange 时，现有执行路径仍可能拒绝，例如在嵌套 `LIMIT` 后过滤该序列。
 支持非递归 `WITH t AS (SELECT ...) SELECT ... FROM t`，定义可以引用同一 WITH 中排在前面的定义，内层定义可以遮蔽外层同名定义。CTE 和派生表支持按位置指定列别名，别名数量须与输出列数相同。
-SELECT 和 WHERE 支持非相关标量子查询及 EXISTS。标量子查询须返回一列，空结果视为 NULL，多行报错。WHERE 支持单列 `IN (SELECT ...)` 和 `NOT IN (SELECT ...)`。INNER、LEFT、RIGHT 和 FULL JOIN 的 ON 至少需要一个跨两侧的等值键，
+SELECT 和 WHERE 支持非相关标量子查询及 EXISTS。标量子查询须返回一列，空结果视为 NULL，多行报错。WHERE 支持单列 `IN (SELECT ...)` 和 `NOT IN (SELECT ...)`。
 `FROM a, b` 沿 Spark 默认优先级生成无条件内连接，后续显式 JOIN 以此前累积的连接为左侧。尚未接入 `spark.sql.ansi.relationPrecedence` 配置。
-可用 AND 连接多个键或附加比较，并用 `alias.column` 限定列。也支持 `USING (column, ...)`，无前缀的连接键及 SELECT * 使用合并后的键。NATURAL JOIN 自动使用同名列，CROSS JOIN 支持无条件的笛卡尔积。每个来源都须在允许名单内。
+INNER、LEFT、RIGHT 和 FULL JOIN 的 ON 可用 `alias.column` 限定列，用 AND 连接多个键或附加比较。也支持 `USING (column, ...)`，无前缀的连接键及 SELECT * 使用合并后的键。NATURAL JOIN 自动使用同名列，CROSS JOIN 支持无条件的笛卡尔积。每个来源都须在允许名单内。
 无 FROM 的查询按单行输入应用 WHERE，支持 COUNT(*) 和按投影中的常量分组。
 ON 和 WHERE 支持 AND、OR、NOT、括号、IS NULL 和 IS NOT NULL，
 以及列间比较和有符号整数列与整数字面量的比较。支持 NULL 安全等值比较 `<=>` 及等价的 `EQUAL_NULL(a, b)`。JOIN ON 可使用非等值或 NULL 安全条件，执行沿用原生 Join 的准入规则。WHERE 支持值列表 IN、NOT IN，以及 BETWEEN 和 NOT BETWEEN。
 标量比较和 IN 值列表使用 Spark ANSI 的浮点数值提升规则。标量比较中，字符串与有符号整数比较时转为 BIGINT，与 FLOAT、DOUBLE 或 DECIMAL 比较时转为 DOUBLE，与 BOOLEAN、DATE 或 BINARY 比较时转为对应类型。 DATE 与 TIMESTAMP_NTZ 比较或推导共同类型时，DATE 转为当天零点的 TIMESTAMP_NTZ。
 
-ON 的跨侧等值键必须是整个条件的必要项。
 支持 `AS` 输出别名，`GROUP BY` 可引用来源列、输出别名或 SELECT 列位置。同名来源列优先于别名。
 `GROUP BY ALL` 推导 SELECT 列表中的非聚合项，已解析为来源列或别名的 ALL 保留普通名称语义。若 SELECT 列表无法推导分组键，且有聚合项混用裸列，则报告 `UNRESOLVED_ALL_IN_GROUP_BY`。
 已登记表上的 SELECT 投影支持 `ROW_NUMBER()`、`RANK()`、`DENSE_RANK()` 和 `NTILE(n)`。NTILE 桶数须为可折叠的正 INT，省略时为 1。OVER 内须有排序键，可使用表达式分区和排序。完整单分区窗口还支持 `PERCENT_RANK()` 和 `CUME_DIST()`。
@@ -278,10 +292,10 @@ DATE 的全局 RANGE 窗口可使用 `INTERVAL n DAY` 天数偏移，TIMESTAMP_N
 
 
 直接以 VALUES 为输入的排名目前受原生 Stage 输入域校验限制。
-支持按列或标量表达式执行 `GROUPING SETS`、`ROLLUP` 和 `CUBE`，可与普通分组键混用，也可在 GROUPING SETS 内嵌套分组项。被分组集省略的键输出 NULL，重复分组集会保留。SELECT 和 HAVING 支持 `GROUPING(key)` 及最多 31 个键的 `GROUPING_ID()`。显式列出的 GROUPING_ID 参数须与分组键顺序一致。
+支持按列或标量表达式执行 `GROUPING SETS`、`ROLLUP` 和 `CUBE`，可与普通分组键混用，也可在 GROUPING SETS 内嵌套分组项。被分组集省略的键输出 NULL，重复分组集会保留。SELECT 和 HAVING 支持 `GROUPING(key)` 及 `GROUPING_ID()`。分组集最多允许 64 个不同分组键，使用 `GROUPING_ID` 时最多 31 个键。显式列出的 GROUPING_ID 参数须与分组键顺序一致。
 普通 `GROUP BY` 可使用标量表达式作为分组键，SELECT 和 HAVING 可以引用该表达式或在其结果上继续计算。
 分组表达式先解析输入列。默认允许引用 SELECT 别名，例如 `GROUP BY user_id % k`；设置 `spark.sql.groupByAliases=false` 可关闭别名查找。
-也可用 `GROUP BY keys WITH ROLLUP` 或 `GROUP BY keys WITH CUBE`。默认将普通分组键和分组集中的 INT 字面量解析为从 1 起算的 SELECT 序号，关闭 `spark.sql.groupByOrdinal` 后按常量分组。`GROUPING_ID` 固定返回 BIGINT，分组分析拒绝超过 64 个键的查询。
+也可用 `GROUP BY keys WITH ROLLUP` 或 `GROUP BY keys WITH CUBE`。默认将普通分组键和分组集中的 INT 字面量解析为从 1 起算的 SELECT 序号，关闭 `spark.sql.groupByOrdinal` 后按常量分组。`GROUPING_ID` 固定返回 BIGINT。
 Hive 兼容语法 `GROUP BY keys GROUPING SETS (...)` 按前置键列表确定 `GROUPING_ID` 位序。某个键未出现在任何分组集时，该键在所有结果行中为 NULL。
 旧分组配置 `spark.sql.legacy.integerGroupingId` 与 `spark.sql.legacy.groupingIdWithAppendedUserGroupBy` 已移除，SET 和 RESET 不再接受这些键。
 聚合包括`COUNT(*)`、`COUNT(column, ...)`、`COUNT(DISTINCT column, ...)` 以及 `MIN(column)`、`MAX(column)`、有符号整数列的

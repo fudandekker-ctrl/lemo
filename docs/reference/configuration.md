@@ -381,9 +381,9 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `--frontend-dir` | `console_frontend_directory` | 未设置 | 已部署 frontend 目录 |
-| `--master` | `console_master_endpoint` | 从 frontend 读取，或无 frontend 时必填 | 观测的 Master，需与 frontend 一致 |
+| `--master` | `console_master_endpoint` | 默认从 frontend 读取。未指定 frontend 目录或传入部署信息文件时必填 | 观测的 Master，需与 frontend 一致 |
 | `--catalog` | `console_metadata_endpoint` | 未设置 | Metadata RPC 地址；不是 Master 的旧 Catalog 接口 |
-| `--deployment-info` | `console_deployment_info_file` | 未设置 | 部署状态文件 |
+| `--deployment-info` | `console_deployment_info_file` | 未设置 | 部署状态文件。指定后延迟加载前端，跳过逐个 Worker 的 PID 探测 |
 | `--port` | `console_port` | 18765 | HTTP 端口 |
 | `--ready-file` | `console_ready_file` | 未设置 | 就绪标记路径 |
 | `--workspace-root` | `console_workspace_directory` | runs/console | 自有会话工作区 |

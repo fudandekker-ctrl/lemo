@@ -8,25 +8,27 @@ Web 是已部署 lemo 服务的客户端，支持查看状态和配置、浏览�
 
 使用[独立集群部署脚本](script.md)时，默认随控制节点启动 Web 控制台，按部署命令打印的 SSH 转发方式访问。管理首页展示服务和 Worker 的运行状态。集群和执行视图可先于 PG 初始化打开，SQL 在 PG 就绪后开放，表浏览在配置 Catalog 时可用。
 
-先按 [常驻 frontend](frontend.md) 和 [独立元信息服务](../tables/internal.md#启动和使用) 部署集群。这里的 catalog 使用 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--master-metadata-endpoint` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
+手动启动时，先按[常驻 frontend](frontend.md) 和[独立元信息服务](../tables/internal.md#启动和使用)部署集群。下例沿用前端指南的 `runs/frontend` 和元信息端口 `19093`。从仓库根目录运行，使用[已准备好 gRPC 依赖的 Python 环境](#进程身份与角色分组)，并先为 libpq 配置好 PG 认证。表浏览要求 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，地址应与 Master 的 `--master-metadata-endpoint` 一致。旧 SQLite `catalog-serve` 不提供该接口。
 
 ```sh
-LEMO_RPC_PYTHON_MODULE_DIRECTORY=build/generated python3 modules/application/console/server.py \
-  --console-frontend-directory /absolute/deployed/frontend \
-  --console-metadata-endpoint 127.0.0.1:19092 --console-port 18765
+LEMO_RPC_PYTHON_MODULE_DIRECTORY="$PWD/build/test-runner/generated" python3 modules/application/console/server.py \
+  --console-frontend-directory "$PWD/runs/frontend" \
+  --console-metadata-endpoint 127.0.0.1:19093 --console-port 18765
 ```
 
-`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 使用其中的安装路径加载原生 libpq，通过部署的 Unix socket、端口和用户连接 PG。请在能访问该 socket 和安装目录的主机上启动控制台。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，前端初始化使用的单行密码文件不能直接作为 libpq 口令文件。凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
 master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 
-只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。随部署运行时通过 Master 的成员清单更新 Worker 状态，省去逐节点 PID 探测，Worker PID 显示未知。
+只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。在这种模式下，若未提供前端目录，SQL 功能不会启用。传入 `--console-deployment-info-file` 时必须显式给出 Master 地址，即使也指定了前端目录。此时控制台可先启动，再由后台探测前端。
 
 ## 控制台入口
 
-- **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。其他角色的 PID 来自监听服务，Worker 探测还会核对 incarnation。未采集的 RSS 和 CPU 显示未知。
-- **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；具体读写准入见[内部表指南](../tables/internal.md#实现范围)，页面展示范围可覆盖更多分区规格。
-- **SQL**：通过常驻 frontend 原生 PG 协议执行已支持的业务 SELECT。先调用同一 frontend 的 compile-only 接口作为单语句/业务能力检查；“查看计划”到此结束，执行则由 PG Portal 完成实际提交。设置只读默认事务和 120 秒语句超时。`/api/queries` 请求和响应统一使用 `query_partitions`，默认 2，整数范围 1–4096。旧字段 `partitions` 会被拒绝。执行和查看计划都设置 [PG 查询分区数](../../reference/configuration.md#pg-会话参数)。真实 PG SQLSTATE 和错误保留。SQL 使用已部署的 Foreign Table 名称，Web 不创建映射、不修改 Catalog。表与 SQL 名称按 master 显式公布的 source → catalog 地址/表名映射关联，支持不同 SQL 别名；仅名称相似不视为同一表；展示过程不调用 acquire/read_context，不创建读取引用。
+- **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。手动启动且未传部署信息文件时，控制台探测在线 Worker 的 PID 并核对 incarnation。传入部署信息文件时，Worker 状态来自 Master 成员清单，跳过逐节点探测，PID 显示未知。未采集的 RSS 和 CPU 显示未知。
+- **表**：通过 catalog 枚举 Catalog → Namespace → Table，合计超过 1000 张表时本次枚举报错。选表后读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。控制台按表头中的 metadata URI 查询布局，并核对表 ID、revision 和 snapshot。读取失败或身份不匹配时保留表头并报告布局错误；具体读写准入见[内部表指南](../tables/internal.md#实现范围)，页面展示范围可覆盖更多分区规格。
+- **SQL** 通过常驻 PG 前端执行单条业务 SELECT。`POST /api/queries` 接受 `application/json` 对象，请求体最多 128 KiB。其中 `sql` 必须是非空白字符串，按 UTF-8 计最多 64 KiB，不能包含 NUL。先调用 `pg_catalog.lemo_compile` 检查来源、权限及查询形状。“查看计划”到此结束，执行时再由 PG Portal 提交。连接默认只读，单条语句超时 120 秒。PG 返回的 SQLSTATE 和错误信息会保留。
+  - `mode` 默认为 `execute`，仅查看计划用 `explain`。请求和响应使用 `query_partitions`，默认 2，取值为 1–4096 的整数。旧字段 `partitions` 会被拒绝。两种模式都会设置 [PG 查询分区数](../../reference/configuration.md#pg-会话参数)。
+  - SQL 使用已部署的 Foreign Table 名称。控制台按 Master 公布的来源、Catalog 地址及表名关联 PG 映射，支持不同 SQL 别名。仅名称相似不足以建立关联。浏览表不会创建读取引用或修改映射和 Catalog。
 - **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
 Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
@@ -41,9 +43,11 @@ Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL �
 
 ## 生命周期和观测边界
 
-Web 查询通过只读 `lemo.session_last_query_id` 获取 PG 已确认的 master Query ID，不按 PID 或时间猜测；该值经同步的 Session 读取取得，不读取辅助线程正在修改的字符串。Web 查询在执行观测关联和 PG 连接清理完成后才公布成功或失败终态，避免结果已完成但执行身份尚未关联的短暂状态。观测失败仍不改变 SQL 的实际结果。Web 退出只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务，不停止集群进程。SQL 记录和下载文件保存在新建 `runs/console/resident-*`。Web 状态不是调度或事务权威。
+Web 为每次接纳的 SQL 请求分配本地 `id`。执行结束时，控制台从同一 PG 连接读取只读参数 `lemo.session_last_query_id`，把已确认的 Master 查询 ID 记入 `execution_id`，据此匹配执行观测。查 [Master 日志](../../reference/runtime-observability.md)时用这个值匹配 `request_id`，查 Worker 任务时从执行事件中取内部 `query_id`。仅查看计划不会提交查询。若未取得查询 ID，控制台不会按 PID 或时间猜测。观测关联和 PG 连接清理完成后才公布终态，观测失败不改变 SQL 结果。
 
-master 最近保留最多 16 个已释放查询的内存观测快照，同时最多返回 16 个活跃查询，按 master 当前启动周期管理。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。Master 观测历史淘汰或服务重启后，已接收的 SQL 结果可在原 Web 会话的[保留期](#查询记录与结果生命周期)内继续访问。执行详情取决于 Master 是否仍有对应观测记录。
+Web 退出时只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务。SQL 记录和下载文件保存在工作区下独立的 `resident-*` 目录。
+
+Master 在本次启动周期内保留最近 16 个已释放查询的内存观测快照。每次观测还会返回最多 16 个未释放查询，优先展示排队或运行中的文件重写任务，同一优先级按创建时间从新到旧排列。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。Master 观测历史淘汰或服务重启后，已接收的 SQL 结果可在原 Web 会话的[保留期](#查询记录与结果生命周期)内继续访问。执行详情取决于 Master 是否仍有对应观测记录。
 
 `observe` 不续消费租约，不打开结果游标，不保留结果 Parquet 或任务输出，也不阻止正常 Release 和故障回收。Attempt 耗时使用 Master 生命周期观测，包含排队、执行和通信；不展示 Worker 内部输入准备、执行或输出发布计时。缺少观测时明确标注未采集。进行中耗时截至 master 最近一次采样，失联截止不代表 Worker 已停止。RPC 追踪独立通过运行日志提供，范围见[性能计量](../../testing/benchmarking.md#rpc-边界追踪)。并发 Task 耗时不能相加解释成查询延迟；DuckDB 内存预算不等于进程 RSS 硬限制。
 
@@ -63,14 +67,14 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 
 ## 进程身份与角色分组
 
-`Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。Worker 的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 lemo_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
+`Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。探测 Worker PID 时，返回的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 lemo_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
 
 
 协议层按协议列出服务实例，当前探测 PostgreSQL。元信息列出 Catalog 实例，计算节点分列 Master 和 Worker。当前控制台连接一个 PG 部署和一个 Master，角色分组保留实例列表。协议负载均衡及 Master 高可用属于后续设计。
 
-控制台验证通过 runner 选择 `console_resident`，先预览注册与所需环境；浏览器观测、查询语义及跨进程交接各按实际报告说明，不以服务已启动代替验收。
+通过 runner 选择 `console_resident` 时，可用 `--list` 预览注册与所需环境。浏览器观测、查询语义及跨进程交接各按实际报告说明。
 
-控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `LEMO_RPC_PYTHON_MODULE_DIRECTORY` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
+控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `LEMO_RPC_PYTHON_MODULE_DIRECTORY` 指向该制品的 CMake `generated` 目录（包含同一构建的 `transport_pb2.py` 和 `values_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
 
 ## 查询线程句柄
 
@@ -89,7 +93,7 @@ SQL结束路径只保存原有状态元信息、登记到期时间并唤醒后�
 
 每个新会话在工作区根下持有独立的进程文件锁，后台只有获得旧会话锁才删除其目录，保护仍活跃的其他控制台。锁文件在会话目录外，部分删除失败不能使保护提前消失；启动发布和锁文件回收由短namespace锁串行化，实际目录删除在锁外。只清理生成的 `resident-` 会话目录及其失效租约文件，不跟随顶层符号链接、不清理其他名称或工作区外的文件。旧版本没有租约：若检测到另一个官方控制台进程，则保守延后无锁旧目录回收；升级时须先退出旧版本控制台，不能让旧版本与新清理协议同时写入同一根目录。新版本之间支持租约保护的并行实例。
 
-默认工作区为 `runs/console`；`--console-workspace-directory` 可指定独立控制台工作区。`--console-result-retention-ms` 默认3600000，`--console-cleanup-interval-ms` 默认30000，两者要求有限正数。真实测试使用独立工作区及较短期限，不扫描开发者现有控制台文件。
+默认工作区为 `runs/console`，可用 `--console-workspace-directory` 指定独立目录。命令行的[保留和补扫参数](../../reference/configuration.md#console)使用毫秒，状态接口的 `result_retention_seconds` 使用秒。测试夹具使用独立工作区及较短期限。
 
 机制对照实际读取固定 Spark **v4.0.1** 的 [ContextCleaner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的后台队列消费、周期触发与停止同步，以及 [ContextCleanerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/ContextCleanerSuite.scala) 的显式回收、强引用保护和释放后自动回收用例：采用后台处理、使用者退出前保留、独立触发补扫的约束。lemo以明确的完成时间、HTTP读者计数和进程租约适配，不使用JVM GC/弱引用，不改变Spark或计算引擎清理机制；上游测试未运行。
 
@@ -98,6 +102,6 @@ SQL结束路径只保存原有状态元信息、登记到期时间并唤醒后�
 <a id="console-result-retention-budget"></a>
 ## 当前阶段的容量边界
 
-当前阶段采用上述完成后保留1小时、后台异步清理与重启回收的生命周期，不增加历史条数、总CSV字节或单结果字节硬上限；容量预算退出当前活动待办。现有最多8条未完成查询、执行并发2及120秒statement_timeout保持不变。
+最多同时接纳 8 条未完成请求，排队、编译和运行中的请求合并计数。最多 2 条并发处理。120 秒的 `statement_timeout` 从 PG 处理语句时生效，不限制在 Web 队列中的等待时间。控制台未对历史条数、CSV 总字节数或单份结果大小设置硬上限。
 
-Master 的 HDFS 结果归档与 Web 的 CSV 下载使用独立生命周期。控制台仍把 CSV 写入自己的工作区，活动下载、保留窗口内的大结果及删除失败均可能延后空间释放。保留期限约束记录何时过期，磁盘用量仍需按实际结果大小和并发情况核对。
+Master 的 [HDFS 结果归档](../../reference/result-storage.md#期限与恢复交接)与 Web 的 CSV 下载使用独立生命周期。控制台仍把 CSV 写入自己的工作区，活动下载、保留窗口内的大结果及删除失败均可能延后空间释放。保留期限约束记录何时过期，磁盘用量仍需按实际结果大小和并发情况核对。
