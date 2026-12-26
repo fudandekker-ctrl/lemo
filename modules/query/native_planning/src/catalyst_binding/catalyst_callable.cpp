@@ -449,7 +449,7 @@ constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Instr, "INSTR", 2, 2},
     {Id::Replace, "REPLACE", 3, 3},
     {Id::Trim, "TRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
-    {Id::Ltrim, "LTRIM", 1, 2},
+    {Id::Ltrim, "LTRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
     {Id::Rtrim, "RTRIM", 1, 2},
     {Id::Lpad, "LPAD", 3, 3},
     {Id::Rpad, "RPAD", 3, 3},
@@ -497,9 +497,10 @@ constexpr MappedScalar trim_default[] = {{duckdb::TrimFun::GetFunctions, unary_t
 constexpr MappedScalar trim_space[] = {
     {duckdb::TrimFun::GetFunctions, unary_text, strict_infallible, ScalarArgumentMap::from<space_trim>()}};
 constexpr MappedScalar trim_explicit[] = {{duckdb::TrimFun::GetFunctions, binary_text, strict_infallible}};
-constexpr MappedScalar ltrim_overloads[] = {
-    {duckdb::LtrimFun::GetFunctions, unary_text, strict_infallible},
-    {duckdb::LtrimFun::GetFunctions, binary_text, strict_infallible}};
+constexpr MappedScalar ltrim_default[] = {{duckdb::LtrimFun::GetFunctions, unary_text, strict_infallible}};
+constexpr MappedScalar ltrim_space[] = {
+    {duckdb::LtrimFun::GetFunctions, unary_text, strict_infallible, ScalarArgumentMap::from<space_trim>()}};
+constexpr MappedScalar ltrim_explicit[] = {{duckdb::LtrimFun::GetFunctions, binary_text, strict_infallible}};
 constexpr MappedScalar rtrim_overloads[] = {
     {duckdb::RtrimFun::GetFunctions, unary_text, strict_infallible},
     {duckdb::RtrimFun::GetFunctions, binary_text, strict_infallible}};
@@ -559,7 +560,10 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Trim, {"trim", MappedOverloads{trim_space}, K::Expression}, {Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.both_trim == BothTrimPolicy::AsciiSpace; })}},
     {Id::Trim, {"trim", MappedOverloads{trim_explicit}}, {Domain::ExplicitTrimSet}},
-    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_overloads}}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_default}}, {Domain::Standard,
+        {SqlDialect::Default, SqlDialect::Spark, SqlDialect::SparkRtrim}}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_space}, K::Expression}, {Domain::Standard, SqlDialect::Postgres}},
+    {Id::Ltrim, {"ltrim", MappedOverloads{ltrim_explicit}}, {Domain::ExplicitTrimSet}},
     {Id::Rtrim, {"rtrim", MappedOverloads{rtrim_overloads}}},
     {Id::Lpad, {"lpad", MappedOverloads{lpad_overloads}}},
     {Id::Rpad, {"rpad", MappedOverloads{rpad_overloads}}},
@@ -591,8 +595,9 @@ const udf::LogicalUdf<Id> &logical_udf(Id id) {
     if (id == Id::Mod) id = Id::Remainder;
     return udf::lookup(logical_udfs, id);
 }
-constexpr Domain scalar_arity_domain(Id id, size_t arity) {
-    return id == Id::Trim && arity == 2 ? Domain::ExplicitTrimSet : Domain::Standard;
+constexpr Domain scalar_arity_domain(const udf::LogicalUdf<Id> &logical, size_t arity) {
+    if (arity == 2 && (logical.inputs & udf::domains(Domain::ExplicitTrimSet))) return Domain::ExplicitTrimSet;
+    return Domain::Standard;
 }
 const ScalarProvider &select_scalar_provider(duckdb::Connection &connection, const udf::LogicalUdf<Id> &logical,
         size_t arity, Domain domain) {
@@ -617,11 +622,11 @@ constexpr bool valid_argument_maps() {
         for (const auto &entry : *overloads) {
             const auto arity = entry.signature.arity();
             if (arity < logical.min_args || arity > logical.max_args ||
-                    scalar_arity_domain(logical.id, arity) != candidate.when.domain ||
+                    scalar_arity_domain(logical, arity) != candidate.when.domain ||
                     !entry.arguments.valid_for(arity) || entry.arguments.physical_arity(arity) > ScalarSignature::max_arity) return false;
         }
         for (size_t arity = logical.min_args; arity <= logical.max_args; ++arity) {
-            if (scalar_arity_domain(logical.id, arity) != candidate.when.domain) continue;
+            if (scalar_arity_domain(logical, arity) != candidate.when.domain) continue;
             bool covered = false;
             for (const auto &entry : *overloads) covered |= entry.signature.arity() == arity;
             if (!covered) return false;
@@ -657,7 +662,7 @@ struct BoundScalar {
 BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
         const std::vector<catalyst::AnnotatedType> &arguments) {
     const auto &logical = logical_udf(id);
-    auto domain = scalar_arity_domain(id, arguments.size());
+    auto domain = scalar_arity_domain(logical, arguments.size());
     // The index supplied by DuckDB is a backend capability, independent
     // of the SQL profile (including unmarked sessions with explicit SET).
     std::optional<NativeLambdaIndex> index;
@@ -945,7 +950,7 @@ const binding_detail::ScalarSignature &binding_detail::mapped_scalar_signature(
     const auto &logical = logical_udf(id);
     if (arity < logical.min_args || arity > logical.max_args)
         throw std::invalid_argument(std::string(logical.name) + " invalid UDF arity");
-    const auto &provider = select_scalar_provider(connection, logical, arity, scalar_arity_domain(id, arity));
+    const auto &provider = select_scalar_provider(connection, logical, arity, scalar_arity_domain(logical, arity));
     const auto *overloads = std::get_if<MappedOverloads>(&provider.binder);
     if (!overloads) throw std::invalid_argument("scalar provider has no parameter signature");
     return overloads->select(logical.name, inputs, ScalarMatch::AllowDeclaredCasts, probe).signature;

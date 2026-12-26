@@ -9254,6 +9254,73 @@ void register_runtime_precision(const char *name, const char *logical, const cha
         });
 }
 
+template<class Node>
+void register_trim_restore(const char *name, const char *sql, const char *logical, const char *native,
+        const char *space_only, const char *unicode_spaces) {
+    namespace cases = lemo::test::scalar_cases;
+    register_ingress(name, [=](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using Dialect = NativeQueryDialect;
+            using Kernel = NativeScalarKernel;
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto source = cases::text(" \u00a0x\u2003 ");
+            for (const auto dialect : {Dialect::Unspecified, Dialect::Postgres174V1,
+                    Dialect::Spark401V1, Dialect::Spark401RtrimV1}) {
+                SCOPED_TRACE(static_cast<int>(dialect));
+                const bool pg = dialect == Dialect::Postgres174V1;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                NativeQuery policy;
+                policy.dialect = dialect;
+                configure_native_query_dialect(origin, policy);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                const auto verify = [&](std::vector<Expression> args, const char *expected) {
+                    const auto arity = args.size();
+                    const bool fixed_space = pg && arity == 1;
+                    auto query = scalar_constant_query(cases::call(sql, std::move(args), text));
+                    query.dialect = dialect;
+                    const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                    const auto project = planning_cast<const c::Project>(plan);
+                    ASSERT_TRUE(project && project->project_list().size() == 1);
+                    const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                    ASSERT_TRUE(alias);
+                    const auto trim = planning_cast<const Node>(alias->child());
+                    ASSERT_TRUE(trim && trim->binding_matches_input());
+                    EXPECT_EQ(trim->children().size(), arity);
+                    EXPECT_EQ(trim->function()->input_types().size(), arity);
+                    cases::bound<Node>(logical, native,
+                        fixed_space ? Kernel::Expression : Kernel::Template)(*trim);
+                    d::unique_ptr<d::Expression> physical = restore_native_scalar_function(recovered, *trim->function());
+                    const auto &inputs = physical->Cast<d::BoundFunctionExpression>().GetChildren();
+                    ASSERT_EQ(inputs.size(), fixed_space ? 2u : arity);
+                    if (fixed_space) {
+                        const auto *set = dynamic_cast<const d::BoundConstantExpression *>(inputs[1].get());
+                        ASSERT_TRUE(set);
+                        EXPECT_EQ(set->GetValue().GetValue<std::string>(), " ");
+                    } else if (arity == 2) {
+                        EXPECT_NE(dynamic_cast<const d::BoundReferenceExpression *>(inputs[1].get()), nullptr);
+                    }
+                    CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                    const auto value = compiler.evaluate_constant(alias->child());
+                    ASSERT_EQ(value.IsNull(), expected == nullptr);
+                    if (expected) EXPECT_EQ(value.GetValue<std::string>(), expected);
+                    if (pg) {
+                        d::Connection unmarked(fixture.database);
+                        rejects([&] { (void)restore_native_scalar_function(unmarked, *trim->function()); },
+                            std::string(logical) + " callable binding environment changed");
+                    }
+                };
+                verify({source}, pg ? space_only : unicode_spaces);
+                verify({source, cases::text(" \u00a0\u2003")}, unicode_spaces);
+                verify({source, cases::text("")}, " \u00a0x\u2003 ");
+                verify({source, cases::text(" ")}, space_only);
+                verify({source, null_expression(text)}, nullptr);
+                verify({null_expression(text)}, nullptr);
+            }
+        });
+    });
+}
+
 void register_scalar_contract_cases() {
     namespace cases = lemo::test::scalar_cases;
     register_ingress("scalar_registry_coverage", [](IngressFixture &) { cases::check_coverage(); });
@@ -9984,65 +10051,10 @@ void register_scalar_contract_cases() {
             EXPECT_EQ(restored->GetReturnType(), d::LogicalType::VARCHAR);
         });
     });
-    register_ingress("trim_dialect_restore", [](IngressFixture &fixture) {
-        fixture.host.invoke([&](Access &) {
-            using Dialect = NativeQueryDialect;
-            using Kernel = NativeScalarKernel;
-            const LogicalType text{LogicalTypeId::Varchar};
-            const auto source = cases::text(" \u00a0x\u2003 ");
-            for (const auto dialect : {Dialect::Unspecified, Dialect::Postgres174V1,
-                    Dialect::Spark401V1, Dialect::Spark401RtrimV1}) {
-                const bool pg = dialect == Dialect::Postgres174V1;
-                d::Connection origin(fixture.database), recovered(fixture.database);
-                NativeQuery policy;
-                policy.dialect = dialect;
-                configure_native_query_dialect(origin, policy);
-                freeze_native_binding_environment(origin);
-                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
-                const auto verify = [&](std::vector<Expression> args, const char *expected) {
-                    const auto arity = args.size();
-                    const bool fixed_space = pg && arity == 1;
-                    auto query = scalar_constant_query(cases::call("btrim", std::move(args), text));
-                    query.dialect = dialect;
-                    const auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
-                    const auto project = planning_cast<const c::Project>(plan);
-                    ASSERT_TRUE(project && project->project_list().size() == 1);
-                    const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
-                    ASSERT_TRUE(alias);
-                    const auto trim = planning_cast<const c::StringTrim>(alias->child());
-                    ASSERT_TRUE(trim && trim->binding_matches_input());
-                    EXPECT_EQ(trim->children().size(), arity);
-                    EXPECT_EQ(trim->function()->input_types().size(), arity);
-                    cases::bound<c::StringTrim>("TRIM", "main.trim",
-                        fixed_space ? Kernel::Expression : Kernel::Template)(*trim);
-                    auto physical = restore_native_scalar_function(recovered, *trim->function());
-                    const auto &inputs = physical->Cast<d::BoundFunctionExpression>().GetChildren();
-                    ASSERT_EQ(inputs.size(), fixed_space ? 2u : arity);
-                    if (fixed_space) {
-                        const auto *set = dynamic_cast<const d::BoundConstantExpression *>(inputs[1].get());
-                        ASSERT_TRUE(set);
-                        EXPECT_EQ(set->GetValue().GetValue<std::string>(), " ");
-                    } else if (arity == 2) {
-                        EXPECT_NE(dynamic_cast<const d::BoundReferenceExpression *>(inputs[1].get()), nullptr);
-                    }
-                    CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
-                    const auto value = compiler.evaluate_constant(alias->child());
-                    ASSERT_EQ(value.IsNull(), expected == nullptr);
-                    if (expected) EXPECT_EQ(value.GetValue<std::string>(), expected);
-                    if (pg) {
-                        d::Connection unmarked(fixture.database);
-                        rejects([&] { (void)restore_native_scalar_function(unmarked, *trim->function()); },
-                            "TRIM callable binding environment changed");
-                    }
-                };
-                verify({source}, pg ? "\u00a0x\u2003" : "x");
-                verify({source, cases::text(" \u00a0\u2003")}, "x");
-                verify({source, cases::text("")}, " \u00a0x\u2003 ");
-                verify({source, null_expression(text)}, nullptr);
-                verify({null_expression(text)}, nullptr);
-            }
-        });
-    });
+    register_trim_restore<c::StringTrim>("trim_dialect_restore", "btrim", "TRIM", "main.trim",
+        "\u00a0x\u2003", "x");
+    register_trim_restore<c::StringTrimLeft>("ltrim_dialect_restore", "ltrim", "LTRIM", "main.ltrim",
+        "\u00a0x\u2003 ", "x\u2003 ");
     register_ingress("division_policy_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using K = NativeScalarKernel;
