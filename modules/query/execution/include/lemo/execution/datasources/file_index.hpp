@@ -27,7 +27,6 @@ public:
     // data_filters are advisory and must still be evaluated by the engine.
     virtual std::vector<PartitionDirectory> list_files(const Expressions &partition_filters,
         const Expressions &data_filters) const = 0;
-    virtual std::vector<std::string> input_files() const = 0;
     virtual int64_t size_in_bytes() const = 0;
     virtual catalyst::PlanSchema partition_schema() const = 0;
     virtual std::optional<int64_t> metadata_ops_time_ns() const { return {}; }

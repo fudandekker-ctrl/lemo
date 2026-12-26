@@ -2,7 +2,6 @@
 // Fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache License 2.0.
 #pragma once
 #include "lemo/execution/datasources/base_relation.hpp"
-#include "lemo/execution/file_relation.hpp"
 #include "lemo/execution/datasources/file_index.hpp"
 #include "lemo/catalyst/catalog/catalog_table.hpp"
 namespace lemo::execution::datasources {
@@ -35,7 +34,7 @@ template<> struct NativeQualification<execution::datasources::HadoopFsRelationMe
 namespace lemo::execution::datasources {
 // Source metadata container only: discovery, schema inference, permission
 // checks, file selection and native readers remain with their actual providers.
-class HadoopFsRelation final : public sql::sources::BaseRelation, public FileRelation {
+class HadoopFsRelation final : public sql::sources::BaseRelation {
     using Fields = catalyst::PlanningFields<cppgc::Member<const FileIndex>,
         catalyst::QualifiedNative<HadoopFsRelationMetadata>,cppgc::Member<const FileFormat>,
         cppgc::Member<const QueryExecutionSession>>;
@@ -61,7 +60,6 @@ public:
     QueryExecutionSession::Ptr spark_session() const override { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     Ptr with_data_schema(catalyst::PlanSchema) const;
     int64_t size_in_bytes() const override;
-    std::vector<std::string> input_files() const override { return location()->input_files(); }
     std::string to_string() const override;
     bool equals(const BaseRelation &) const override;
     size_t hash_code() const override;

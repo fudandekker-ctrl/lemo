@@ -7,26 +7,9 @@
 namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 PushDownUtils::FiltersResult PushDownUtils::push_filters(PlanningBorrow<const c::ScanBuilder> builder,
-        const Expressions &filters, LegacyFilterTranslation::Ptr legacy) {
+        const Expressions &filters) {
     if (!builder) throw std::invalid_argument("pushFilters requires the actual ScanBuilder");
     auto access = c::CurrentAccess::get();
-    if (auto source = access.cast<const c::SupportsPushDownFilters>(builder)) {
-        if (!legacy) throw c::UnsupportedScanPath("V1 external filter translation/rebuild provider unavailable");
-        LegacyFilterTranslation::Mapping mapping;
-        V1Filters translated;
-        Expressions untranslated, residual;
-        for (auto expression : filters) {
-            auto filter = legacy->translate_with_mapping(expression, mapping, true);
-            if (filter) translated.push_back(filter); else untranslated.push_back(expression);
-        }
-        for (auto filter : source->push_filters(translated)) {
-            auto expression = legacy->rebuild(filter, mapping);
-            if (!expression) throw std::logic_error("V1 filter rebuild returned no original expression");
-            residual.push_back(expression);
-        }
-        residual.insert(residual.end(), untranslated.begin(), untranslated.end());
-        return {source->pushed_filters(), std::move(residual)};
-    }
     if (auto source = access.cast<const c::SupportsPushDownV2Filters>(builder)) {
         c::V2FilterMapping mapping;
         V2Filters translated;
@@ -44,7 +27,7 @@ PushDownUtils::FiltersResult PushDownUtils::push_filters(PlanningBorrow<const c:
         auto residual = source->push_file_filters(filters);
         return {source->pushed_file_filters(), std::move(residual)};
     }
-    return {V1Filters{}, filters};
+    return {{}, filters};
 }
 bool PushDownUtils::push_table_sample(PlanningBorrow<const c::ScanBuilder> builder, double lower, double upper,
         bool replacement, int64_t seed) {

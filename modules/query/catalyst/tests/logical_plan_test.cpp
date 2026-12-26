@@ -4190,7 +4190,6 @@ public:
     std::vector<std::string> root_paths() const override { throw std::logic_error("unexpected root discovery"); }
     std::vector<lemo::execution::QualifiedCachePath> root_paths(const lemo::execution::QualifiedCachePath &) const override { throw std::logic_error("unexpected qualified root discovery"); }
     std::vector<lemo::execution::datasources::PartitionDirectory> list_files(const Expressions &, const Expressions &) const override { throw std::logic_error("unexpected file discovery"); }
-    std::vector<std::string> input_files() const override { throw std::logic_error("unexpected input files"); }
     int64_t size_in_bytes() const override { throw std::logic_error("unexpected index size"); }
     c::PlanSchema partition_schema() const override { throw std::logic_error("unexpected partition schema"); }
     void refresh() const override { ++refresh_calls; }

@@ -3,15 +3,7 @@
 #pragma once
 #include "lemo/catalyst/connector/read/scan_builder.hpp"
 #include "lemo/catalyst/connector/expressions/filter/predicate.hpp"
-namespace lemo::sql::sources { class Filter; }
 namespace lemo::catalyst {
-class SupportsPushDownFilters : public cppgc::GarbageCollectedMixin {
-public:
-    using Filters = std::vector<PlanningBorrow<const sql::sources::Filter>>;
-    void Trace(cppgc::Visitor *) const override {}
-    virtual Filters push_filters(const Filters &) const = 0;
-    virtual Filters pushed_filters() const = 0;
-};
 class SupportsPushDownV2Filters : public cppgc::GarbageCollectedMixin {
 public:
     using Predicates = std::vector<connector::filter::Predicate::Ptr>;

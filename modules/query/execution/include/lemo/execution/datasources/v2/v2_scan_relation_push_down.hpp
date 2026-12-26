@@ -31,16 +31,15 @@ class V2ScanRelationPushDown final : public catalyst::Rule<catalyst::LogicalPlan
         cppgc::Member<const catalyst::ScanOperation> scan;
         cppgc::Member<const catalyst::CollapseProject> collapse;
         cppgc::Member<const ScanAggregatePushdownResolution> aggregates;
-        cppgc::Member<const LegacyFilterTranslation> legacy;
     };
     friend struct catalyst::NodeFactory<V2ScanRelationPushDown>;
     static GCArgs prepare(PlanningOwnerAccess &, catalyst::CollapseProjectOptions = {},
-        ScanAggregatePushdownResolution::Ptr = {}, LegacyFilterTranslation::Ptr = {});
+        ScanAggregatePushdownResolution::Ptr = {});
 public:
     V2ScanRelationPushDown(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown"),
           physical_(args.physical), scan_(args.scan), collapse_(args.collapse),
-          aggregates_(args.aggregates), legacy_(args.legacy) {}
+          aggregates_(args.aggregates) {}
     Ptr apply(const Ptr &) const override;
     Ptr push_down_aggregates(const Ptr &) const;
     Ptr build_scan_with_pushed_aggregate(const Ptr &) const;
@@ -55,11 +54,9 @@ private:
     std::pair<Ptr, bool> push_down_limit(const Ptr &, int32_t) const;
     bool push_down_offset(const Ptr &, int32_t) const;
     catalyst::Expression::Ptr add_cast_if_needed(catalyst::Expression::Ptr, const catalyst::AnnotatedType &) const;
-    catalyst::Scan::Ptr get_wrapped_scan(catalyst::Scan::Ptr, ScanBuilderHolder::HolderPtr) const;
     cppgc::Member<const catalyst::PhysicalOperation> physical_;
     cppgc::Member<const catalyst::ScanOperation> scan_;
     cppgc::Member<const catalyst::CollapseProject> collapse_;
     cppgc::Member<const ScanAggregatePushdownResolution> aggregates_;
-    cppgc::Member<const LegacyFilterTranslation> legacy_;
 };
 } // namespace lemo::execution::datasources::v2

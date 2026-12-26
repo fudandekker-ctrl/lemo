@@ -22,7 +22,6 @@
 #include "lemo/execution/existing_rdd_descriptions.hpp"
 #include "lemo/execution/object_producer_exec.hpp"
 #include "lemo/execution/spark_plan.hpp"
-#include "lemo/execution/datasources/v2/pushed_down_operators.hpp"
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 namespace lemo::execution {
 class GenerateExec final : public UnaryExecNode {

@@ -495,7 +495,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 2026-11-26 PushVariantIntoScan 的元信息、请求映射与改写整模块及 VariantGet/路径 AST 配套源码 `569fed59f` 已推送main，完整 early-scan 八规则按源无条件组装，见[原 owner](../reference/spark-plan.md#variant-scan-pushdown)。配置保默认关闭；真实 reader/default/path host 未装，不登记生产 variant 扫描闭合。本轮不编译/测试/review。
 
-2026-11-26 V2ScanRelationPushDown 七阶段主体与 ScanBuilderHolder/PushedDownOperators/V1 wrapper 完整配套源码 `9e922f316` 已推送main，见[原 owner](../reference/spark-plan.md#v2-scan-pushdown-driver)。保 residual/AVG/部分聚合/TopN/offset/列裁剪顺序；native 聚合映射与 AVG provider 未装，early 八规则组装已由[后续源码包](../reference/spark-plan.md#variant-scan-pushdown)补齐，其他默认优化器缺口仍在。本轮不编译/测试/review，不沿用历史保守扫描通过作为新证据。
+V2ScanRelationPushDown 保留七阶段扫描规划。V1 扫描包装及旧过滤翻译已移除。聚合绑定、部分下推和残余过滤的支持范围见[扫描规则](../reference/spark-plan.md#v2-scan-pushdown-driver)。
 
 2026-11-26 全量 V2 扫描下推先沿依赖完成 connector 聚合表达式整包及可选聚合下推角色，源码 `e39e76977` 已推送main，见[原 owner](../reference/catalyst-expressions.md#v2-connector-aggregates)。原生计算职责不变；实际 AST 转换、AVG 改写与七阶段 driver 继续按固定源推进，本轮不编译/测试/review。
 

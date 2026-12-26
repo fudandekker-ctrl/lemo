@@ -8,23 +8,19 @@ namespace lemo::execution::datasources::v2 {
 class GroupBasedRowLevelOperationScanPlanning final : public catalyst::Rule<catalyst::LogicalPlan> {
     struct GCArgs {
         cppgc::Member<const catalyst::PhysicalOperation> operation;
-        cppgc::Member<const LegacyFilterTranslation> legacy;
     };
     friend struct catalyst::NodeFactory<GroupBasedRowLevelOperationScanPlanning>;
-    static GCArgs prepare(PlanningOwnerAccess &, catalyst::CollapseProjectOptions = {},
-        LegacyFilterTranslation::Ptr = {});
+    static GCArgs prepare(PlanningOwnerAccess &, catalyst::CollapseProjectOptions = {});
 public:
     GroupBasedRowLevelOperationScanPlanning(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, "org.apache.spark.sql.execution.datasources.v2.GroupBasedRowLevelOperationScanPlanning"),
-          operation_(args.operation), legacy_(args.legacy) {}
+          operation_(args.operation) {}
     Ptr apply(const Ptr &) const override;
     void Trace(cppgc::Visitor *visitor) const override {
         Rule::Trace(visitor);
         visitor->Trace(operation_);
-        visitor->Trace(legacy_);
     }
 private:
     cppgc::Member<const catalyst::PhysicalOperation> operation_;
-    cppgc::Member<const LegacyFilterTranslation> legacy_;
 };
 } // namespace lemo::execution::datasources::v2

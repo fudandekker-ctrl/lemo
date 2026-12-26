@@ -49,30 +49,6 @@ void ScanBuilderHolder::set_aggregate(c::connector::aggregate::Aggregation::Ptr 
     aggregate_map_ = std::move(stored_map);
     aggregate_ = stored_aggregate;
 }
-void ScanBuilderHolder::set_predicates(const c::SupportsPushDownV2Filters::Predicates &predicates) const {
-    auto access = c::CurrentAccess::get();
-    StoredPredicates stored;
-    for (auto predicate : predicates) {
-        if (!predicate) throw std::invalid_argument("null pushed predicate");
-        stored.push_back(access.member(predicate));
-    }
-    predicates_ = std::move(stored);
-}
-void ScanBuilderHolder::set_ordering(const c::SupportsPushDownTopN::Ordering &ordering) const {
-    auto access = c::CurrentAccess::get();
-    StoredOrdering stored;
-    for (auto order : ordering) {
-        if (!order) throw std::invalid_argument("null pushed ordering");
-        stored.push_back(access.member(order));
-    }
-    ordering_ = std::move(stored);
-}
-PushedDownOperators::Ptr ScanBuilderHolder::pushed_down_operators() const {
-    auto access = c::CurrentAccess::get();
-    const auto sample = sample_ ? std::optional<TableSampleInfo>(sample_->get()) : std::nullopt;
-    return c::NodeFactory<PushedDownOperators>::make(access, pushed_aggregate(), sample, limit_, offset_,
-        c::FieldRead<StoredOrdering>::read(access, ordering_), c::FieldRead<StoredPredicates>::read(access, predicates_));
-}
 ScanBuilderHolder::Ptr ScanBuilderHolder::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("ScanBuilderHolder is a leaf");
     auto access = c::CurrentAccess::get();
@@ -106,8 +82,6 @@ void ScanBuilderHolder::Trace(cppgc::Visitor *visitor) const {
     LeafNode::Trace(visitor);
     visitor->Trace(relation_); visitor->Trace(builder_); visitor->Trace(aggregate_);
     for (const auto &attribute : output_) visitor->Trace(attribute);
-    for (const auto &order : ordering_) visitor->Trace(order);
-    for (const auto &predicate : predicates_) visitor->Trace(predicate);
     aggregate_map_.Trace(visitor);
 }
 } // namespace lemo::execution::datasources::v2

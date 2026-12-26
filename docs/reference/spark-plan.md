@@ -177,7 +177,7 @@ Filter 的 lazy numOutputRows 沿实际构造 Session/SparkContext 注册，经�
 | 终端 API 与 collector 输出交接 | offset-only/Tail 的入口与 Analyzer/Optimizer、根/中间选择、Final 输出资格、后继消费与一次规范化。 | 保留 Candidate/Shuffle/Final owner；断言覆盖空域、NULL/重复、顺序、offset 只应用一次及伪造 phase 拒绝。当前 PP/RDD 实现不等于普通 SQL API 已开放。 |
 | Sample | [受限原生无放回执行](#sample-native-execution)源码已接。 | 放回、非零区间、负 seed、其他来源/消费者、统计回传及运行验证仍待补；不以 Range 采样或任意 random Filter 替代。 |
 
-V1 reader provider、任意外部 RDDScan、非空零列 LocalTable 及 V2 runtime filtering/SPJ 各有独立来源合同，保留为矩阵中的未实现目标，不因基础组合修订顺带开放。
+旧 V1 reader 已移除。任意外部 RDDScan、非空零列 LocalTable 及 V2 runtime filtering/SPJ 各有独立来源合同，保留为矩阵中的未实现目标，不因基础组合修订顺带开放。
 
 <a id="operator-migration-register"></a>
 ## 算子完善：目标、盘点与事项
@@ -1170,13 +1170,15 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 ## V1 文件关系与元信息基础模块
 
-固定 Spark 4.0.1 的 LogicalRelation、HadoopFsRelation、FileIndex/FilePruningRunner、BaseRelation 和 FileRelation 已有独立源码模块。LogicalRelation 保源 relation/output/catalogTable/stream 字段、原 Attribute 身份、canonical/newInstance、刷新与 metadata 输出；HadoopFsRelation 保 data/partition schema 的重叠合并（保 data 位置、用 partition 完整字段）、原 location/bucket/format/options/Session、size 估计及 inputFiles。FileIndex 复用现 CacheFileIndex 的同一 managed 身份和 refresh，不另设文件缓存权威；接口不等于 InMemoryFileIndex/PartitioningAwareFileIndex 或真实文件枚举器已经实现。
+固定 Spark 4.0.1 的 LogicalRelation、HadoopFsRelation、FileIndex/FilePruningRunner 和 BaseRelation 已有独立源码模块。LogicalRelation 保源 relation/output/catalogTable/stream 字段、原 Attribute 身份、canonical/newInstance、刷新与 metadata 输出；HadoopFsRelation 保 data/partition schema 的重叠合并（保 data 位置、用 partition 完整字段）、原 location/bucket/format/options/Session 及 size 估计。FileIndex 复用现 CacheFileIndex 的同一 managed 身份和 refresh，不另设文件缓存权威；接口不等于 InMemoryFileIndex/PartitioningAwareFileIndex 或真实文件枚举器已经实现。
 
 FilePruningRunner 保非空引用、全部文件常量 metadata 且排除 block start/length 的源资格，按源 AND 和首次出现名字绑定 ordinal。实际 URI/文件常量提取、编译和批次匹配由原生 provider 提供，C++ 只过滤目录元信息；无合格 predicate 是合法 no-op，有合格 predicate 却无宿主则拒绝，不能伪造空文件列表。partition constants 和 file extra metadata 仅为目录元信息，不创建业务行或 Task 通用 codec。
 
 FileSourceMetadataAttribute、Constant/Generated 字段和属性 marker 按 namedExpressions.scala 573–738 补入既有 owner，保持布尔/字符串 key 的区别。cleanup 仅移除四个内部 key，保用户 metadata、ExprId 和嵌套附件。FileFormat 默认六个 metadata 字段及 createFileMetadataCol 已接；native Parquet/ORC 类型身份为明确 Kind，不能按诊断 shortName 猜支持能力。文件值 extractor/reader 与具体格式 provider 尚未安装；timestamp/类型映射沿既有 DuckDB 边界，不宣称完整 Spark 类型对齐。
 
 CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套；CatalogStatistics 按原 output 的 Attribute 身份/精确名字绑定，planStats 与 rowCount 满足条件时形成真实 AttributeMap，否则 size-only。外部 min/max 字符串由 DuckDB native cast 适配；version1 JVM 时区/rebase 及未等价类型明确拒绝，CatalogColumnStat 属性编码仍未迁。typed defaultSizeInBytes、fileCompressionFactor、planStats、metadata显示长度及后续裁剪配置保固定源默认，不增加第二统计权威。
+
+Spark 的 Dataset.inputFiles 通过 FileRelation 和 FileIndex 返回输入文件路径。Lemo 没有该 Dataset 入口，已移除这条路径枚举接口。PruneFileSourcePartitions 调用 `filter_partitions` 裁剪分区。文件索引的 `list_files` 按条件列出文件。PartitioningAwareFileIndex 通过 `all_files` 估算大小。
 
 来源：LogicalRelation/HadoopFsRelation/FileIndex/FileRelation 全文及 PartitioningUtils 591–617 已读并核固定 inventory；BaseRelation 为固定 sources/interfaces.scala 205–269，当前 inventory 未含其 path。catalog/interface.scala 实读 194–200/242–247、780–803、821–832、897–908、940–963。测试源码实读 FileIndexSuite 54–258、351–444、635–683，SchemaPruningSuite 1–208、655–695、825–850，FileMetadataStructSuite 148–172、596–672 与 NamedExpressionSuite 51–62；没有运行。该基础包原迁入未编译、测试、增加 tests 或 review；本轮 LogicalRelation 单项记录如下，不认证其余基础模块，真实文件/Session/目录 provider 未装配，不能登记生产扫描闭合。
 
@@ -2065,11 +2067,11 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 <a id="v2-push-down-utils"></a>
 ### V2 PushDownUtils 与可选下推角色（仅源码）
 
-按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 PushDownUtils.scala 全文及七个 SupportsPushDown Java 接口翻译过滤、列裁剪、sample、limit、offset 和 TopN 公共模块。V1 → V2 → FileScan 的分派顺序、实际 pushed 与 post-scan 的区别、部分下推标记，以及先重建已翻译残余再追加不可翻译表达式的顺序保留；不能由 pushed 列表推断谓词已完整计算。
+[PushDownUtils](../../modules/query/execution/src/datasources/v2/push_down_utils.cpp) 负责过滤、列裁剪、sample、limit、offset 和 TopN。过滤优先调用 SupportsPushDownV2Filters，其次调用 FileScanFilterPushdown。V2 按 provider 返回顺序重建残余谓词，再追加未翻译的表达式。文件过滤直接使用 provider 返回的残余表达式。只有 post-scan 列表决定哪些条件仍需计算，已下推的谓词可能只做粗筛。
 
-列裁剪最后构建实际 Scan，从实际 readSchema 生成输出属性并恢复原 ExprId；嵌套裁剪复用纯 SchemaPruning。无相应可选角色保留原谓词/输出，不假设扫描接受下推。V1 外部 Filter 的转换/重建是显式 owner 内适配，未提供时拒绝对应路径；FileScan 的过滤 kernel 通过真实本地引擎 provider 适配，未宣称整个 FileScanBuilder 已迁移。DuckDB 原生 schema/type annotations 保留；Spark CHAR/VARCHAR 专门替换策略尚未对齐，归类型映射后续项。
+列裁剪最后构建实际 Scan，从实际 readSchema 生成输出属性并恢复原 ExprId；嵌套裁剪复用纯 SchemaPruning。无相应可选角色保留原谓词/输出，不假设扫描接受下推。FileScan 的过滤 kernel 通过真实本地引擎 provider 适配，未宣称整个 FileScanBuilder 已迁移。DuckDB 原生 schema/type annotations 保留；Spark CHAR/VARCHAR 专门替换策略尚未对齐，归类型映射后续项。
 
-这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。七阶段 V2ScanRelationPushDown 已按本模块扩展，见[规则主体](#v2-scan-pushdown-driver)；可选能力没有由此自动获得生产 provider。固定源和测试主题只作源码对照；本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
+这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。七阶段 V2ScanRelationPushDown 已按本模块扩展，见[规则主体](#v2-scan-pushdown-driver)；可选能力没有由此自动获得生产 provider。
 
 <a id="group-based-row-level-scan"></a>
 ### Group-based row-level 扫描规划（仅源码）
@@ -2083,28 +2085,28 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 <a id="v2-scan-pushdown-driver"></a>
 ### V2ScanRelationPushDown 七阶段主体与状态对象（仅源码）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2ScanRelationPushDown.scala 全文按 createScanBuilder → pushDownSample → pushDownFilters → pushDownAggregates → pushDownLimitAndOffset → buildScanWithPushedAggregate → pruneColumns 的源顺序翻译。ScanBuilderHolder 是该规则内部的受管可变叶子；relation occurrence 各建一个 builder，不按 Table/name 合并。下推 limit/offset/sample/order/predicates/aggregation 及 aggregate-output map 均保源角色，最终转换为实际 ScanRelation，未发明额外执行阶段。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2ScanRelationPushDown.scala 全文按 createScanBuilder → pushDownSample → pushDownFilters → pushDownAggregates → pushDownLimitAndOffset → buildScanWithPushedAggregate → pruneColumns 的源顺序翻译。ScanBuilderHolder 是该规则内部的受管可变叶子；relation occurrence 各建一个 builder，不按 Table/name 合并。扫描构建器接收采样、过滤、排序和行数限制。holder 仅额外保存后续改写需要的聚合及其输出表达式映射。聚合和列裁剪两条分支都将 builder 返回的 Scan 直接交给 DataSourceScanRelation。
 
-LP 逐项复核补齐 ScanBuilderHolder 的 output/relation/builder 完整 code/JSON，并修正相等比较遗漏 output；关系走结构相等，builder 沿既有真实受管 provider 身份。output 要求 AttributeReference，set_output 对应源 var，不需要设置 aggregation 才能改变输出。七个下推字段不是源 case-class Product，复制/clone 只带三字段，重新初始化七状态；Origin/tag 沿通用树复制。可变 output 与源 TreeNode 的缓存 Product hash 限制一致，未新增 hash 失效权威。诊断只保存 builder 身份，不调用 build，也不是 JVM 反射/序列化。
+ScanBuilderHolder 的 Product 由 output、relation 和 builder 组成。output 只接受 AttributeReference，按属性逐项比较。relation 使用结构相等，builder 按受管实例身份比较。clone 保留这三个字段和树标签，重置聚合及输出映射。诊断输出不调用 builder。
 
-本批实读源 V2ScanRelationPushDown.scala:559–577 及 createScanBuilder/聚合输出改写/最终消除 holder 的消费者，TreeNode.scala 的缓存 Product hash，以及 DataSourceV2Suite 的 SPARK-23301 列裁剪、SPARK-32609 pushed filter 不同实例场景。未运行 Spark。本批在既有 data_source_v2_scan_test 中补三字段/27属性、七状态/clone复位、output 重写及 provider 不调用断言；独立 admission 测试明确拒绝尚未被七阶段规则消除的 holder。现有七阶段消费者 suite 同跑，但不据此声明完整聚合下推或 PP 执行通过。本批独立审查完成，`runs/test-runner/20261201T175603Z-1f0e52bb/report.json` 中 admission/模块/文档已通过；holder 新断言已执行至末尾，既有扫描 consumer 断言误要求 normalize/prune 后 Project/Filter 指针不变而失败。按源 pruneColumns:358–400 的 normalize/projectionFunc/restoreOriginalOutputNames 改为结构相等并单列 ExprId 保持；`runs/test-runner/20261201T175756Z-35250333/report.json` 通过上述结构/ExprId 与 holder 七状态断言，旧空 provider 错误文本断言失败；`runs/test-runner/20261201T175830Z-6b14a91a/report.json` 保留实际错误，定位 expected returned null 与现有明确 no ScanBuilder/no Scan 文本不同，断言按实际拒绝分支同步，未改产品拒绝行为。`runs/test-runner/20261201T175915Z-9b8ef307/report.json` 最终 scan consumer/完整 holder 实例和文档通过，产品同95，复用该批 admission/模块证据。
+[扫描测试](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)核对 27 个属性的诊断信息、克隆隔离、聚合状态更新失败时的完整性、扫描类型、ExprId 和重复关系的独立构建。普通 native 分析和优化仍拒绝未被规则消除的 holder。
 
 | 源行为 | 当前源码交接 |
 |---|---|
-| Sample/过滤 | 仅 PhysicalOperation 无过滤时下推 sample；过滤归一后将含 subquery 的部分保留在扫描之上，按实际 post-scan 结果决定残余，V2 pushedPredicates 单独保存 |
+| Sample/过滤 | 仅 PhysicalOperation 无过滤时下推 sample；过滤归一后将含 subquery 的部分保留在扫描之上，按实际 post-scan 结果决定残余，V2 pushedPredicates 与残余条件分别返回 |
 | 聚合 | CollapseProject(alwaysInline=true) 后按 canonicalized 表达式去重并记录 ordinal；完全下推还原 Project/ExprId，部分下推只接受源 Min/Max/Sum/Count/CountStar 合同，DISTINCT Sum/Count 不做部分下推 |
 | AVG | 完整下推不拆；否则用实际 bound Average.evaluateExpression/SUM/COUNT 和 slots 做替换、必要 Cast、重新收集和翻译，再询问 provider 的完整下推能力 |
 | Limit/Offset/TopN | 四个源 pattern 分开处理，保部分下推标记、Offset 只能穿过确定性 Project 的条件，以及 TopN 的 alias/aggregate-output 还原；limit+offset 使用定义明确的 Int32 wrap，不触发 C++ signed-overflow |
 | 聚合 scan 输出 | builder.build 后读取实际 schema，先核对输出宽度，生成实际属性，再以真实原生 Cast/Alias 恢复预期类型、名字与 ExprId；不复用原表 schema 伪装结果 |
 | 列裁剪 | ScanOperation 收集原 project/filters，PushDownUtils 最后 build；ProjectionOverSchema 重写嵌套字段 ordinal，底部过滤先重建，最后恢复原输出名 |
 
-PushedDownOperators、TableSampleInfo 和 V1ScanWrapper 同包翻译，保 sortValues 必须伴随 pushedLimit 的约束、V1 handledFilters 与 pushed operators 的独立角色。V1Scan 的 SQLContext 用既有 QueryExecutionSession 适配，BaseRelation & TableScan 交集用 V1TableScanRelation 表达，返回既有 RDDNode 图；未引入 JVM Row、值 codec 或 V1 物理 reader，wrapper 默认不提供 batch 执行。现有 native SupportsRead/BATCH_READ 入口资格保持，stream/LocalScan/V1 物理消费未据此开放。
+Spark 4.0.1 的 V2ScanRelationPushDown.getWrappedScan 将 V1Scan、过滤信息和 PushedDownOperators 交给 DataSourceV2Strategy，再调用 toV1TableScan。Lemo 没有对应的 V1 扫描实现和物理读取分支，已移除这条包装路径、仅供它使用的下推信息副本，以及依赖外部 Filter 的翻译接口和 Session 入口。BaseRelation 保留关系元数据，已移除旧行读取所用的 needConversion 和 unhandledFilters。普通扫描和行级操作继续使用 V2 过滤与文件过滤。现有 SupportsRead 和 BATCH_READ 准入条件不变。总览 CORE-V2-PUSH-DOWN-UTILS 的 V1 分派目标待同步。
 
-C++ 聚合 AST 由 DuckDB 实际绑定，故 V2AggregateTranslation 只承接函数身份/参数到 connector 描述的原生边界，V2ExpressionBuilder 保 Complete/无 FILTER 的源资格；ScanAggregatePushdownResolution 只提供已绑定的 AVG parts、函数重绑定及 Cast。规则自身拥有关系改写及完整/部分下推决策，不交给回调另造优化器。COUNT 的 merge SUM 等 DuckDB 宽化结果通过真实 Cast 恢复原公开类型；原生 NULL、溢出、时区和 UDF 映射仍归对应 provider，不复制 JVM 单机计算。Session 的这两个适配服务为明确可选项；当前生产 native 聚合映射/AVG provider 尚未安装，缺映射时保原 Aggregate。provider 一旦声明翻译或下推成功，就必须提供匹配绑定；错误不吞成普通优化不适用。
+C++ 聚合 AST 由 DuckDB 实际绑定，故 V2AggregateTranslation 只承接函数身份/参数到 connector 描述的原生边界，V2ExpressionBuilder 保 Complete/无 FILTER 的源资格；ScanAggregatePushdownResolution 只提供已绑定的 AVG parts、函数重绑定及 Cast。规则自身拥有关系改写及完整/部分下推决策，不交给回调另造优化器。COUNT 的 merge SUM 等 DuckDB 宽化结果通过真实 Cast 恢复原公开类型；原生 NULL、溢出、时区和 UDF 映射仍归对应 provider，不复制 JVM 单机计算。Session 的聚合解析服务为可选项；当前生产 native 聚合映射/AVG provider 尚未安装，缺映射时保原 Aggregate。provider 一旦声明翻译或下推成功，就必须提供匹配绑定；错误不吞成普通优化不适用。
 
 完整 early group 按源位置消费实际七阶段规则及同一 CollapseProject 服务，最后的 PushVariantIntoScan 亦已按源组装，见[当前 owner](#variant-scan-pushdown)；其他完整默认优化器缺口未因此消失。无新增 Task/wire、调度/提交或 AQE 权威。原 ec00d62b 保守扫描的七项历史结果不验证本次新源码。
 
-本次实际核读固定 V2ScanRelationPushDown 全文、PushDownUtils、PushedDownOperators、TableSampleInfo、V1Scan.java、sources/interfaces.scala 中 TableScan、DataSourceStrategy.translateAggregation/translateSortOrders 及 V2ExpressionBuilder 聚合分派。测试源码核读 JDBCV2Suite 970–1003、1938–2021、2064–2115、2222–2258 的 aggregate+TopN+offset、AVG/COUNT/DISTINCT/分区与别名组合。仅源码对照，未编译、测试、新增测试或独立 review；实际 native provider、普通 PG/Worker 运行、可选优化关闭及失败/GC 组合均未验证，不登记生产下推闭合。
+上游对照为固定 Spark 4.0.1 的 V1Scan.java、SupportsPushDownFilters、SupportsPushDownV2Filters、PushDownUtils、V2ScanRelationPushDown、DataSourceV2Strategy 和 GroupBasedRowLevelOperationScanPlanning。DataSourceV2Suite 的 V2 过滤和 SPARK-32609 用例、JDBCV2Suite 的聚合、TopN 和 offset 组合用于核对行为边界，未运行 JVM 测试。
 
 <a id="variant-scan-pushdown"></a>
 ### PushVariantIntoScan 与完整 early-scan 组装（仅源码）

@@ -27,7 +27,6 @@ public:
     virtual PartitionSpec partition_spec() const = 0;
     catalyst::PlanSchema partition_schema() const override { return partition_spec().partition_columns; }
     std::vector<PartitionDirectory> list_files(const Expressions &,const Expressions &) const override;
-    std::vector<std::string> input_files() const override;
     int64_t size_in_bytes() const override;
     std::vector<FileStatusWithMetadata> all_files() const;
     std::vector<QualifiedCachePath> root_paths(const QualifiedCachePath &) const override;

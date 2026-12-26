@@ -10,14 +10,13 @@
 namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 GroupBasedRowLevelOperationScanPlanning::GCArgs GroupBasedRowLevelOperationScanPlanning::prepare(
-        PlanningOwnerAccess &access, c::CollapseProjectOptions options, LegacyFilterTranslation::Ptr legacy) {
-    return {access.member(c::NodeFactory<c::PhysicalOperation>::make(access, std::move(options))), access.member(legacy)};
+        PlanningOwnerAccess &access, c::CollapseProjectOptions options) {
+    return {access.member(c::NodeFactory<c::PhysicalOperation>::make(access, std::move(options)))};
 }
 GroupBasedRowLevelOperationScanPlanning::Ptr GroupBasedRowLevelOperationScanPlanning::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null group-based scan planning input");
     auto access = c::CurrentAccess::get();
     const auto operation = access.local(operation_);
-    const auto legacy = access.local(legacy_);
     return plan->transform_down([&](const Ptr &node) -> std::optional<Ptr> {
         const auto matched = c::GroupBasedRowLevelOperation::unapply(node);
         if (!matched) return {};
@@ -39,7 +38,7 @@ GroupBasedRowLevelOperationScanPlanning::Ptr GroupBasedRowLevelOperationScanPlan
         c::Expression::Children without_subqueries;
         for (const auto &filter : normalized)
             if (!c::SubqueryExpression<c::LogicalPlan>::has_subquery(*filter)) without_subqueries.push_back(filter);
-        const auto pushed = PushDownUtils::push_filters(builder, without_subqueries, legacy);
+        const auto pushed = PushDownUtils::push_filters(builder, without_subqueries);
         const c::ExpressionSet residual(pushed.post_scan);
         c::Expression::Children evaluated;
         for (const auto &filter : without_subqueries) if (!residual.contains(filter)) evaluated.push_back(filter);

@@ -47,7 +47,7 @@ V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpress
 
 读侧表达式转换 `V2ExpressionUtils` 归 `lemo_spark_execution`。物理计划的分布要求由 Catalyst 的 [partitioning.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/physical/partitioning.hpp) 定义。已移除的 [connector 写入协商](spark-plan.md#v2-write-distribution-preparation) 不参与物理规划。
 
-V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
+V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
 
 DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execution`；HiveTableRelation 与 plan-aware lineage 归 Catalyst plans，表达式选择性分类归 expressions，V2 runtime-filter trait 只报告元信息，见[DPP owner](spark-aqe.md#logical-partition-pruning)。
 
@@ -80,7 +80,7 @@ ResolvedProcedure/Call 的 provider metadata 归 Catalyst plans，LogicalRDD 描
 
 LocalRelation 的显式 SQL 诊断助手 `catalyst_local_relation_sql.hpp`/原 `catalyst_local_relation.cpp` 归既有 `lemo_catalyst_duckdb`，只消费已认证原生集合与 DuckDB literal 格式化；纯 plans 不增加引擎依赖或新传输协议。
 
-V2 七阶段扫描规则、ScanBuilderHolder、PushedDownOperators、V1ScanWrapper 及 Session 适配服务归 `lemo_spark_execution`；纯 V2AggregateTranslation 归 expressions，实际 DuckDB 函数绑定保留在 native 边界，未安装的 provider 不反向链接 execution，见[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
+V2 七阶段扫描规则、ScanBuilderHolder、PushDownUtils 及 Session 聚合解析服务归 `lemo_spark_execution`；纯 V2AggregateTranslation 归 expressions，实际 DuckDB 函数绑定保留在 native 边界，未安装的 provider 不反向链接 execution，见[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
 
 VariantGet AST/VariantPathParser 归 `lemo_catalyst_expressions`；VariantMetadata/VariantInRelation/PushVariantIntoScan 归 `lemo_spark_execution`，原生 Parquet/default/path 求值通过 Session host 适配，无 plans/expressions → execution 反链，见[variant owner](spark-plan.md#variant-scan-pushdown)。
 

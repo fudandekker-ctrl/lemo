@@ -3,15 +3,12 @@
 #include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/catalyst/expressions/attribute_map.hpp"
 #include "lemo/catalyst/connector/read/scan_builder.hpp"
-#include "lemo/catalyst/connector/read/push_down_interfaces.hpp"
-#include "lemo/execution/datasources/v2/pushed_down_operators.hpp"
+#include "lemo/catalyst/connector/expressions/aggregate/aggregation.hpp"
 namespace lemo::execution::datasources::v2 {
 // Query-local intermediate LP, consumed entirely within the seven source
 // passes. This is mutable builder state, not a published executable scan.
 class ScanBuilderHolder final : public catalyst::LeafNode {
     using StoredOutput = std::vector<cppgc::Member<const catalyst::Attribute>>;
-    using StoredOrdering = std::vector<cppgc::Member<const catalyst::connector::SortOrder>>;
-    using StoredPredicates = std::vector<cppgc::Member<const catalyst::connector::filter::Predicate>>;
     using StoredMap = catalyst::AttributeMapStored<catalyst::Expression::Ptr>;
     struct GCArgs {
         PreparedOrigin origin;
@@ -38,12 +35,6 @@ public:
     void set_output(Attributes) const;
     void set_aggregate(catalyst::connector::aggregate::Aggregation::Ptr, Attributes,
         const catalyst::AttributeMap<catalyst::Expression::Ptr> &) const;
-    void set_predicates(const catalyst::SupportsPushDownV2Filters::Predicates &) const;
-    void set_limit(int32_t limit) const { limit_ = limit; }
-    void set_offset(int32_t offset) const { offset_ = offset; }
-    void set_ordering(const catalyst::SupportsPushDownTopN::Ordering &) const;
-    void set_sample(TableSampleInfo sample) const { sample_.emplace(catalyst::qualify_native(sample)); }
-    PushedDownOperators::Ptr pushed_down_operators() const;
     std::string node_name() const override { return "ScanBuilderHolder"; }
     std::string arg_string(int32_t) const override { return relation()->name(); }
     std::string code_arguments() const override;
@@ -59,10 +50,6 @@ private:
     mutable StoredOutput output_;
     cppgc::Member<const catalyst::DataSourceRelation> relation_;
     cppgc::Member<const catalyst::ScanBuilder> builder_;
-    mutable std::optional<int32_t> limit_, offset_;
-    mutable StoredOrdering ordering_;
-    mutable std::optional<catalyst::QualifiedNative<TableSampleInfo>> sample_;
-    mutable StoredPredicates predicates_;
     mutable cppgc::Member<const catalyst::connector::aggregate::Aggregation> aggregate_;
     mutable StoredMap aggregate_map_;
 };

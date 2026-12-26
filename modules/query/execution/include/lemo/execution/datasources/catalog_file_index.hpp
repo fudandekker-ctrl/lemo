@@ -20,7 +20,6 @@ public:
     std::vector<QualifiedCachePath> root_paths(const QualifiedCachePath &) const override;
     std::vector<PartitionDirectory> list_files(const Expressions &,const Expressions &) const override;
     InMemoryFileIndex::Ptr filter_partitions(const Expressions &) const;
-    std::vector<std::string> input_files() const override { return filter_partitions({})->input_files(); }
     void refresh() const override;
     bool equals(const FileIndex &) const override;
     size_t hash_code() const override;

@@ -7754,7 +7754,7 @@
       "retained_differences": [
         "actual managed builder identity replaces arbitrary JVM provider equality; mutable provider is not executed by LP metadata",
         "source TreeNode cached Product hash behavior retained; output mutability does not add hash invalidation or new state authority",
-        "seven non-Product pushdown fields reset on source Product clone/copy; output/relation/builder are retained"
+        "clone/copy retains output, relation and builder and resets aggregation and its output map. The V1-only pushdown snapshot was removed."
       ],
       "verification_evidence": {
         "admission_boundaries_documentation": "runs/test-runner/20261201T175603Z-1f0e52bb/report.json",

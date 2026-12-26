@@ -48,12 +48,6 @@ std::vector<FileStatusWithMetadata> PartitioningAwareFileIndex::all_files() cons
     files.erase(std::remove_if(files.begin(),files.end(),[&](const auto &file) { return !match_path_pattern(file); }),files.end());
     return files;
 }
-std::vector<std::string> PartitioningAwareFileIndex::input_files() const {
-    std::vector<std::string> result;
-    // Actual filesystem provider supplies already URL-encoded qualified paths.
-    for (const auto &file : all_files()) result.push_back(file.path);
-    return result;
-}
 int64_t PartitioningAwareFileIndex::size_in_bytes() const {
     uint64_t sum = 0; for (const auto &file : all_files()) sum += static_cast<uint64_t>(file.length);
     int64_t result; std::memcpy(&result,&sum,sizeof(result)); return result;

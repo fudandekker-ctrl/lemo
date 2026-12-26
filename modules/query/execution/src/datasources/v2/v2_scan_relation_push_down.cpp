@@ -1,7 +1,6 @@
 // C++ translation of Spark 4.0.1 V2ScanRelationPushDown.scala.
 // Fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "lemo/execution/datasources/v2/v1_scan_wrapper.hpp"
 #include "lemo/execution/datasources/data_source_utils.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/connector/read/supports_push_down_aggregates.hpp"
@@ -102,15 +101,15 @@ int32_t add_int32(int32_t left, int32_t right) {
 }
 }
 V2ScanRelationPushDown::GCArgs V2ScanRelationPushDown::prepare(PlanningOwnerAccess &access,
-        c::CollapseProjectOptions options, ScanAggregatePushdownResolution::Ptr aggregates, LegacyFilterTranslation::Ptr legacy) {
+        c::CollapseProjectOptions options, ScanAggregatePushdownResolution::Ptr aggregates) {
     return {access.member(c::NodeFactory<c::PhysicalOperation>::make(access, options)),
         access.member(c::NodeFactory<c::ScanOperation>::make(access, options)),
         access.member(c::NodeFactory<c::CollapseProject>::make(access, std::move(options))),
-        access.member(aggregates), access.member(legacy)};
+        access.member(aggregates)};
 }
 void V2ScanRelationPushDown::Trace(cppgc::Visitor *visitor) const {
     Rule::Trace(visitor); visitor->Trace(physical_); visitor->Trace(scan_); visitor->Trace(collapse_);
-    visitor->Trace(aggregates_); visitor->Trace(legacy_);
+    visitor->Trace(aggregates_);
 }
 V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null V2ScanRelationPushDown input");
@@ -149,8 +148,12 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::push_down_filters(const Ptr 
         Exprs with_subqueries, without_subqueries;
         for (auto expression : normalized)
             (c::SubqueryExpression<c::LogicalPlan>::has_subquery(*expression) ? with_subqueries : without_subqueries).push_back(expression);
-        auto pushed = PushDownUtils::push_filters(holder->builder(), without_subqueries, access.local(legacy_));
-        if (const auto predicates = std::get_if<PushDownUtils::V2Filters>(&pushed.pushed)) holder->set_predicates(*predicates);
+        auto pushed = PushDownUtils::push_filters(holder->builder(), without_subqueries);
+        for (const auto &predicate : pushed.pushed) {
+            if (!predicate) throw std::invalid_argument("null pushed predicate");
+            // Validate provider ownership without retaining a second copy of its filters.
+            (void)access.member(predicate);
+        }
         pushed.post_scan.insert(pushed.post_scan.end(), with_subqueries.begin(), with_subqueries.end());
         const auto condition = conjunction(pushed.post_scan);
         return condition ? Ptr(c::NodeFactory<c::Filter>::make(access, condition, holder)) : Ptr(holder);
@@ -164,7 +167,6 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::push_down_sample(const Ptr &
         const auto operation = access.local(physical_)->unapply(sample->child());
         const auto holder = operation && operation->filters.empty() ? access.cast<const ScanBuilderHolder>(operation->child) : ScanBuilderHolder::HolderPtr{};
         if (!holder || !PushDownUtils::push_table_sample(holder->builder(), sample->lower_bound(), sample->upper_bound(), sample->with_replacement(), sample->seed())) return {};
-        holder->set_sample({sample->lower_bound(), sample->upper_bound(), sample->with_replacement(), sample->seed()});
         return sample->child();
     });
 }
@@ -303,7 +305,6 @@ std::pair<V2ScanRelationPushDown::Ptr, bool> V2ScanRelationPushDown::push_down_l
     const auto holder = operation && operation->filters.empty() ? access.cast<const ScanBuilderHolder>(operation->child) : ScanBuilderHolder::HolderPtr{};
     if (holder) {
         const auto pushed = PushDownUtils::push_limit(holder->builder(), limit);
-        if (pushed.first) holder->set_limit(limit);
         return {plan, pushed.first && !pushed.second};
     }
     if (const auto sort = access.cast<const c::Sort>(plan)) {
@@ -335,7 +336,6 @@ std::pair<V2ScanRelationPushDown::Ptr, bool> V2ScanRelationPushDown::push_down_l
             if (translated.size() == ordering.size()) {
                 const auto pushed = PushDownUtils::push_top_n(sorted_holder->builder(), translated, limit);
                 if (pushed.first) {
-                    sorted_holder->set_limit(limit); sorted_holder->set_ordering(translated);
                     return pushed.second ? std::make_pair(plan, false) : std::make_pair(sort->child(), true);
                 }
             }
@@ -351,9 +351,7 @@ std::pair<V2ScanRelationPushDown::Ptr, bool> V2ScanRelationPushDown::push_down_l
 bool V2ScanRelationPushDown::push_down_offset(const Ptr &plan, int32_t offset) const {
     auto access = c::CurrentAccess::get();
     if (const auto holder = access.cast<const ScanBuilderHolder>(plan)) {
-        const bool pushed = PushDownUtils::push_offset(holder->builder(), offset);
-        if (pushed) holder->set_offset(offset);
-        return pushed;
+        return PushDownUtils::push_offset(holder->builder(), offset);
     }
     if (const auto project = access.cast<const c::Project>(plan)) {
         const auto expressions = project->project_list();
@@ -403,14 +401,6 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::push_down_limit_and_offset(c
         return {};
     });
 }
-c::Scan::Ptr V2ScanRelationPushDown::get_wrapped_scan(c::Scan::Ptr scan, ScanBuilderHolder::HolderPtr holder) const {
-    auto access = c::CurrentAccess::get();
-    const auto legacy = access.cast<const V1Scan>(scan);
-    if (!legacy) return scan;
-    PushDownUtils::V1Filters filters;
-    if (const auto builder = access.cast<const c::SupportsPushDownFilters>(holder->builder())) filters = builder->pushed_filters();
-    return c::NodeFactory<V1ScanWrapper>::make(access, legacy, std::move(filters), holder->pushed_down_operators());
-}
 V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::build_scan_with_pushed_aggregate(const Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     return plan->transform_down([&](const Ptr &node) -> std::optional<Ptr> {
@@ -424,7 +414,7 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::build_scan_with_pushed_aggre
         c::LogicalPlan::Attributes actual;
         for (const auto &field : schema.fields) actual.push_back(c::NodeFactory<c::AttributeReference>::make(access, field.name,
             field.data_type, field.nullable, field.metadata, c::ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
-        const auto relation = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), get_wrapped_scan(scan, holder), actual);
+        const auto relation = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), scan, actual);
         Named project;
         for (size_t i = 0; i < actual.size(); ++i) project.push_back(c::NodeFactory<c::Alias>::make(access,
             add_cast_if_needed(actual[i], {expected[i]->data_type(), expected[i]->type_annotations()}), expected[i]->name(), expected[i]->expr_id()));
@@ -444,7 +434,7 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::prune_columns(const Ptr &pla
         filters.insert(filters.end(), operation->filters_stay_up.begin(), operation->filters_stay_up.end());
         const auto normalized_filters = DataSourceUtils::normalize_exprs(filters, holder->output());
         const auto pruned = PushDownUtils::prune_columns(holder->builder(), holder->relation(), normalized_projects, normalized_filters);
-        Ptr result = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), get_wrapped_scan(pruned.scan, holder), pruned.output);
+        Ptr result = c::NodeFactory<c::DataSourceScanRelation>::make(access, holder->relation(), pruned.scan, pruned.output);
         c::SchemaPruning::Schema fields;
         c::AttributeSet attributes;
         for (auto attribute : pruned.output) {

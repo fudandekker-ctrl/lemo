@@ -4,6 +4,7 @@
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/query_execution.hpp"
 #include "gtest_runner.hpp"
 #include "lemo/execution/datasources/v2/push_down_utils.hpp"
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
@@ -282,26 +283,14 @@ void scan_holder_description_contracts() {
         holder->as_code().find("holder_26") != std::string::npos && holder->to_json().find("holder_26") != std::string::npos &&
         holder->to_json().find("builder") != std::string::npos && holder->to_json().find("relation") != std::string::npos,
         "holder has three complete Product diagnostics, output expressions and no ordinary or inner children");
-    const auto defaults = holder->pushed_down_operators();
-    check(!defaults->aggregation() && !defaults->sample() && !defaults->limit() && !defaults->offset() &&
-        defaults->sort_values().empty() && defaults->pushed_predicates().empty() && holder->pushed_aggregate_output_map().size() == 0, "all seven non-Product states start empty");
+    check(!holder->pushed_aggregate() && holder->pushed_aggregate_output_map().size() == 0,
+        "a new holder has no pushed aggregation or expression mapping");
     const auto aggregate = make<c::connector::aggregate::Aggregation>(std::vector<c::connector::aggregate::AggregateFunc::Ptr>{}, c::connector::Expression::Children{});
-    const auto predicate = make<c::connector::filter::PredicateValue>("opaque", c::connector::Expression::Children{});
     holder->set_aggregate(aggregate, attributes, c::AttributeMap<c::Expression::Ptr>({{attributes.front(), source->output().front()}}));
-    const auto order = make<c::connector::SortValue>(make<c::connector::FieldReference>(std::vector<std::string>{"key"}),
-        c::connector::SortDirection::Ascending, c::connector::NullOrdering::NullsFirst);
-    holder->set_ordering({order});
-    holder->set_limit(0); holder->set_offset(-1); holder->set_sample({0.0, 1.0, false, 42}); holder->set_predicates({predicate});
-    check(holder->fast_equals(*equal) && holder->pushed_aggregate() == aggregate && holder->pushed_aggregate_output_map().size() == 1 && holder->pushed_down_operators()->sort_values().size() == 1,
+    check(holder->fast_equals(*equal) && holder->pushed_aggregate() == aggregate && holder->pushed_aggregate_output_map().size() == 1,
         "non-Product pushdown state is shared mutability and excluded from equality");
     EXPECT_THROW(holder->set_output(c::LogicalPlan::Attributes{attributes.front(), {}}), std::invalid_argument);
     check(holder->output() == attributes, "invalid trailing output does not publish a partial output list");
-    EXPECT_THROW(holder->set_predicates({predicate, {}}), std::invalid_argument);
-    EXPECT_THROW(holder->set_ordering({order, {}}), std::invalid_argument);
-    const auto retained = holder->pushed_down_operators();
-    check(retained->pushed_predicates().size() == 1 && retained->pushed_predicates()[0] == predicate &&
-        retained->sort_values().size() == 1 && retained->sort_values()[0] == order,
-        "invalid trailing predicate or ordering leaves previously published state intact");
     const auto rejected_aggregate = make<c::connector::aggregate::Aggregation>(
         std::vector<c::connector::aggregate::AggregateFunc::Ptr>{}, c::connector::Expression::Children{});
     EXPECT_THROW(holder->set_aggregate(rejected_aggregate, c::LogicalPlan::Attributes{attributes.front(), {}},
@@ -313,9 +302,8 @@ void scan_holder_description_contracts() {
     const c::TreeNodeTag<std::string> tag{"holder-tag"}; holder->set_tag_value(tag, std::string("kept"));
     auto clone = cast<v::ScanBuilderHolder>(holder->clone());
     check(clone && clone->fast_equals(*holder) && clone->builder() == builder && clone->relation() == source && clone->get_tag_value(tag) == "kept" &&
-        !clone->pushed_aggregate() && clone->pushed_aggregate_output_map().size() == 0 && !clone->pushed_down_operators()->sample() &&
-        !clone->pushed_down_operators()->limit() && !clone->pushed_down_operators()->offset() && clone->pushed_down_operators()->pushed_predicates().empty() && clone->pushed_down_operators()->sort_values().empty(),
-        "source Product clone resets seven non-Product states while preserving provider identities and tree tags");
+        !clone->pushed_aggregate() && clone->pushed_aggregate_output_map().size() == 0,
+        "clone resets aggregate state while preserving provider identities and tree tags");
     holder->set_output(changed);
     check(holder->output().back()->name() == "changed" && !holder->fast_equals(*equal), "source var output changes Product equality independently of aggregation");
     auto rewritten = cast<v::ScanBuilderHolder>(equal->map_expressions([](const c::Expression::Ptr &expression) { return cast<c::Attribute>(expression)->with_name("rewritten"); }));
@@ -335,6 +323,7 @@ void planning_and_occurrences() {
     auto final_project = cast<c::Project>(lowered);
     auto final_filter = cast<c::Filter>(final_project->child());
     auto scan_relation = cast<c::DataSourceScanRelation>(final_filter->child());
+    check(scan_relation && cast<Scan>(scan_relation->scan()), "column pruning retains the provider scan");
     check(final_project->project_list()[0]->fast_equals(*alias) && final_project->project_list()[0]->expr_id() == alias->expr_id() &&
         final_filter->condition()->fast_equals(*condition) && scan_relation->output()[0]->expr_id() == source->output()[0]->expr_id(),
         "no-pushdown path preserves Project/Filter and relation ExprId");
@@ -680,8 +669,7 @@ TEST(SparkDataSourceV2Scan, UnsupportedPushdownKeepsExactResidualsWithoutBuildin
         const auto source = relation(state);
         const c::Expression::Children filters{source->output()[0], source->output()[0]};
         const auto pushed = v::PushDownUtils::push_filters(builder, filters);
-        ASSERT_TRUE(std::holds_alternative<v::PushDownUtils::V1Filters>(pushed.pushed));
-        EXPECT_TRUE(std::get<v::PushDownUtils::V1Filters>(pushed.pushed).empty());
+        EXPECT_TRUE(pushed.pushed.empty());
         EXPECT_EQ(pushed.post_scan, filters);
         EXPECT_FALSE(v::PushDownUtils::push_table_sample(builder, 0, 1, false, 7));
         EXPECT_EQ(v::PushDownUtils::push_limit(builder, 0), std::make_pair(false, false));
@@ -785,7 +773,8 @@ TEST(SparkDataSourceV2Scan, PushdownCapabilitiesSeparateAcceptanceFromPartialSta
 
 
 namespace {
-class FilterPushdownBuilder final : public c::ScanBuilder, public c::SupportsPushDownV2Filters {
+class FilterPushdownBuilder final : public c::ScanBuilder, public c::SupportsPushDownV2Filters,
+        public v::FileScanFilterPushdown {
     struct GCArgs {};
     friend struct c::NodeFactory<FilterPushdownBuilder>;
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
@@ -794,16 +783,32 @@ public:
     c::Scan::Ptr build() const override { throw std::logic_error("filter pushdown must not build scan"); }
     Predicates push_predicates(const Predicates &predicates) const override {
         ++calls;
+        if (report_null) {
+            check(predicates.size() == 1, "the scan rule translates the input condition");
+            return {};
+        }
         check(predicates.size() == 3, "only three translatable occurrences reach provider");
         if (mode == 1) return {};
         if (mode == 2) return {make<c::connector::filter::PredicateValue>("foreign", c::connector::Expression::Children{})};
         return {predicates[1], predicates[0]};
     }
-    Predicates pushed_predicates() const override { return {}; }
+    Predicates pushed_predicates() const override {
+        Predicates reported{make<c::connector::filter::PredicateValue>("reported", c::connector::Expression::Children{})};
+        if (report_null) reported.emplace_back();
+        return reported;
+    }
+    c::Expression::Children push_file_filters(const c::Expression::Children &) const override {
+        throw std::logic_error("V2 predicate pushdown takes priority over file filter dispatch");
+    }
+    Predicates pushed_file_filters() const override {
+        throw std::logic_error("V2 predicate pushdown must not read file filter metadata");
+    }
     void Trace(cppgc::Visitor *visitor) const override {
         c::ScanBuilder::Trace(visitor); c::SupportsPushDownV2Filters::Trace(visitor);
+        v::FileScanFilterPushdown::Trace(visitor);
     }
     mutable int mode = 0, calls = 0;
+    mutable bool report_null = false;
 };
 }
 
@@ -820,7 +825,8 @@ TEST(SparkDataSourceV2Scan, FilterPushdownRebuildsProviderResidualsBeforeUntrans
         const auto residual = v::PushDownUtils::push_filters(builder, filters);
         const c::Expression::Children expected{second, first, untranslated};
         EXPECT_EQ(residual.post_scan, expected);
-        EXPECT_TRUE(std::holds_alternative<v::PushDownUtils::V2Filters>(residual.pushed));
+        ASSERT_EQ(residual.pushed.size(), 1U);
+        EXPECT_EQ(residual.pushed.front()->name(), "reported");
         builder->mode = 1;
         const auto accepted = v::PushDownUtils::push_filters(builder, filters);
         EXPECT_EQ(accepted.post_scan, c::Expression::Children{untranslated});
@@ -829,6 +835,13 @@ TEST(SparkDataSourceV2Scan, FilterPushdownRebuildsProviderResidualsBeforeUntrans
         EXPECT_EQ(builder->calls, 3);
         EXPECT_EQ(filters[0], first);
         EXPECT_EQ(filters[3], first);
+
+        const auto invalid = make<FilterPushdownBuilder>();
+        invalid->report_null = true;
+        const auto holder = make<v::ScanBuilderHolder>(source->output(), source, invalid);
+        const auto filtered = make<c::Filter>(first, holder);
+        EXPECT_THROW(make<v::V2ScanRelationPushDown>()->apply(filtered), std::invalid_argument);
+        EXPECT_EQ(invalid->calls, 1);
     });
 }
 
@@ -931,26 +944,6 @@ TEST(SparkDataSourceV2Scan, NestedPruningKeepsRequestedChildrenAndFilterDependen
 
 
 namespace {
-class LegacyDispatchBuilder final : public c::ScanBuilder, public c::SupportsPushDownFilters,
-        public v::FileScanFilterPushdown {
-    struct GCArgs {};
-    friend struct c::NodeFactory<LegacyDispatchBuilder>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    LegacyDispatchBuilder(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : c::ScanBuilder(access) {}
-    c::Scan::Ptr build() const override { throw std::logic_error("dispatch must not build scan"); }
-    Filters push_filters(const Filters &filters) const override { ++legacy_calls; return filters; }
-    Filters pushed_filters() const override { return {}; }
-    c::Expression::Children push_file_filters(const c::Expression::Children &filters) const override {
-        ++file_calls; return filters;
-    }
-    c::SupportsPushDownV2Filters::Predicates pushed_file_filters() const override { return {}; }
-    void Trace(cppgc::Visitor *visitor) const override {
-        c::ScanBuilder::Trace(visitor); c::SupportsPushDownFilters::Trace(visitor);
-        v::FileScanFilterPushdown::Trace(visitor);
-    }
-    mutable int legacy_calls = 0, file_calls = 0;
-};
 class FileDispatchBuilder final : public c::ScanBuilder, public v::FileScanFilterPushdown {
     struct GCArgs {};
     friend struct c::NodeFactory<FileDispatchBuilder>;
@@ -973,19 +966,14 @@ public:
 };
 }
 
-TEST(SparkDataSourceV2Scan, LegacyTranslationRequirementPrecedesFileDispatchAndFileResidualsRemainExact) {
+TEST(SparkDataSourceV2Scan, FileFilterDispatchPreservesResidualsAndPropagatesFailure) {
     lemo::execution::PlanningHeapHost heap;
     heap.invoke([](e::PlanningOwnerAccess &) {
         const auto source = relation(make<State>());
         const c::Expression::Children filters{source->output()[0], source->output()[1], source->output()[0]};
-        const auto legacy = make<LegacyDispatchBuilder>();
-        EXPECT_THROW(v::PushDownUtils::push_filters(legacy, filters), c::UnsupportedScanPath);
-        EXPECT_EQ(legacy->legacy_calls, 0);
-        EXPECT_EQ(legacy->file_calls, 0);
         const auto file = make<FileDispatchBuilder>();
         const auto pushed = v::PushDownUtils::push_filters(file, filters);
-        ASSERT_TRUE(std::holds_alternative<v::PushDownUtils::V2Filters>(pushed.pushed));
-        EXPECT_TRUE(std::get<v::PushDownUtils::V2Filters>(pushed.pushed).empty());
+        EXPECT_TRUE(pushed.pushed.empty());
         const c::Expression::Children residual{filters[1], filters[0]};
         EXPECT_EQ(pushed.post_scan, residual);
         file->fail = true;
@@ -1175,66 +1163,6 @@ TEST(SparkDataSourceV2Scan, TransformCatalogBindingKeepsBucketCountOutsideNative
             catalog->mode = mode;
             EXPECT_THROW(v::V2ExpressionUtils::to_catalyst_opt(generic, source, catalog), std::invalid_argument);
         }
-    });
-}
-
-
-namespace {
-// An identity token for the V1 observation interface; carries no SQL values.
-class LegacyObservationFilter final : public lemo::sql::sources::Filter {
-    struct GCArgs {};
-    friend struct c::NodeFactory<LegacyObservationFilter>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    LegacyObservationFilter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Filter(access) {}
-};
-class LegacyMappingAdapter final : public v::LegacyFilterTranslation {
-    struct GCArgs {};
-    friend struct c::NodeFactory<LegacyMappingAdapter>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    LegacyMappingAdapter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : LegacyFilterTranslation(access) {}
-    lemo::sql::sources::Filter::Ptr translate_with_mapping(c::Expression::Ptr expression, Mapping &mapping,
-            bool nested) const override {
-        ++translations;
-        check(nested, "legacy wrapper enables nested predicate pushdown");
-        if (!cast<c::IsNotNull>(expression)) return {};
-        const auto token = make<LegacyObservationFilter>();
-        mapping.emplace_back(token, expression);
-        return token;
-    }
-    c::Expression::Ptr rebuild(lemo::sql::sources::Filter::Ptr filter, const Mapping &mapping) const override {
-        ++rebuilds;
-        if (null_rebuild) return {};
-        for (const auto &entry : mapping) if (entry.first == filter) return entry.second;
-        throw std::logic_error("unknown observation token");
-    }
-    mutable int translations = 0, rebuilds = 0;
-    mutable bool null_rebuild = false;
-};
-}
-
-TEST(SparkDataSourceV2Scan, LegacyFilterMappingRetainsOriginalOccurrencesAndRejectsNullRebuild) {
-    lemo::execution::PlanningHeapHost heap;
-    heap.invoke([](e::PlanningOwnerAccess &) {
-        const auto source = relation(make<State>());
-        const auto first = make<c::IsNotNull>(source->output()[0]);
-        const auto untranslated = make<c::Greatest>(c::Expression::Children{source->output()[0], source->output()[1]});
-        const c::Expression::Children filters{first, untranslated, first};
-        const auto builder = make<LegacyDispatchBuilder>();
-        const auto adapter = make<LegacyMappingAdapter>();
-        const auto result = v::PushDownUtils::push_filters(builder, filters, adapter);
-        ASSERT_TRUE(std::holds_alternative<v::PushDownUtils::V1Filters>(result.pushed));
-        const c::Expression::Children expected{first, first, untranslated};
-        EXPECT_EQ(result.post_scan, expected);
-        EXPECT_EQ(adapter->translations, 3);
-        EXPECT_EQ(adapter->rebuilds, 2);
-        EXPECT_EQ(builder->legacy_calls, 1);
-        EXPECT_EQ(builder->file_calls, 0);
-        adapter->null_rebuild = true;
-        EXPECT_THROW(v::PushDownUtils::push_filters(builder, filters, adapter), std::logic_error);
-        EXPECT_EQ(builder->legacy_calls, 2);
-        EXPECT_EQ(builder->file_calls, 0);
     });
 }
 

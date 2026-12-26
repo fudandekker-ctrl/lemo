@@ -155,7 +155,7 @@
 | 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 外部脚本执行不属于当前批处理 SQL 产品范围；ScriptTransformation 的逻辑/物理节点、输入输出格式描述、专属策略和测试已删除，不再作为迁移补齐目标。普通 SQL 函数、部署脚本及 SQL scripting 控制描述不受本次删除影响。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
 | 137 | `WriteFiles` | `WriteFilesExec` | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
-| 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地 HadoopFsRelation 未提供 FileSourceScanRelation；现有 V1TableScanRelation.build_scan 返回 RDDNode，而 RowDataSourceScanExec 的实际输入角色是 InternalRowRDDDescription，现有 NativeExistingRDDDescription 归 spark_task。最小扩展是由拥有 RDD 的宿主交接可追踪的实际扫描描述，再在策略内保留关系、源 schema 与剩余过滤；不能传空 RDD 或引入反向依赖。需确认扫描宿主接口范围。本轮静态核对，未编译或运行。 |
+| 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 旧物理读取路径在范围外。保留关系描述、统计和裁剪，普通 native 分析与优化仍拒绝直接执行该节点。统一批量读取经 DataSourceRelation、DataSourceScanRelation 和 BatchScanExec，见[扫描规则](spark-plan.md#v2-scan-pushdown-driver)。 |
 | 139 | `InsertIntoHadoopFsRelationCommand` | DataWritingCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
 | 141 | `SaveIntoDataSourceCommand` | ExecutedCommandExec | 范围外。旧文件写入命令及专用执行路径已[移除](spark-plan.md#v1-file-writes)。 |
@@ -185,7 +185,7 @@
 | 165 | `ExecuteImmediateQuery` | 解析和绑定后的查询 → 对应 PP | 阻塞。固定 Spark 动态 SQL 分析需要解析 SQL 文本或变量、再处理参数与 INTO；本地节点仅保存描述，缺会话变量、重解析与目标绑定接线。 本轮静态核对，未编译或运行。 |
 | 166 | `DummyExpressionHolder` | 无独立 PP | 固定 Spark ExpressionEncoder 将它作为分析表达式的临时宿主，读取处理后的表达式。本地保留空输出宿主描述；编码消费者未接入，不存在将宿主作为查询根的有效 PP 路径。 本轮静态核对，未编译或运行。 |
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
-| 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 本轮静态核对，未编译或运行。 |
+| 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 |
 | 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark 4.0.1 ResolvePivot 按聚合结果类型选择双层 Aggregate/PivotFirst 或条件聚合。现有 NativeAggregateFunction 可承接绑定后的普通聚合，并支持 FILTER，但 FILTER 不能直接替代两条源分支：PivotFirst 的缺失槽为 NULL，条件分支要保持 First/Last 的忽略 NULL 与近似百分位的常量参数。最小规划接线须选择实际可用的原生聚合、验证并转换 pivot 值、保持分组与列序，为每个结果分配新 ExprId；若无能保留缺失槽语义的既有算子，须先确认新增计算实现范围。本轮静态核对，未编译或运行。 |
 | 170 | `AsOfJoin` | Project / Filter / Aggregate / Join → 对应 PP | FinishAnalysis 的 RewriteAsOfJoin 消费已绑定方向和容差的 LP，经 MinBy 标量子查询保留最近行和外连接行为，再由子查询改写与普通关系策略规划。原生读 Analyzer/Optimizer 仍拒绝该 LP，缺生产入口到已绑定形态的接线。 本轮静态核对，未编译或运行。 |
 | 171 | `MultiResult` | MultiResultExec | 按固定 Spark BasicOperators 逐个生成 PlanLater，保留所有子计划的顺序和空列表。PP 沿用末子计划输出和既有空结果处理。 本轮静态核对，未编译或运行。 |
@@ -2526,7 +2526,7 @@ false 后 native bind 返回另一个 resolved LP，原对象维持 false。
 规则交接，formal 补缓存/完整字段；native Analyzer/Optimizer Before/After 当前均拒绝 AsOfJoin，
 未接入默认 AsOf 分析/优化或 PP 执行。独立审查未见产品问题；首轮 AsOf fixture 因缺 SQLConf host 初始化报错（同上报告），已补复用 planner_conf_fixture，产品实现未变，剩余 AsOf/formal/module/doc 由 `runs/test-runner/20261201T174707Z-388d962f/report.json` 通过覆盖。
 
-ScanBuilderHolder 的三字段 Product 与七个非 Product 可变字段逐项复核、复制及执行门禁状态见[现有扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
+ScanBuilderHolder 的三字段 Product、聚合与输出映射的复制规则及执行门禁见[扫描规则](spark-plan.md#v2-scan-pushdown-driver)。
 
 ### WriteToDataSourceV2 批处理旧写入描述
 

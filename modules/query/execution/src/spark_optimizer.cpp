@@ -64,11 +64,9 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     // Optional native adapters decide qualification inside their own boundary;
     // this list is not conditional on the earlier conservative read proof.
     return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
-        catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, service_context()->collapse_project(),
-            session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
+        catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, service_context()->collapse_project()),
         catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, service_context()->collapse_project(),
-            session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
-            session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
+            session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{}),
         catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
         catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
             service_context()->collapse_project(), service_context()->statistics()),
