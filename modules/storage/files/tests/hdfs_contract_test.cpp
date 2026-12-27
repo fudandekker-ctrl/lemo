@@ -25,17 +25,20 @@ protected:
         const auto identity = file_status(data.size());
         http::responses.push_back({200, identity});
         http::responses.push_back({200, identity});
-        http::responses.push_back({200, data});
-        http::responses.push_back({200, identity});
+        constexpr size_t chunk = 8 * 1024 * 1024;
+        for (size_t offset = 0; offset < data.size(); offset += chunk) {
+            http::responses.push_back({200, data.substr(offset, chunk)});
+            http::responses.push_back({200, identity});
+        }
         return session.fingerprint(uri, data.size(), [] {}, expected);
     }
     static duckdb::unique_ptr<duckdb::FileHandle> open_registered(DuckDBExecutor &executor,
                                                                 HdfsReadSession &session,
-                                                                const std::string &path) {
+                                                                const std::string &path, uint64_t bytes = 3) {
         session.configure(executor);
         auto &fs = executor.register_file_system("lemo-hdfs-scan", std::make_unique<lemo::HdfsFileSystem>());
-        status_response();
-        return fs.OpenFile(session.location(path, 3), duckdb::FileFlags::FILE_FLAGS_READ, nullptr);
+        http::responses.push_back({200, file_status(bytes)});
+        return fs.OpenFile(session.location(path, bytes), duckdb::FileFlags::FILE_FLAGS_READ, nullptr);
     }
 };
 TEST_F(HdfsContract, StatusAndRangesEncodeExactPathAndAccountSharedCopies) {
@@ -239,19 +242,88 @@ TEST_F(HdfsContract, FingerprintChecksEachBoundaryOnceAcrossTwoRanges) {
     ASSERT_EQ(http::requests.size(), 6u);
     EXPECT_NE(http::requests[2].url.find("op=OPEN&offset=0&length=8388608"), std::string::npos);
     EXPECT_NE(http::requests[4].url.find("op=OPEN&offset=8388608&length=1"), std::string::npos);
-    // A multi-range digest buffer contains only fragments, never a reusable file.
+    // The one byte overwritten by the last range must still come from HDFS.
     DuckDBExecutor executor((root_ / "spill").string());
-    session.configure(executor);
-    auto &fs = executor.register_file_system("lemo-hdfs-scan", std::make_unique<lemo::HdfsFileSystem>());
-    http::responses.push_back({200, identity});
-    auto handle = fs.OpenFile(session.location(uri), duckdb::FileFlags::FILE_FLAGS_READ, nullptr);
+    auto handle = open_registered(executor, session, uri, chunk + 1);
     http::responses.push_back({200, identity});
     http::responses.push_back({200, "a"});
     http::responses.push_back({200, identity});
     char value{};
     handle->Read(&value, 1, 0);
     EXPECT_EQ(value, 'a');
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, identity});
+    char tail[3]{};
+    handle->Read(tail, 3, chunk - 2);
+    EXPECT_EQ(std::string(tail, 3), "aaz");
     EXPECT_EQ(session.stats().range_requests, 3u);
+}
+TEST_F(HdfsContract, VerifiedTailReadsOnlyMissingPrefixAndPreservesOffsetsAcrossThreeRanges) {
+    constexpr size_t chunk = 8 * 1024 * 1024;
+    std::string data(2 * chunk + 17, '\0');
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>(i % 251);
+    const auto identity = file_status(data.size());
+    DuckDBExecutor executor((root_ / "spill").string());
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    const auto digest = fingerprint_bytes(data).sha256;
+    ASSERT_EQ(verify_bytes(session, data, digest).sha256, digest);
+    auto handle = open_registered(executor, session, uri, data.size());
+    const auto start = data.size() - chunk;
+    const auto before = http::requests.size();
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, data.substr(start - 3, 3)});
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, identity});
+    std::string actual(chunk + 3, '\0');
+    handle->Read(actual.data(), actual.size(), start - 3);
+    EXPECT_TRUE(std::equal(actual.begin(), actual.end(), data.begin() + start - 3));
+    ASSERT_EQ(http::requests.size(), before + 4);
+    EXPECT_NE(http::requests[before + 1].url.find("op=OPEN&offset=8388622&length=3"), std::string::npos);
+    EXPECT_EQ(session.stats().range_bytes, data.size() + 3);
+    EXPECT_EQ(session.stats().range_requests, 4u);
+}
+TEST_F(HdfsContract, AlignedResultReusesLastFullRangeOnlyWhenAllowanceIsAvailable) {
+    constexpr size_t chunk = 8 * 1024 * 1024;
+    std::string data(2 * chunk, 'b');
+    std::fill_n(data.begin(), chunk, 'a');
+    const auto identity = file_status(data.size());
+    const auto digest = fingerprint_bytes(data).sha256;
+    DuckDBExecutor executor((root_ / "spill").string());
+    HdfsReadSession small("http://namenode:9870", "warehouse");
+    verify_bytes(small, "abc", fingerprint_bytes("abc").sha256);
+    for (bool available : {false, true}) {
+        if (available) small.request_stop();
+        HdfsReadSession session("http://namenode:9870", "warehouse");
+        ASSERT_EQ(verify_bytes(session, data, digest).sha256, digest);
+        auto handle = open_registered(executor, session, uri, data.size());
+        http::responses.push_back({200, identity});
+        http::responses.push_back({200, available ? "a" : "abb"});
+        http::responses.push_back({200, identity});
+        char bytes[3]{};
+        handle->Read(bytes, 3, chunk - 1);
+        EXPECT_EQ(std::string(bytes, 3), "abb");
+        EXPECT_EQ(session.stats().range_bytes, data.size() + (available ? 1 : 3));
+    }
+}
+TEST_F(HdfsContract, VerifiedTailCannotMaskShortPrefixOrChangedIdentity) {
+    constexpr size_t chunk = 8 * 1024 * 1024;
+    const std::string data(chunk + 5, 'x');
+    const auto identity = file_status(data.size());
+    DuckDBExecutor executor((root_ / "spill").string());
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    verify_bytes(session, data, fingerprint_bytes(data).sha256);
+    auto handle = open_registered(executor, session, uri, data.size());
+    char bytes[8]{};
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, "xxxx"});
+    EXPECT_THROW(handle->Read(bytes, 8), std::invalid_argument);
+    EXPECT_EQ(handle->SeekPosition(), 0u);
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, "xxxxx"});
+    http::responses.push_back({200, file_status(data.size() + 1)});
+    EXPECT_THROW(handle->Read(bytes, 8), std::runtime_error);
+    EXPECT_EQ(handle->SeekPosition(), 0u);
+    EXPECT_EQ(session.stats().range_bytes, data.size() + 5);
 }
 TEST_F(HdfsContract, FingerprintRejectsReplacedFileBeforeSecondRange) {
     HdfsReadSession session("http://namenode:9870", "warehouse");
@@ -298,6 +370,32 @@ TEST_F(HdfsContract, DuckDBScansVerifiedParquetWithoutAnotherDataRequest) {
     EXPECT_EQ(session.stats().range_bytes, data.size());
     EXPECT_GT(session.stats().status_requests, 3u);
     for (size_t i = 4; i < http::requests.size(); ++i)
+        EXPECT_NE(http::requests[i].url.find("op=GETFILESTATUS"), std::string::npos);
+}
+TEST_F(HdfsContract, DuckDBReadsFooterAndLastRowGroupFromVerifiedLargeResult) {
+    DuckDBExecutor executor((root_ / "spill").string());
+    executor.query("SET threads=1");
+    executor.query("SET enable_external_file_cache=false");
+    const auto file = root_ / "large.parquet";
+    executor.query("COPY (SELECT i, hash(i) AS v FROM range(600000) t(i)) TO " +
+                   sql_string(file.string()) + " (FORMAT PARQUET, COMPRESSION 'uncompressed', ROW_GROUP_SIZE 65536)");
+    const auto data = read(file);
+    ASSERT_GT(data.size(), 8u * 1024 * 1024);
+    ASSERT_LT(data.size(), 16u * 1024 * 1024);
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    session.configure(executor);
+    const auto digest = fingerprint_bytes(data).sha256;
+    ASSERT_EQ(verify_bytes(session, data, digest).sha256, digest);
+    const auto before = http::requests.size();
+    for (unsigned i = 0; i < 64; ++i) http::responses.push_back({200, file_status(data.size())});
+    const auto stats = executor.query("SELECT i FROM read_parquet(" + sql_string(session.location(uri)) +
+                                      ") WHERE i >= 599000 AND v = hash(i)");
+    http::responses.clear();
+    EXPECT_EQ(stats.rows, 1000u);
+    EXPECT_EQ(session.stats().range_requests, 2u);
+    EXPECT_EQ(session.stats().range_bytes, data.size());
+    EXPECT_GT(http::requests.size(), before);
+    for (size_t i = before; i < http::requests.size(); ++i)
         EXPECT_NE(http::requests[i].url.find("op=GETFILESTATUS"), std::string::npos);
 }
 TEST_F(HdfsContract, ReusedResultChecksIdentityAroundReadsAndIsPrivateToOneUri) {

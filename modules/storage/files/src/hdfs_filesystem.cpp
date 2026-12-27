@@ -17,7 +17,7 @@ constexpr const char *prefix = "hdfs://lemo-scan-";
 constexpr uint64_t range_bytes = 8 * 1024 * 1024;
 struct Entry { std::string uri; hdfs_detail::Status status; };
 // Only the byte allowance is shared across cursors. Each session keeps its own
-// immutable result, charged until the last in-flight read drops its reference.
+// immutable result tail, charged until the last in-flight read drops its reference.
 struct VerifiedResult {
     VerifiedResult() = default;
     VerifiedResult(const VerifiedResult &) = delete;
@@ -36,6 +36,26 @@ struct VerifiedResult {
         } while (!retained.compare_exchange_weak(used, used + bytes));
         result->data.swap(buffer);
         return result;
+    }
+    void read(HdfsReadBackend &reader, uint64_t file_size, uint64_t offset, char *out, uint64_t count) const {
+        const uint64_t start = file_size - data.size();
+        if (offset < start) {
+            const auto missing = std::min(count, start - offset);
+            reader.read_range(uri, offset, out, missing);
+            offset += missing;
+            out += missing;
+            count -= missing;
+        }
+        // Each digest range starts at buffer index zero. A short final range
+        // overwrites only the beginning, leaving the preceding bytes after it.
+        while (count) {
+            const auto index = offset % range_bytes;
+            const auto size = std::min(count, range_bytes - index);
+            std::memcpy(out, data.data() + index, size);
+            offset += size;
+            out += size;
+            count -= size;
+        }
     }
     ~VerifiedResult() {
         const auto bytes = data.capacity();
@@ -129,7 +149,7 @@ public:
             handle.check();
             const auto count = std::min<int64_t>(bytes, range_bytes);
             if (auto result = handle.result.lock())
-                std::memcpy(out, result->data.data() + offset, count);
+                result->read(*handle.state->reader, handle.entry.status.bytes, offset, out, count);
             else
                 handle.state->reader->read_range(handle.entry.uri, offset, out, count);
             verify(*handle.state, handle.entry);
@@ -268,7 +288,7 @@ FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t ex
         digest.update(buffer.data(), count); offset += count;
     }
     FileFingerprint receipt{expected_bytes, detail::finish_hex(digest)};
-    if (expected_bytes && expected_bytes == buffer.size() && receipt.sha256 == reuse_if_sha256) {
+    if (expected_bytes && receipt.sha256 == reuse_if_sha256) {
         std::lock_guard<std::mutex> lock(impl_->state->result_mutex);
         impl_->state->check();
         try {

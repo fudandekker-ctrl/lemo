@@ -18,8 +18,8 @@ public:
     void configure(DuckDBExecutor &executor);
     std::string location(const std::string &uri, std::optional<uint64_t> expected_bytes = {});
     std::string read_metadata(const std::string &uri);
-    // Supplying the published digest allows this session to reuse a matching
-    // single-range result. The caller must still validate the returned receipt.
+    // Supplying the published digest allows this session to reuse the matching
+    // result's tail. The caller must still validate the returned receipt.
     FileFingerprint fingerprint(const std::string &uri, uint64_t expected_bytes,
                                 const std::function<void()> &check, const std::string &reuse_if_sha256 = {});
     void request_stop();
