@@ -22,67 +22,120 @@ def storage(root, request, monkeypatch):
 
 
 def test_standalone_common_store(e2e_command, request, monkeypatch):
-    binary, metadata, data_python = map(Path, e2e_command)
-    root = Path(tempfile.mkdtemp(prefix='standalone-store-', dir=Path(__file__).resolve().parents[1] / 'runs'))
-    hdfs = storage(root, request, monkeypatch)
-    children = []
+    import pwd
+    import shutil
     import socket
-    with socket.socket() as reservation:
-        reservation.bind(('127.0.0.1', 0))
-        fixed = '127.0.0.1:' + str(reservation.getsockname()[1])
-    settings = ['--master-frontend-role', 'fixture', '--master-managed-namespace', 'business=local.default']
+    from contextlib import ExitStack
+    from urllib.request import urlopen
+
+    binary, metadata, data_python, pg_module = map(Path, e2e_command)
+    assert pg_module.is_file() and pg_module.parent == binary.parent
+    root = Path(tempfile.mkdtemp(prefix='solo-', dir=Path(__file__).resolve().parents[1] / 'runs'))
+    instance = root / 'db'
+    pg = instance / 'pg'
+    user = pwd.getpwuid(os.getuid()).pw_name
+    hdfs = storage(root, request, monkeypatch)
+    # The optional Web console uses the runner's pinned gRPC Python environment.
+    monkeypatch.setenv('PATH', str(data_python.parent) + os.pathsep + os.environ['PATH'])
+    children = []
+    with ExitStack() as stack:
+        ports = {}
+        for name in ('master', 'catalog', 'worker', 'pg', 'web'):
+            sock = stack.enter_context(socket.socket())
+            sock.bind(('127.0.0.1', 0))
+            ports[name] = str(sock.getsockname()[1])
+    endpoint = lambda name: '127.0.0.1:' + ports[name]
+    settings = ['--master-frontend-role', user, '--master-managed-namespace', 'business=local.default']
+
     def command(*arguments, **kwargs):
         result = subprocess.run([str(binary), *map(str, arguments)], capture_output=True,
                                 text=True, timeout=60, **kwargs)
         assert result.returncode == 0, (arguments, result.stdout, result.stderr)
         return result.stdout.strip()
+
+    def reject(*arguments):
+        result = subprocess.run([binary, 'standalone', *arguments], capture_output=True, text=True, timeout=45)
+        assert result.returncode, result
+        return result.stderr
+
     def read(master):
-        env = dict(os.environ, LEMO_SPARK_SQL_MASTER=master, LEMO_SPARK_SQL_ROLE='fixture',
+        env = dict(os.environ, LEMO_SPARK_SQL_MASTER=master, LEMO_SPARK_SQL_ROLE=user,
                    LEMO_SPARK_SQL_READ_SOURCES='managed:business:sample')
         return command('frontend', 'spark-sql', '-e',
             'SELECT count(*),count(k),sum(k) FROM `managed:business:sample`', env=env)
+
+    def sql(text):
+        return subprocess.check_output([Path(config['install']) / 'bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1',
+            '-h', pg / 'tmp/socket', '-p', ports['pg'], '-U', user, '-d', 'postgres', '-c', text],
+            text=True, timeout=30).strip()
+
     def stop_roles():
         for process in reversed(children):
             if process.poll() is None:
                 process.terminate()
-                # The independent metadata executable uses POSIX default SIGTERM;
-                # composed Master/Worker hosts install their orderly stop handler.
                 expected = -signal.SIGTERM if process.args[0] == str(metadata) else 0
                 assert process.wait(timeout=30) == expected
+
+    def boot():
+        assert start(binary, root, children, 'standalone', 'standalone', 'start', instance) == endpoint('master')
+        with urlopen('http://' + endpoint('web') + '/', timeout=5) as response:
+            assert b'id="resources-view"' in response.read()
+        assert sql('SELECT 1') == '1'
+        assert {p.name for p in instance.iterdir()} == {'catalog', 'master', 'worker', 'pg', 'web'}
+        for directory in instance.iterdir():
+            names = {p.name for p in directory.iterdir()}
+            assert {'conf', 'tmp'} <= names <= {'conf', 'tmp', 'logs', 'data'}, (directory, names)
+            assert ('data' in names) == (directory.name == 'catalog')
+
     try:
-        subprocess.run([metadata, 'init', root / 'state/metastore'], check=True, timeout=30)
-        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', '--master-metadata-endpoint', fixed, *settings)
-        standalone_pid = children[0].pid
-        log = root / 'coordinator-0.log'
-        catalog = next(line.split('=', 1)[1] for line in log.read_text().splitlines() if line.startswith('metadata='))
-        command('metadata-namespace', catalog, 'create', 'local', 'default', 'standalone-default')
-        start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker-first')
-        wait_for(lambda: ' alive ' in command('cluster-members', master))
+        port_options = [arg for role in ('master', 'catalog', 'worker', 'pg')
+                        for arg in ('--' + role + '-port', ports[role])]
+        init = ['init', instance, *port_options, '--web-port', ports['web']]
+        command('standalone', *init)
+        config = json.loads((pg/'conf/frontend.json').read_text())
+        secret = (pg/'conf/pg-password').read_bytes()
+        assert 'already exists' in reject(*init)
+        assert (pg/'conf/pg-password').read_bytes() == secret
+        # The last child cannot bind its port. PG, Worker and both embedded
+        # roles must be drained before a subsequent launch can succeed.
+        with socket.socket() as busy:
+            busy.bind(('127.0.0.1', int(ports['web'])))
+            busy.listen()
+            assert 'web exited' in reject('start', instance)
+        assert not (pg/'tmp/data').exists()
+        boot()
+        supervisor = children[-1]
+        reject('start', instance)
+        master, catalog = endpoint('master'), endpoint('catalog')
         source = root / 'source.parquet'
         subprocess.run([str(data_python), '-c',
             'import duckdb,sys; duckdb.sql("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(NULL)) t(k)) TO ? (FORMAT PARQUET)",params=[sys.argv[1]])',
             str(source)], check=True, capture_output=True, text=True, timeout=30)
         from managed_table_fixture import initialize_parquet_table, describe_table_head
-        initialize_parquet_table(binary, catalog, master, 'fixture', 'managed:business:sample',
+        initialize_parquet_table(binary, catalog, master, user, 'managed:business:sample',
             'local.default.sample', 'standalone-seed', [hdfs.stage(source)], [('k', 'BIGINT', True)], root, partitions=1)
         head = describe_table_head(binary, catalog, 'local.default.sample')
         assert read(master) == '3\t2\t2'
-        schema=root/'duplicate-schema.txt';schema.write_text('1 1 "k" 0 0 0 1\n')
-        conflict=subprocess.run([str(binary),'metadata-create',catalog,'local.default.sample',
-            'different-create',str(schema)],capture_output=True,text=True,timeout=20)
-        assert conflict.returncode!=0 and 'exist' in conflict.stderr.lower(),conflict.stderr
-        assert describe_table_head(binary,catalog,'local.default.sample')==head
-        assert children[0].poll() is None
-        duplicate = subprocess.run([str(binary), 'standalone', '127.0.0.1:0', str(root / 'state'), '--master-metadata-endpoint', fixed, *settings],
-                                   capture_output=True, text=True, timeout=20)
-        assert duplicate.returncode != 0 and 'one instance' in duplicate.stderr, duplicate.stderr
-        processes = subprocess.check_output(['ps', '-axo', 'ppid=,command='], text=True).splitlines()
-        assert not any(int(row.split(None, 1)[0]) == standalone_pid and 'lemo-metadata' in row
-                       for row in processes), processes
+        command('frontend', 'pg', 'bind', pg, '--frontend-pg-binding-schema', 'business',
+                '--frontend-pg-binding-relation', 'sample', '--frontend-pg-binding-source', 'managed:business:sample')
+        query = 'SELECT count(*),count(k),sum(k) FROM business.sample'
+        assert sql(query) == '3|2|2'
+        schema = root / 'duplicate-schema.txt'
+        schema.write_text('1 1 "k" 0 0 0 1\n')
+        conflict = subprocess.run([str(binary), 'metadata-create', catalog, 'local.default.sample',
+            'different-create', str(schema)], capture_output=True, text=True, timeout=20)
+        assert conflict.returncode != 0 and 'exist' in conflict.stderr.lower(), conflict.stderr
+        assert describe_table_head(binary, catalog, 'local.default.sample') == head
+        assert 'one instance' in reject('127.0.0.1:0', instance, '--master-metadata-endpoint', catalog, *settings)
+        assert supervisor.poll() is None
+        rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,command='], text=True).splitlines()
+        processes = [row.split(None, 2) for row in rows]
+        hosts = [pid for pid, parent, cmd in processes if int(parent) == supervisor.pid and ' standalone ' in cmd]
+        assert len(hosts) == 1 and not any(parent in hosts and 'lemo-metadata' in cmd for _, parent, cmd in processes)
         stop_roles()
-        # The independent service opens exactly the same role state and native
-        # table files; deployment changes do not initialize another catalog.
-        catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', root / 'state/metastore')
+        assert not (pg / 'tmp/data').exists()
+        # An independent Catalog can open the identical role directory.
+        catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', instance / 'catalog')
         master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'common-master',
                        '--master-metadata-endpoint', catalog, *settings)
         start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker-common')
@@ -90,18 +143,50 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
         assert describe_table_head(binary, catalog, 'local.default.sample') == head
         assert read(master) == '3\t2\t2'
         stop_roles()
-        restart_log=root/f'coordinator-{len(children)}.log'
-        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', '--master-metadata-endpoint', fixed, *settings)
-        catalog = next(line.split('=', 1)[1] for line in restart_log.read_text().splitlines()
-                       if line.startswith('metadata='))
-        start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker-restart')
-        wait_for(lambda: ' alive ' in command('cluster-members', master))
-        assert describe_table_head(binary, catalog, 'local.default.sample') == head
-        assert read(master) == '3\t2\t2'
+        for role in instance.iterdir():
+            for name in ('tmp', 'logs'):
+                if (role / name).exists():
+                    shutil.rmtree(role / name)
+        data = instance / 'catalog/data'
+        data.rename(root / 'saved')
+        assert 'Catalog data directory' in reject('start', instance)
+        assert not data.exists()
+        (root / 'saved').rename(data)
+        boot()
+        assert describe_table_head(binary, endpoint('catalog'), 'local.default.sample') == head
+        assert read(endpoint('master')) == '3\t2\t2'
+        assert sql(query) == '3|2|2'
+        assert (pg/'conf/pg-password').read_bytes() == secret
+        stop_roles()
+
+        # Default deployment has no console. A dead Worker must close the PG
+        # listener and the embedded control host, not leave a half-live stack.
+        minimal = root / 'min'
+        monkeypatch.setenv('LEMO_METADATA_WAREHOUSE_URI', 'hdfs://warehouse/minimal')
+        command('standalone', 'init', minimal, *port_options)
+        assert start(binary, root, children, 'standalone', 'standalone', 'start', minimal) == endpoint('master')
+        assert not (minimal / 'web').exists()
+        supervisor = children[-1]
+        rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,command='], text=True).splitlines()
+        children_by_pid = {int(pid): cmd for pid, parent, cmd in (row.split(None, 2) for row in rows)
+                           if int(parent) == supervisor.pid}
+        workers = [pid for pid, cmd in children_by_pid.items()
+                   if cmd.startswith(str(binary) + ' worker ') and str(minimal / 'worker') in cmd]
+        assert len(workers) == 1, children_by_pid
+        os.kill(workers[0], signal.SIGKILL)
+        assert supervisor.wait(timeout=30) != 0
+        assert not (minimal / 'pg/tmp/data').exists()
+        for name in ('master', 'catalog', 'pg'):
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                assert probe.connect_ex(('127.0.0.1', int(ports[name]))) != 0, name
         (root / 'result.json').write_text(json.dumps({'head': head, 'rows': '3\t2\t2',
             'modes': ['standalone', 'common', 'standalone-restart'], 'duplicate_rejected': True}) + '\n')
     finally:
-        close_cluster(root, children)
+        try:
+            stop_roles()
+        finally:
+            close_cluster(root, children)
 
 
 def test_common_control_supervisor(e2e_command, request, monkeypatch):

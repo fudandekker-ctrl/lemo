@@ -50,7 +50,7 @@ using lemo::DuckDBExecutor;
 using lemo::sql_string;
 
 namespace {
-fs::path frontend_script() {
+fs::path executable_path() {
     fs::path executable;
 #ifdef __APPLE__
     uint32_t size = 0;
@@ -62,7 +62,11 @@ fs::path frontend_script() {
 #else
     executable = fs::canonical("/proc/self/exe");
 #endif
-    const auto packaged = executable.parent_path().parent_path() / "modules/frontend/postgres/runtime/pg_frontend.py";
+    return executable;
+}
+
+fs::path frontend_script() {
+    const auto packaged = executable_path().parent_path().parent_path() / "modules/frontend/postgres/runtime/pg_frontend.py";
     if (fs::is_regular_file(packaged)) return packaged;
     const fs::path source(LEMO_FRONTEND_SCRIPT);
     if (fs::is_regular_file(source)) return source;
@@ -89,6 +93,18 @@ int main(int argc, char **argv) {
         // JVM system-property loader or a default SQL Session/namespace.
         lemo::install_native_planning_sql_conf_runtime(lemo::internal::config::SystemProvider(
             [](const std::string &key) { return lemo::internal::config::EnvProvider{}.get(key); }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
+#ifdef LEMO_STANDALONE_SCRIPT
+        if (argc >= 2 && std::string(argv[1]) == "standalone" &&
+            (argc == 2 || std::string(argv[2]).find(':') == std::string::npos)) {
+            std::string executable = executable_path().string();
+            std::vector<char *> arguments{const_cast<char *>("python3"), const_cast<char *>(LEMO_STANDALONE_SCRIPT),
+                executable.data(), const_cast<char *>(LEMO_STANDALONE_PG), const_cast<char *>(LEMO_STANDALONE_METADATA)};
+            for (int i = 2; i < argc; ++i) arguments.push_back(argv[i]);
+            arguments.push_back(nullptr);
+            execvp(arguments.front(), arguments.data());
+            throw std::runtime_error("could not launch standalone supervisor");
+        }
+#endif
         if (argc >= 2 && std::string(argv[1]) == "frontend") {
             if (argc >= 3 && std::string(argv[2]) == "spark-sql")
                 return lemo::run_spark_sql(argc - 3, argv + 3);

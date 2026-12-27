@@ -174,6 +174,47 @@ class ApplicationParameters(unittest.TestCase):
 
 
 
+class StandaloneLifecycle(unittest.TestCase):
+    def test_failed_pg_init_never_publishes_catalog_and_retry_is_isolated(self):
+        import standalone
+        # Leave space for the socket suffix even on macOS with a long TMPDIR.
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            base = Path(directory).resolve()
+            root = base / 'instance'
+            launch = (base / 'lemo', base / 'deps', base / 'lemo-metadata')
+            args = ['init', str(root)]
+            def simulate(cmd, **options):
+                if cmd[0] == launch[2]:
+                    self.assertEqual(cmd[1], 'init')
+                    (cmd[2] / 'data').mkdir()
+                    return
+                pg = cmd[3]
+                self.assertTrue((pg.parent / 'catalog/data').is_dir())
+                self.assertNotIn(options['input'].strip(), map(str, cmd))
+                (pg / 'conf').mkdir(parents=True)
+                (pg / 'conf/frontend.json').write_text(json.dumps({
+                    'socket': str(pg / 'tmp/socket'), 'module': str(pg / 'tmp/modules/lemo_pg.so')}))
+            with patch.object(standalone.subprocess, 'run', side_effect=[None, RuntimeError('PG init failed')]):
+                with self.assertRaisesRegex(RuntimeError, 'PG init failed'):
+                    standalone.main(*launch, args)
+            self.assertEqual(list(base.iterdir()), [])
+            with patch.object(standalone.subprocess, 'run', side_effect=simulate) as run:
+                with self.assertRaisesRegex(ValueError, 'distinct fixed ports'):
+                    standalone.main(*launch, [*args, '--worker-port', '19090'])
+                run.assert_not_called()
+                standalone.main(*launch, args)
+                with self.assertRaisesRegex(ValueError, 'already exists'):
+                    standalone.main(*launch, args)
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual({d.name for d in root.iterdir()}, {'pg', 'worker', 'master', 'catalog'})
+            pg = json.loads((root / 'pg/conf/frontend.json').read_text())
+            self.assertEqual(pg['socket'], str(root / 'pg/tmp/socket'))
+            worker = start_role.read_config(root / 'worker', 'worker')
+            self.assertEqual(worker['worker_slots'], 1)
+            self.assertEqual(worker['worker_state_directory'], str(root / 'worker'))
+            self.assertEqual(worker['worker_master_endpoint'], '127.0.0.1:19090')
+
+
 class CommonControlLifecycle(unittest.TestCase):
     def test_signal_and_child_failure_drain_both_roles_in_order(self):
         for failure in (None, 'metadata', 'master'):

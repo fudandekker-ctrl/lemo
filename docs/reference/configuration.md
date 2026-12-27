@@ -89,6 +89,8 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 ## 角色入口
 
 ```text
+lemo standalone init ROOT [选项]
+lemo standalone start ROOT
 lemo master HOST:PORT ROOT [选项]
 lemo worker MASTER HOST:PORT ROOT [选项]
 lemo frontend pg init|start|bootstrap|stop|status|bind ROOT [选项]
@@ -97,6 +99,21 @@ lemo-metadata HOST:PORT ROOT
 ```
 
 HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目录。端口可用范围按各入口校验，0 仅在支持临时监听的服务入口使用；PG 端口必须 1..65535。`frontend mysql` 尚未实现。正式角色命令、制品与产品名称边界见[名称与兼容入口](../guides/deployment/cluster.md#名称与兼容入口)。Metadata 当前无其他具名启动选项。
+
+### Standalone 单机启动
+
+仅 `--standalone-host` 构建提供此入口。`init` 为新实例生成各角色配置及 Catalog 数据，拒绝覆盖已有实例。`start` 在前台读取各自的配置并按顺序启动。配置远端存储和连接步骤见[单机启动](../guides/deployment/cluster.md#单机启动)。
+
+| 初始化选项 | 默认 | 用途 |
+|---|---|---|
+| `--master-port` | 19090 | Master 端口 |
+| `--catalog-port` | 19092 | Catalog 端口 |
+| `--worker-port` | 19091 | Worker 端口 |
+| `--pg-port` | 55432 | PostgreSQL 端口 |
+| `--web-port` | 关闭 | 指定端口时一同管理 Web 控制台 |
+| `--password-file` | 随机生成 | 首次初始化使用的 PG 单行密码文件 |
+
+服务固定监听 `127.0.0.1`，端口必须互异且在 1 到 65535 之间。共享的仓库设置从进程环境读取。Worker 资源在 `worker/conf/worker.conf` 中配置，详见[Worker 资源](#worker-资源)。
 
 ## Master 来源与连接
 

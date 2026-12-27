@@ -38,21 +38,39 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 
 ## 部署模式
 
-默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，共享同一套元信息服务、表模型和初始化逻辑。standalone 将这两个角色组装在同一进程中，仅允许同一状态根运行一个实例；Worker 和 frontend 仍按原入口启动。
+默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，适合分开管理和多机部署。单机使用 standalone 时，Catalog 与 Master 共用一个进程，启动器还管理一个 Worker、一个 PostgreSQL 实例和可选 Web。两者共用表、权限和远端结果的存储合同。
 
-先按[远端结果存储](#远端结果存储)配置环境，通过正式入口准备宿主，再使用独立状态目录。
+### 单机启动
+
+使用非 root 用户，在本机选一个尚不存在的短路径。先按[远端结果存储](#远端结果存储)配置 HDFS 或 S3。每次启动都需要原来的仓库和访问环境。
 
 ```bash
 python3 scripts/prepare_dev.py --standalone-host
-# 仅首次创建新 Catalog 时执行下一行，重启时跳过
-./.deps/test-runner/metadata-build/lemo-metadata init runs/standalone/metastore
-build/standalone-host/lemo standalone 127.0.0.1:30300 runs/standalone \
-  --master-metadata-endpoint 127.0.0.1:30301 \
-  --master-frontend-role postgres \
-  --master-managed-namespace public=local.default
+# 仅首次创建实例时执行。需要 Web 时，在本行末尾加 --web-port 18765
+build/standalone-host/lemo standalone init runs/solo
+# 后续重启只执行这一行
+build/standalone-host/lemo standalone start runs/solo
 ```
 
-内嵌 Catalog 使用固定的本机监听地址，重启时沿用同一端点。宿主输出 `metadata=HOST:PORT` 和 `coordinator=HOST:PORT`。使用输出的元信息地址创建 namespace、初始化内表，沿用[标准建表及导入](../tables/internal.md#批量-parquet-初始化)；Master 不接收文件注册。元信息状态位于状态根的 `metastore/`，该目录可在停止宿主后由独立 metastore 打开；两种模式共用原始表身份、Schema 和快照，不能同时打开同一状态目录。构建边界与验收范围见[runner](../../testing/runner.md#standalone-同进程宿主准备)。
+出现 `standalone=127.0.0.1:19090` 表示各角色已就绪。在另一终端用当前系统用户连接 `postgres` 数据库，同一用户使用本机 Unix socket 可以免输密码。
+
+```bash
+psql -h "$PWD/runs/solo/pg/tmp/socket" -p 55432 -d postgres -c 'SELECT 1'
+```
+
+通过 TCP 连接使用 `127.0.0.1:55432` 和 `pg/conf/pg-password` 中的初始密码。Web 默认关闭，开启时启动器使用的 `python3` 需满足[控制台依赖](console.md)，访问 `http://127.0.0.1:18765/`。控制台与启动器共享当前系统用户身份。各端口和密码文件的配置见[命令参考](../../reference/configuration.md#standalone-单机启动)。
+
+| 实例下的目录 | 配置和职责 |
+|---|---|
+| `catalog/` | `conf/metadata.conf` 指定固定的 Catalog 端点。仅此角色持有顶层 `data/` |
+| `master/` | `conf/master.conf` 指定监听端点、前端角色和 `business=local.default` 映射。自动合并默认在宿主内运行 |
+| `worker/` | `conf/worker.conf` 默认 1 个槽、2 个执行线程、256 MiB 引擎内存预算。可停机调整 |
+| `pg/` | `conf/frontend.json` 和 `conf/pg-password`。`tmp/data/` 为可重建的 PGDATA |
+| `web/` | 启用时创建。`conf/console.conf` 指向同一前端，`tmp/` 保存会话 |
+
+`logs/` 和 `tmp/` 按需创建，遵循[各角色清理规则](script.md#cluster-的本地目录与清理)。按 Ctrl+C 或向前台启动器发送 SIGTERM 统一停机。已启用的角色退出时启动器结束本次运行，按逆序停止其余角色。强杀启动器无法执行清理，重启前确认旧进程已停稳。禁止运行中删除目录、锁或单独重启 PG。
+
+保留原实例路径、端点和全部 `conf/`，备份 `catalog/data/`。重启不自动补建丢失的 Catalog，不重发密码。同一实例只允许一个启动器管理。独立 Catalog 可在宿主停稳后打开同一 `catalog/`，不能并发接管。建表和导入见[受管表指南](../tables/internal.md#批量-parquet-初始化)，构建要求见[runner](../../testing/runner.md#standalone-同进程宿主准备)。
 
 ## 启动与查询
 

@@ -25,6 +25,48 @@ binding = load_module('pg_binding_contract_subject', 'modules/frontend/postgres/
 
 
 class PgFrontendContracts(unittest.TestCase):
+    def test_supervised_start_refuses_an_existing_postmaster_even_before_bootstrap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            conf = root / 'conf'
+            conf.mkdir()
+            (conf / 'pg-password').write_bytes(b'test-only')
+            (conf / 'pg-password').chmod(0o600)
+            (conf / 'frontend.json').write_text(json.dumps(dict(
+                version=1, portal_abi=2, socket=str(root / 'tmp/socket'), managed_socket=True,
+                port=5432, install='unused')))
+            with patch.object(frontend.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+                with self.assertRaisesRegex(RuntimeError, 'cannot take over'):
+                    frontend.main(['start', str(root)], supervise=self.fail)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][-1], 'status')
+
+    def test_supervised_start_timeout_stops_only_its_new_postmaster(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            conf = root / 'conf'
+            conf.mkdir()
+            (conf / 'pg-password').write_bytes(b'test-only')
+            (conf / 'pg-password').chmod(0o600)
+            (conf / 'frontend.json').write_text(json.dumps(dict(
+                version=1, portal_abi=2, socket=str(root / 'tmp/socket'), managed_socket=True,
+                port=5432, install='unused')))
+            def start_or_stop(argv):
+                if argv[-1] == 'start':
+                    (root / 'tmp/data/postmaster.pid').write_text('123\n')
+                    raise RuntimeError('pg_ctl timeout')
+            def rebuild(runtime, config, guard):
+                (runtime / 'data').mkdir()
+            with patch.object(frontend.subprocess, 'run', side_effect=[
+                    SimpleNamespace(returncode=4), SimpleNamespace(returncode=0)]) as probe, \
+                 patch.object(frontend, 'rebuild_cluster', side_effect=rebuild), \
+                 patch.object(frontend, 'command', side_effect=start_or_stop) as command:
+                with self.assertRaisesRegex(RuntimeError, 'pg_ctl timeout'):
+                    frontend.main(['start', str(root)], supervise=self.fail)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual([call.args[0][-1] for call in command.call_args_list], ['start', 'stop'])
+                self.assertEqual(command.call_args.args[0][2], root / 'tmp/data')
+
     def test_sql_quoting_keeps_literal_and_identifier_domains(self):
         self.assertEqual(frontend.literal("a'b"), "'a''b'")
         self.assertEqual(frontend.identifier('a"b'), '"a""b"')
@@ -47,7 +89,9 @@ class PgFrontendContracts(unittest.TestCase):
                 password.write_text("secret's\r\n")
                 self.assertEqual(frontend.password_environment(args)['PGPASSWORD'], "secret's")
                 self.assertEqual(os.environ['PGPASSWORD'], 'original')
-                for text in ('', '\n', 'first\nsecond', 'first\rsecond'):
+                password.write_text(' keep spaces \n')
+                self.assertEqual(frontend.password_environment(args)['PGPASSWORD'], ' keep spaces ')
+                for text in ('', '\n', '  \t\n', 'first\nsecond', 'first\rsecond'):
                     password.write_text(text)
                     with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'one nonempty line'):
                         frontend.password_environment(args)

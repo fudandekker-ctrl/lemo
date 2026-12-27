@@ -65,7 +65,7 @@ def password_environment(args):
     if args.password_file:
         source = sys.stdin.read() if args.password_file == Path('/dev/stdin') else args.password_file.read_text()
         value = source.rstrip('\r\n')
-        if not value or '\n' in value or '\r' in value:raise ValueError('password file requires one nonempty line')
+        if not value.strip() or '\n' in value or '\r' in value:raise ValueError('password file requires one nonempty line')
         environment['PGPASSWORD']=value
     return environment
 def load(root):
@@ -170,7 +170,7 @@ def rebuild_cluster(root,config,guard):
     initialize_data(root,config,root.parent/'conf/pg-password',guard)
 
 
-def main():
+def main(argv=None, *, supervise=None):
     parser=argparse.ArgumentParser(description=__doc__, allow_abbrev=False);sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init', allow_abbrev=False);init.add_argument('root',type=Path);init.add_argument('--frontend-pg-dependency-directory', dest='deps',type=Path,default=(ROOT/'pg' if (ROOT/'pg/install').is_dir() else ROOT/'.deps/pg-portal'));init.add_argument('--frontend-pg-module-path', dest='module',type=Path,default=(ROOT/'lib/lemo_pg.so' if (ROOT/'lib/lemo_pg.so').is_file() else ROOT/'build/test-runner/lemo_pg.so'))
     init.add_argument('--frontend-pg-master-endpoint', dest='master',required=True);init.add_argument('--frontend-pg-port', dest='port',type=int,default=55432);init.add_argument('--frontend-pg-listen-address', dest='listen',default='127.0.0.1');init.add_argument('--frontend-pg-socket-directory', dest='socket_dir',type=Path)
@@ -181,7 +181,7 @@ def main():
         if name=='bind':p.add_argument('--frontend-pg-binding-schema', dest='schema',default='business');p.add_argument('--frontend-pg-binding-relation', dest='relation',required=True);p.add_argument('--frontend-pg-binding-source', dest='source',required=True)
     try:
         validate_environment(os.environ)
-        inputs=normalize_arguments('frontend', sys.argv[1:])
+        inputs=normalize_arguments('frontend', sys.argv[1:] if argv is None else argv)
     except ValueError as error:
         parser.error(str(error))
     args=parser.parse_args(inputs)
@@ -237,6 +237,8 @@ def main():
         fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
     if args.command in ('start','bootstrap'):
         status=subprocess.run([str(ctl),'-D',str(root/'data'),'status'],capture_output=True,text=True)
+        if supervise is not None and status.returncode == 0:
+            raise RuntimeError('standalone cannot take over a running PostgreSQL instance')
         started = args.command=='start' and status.returncode==3
         if status.returncode==0 and not (root/'data/.lemo-ready').exists():
             if args.command!='start' or not (root/'data/.lemo-cluster').is_file():
@@ -246,9 +248,11 @@ def main():
         if args.command=='start' and (started or (status.returncode==4 and not (root/'data').exists())):
             rebuild_cluster(root,config,guard)
             started = True
-        if started:command([ctl,'-D',root/'data','-l',startup_log,'-w','start'])
-        elif status.returncode:raise RuntimeError(status.stderr)
+        if not started and status.returncode:
+            raise RuntimeError(status.stderr)
         try:
+            if started:
+                command([ctl,'-D',root/'data','-l',startup_log,'-w','start'])
             if not (root/'bootstrapped').exists():
                 module=literal(config['module'])
                 sql="BEGIN; CREATE FUNCTION pg_catalog.lemo_execution_stats() RETURNS text AS "+module+",'lemo_execution_stats' LANGUAGE C; CREATE FUNCTION pg_catalog.lemo_compile(text) RETURNS text AS "+module+",'lemo_compile' LANGUAGE C STRICT; CREATE FUNCTION pg_catalog.lemo_source_ddl(text,text,text) RETURNS text AS "+module+",'lemo_source_ddl' LANGUAGE C STRICT; REVOKE ALL ON FUNCTION pg_catalog.lemo_source_ddl(text,text,text) FROM PUBLIC; CREATE FUNCTION lemo_fdw_handler() RETURNS fdw_handler AS "+module+",'lemo_fdw_handler' LANGUAGE C STRICT; CREATE FUNCTION lemo_fdw_validator(text[],oid) RETURNS void AS "+module+",'lemo_fdw_validator' LANGUAGE C STRICT; CREATE FUNCTION pg_catalog.concat_ws(text) RETURNS text LANGUAGE internal STABLE PARALLEL SAFE AS 'text_concat_ws'; CREATE FUNCTION pg_catalog.lemo_count_transition(bigint,\"any\",VARIADIC \"any\") RETURNS bigint AS "+module+",'lemo_count_transition' LANGUAGE C; CREATE AGGREGATE pg_catalog.count(\"any\",VARIADIC \"any\") (SFUNC=pg_catalog.lemo_count_transition,STYPE=bigint,INITCOND='0'); CREATE FOREIGN DATA WRAPPER lemo_fdw HANDLER lemo_fdw_handler VALIDATOR lemo_fdw_validator; CREATE SERVER lemo FOREIGN DATA WRAPPER lemo_fdw; COMMIT"
@@ -267,10 +271,24 @@ def main():
                 command([ctl,'-D',root/'data','reload'])
                 (root/'data/.lemo-ready').write_text('1\n')
         except BaseException:
-            if started:
-                subprocess.run([str(ctl),'-D',str(root/'data'),'-m','fast','-w','stop'],capture_output=True)
+            # pg_ctl -w may time out after forking a live postmaster. The
+            # management lock still guards this invocation's fresh PGDATA.
+            if started and (root/'data/postmaster.pid').exists():
+                probe = subprocess.run([str(ctl), '-D', str(root/'data'), 'status'], capture_output=True)
+                if probe.returncode == 0:
+                    command([ctl,'-D',root/'data','-m','fast','-w','stop'])
             raise
-        print('Resident frontend socket:',config['socket'],'port:',config['port']);return
+        if supervise is not None:
+            # Keep the management lock across the foreground lifetime. Only
+            # stop a postmaster started by this invocation, never an existing PG.
+            try:
+                supervise(config, root/'data/postmaster.pid')
+            finally:
+                command([ctl,'-D',root/'data','-m','fast','-w','stop'])
+                retire_cluster_data(root)
+        else:
+            print('Resident frontend socket:',config['socket'],'port:',config['port'])
+        return
     if args.command=='stop':
         command([ctl,'-D',root/'data','-m','fast','-w','stop'])
         retire_cluster_data(root)

@@ -171,7 +171,7 @@ bool run_cluster_cli(int argc,char **argv) {
         lemo::MetadataMaintenanceOptions auto_rewrite;
         bool auto_ndv = false, observe_ndv = false;
         lemo::NdvMaintenanceOptions ndv{"", 128, 1000000, 128, std::chrono::minutes(1), std::chrono::seconds(5)};
-        bool embedded_rewrite = false;
+        bool embedded_rewrite = standalone;
         ParameterSpellings spellings("master");
         for(int i=4;i<argc;i+=2) {
             const std::string option=spellings.parse(argv[i]);
@@ -403,7 +403,11 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!catalog_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
         require(iceberg_metadata && catalog_endpoint, "Master requires --master-metadata-endpoint");
         const auto storage = lemo::query_result_storage_root();
-        scratch.open(argv[3]);
+        const fs::path instance(argv[3]);
+        const auto master_root = standalone ? instance / "master" : instance;
+        if (standalone && fs::is_symlink(instance))
+            throw std::invalid_argument("unsafe standalone root");
+        scratch.open(master_root);
         if (master_iceberg_scan) {
             require(iceberg_metadata, "--query-iceberg-scan-planner master requires --master-metadata-endpoint");
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
@@ -415,13 +419,12 @@ bool run_cluster_cli(int argc,char **argv) {
 #ifdef LEMO_WITH_STANDALONE_HOST
         if(standalone) {
             require(catalog_endpoint->port != 0,"standalone requires a fixed metadata port");
-            fs::create_directories(argv[3]);
-            const auto lock=lemo::role_tmp(argv[3])/"standalone.lock";
+            const auto lock=lemo::role_tmp(master_root)/"standalone.lock";
             single_instance.fd=::open(lock.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
             require(single_instance.fd>=0 && ::flock(single_instance.fd,LOCK_EX|LOCK_NB)==0,
                 "standalone supports one instance per state root");
             metadata_role=std::make_unique<lemo::metadata::Runtime>(*catalog_endpoint,
-                fs::absolute(fs::path(argv[3])/"metastore").lexically_normal());
+                fs::absolute(instance/"catalog").lexically_normal());
             metadata_role->start();
             lemo::write_log_line(std::cout,"metadata="+catalog_endpoint->str(),true);
         }
@@ -536,7 +539,7 @@ bool run_cluster_cli(int argc,char **argv) {
             require(iceberg_metadata && auto_rewrite.enabled && !embedded_rewrite,
                     "compaction requires Master independent mode with managed metadata");
             lemo::MetadataRewriteSelector selector(auto_rewrite,discover_rewrites,next_rewrite_check,
-                *catalog_endpoint,lemo::role_tmp(argv[3]));
+                *catalog_endpoint,lemo::role_tmp(master_root));
             lemo::compaction_process::serve(selector);
             return true;
         }
@@ -596,7 +599,7 @@ bool run_cluster_cli(int argc,char **argv) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
         };
         consumption.journal = lemo::application_detail::result_journal(*catalog_endpoint, "master", storage);
-        lemo::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
+        lemo::ClusterQueryService service(bind,advertise,master_root,execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal,
                     const lemo::PlanningCheck &check) {
                 return lemo::describe_source_bindings(resolve,authorize,names,principal,check);
@@ -667,10 +670,11 @@ bool run_cluster_cli(int argc,char **argv) {
             if (embedded_rewrite) {
                 if (observe_rewrite) service.configure_compaction_monitor("embedded",auto_rewrite.enabled,{},pending_tables);
                 const auto selector = std::make_shared<lemo::MetadataRewriteSelector>(
-                    auto_rewrite,discover_rewrites,next_rewrite_check,*catalog_endpoint,lemo::role_tmp(argv[3]));
+                    auto_rewrite,discover_rewrites,next_rewrite_check,*catalog_endpoint,lemo::role_tmp(master_root));
                 select = [selector] { return selector->select(); };
             } else {
                 std::vector<std::string> child_arguments(argv,argv+argc);
+                child_arguments[3] = master_root.string();
                 std::vector<char *> child_argv;
                 for(auto &argument:child_arguments)child_argv.push_back(argument.data());
                 const auto child = std::make_shared<lemo::compaction_process::Child>(

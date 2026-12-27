@@ -59,15 +59,7 @@ Master 为该次作业建立只读文件来源，沿现有扫描、Worker 表 Wr
 
 common 是默认安装及 SQL 测试模式，metastore 与 Master 独立进程。standalone 将相同 metastore Runtime 组装到 Master 进程，不创建另一套目录、Schema 或初始化逻辑；计算库仍为 C++17，格式适配仍为 C++23，统一使用 metadata-compatible C++ 编译器及标准库，并只链接一份 transport、模型与字节 I/O 基础库。
 
-```sh
-python3 scripts/prepare_dev.py --standalone-host
-./build/standalone-host/lemo standalone 127.0.0.1:19090 runs/standalone \
-  --master-managed-namespace business=local.default --master-frontend-role "$USER"
-```
-
-可用 --metadata-compiler 显式选择同一 C++23 工具链；不直接拼接另一个构建的对象或依赖。普通 common 构建不包含同进程宿主时，standalone 命令明确拒绝。standalone 启动输出 metadata 与 coordinator 地址，普通创建/导入及前端仍消费相同服务合同。ROOT/metastore 保存同一原生表状态；相同 ROOT 的第二个 standalone 实例被排他锁拒绝，不提供该模式的 HA。后台独立合并进程继续接收原 metastore 地址，不重新创建元数据角色。
-
-当前 standalone 的统一工具链构建及同一仓库 standalone→common→standalone 切换验收仍在进行；以上源码组装不等于已完成运行验证。
+首次初始化、连接和启停见[单机启动](../deployment/cluster.md#单机启动)。受管表存储位置由同一个远端仓库决定，元信息在 `catalog/data/`。宿主与独立 Catalog 不能同时打开同一份数据。统一工具链要求见[构建与验收](../../testing/runner.md#standalone-同进程宿主准备)。
 
 ## 构建与固定依赖
 

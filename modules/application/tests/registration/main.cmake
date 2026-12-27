@@ -15,7 +15,7 @@ macro(lemo_register_application_tests)
     set_tests_properties(deployment_common_control PROPERTIES TIMEOUT 120)
     if(LEMO_WITH_STANDALONE_HOST)
       add_test(NAME deployment_standalone COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" deployment_standalone
-        --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_standalone_common_store" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_S3_TEST_PYTHON}")
+        --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_deployment.py::test_standalone_common_store" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo_pg>)
       set_tests_properties(deployment_standalone PROPERTIES TIMEOUT 180)
     endif()
   endif()

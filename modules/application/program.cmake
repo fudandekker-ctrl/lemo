@@ -19,6 +19,10 @@ target_compile_options(lemo_application_commands PRIVATE -Wall -Wextra -Wpedanti
 target_link_libraries(lemo PRIVATE lemo_application_commands lemo_application_open_table)
 
 if(LEMO_WITH_STANDALONE_HOST)
+  target_compile_definitions(lemo PRIVATE
+    LEMO_STANDALONE_SCRIPT="${CMAKE_SOURCE_DIR}/modules/application/runtime/standalone.py"
+    LEMO_STANDALONE_PG="${LEMO_PG_FRONTEND_DEPS}"
+    LEMO_STANDALONE_METADATA="${LEMO_METADATA_BINARY}")
   set(LEMO_METADATA_FOUNDATIONS lemo_metadata_client lemo_storage_base lemo_transport)
   include(modules/catalog/service/runtime.cmake)
   target_link_libraries(lemo_application_commands PRIVATE lemo_metadata_runtime)

@@ -64,9 +64,11 @@ def launch_spec(role, config, release=RELEASE):
     else:
         args = [sys.executable, str(release / 'modules/application/console/server.py'), '--console-master-endpoint', config['console_master_endpoint'],
                 '--console-frontend-directory', config['console_frontend_directory'], '--console-port', str(config['console_port']),
-                '--console-workspace-directory', config['console_workspace_directory'], '--console-deployment-info-file', config['console_deployment_info_file'],
+                '--console-workspace-directory', config['console_workspace_directory'],
                 '--console-result-retention-ms', str(config['console_result_retention_ms']),
                 '--console-cleanup-interval-ms', str(config['console_cleanup_interval_ms'])]
+        if config['console_deployment_info_file'] is not None:
+            args += ['--console-deployment-info-file', config['console_deployment_info_file']]
         if config['console_metadata_endpoint']:
             args += ['--console-metadata-endpoint', config['console_metadata_endpoint']]
         env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(release / 'generated')
