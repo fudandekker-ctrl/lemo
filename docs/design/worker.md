@@ -584,6 +584,8 @@ Worker 的 `execute_task` 按端口组装一次 `TaskInputBinding`：首个输�
 
 Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
 
+[普通 Shuffle 多文件扫描](../../modules/query/native_fragment/src/task_file_inputs.cpp)在逐文件校验时保留本次扫描已读取的 Parquet 页脚。仅当每个输入都有已验证的物理块身份、独立读取器且文件顺序与 DuckDB 展开结果完全一致时，才把整组交给当前扫描的 `union_readers`。首个文件保留读取器，其余文件由 DuckDB 使用已读元数据打开。沿用 DuckDB v2.0.0 的 `MultiFileReader::BindSampledReader`、`ParquetReader::GetUnionData` 和 `MultiFileInitGlobal`，不启用按名合并 Schema。别名仅命中已有校验信息、带范围、按字段 ID 映射或使用边界解码器时，仍走各自原有路径。页脚的生命周期延长至该扫描使用或释放，原生绑定副本不继承这些读取器。
+
 `NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
 
 边界类型元信息仍由固定DuckDB的`parquet_kv_metadata`读取。单个逻辑输入的路径互异时，把尚未由已验证物理身份缓存覆盖的文件列表交给一次原生查询，按返回的`file_name`逐项匹配；缺失文件元信息、重复目标key、NULL值及未知文件均拒绝，不依赖返回顺序。路径重复时保持逐项查询，以免把独立物理身份的验证按字符串路径合并；同一已验证物理身份的别名仍按原缓存复用。完整输入列表及扫描次数不变，元信息查询不构成业务数据物化，也不新增跨Task缓存。

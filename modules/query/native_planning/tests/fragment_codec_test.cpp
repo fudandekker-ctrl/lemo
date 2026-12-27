@@ -7,6 +7,7 @@
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/rank.hpp"
 #include <duckdb.hpp>
+#include <cstdlib>
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
@@ -2035,6 +2036,73 @@ void codec_lineage_contracts() {
         (void)restore_native_fragment(receiver,lied,std::move(inputs));
     },"state format mismatch");
 }
+void shuffle_footer_handoff() {
+    using namespace lemo;
+    auto pattern = (std::filesystem::temp_directory_path() / "lemo-shuffle-footer-XXXXXX").string();
+    require(mkdtemp(pattern.data()) != nullptr, "cannot create Shuffle footer fixture");
+    const std::filesystem::path directory(pattern);
+    struct Cleanup {
+        const std::filesystem::path &path;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+            if (error) std::cerr << "Shuffle footer cleanup failed for " << path << ": " << error.message() << '\n';
+        }
+    } cleanup{directory};
+    d::DuckDB database(nullptr), worker(nullptr);
+    d::Connection owner(database), receiver(worker);
+    StorageSchema schema{{7, "k", {StorageTypeId::BigInt}, true}, {12, "note", {StorageTypeId::Varchar}, true}};
+    NativeTaskSource source{1, "shuffle-input", schema};
+    register_native_fragment_source(owner, native_source_definition(source));
+    auto projected = lemo::test::bind_fragment(owner, parse(owner,
+        "SELECT note AS a, note AS b FROM lemo_fragment_input_1() WHERE k = 2"));
+    auto encoded = serialize_native_fragment(owner, projected);
+    auto fields = native_intermediate_schema(projected.types);
+    for (size_t i = 0; i < fields.size(); ++i) fields[i].name = encoded.names[i];
+    const auto filtered = native_task_fragment(encoded, {source}, fields);
+    // Ordinary immutable Shuffle blocks use the exact physical schema.
+    // The first block does not match the predicate. Scanning the second
+    // must still produce both projected columns, also in reverse order.
+    const auto first = (directory / "first.parquet").string();
+    const auto wrong = (directory / "wrong.parquet").string();
+    execute(receiver, "COPY (SELECT 1::BIGINT k,'first'::VARCHAR note) TO " +
+        sql_string(first) + " (FORMAT PARQUET)");
+    execute(receiver, "COPY (SELECT 1::BIGINT k) TO " + sql_string(wrong) + " (FORMAT PARQUET)");
+    const auto second = (directory / "second.parquet").string();
+    execute(receiver, "COPY (SELECT 2::BIGINT k,'second'::VARCHAR note) TO " +
+        sql_string(second) + " (FORMAT PARQUET)");
+    auto shuffle = [&](std::vector<std::string> paths, bool alias) {
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = std::move(paths);
+        input.preparation = std::make_shared<NativeFilePreparation>();
+        for (size_t i = 0; i < input.locations.size(); ++i) {
+            if (alias && i) input.physical_files.push_back(input.physical_files.front());
+            else input.physical_files.push_back(std::make_shared<const char>(0));
+        }
+        auto plan = restore_native_task(receiver, filtered, {input});
+        auto *scan = plan.get();
+        while (scan->children.size() == 1) scan = scan->children.front().get();
+        const auto &bind = scan->Cast<d::LogicalGet>().bind_data->Cast<d::MultiFileBindData>();
+        require(!bind.file_options.union_by_name, "Shuffle validation cannot enable schema union");
+        require(bind.union_readers.size() == (alias ? 0 : input.locations.size()),
+                "Shuffle footer handoff requires every reader");
+        for (size_t i = 0; i < bind.union_readers.size(); ++i) {
+            require(bind.union_readers[i]->GetFileName() == input.locations[i] &&
+                    bool(bind.union_readers[i]->reader) == (i == 0), "Shuffle footer order or ownership changed");
+        }
+        auto query_result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));
+        return collect(*query_result);
+    };
+    require(shuffle({first, second}, false) == Rows{{"second", "second"}} &&
+            shuffle({second, first}, false) == Rows{{"second", "second"}}, "Shuffle filter depended on file order");
+    require(shuffle({second, second}, true) == Rows{{"second", "second"}, {"second", "second"}},
+            "physical alias lost a logical occurrence");
+    fails([&] { (void)shuffle({second, wrong}, false); }, "native file physical schema width mismatch");
+    require(shuffle({first, second}, false) == Rows{{"second", "second"}},
+            "failed validation poisoned the next Shuffle scan");
+}
+
 void iceberg_field_id_contracts() {
     using namespace lemo;
     const auto directory=std::filesystem::temp_directory_path()/("lemo-schema-read-"+std::to_string(getpid()));
@@ -2632,6 +2700,10 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--parquet-decimals") {
             parquet_decimal_input_contracts();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--shuffle-footer") {
+            shuffle_footer_handoff();
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--parquet-unsigned") {
