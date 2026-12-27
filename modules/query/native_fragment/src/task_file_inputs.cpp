@@ -212,7 +212,7 @@ NativeFilePreparation::File *prepared_file(const NativeFileInput &input,size_t i
 // Inspect every physical root through the pinned native reader, without
 // constructing N throwaway SQL binders or replacing multi-file scheduling.
 void check_collection_files(d::Connection &connection,const NativeFragmentSource &definition,
-    const NativeFileInput &input,d::BoundStatement &bound,bool storage) {
+    const NativeFileInput &input,d::BoundStatement &bound,bool storage, bool retain_single_reader = false) {
     auto *op=bound.plan.get();
     while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children.front().get();
     if(op->type!=d::LogicalOperatorType::LOGICAL_GET)throw std::invalid_argument("native Parquet source binding shape");
@@ -226,11 +226,12 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
         connection.context->InterruptCheck();
         auto *cached=prepared_file(input,file);
         NativeFilePreparation::File fresh;
+        d::shared_ptr<d::BaseFileReader> reader;
         auto &facts=cached && !cached->types.empty()?*cached:fresh;
         if(facts.types.empty() || (!input.parquet_read_schema.empty() && facts.field_ids.empty())) {
             facts.names.clear();facts.types.clear();facts.field_ids.clear();
             const auto &path=input.locations[file];
-            auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
+            reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
                 bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,file_options,*bind.interface);
             if (!input.parquet_read_schema.empty() && lemo_query_trace_enabled()) capture_log([&] {
                 LogRecord record("worker", "parquet", "DEBUG", "managed_parquet_footer");
@@ -254,6 +255,15 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
                 if(found==facts.field_ids.end()) {if(!field.nullable)throw std::invalid_argument("required Parquet field ID missing");continue;}
                 const auto index=static_cast<size_t>(found-facts.field_ids.begin());
                 if(!facts.types[index].EqualsIncludingCollation(decode_duckdb_type(field.type)))throw std::invalid_argument("Parquet field ID type mismatch");
+            }
+            // Like DuckDB 2.0 BindSampledReader, hand the checked reader
+            // to MultiFileInitGlobal. Keep schema mapping by ID. Installing
+            // it as initial_reader would also expose physical name-based
+            // statistics for renamed or missing logical columns.
+            if (retain_single_reader && reader && !bind.initial_reader && bind.union_readers.empty() &&
+                    bind.file_list->GetExpandResult() == d::FileExpandResult::SINGLE_FILE &&
+                    bind.file_list->GetFirstFile().path == reader->GetFileName()) {
+                bind.union_readers.push_back(reader->GetUnionData(0));
             }
             if(cached && cached->types.empty())*cached=std::move(fresh);
             continue;
@@ -323,7 +333,7 @@ std::shared_ptr<NativeLogicalPlan> bind_file_plan(d::Connection &connection, d::
         check_file_columns(definition,bound,bool(range),false);
         if(!input.parquet_read_schema.empty()) {
             auto single=input;single.locations={input.locations[file]};single.physical_files.clear();
-            check_collection_files(connection,definition,single,bound,false);
+            check_collection_files(connection,definition,single,bound,false, !ranged && input.locations.size() == 1);
         }
         bound.plan->ResolveOperatorTypes();
         if(range) {

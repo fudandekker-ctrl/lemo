@@ -21,6 +21,7 @@
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/common/error_data.hpp>
+#include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
@@ -2050,12 +2051,29 @@ void iceberg_field_id_contracts() {
     execute(receiver,"COPY (SELECT 'new'::VARCHAR physical_note,2::BIGINT physical_key) TO "+sql_string(fresh)+" (FORMAT PARQUET,FIELD_IDS {physical_note:12,physical_key:7})");
     execute(receiver,"COPY (SELECT 1::BIGINT k,'x'::VARCHAR note) TO "+sql_string(invalid)+" (FORMAT PARQUET)");
     execute(receiver,"COPY (SELECT 'wrong'::VARCHAR k) TO "+sql_string(wrong)+" (FORMAT PARQUET,FIELD_IDS {k:7})");
-    const auto run=[&](std::vector<std::string> files,StorageSchema mapping,std::vector<std::optional<ParquetReadRange>> ranges={}) {
-        NativeFileInput input;input.port=1;input.locations=std::move(files);input.ranges=std::move(ranges);input.parquet_read_schema=std::move(mapping);
-        auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(restore_native_task(receiver,fragment,{input})));
+    const auto run = [&](std::vector<std::string> files, StorageSchema mapping,
+                         std::vector<std::optional<ParquetReadRange>> ranges = {}) {
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = std::move(files);
+        input.ranges = std::move(ranges);
+        input.parquet_read_schema = std::move(mapping);
+        auto plan = restore_native_task(receiver, fragment, {input});
+        auto *scan = plan.get();
+        while (scan->children.size() == 1) scan = scan->children.front().get();
+        auto &bind = scan->Cast<d::LogicalGet>().bind_data->Cast<d::MultiFileBindData>();
+        if (input.locations.size() == 1 && input.ranges.empty()) {
+            require(!bind.initial_reader && bind.union_readers.size() == 1 && bind.union_readers[0]->reader &&
+                bind.union_readers[0]->reader->GetFileName() == input.locations[0],
+                "mapped scan should retain only its own validated reader without exposing physical statistics");
+        } else {
+            require(bind.union_readers.empty(), "multi-file or ranged scan retained a single-file reader");
+        }
+        auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));
         auto rows=collect(*result);std::sort(rows.begin(),rows.end());return rows;
     };
     require(run({old},schema)==Rows{{"1","<NULL>"}},"missing optional field did not produce NULL");
+    require(run({fresh},schema)==Rows{{"2","new"}},"single-file reader ignored field IDs");
     const Rows mixed{{"1","<NULL>"},{"2","new"}};
     require(run({old,fresh},schema)==mixed && run({fresh,old},schema)==mixed,"field IDs depended on file order/name/position");
     require(run({old},schema,{ParquetReadRange{0,1}})==Rows{{"1","<NULL>"}},"ranged mapped read changed results");
@@ -2075,10 +2093,27 @@ void iceberg_field_id_contracts() {
     auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored)));
     require(collect(*result) == Rows{{"new", "new"}, {"new", "new"}},
         "mapped scan lost a repeated file, repeated output or filter-only column");
-    const auto rejects=[&](const std::function<void()> &action){bool failed=false;try{action();}catch(const std::exception &){failed=true;}require(failed,"invalid field-ID file accepted");};
-    rejects([&]{run({invalid},schema);});rejects([&]{run({wrong},schema);});
-    auto required=schema;required.back().nullable=false;rejects([&]{run({old},required);});
-    rejects([&]{run({old},{});});
+    files.locations = {fresh};
+    auto single = restore_native_task(receiver, filtered, {files});
+    auto selected = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(single)));
+    require(collect(*selected) == Rows{{"new", "new"}}, "retained reader lost a filter or repeated projection");
+    files.locations = {old};
+    auto excluded = restore_native_task(receiver, filtered, {files});
+    auto empty = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(excluded)));
+    require(collect(*empty).empty(), "retained reader ignored a filter on a non-output field");
+    const auto rejects = [&](const std::string &path, const StorageSchema &mapping, const std::string &reason) {
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = {path};
+        input.parquet_read_schema = mapping;
+        fails([&] { (void)restore_native_task(receiver, fragment, {input}); }, reason);
+    };
+    rejects(invalid, schema, "Parquet field ID missing");
+    rejects(wrong, schema, "Parquet field ID type mismatch");
+    auto required = schema;
+    required.back().nullable = false;
+    rejects(old, required, "required Parquet field ID missing");
+    rejects(old, {}, "native file physical schema width mismatch");
     std::filesystem::remove_all(directory);
 }
 void parquet_timestamp_input_contracts() {

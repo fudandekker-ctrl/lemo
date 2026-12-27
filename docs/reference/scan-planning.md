@@ -53,6 +53,10 @@
 
 这些限制属于读取适配范围，不能宣称完整 Iceberg 兼容。append/overwrite 写入与提交前对象验证已由独立写入路径实现，见 [写入说明](file-publication.md)；Schema 演进和过期快照回收尚未实现。依据：[Iceberg 规范](https://iceberg.apache.org/spec/)、[DuckDB Iceberg 函数](https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_functions)。运行行为以本项目固定扩展实测为准。
 
+### 受管单文件的页脚复用
+
+[Worker 单文件绑定](../../modules/query/native_fragment/src/task_file_inputs.cpp)对按 Iceberg 字段 ID 映射的完整 Parquet 文件逐列校验。只有 DuckDB 展开为同一个文件且未自带读取器，才把通过校验的读取器放入当前扫描的读者列表。参考 DuckDB v2.0.0 的 [BindSampledReader](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/multi_file/multi_file_reader.cpp)、[TableFunctionFileReader::GetUnionData](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/multi_file/table_function_multi_file.cpp#L170-L181) 和 [MultiFileInitGlobal](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/common/multi_file/multi_file_function.hpp)。[ReadSingleParquetFileInitGlobal](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/parquet/read_single_parquet_file.cpp#L176-L187) 会重新打开文件，沿用已取得的页脚元数据。保留原字段映射，不启用按名合并，也不向统计接口提供按物理列名查找的 initial_reader。多文件、行范围及私有 Shuffle 输入沿用原路径。读取器只归本次绑定持有，DuckDB 的 MultiFileBindData::Copy 不复制这份读取器列表。它不跨任务、快照或自连接两侧共享数据。见[字段身份用例](../../modules/query/native_planning/tests/fragment_codec_test.cpp)。
+
 ### 受管 Iceberg 分区裁剪
 
 单列 day 规格按源时间戳字段绑定静态值域，将闭区间端点向下换算为 Iceberg DATE 分区日数，保留 NULL 匹配语义。manifest 摘要和文件条目使用投影后的日期值域。原时间戳谓词继续执行，分区内时段及会话相关转换由执行引擎判断。证据不足时保留候选。
