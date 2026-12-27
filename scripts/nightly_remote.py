@@ -776,9 +776,9 @@ class Deployment:
             time.sleep(3)
         raise TimeoutError('nightly stage timed out: '+filename)
 
-    def cleanup(self):
+    def cleanup(self, names=None):
         outcomes=[]
-        for name in reversed(self.owned):
+        for name in reversed(self.owned if names is None else names):
             try:
                 # Unknown launch ACKs must not delete somebody else's container.
                 state=json.loads(self.docker('inspect',name))[0]
@@ -1201,7 +1201,25 @@ exit "$result"
         self.runtime = {'workload': workload, 'mounts': mounts}
         return self.runtime
 
-    def execute(self,config):
+    def submit_trace(self, config):
+        """Use the installed services but isolate every marker, result and Oracle."""
+        token = self.directory.name
+        if not re.fullmatch('[a-z0-9-]+', token):
+            raise ValueError('invalid submission id')
+        parent = self.base
+        base = parent + '/submissions/' + token
+        self.remote.run(['mkdir', '-p', parent + '/submissions'])
+        self.remote.run(['mkdir', base])
+        self.remote.run(['mkdir', '-m', '777', base+'/results', base+'/spark-results', base+'/oracle'])
+        self.remote.upload(self.directory / 'run.json', base + '/run.json')
+        since = self.remote.run(['date', '+%s.%N']).strip()
+        self.base = base
+        try:
+            return self.execute(config, persistent_root=parent, since=since)
+        finally:
+            self.base = parent
+
+    def execute(self,config, *, persistent_root=None, since=None):
         runtime = getattr(self, 'runtime', None)
         if runtime is None:
             raise ValueError('No installed deployment; run install_deploy.py first')
@@ -1211,16 +1229,34 @@ exit "$result"
         from nightly.cpu_profile import CPUProfile
         round_seconds = max(33000, (config.get('query_timeout_seconds', 300) + 30) * len(config.get('queries', [])))
         with CPUProfile(self, config):
-            for round_id in config['rounds']:
+            if persistent_root:
+                self.docker('exec', workload[0], 'python3', '/work/source/scripts/nightly/lemo_client.py',
+                            self.directory.name, timeout=round_seconds * len(config['rounds']))
+            for round_id in ([] if persistent_root else config['rounds']):
                 for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
                     print('Nightly %s R%d'%(engine,round_id),flush=True)
                     self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
                     self.wait(engine+'-round'+str(round_id)+'.done',round_seconds,workload)
-        # Oracle runs only after both timed workloads. Free their resource reservations.
-        for name in workload:self.docker('stop','--time','30',name)
+        # Persistent traces reserve Oracle memory alongside the idle services.
+        if persistent_root:
+            mounts = [(b if dst == '/work' else src, dst, ro) for src, dst, ro in mounts]
+            for name in workload:
+                log = self.docker('logs', '--since', since, name)
+                (self.directory / (name + '.log')).write_text(log)
+            self.remote.run(['cp', '-r', persistent_root + '/logs', b + '/logs'])
+            self.remote.run(['mkdir', b + '/results/master'])
+            self.remote.run(['cp', '-r', persistent_root + '/results/master/logs', b + '/results/master/logs'])
+        else:
+            for name in workload:self.docker('stop','--time','30',name)
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):
             oracle=self.launch('oracle',s['images']['lemo'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
             self.wait('oracle.done',round_seconds,[oracle])
+            if persistent_root:
+                if not self.cleanup([oracle]):
+                    raise RuntimeError('could not release trace Oracle')
+                self.owned.remove(oracle)
+        elif persistent_root:
+            write(self.directory / 'cleanup.json', [])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
         extract_evidence(bundle, self.directory)

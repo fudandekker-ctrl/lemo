@@ -154,7 +154,8 @@ def render_trace(directory):
         plan = directory / 'results' / ('q%d-r%d-explain.json' % (q['query'], q['round']))
         content.append(esc(plan.read_text() if plan.exists() else 'Not collected'))
         content.append('</pre></details>')
-    content.append('<p><a href="trace-summary.json">Raw summary</a> · <a href="cleanup.json">Cleanup</a></p>')
+    cleanup = ' · <a href="cleanup.json">Cleanup</a>' if (directory / 'cleanup.json').is_file() else ''
+    content.append('<p><a href="trace-summary.json">Raw summary</a>' + cleanup + '</p>')
     (directory / 'nightly.html').write_text('\n'.join(content))
     (directory / 'report.html').write_text('\n'.join(content))
     return report

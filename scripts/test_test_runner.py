@@ -487,7 +487,13 @@ class Contracts(unittest.TestCase):
             deployment.base = '/fixture/run'
             deployment.directory = Path(tmp)
             (deployment.directory / 'source-transfer.json').write_text(json.dumps({'delta': False, 'bundle': True}))
-            deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
+            def remote_run(command, **kwargs):
+                if command == ['cat', deployment.site['spark'] + '/RELEASE']:
+                    return 'Spark 3.5.2 (git revision bb7846dd487)'
+                if command[:2] == ['bash', '-c'] and command[-2] == 'spark-jars':
+                    return deployment.site['spark_jars_sha256']
+                return ''
+            deployment.remote = SimpleNamespace(run=remote_run, upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
             deployment.docker = lambda *args, **kwargs: ''
             commands = []
@@ -1299,7 +1305,9 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.select_tests(commands, tiers, 'e2e', ['deployment_standalone'])['main'], ['deployment_standalone'])
         for name in sorted(explicit_it):
             self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
-        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'deployment_standalone', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_dpp_cost', 'pg_aggregate_stages', 'pg_scan_runtime_filter', 'pg_adaptive_broadcast', 'pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_shuffle_coalescing', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'deployment_standalone', 'pg_external_iceberg_hdfs_real', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_dpp_cost', 'pg_aggregate_stages', 'pg_scan_runtime_filter', 'pg_adaptive_broadcast', 'pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_shuffle_coalescing', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(runner.select_tests(commands, tiers, 'all', ['pg_external_iceberg_hdfs_real'])['main'],
+                         ['pg_external_iceberg_hdfs_real'])
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])

@@ -493,6 +493,10 @@ def parser():
     result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
     result.add_argument('--worker-count', type=positive, help='Number of Workers to install; defaults to the site configuration')
     result.add_argument('--cleanup-deployment', action='store_true', help='Release the selected installed environment without executing SQL')
+    result.add_argument('--reuse-deployment', action='store_true',
+                        help='Keep the installed trace services and tables for repeated submissions')
+    result.add_argument('--submit-only', action='store_true', help='Submit to an existing deployment and leave cleanup to cleanup_deployment.py')
+    result.add_argument('--nightly-pipeline', action='store_true', help='Run the built-in nightly stages in sequence')
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
@@ -1242,13 +1246,17 @@ class Runner:
             from nightly_native_tests import workflow
             return workflow(self.root, self.args, selection, features)
         if self.args.tpcds_trace or self.args.tpcds_lemo_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
-            from nightly_stages import build_package, install_deploy, test_deployment
+            from nightly_stages import build_package, install_deploy, test_deployment, run_pipeline
             if self.args.check_only:
                 raise EnvironmentError('No separate nightly precheck: build_package.py, install_deploy.py, then run_tests.py --nightly-deployment')
-            if not self.args.prepare_only and (self.args.optimization or self.args.build_type_explicit
+            builds = self.args.prepare_only or (self.args.nightly_pipeline and not self.args.nightly_prepared)
+            if not builds and (self.args.optimization or self.args.build_type_explicit
                     or self.args.build_jobs_explicit or self.args.build_keep_going
                     or self.args.compiler_cache != 'auto' or self.args.dependency_reuse != 'auto'):
                 raise EnvironmentError('Build/optimization/cache options belong to build_package.py; installation and testing never compile')
+            if self.args.nightly_pipeline:
+                run_pipeline(self.root, self.args)
+                return 0
             stage = build_package if self.args.prepare_only else install_deploy if self.args.deploy_only else test_deployment
             stage(self.root, self.args)
             return 0
@@ -1404,6 +1412,25 @@ def _main(args):
         return 2
     if args.standalone_host and (args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('--standalone-host is a local host build mode; packaged SQL workflows use common',file=sys.stderr)
+        return 2
+    if args.reuse_deployment and not (args.deploy_only and args.tpcds_trace):
+        print('--reuse-deployment requires install_deploy.py --tpcds-trace', file=sys.stderr)
+        return 2
+    if args.deploy_only and args.nightly_deployment:
+        print('Installation creates a deployment. Use submit_tests.py for an existing deployment', file=sys.stderr)
+        return 2
+    if (args.submit_only or args.cleanup_deployment) and (args.nightly_check_tests or
+            os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('Submission and cleanup require the built-in SQL runner', file=sys.stderr)
+        return 2
+    if args.submit_only and (not args.nightly_deployment or args.prepare_only or args.deploy_only or args.cleanup_deployment):
+        print('--submit-only requires an installed deployment', file=sys.stderr)
+        return 2
+    if args.nightly_pipeline and (not args.deploy_only or args.reuse_deployment or args.nightly_deployment or args.prepare_only):
+        print('run_nightly.py owns the deployment and cleanup', file=sys.stderr)
+        return 2
+    if args.deploy_only and args.spark_baseline and not args.tpcds_lemo_once:
+        print('--spark-baseline is only for --tpcds-lemo-once installation', file=sys.stderr)
         return 2
     if args.cleanup_deployment and (not args.nightly_deployment or args.prepare_only or args.deploy_only):
         print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)

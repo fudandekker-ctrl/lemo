@@ -53,7 +53,59 @@ def collect_explain(client, sql):
     return {'status': 'failed', 'errors': errors} if errors else rows
 
 
+def run_queries(client, query, base, queries):
+    for round_id in CONFIG.get('rounds', range(4)):
+        while base == P and not (base / ('turn-lemo-%d' % round_id)).exists():
+            time.sleep(.25)
+        for q in queries:
+            idle()
+            sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
+            before = time.time()
+            profile_begin = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
+            start = time.perf_counter()
+            rows, errors, description, _ = client.query(sql)
+            elapsed = time.perf_counter() - start
+            profile_end = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
+            status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
+            prefix = base / 'results' / ('q%d-r%d' % (q, round_id))
+            write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
+                  'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
+                  'profile_begin_ns': profile_begin, 'profile_end_ns': profile_end,
+                  'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None})
+            write(Path(str(prefix) + '-actual.json'), rows)
+            if description:
+                Path(str(prefix) + '-description.hex').write_text(description.hex())
+            if CONFIG.get('trace') and not errors:
+                write(Path(str(prefix) + '-explain.json'), collect_explain(client, sql))
+            print(q, round_id, status, elapsed, flush=True)
+        idle()
+        if base == P:
+            (base / ('lemo-round%d.done' % round_id)).write_text('complete')
+
+
+def connect():
+    client = Client(OUT / 'socket/.s.PGSQL.56058')
+    timeout = int(CONFIG.get('query_timeout_seconds', 300))
+    client.socket.settimeout(timeout + 60)
+
+    def query(sql):
+        rows, errors, _, _ = client.query(sql)
+        if errors:
+            raise RuntimeError(str(errors))
+        return rows
+
+    query(f"SET statement_timeout='{timeout}s'; SET timezone='UTC'; SET lemo.query_partitions=16")
+    return client, query
+
+
 def main():
+    if len(sys.argv) == 2:
+        # Each submission gets a new connection to the installed PG frontend.
+        base = P / 'submissions' / sys.argv[1]
+        client, query = connect()
+        query('SET search_path TO business,pg_catalog,public; SET trace = on')
+        run_queries(client, query, base, json.loads((base / 'run.json').read_text())['queries'])
+        return
     front, sock = OUT / 'frontend', OUT / 'socket'
     password = OUT / 'password'
     password.write_text(secrets.token_urlsafe(24) + '\n')
@@ -72,46 +124,16 @@ def main():
         command([BINARY, 'metadata-catalog', catalog, 'attach', 'external',
                  CONFIG['external_connector'], CONFIG['external_warehouse'], 'nightly-catalog'])
         command([BINARY, 'metadata-namespace', catalog, 'create', 'local', 'nightly', 'nightly-namespace'])
-        client = Client(sock / '.s.PGSQL.56058')
-        timeout = int(CONFIG.get('query_timeout_seconds', 300))
-        client.socket.settimeout(timeout + 60)
-        def query(sql):
-            rows, errors, _, _ = client.query(sql)
-            if errors:
-                raise RuntimeError(str(errors))
-            return rows
-        query(f"SET statement_timeout='{timeout}s'; SET timezone='UTC'; SET lemo.query_partitions=16")
+        client, query = connect()
         initialize(client, CONFIG['manifest']['tables'])
         if CONFIG.get('trace'):
             query('SET trace = on')
         idle()
         (P / 'lemo.ready').write_text('ready')
-        for round_id in CONFIG.get('rounds', range(4)):
-            while not (P / ('turn-lemo-%d' % round_id)).exists():
-                time.sleep(.25)
-            for q in CONFIG.get('queries', range(1, 100)):
-                idle()
-                sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
-                before = time.time()
-                profile_begin = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
-                start = time.perf_counter()
-                rows, errors, description, _ = client.query(sql)
-                elapsed = time.perf_counter() - start
-                profile_end = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
-                status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
-                prefix = OUT / ('q%d-r%d' % (q, round_id))
-                write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
-                      'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
-                      'profile_begin_ns': profile_begin, 'profile_end_ns': profile_end,
-                      'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None})
-                write(Path(str(prefix) + '-actual.json'), rows)
-                if description:
-                    Path(str(prefix) + '-description.hex').write_text(description.hex())
-                if CONFIG.get('trace') and not errors:
-                    write(Path(str(prefix) + '-explain.json'), collect_explain(client, sql))
-                print(q, round_id, status, elapsed, flush=True)
-            idle()
-            (P / ('lemo-round%d.done' % round_id)).write_text('complete')
+        if CONFIG.get('reusable_trace'):
+            started = False  # PG belongs to the control container until explicit cleanup.
+        else:
+            run_queries(client, query, P, CONFIG.get('queries', range(1, 100)))
     finally:
         if started:
             command(['python3', script, 'stop', front])
@@ -134,5 +156,6 @@ if __name__ == '__main__':
     try:
         main()
     except BaseException:
-        (P / 'harness-error').write_text(traceback.format_exc())
+        if len(sys.argv) == 1:
+            (P / 'harness-error').write_text(traceback.format_exc())
         raise

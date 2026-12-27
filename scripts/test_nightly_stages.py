@@ -507,6 +507,143 @@ class StageContracts(unittest.TestCase):
         write(directory / 'nightly-config.json', {'mode': 'lemo-single-round'})
         return directory
 
+    def test_pipeline_passes_exact_stage_outputs_and_can_skip_build(self):
+        root = Path('/fixture')
+        for prepared in (None, Path('/existing')):
+            args = parser().parse_args(['--deploy-only', '--nightly-pipeline', '--tpcds-trace', '64'])
+            args.nightly_prepared = prepared
+            with patch.object(stages, 'build_package', return_value=Path('/built')) as build, \
+                 patch.object(stages, 'install_deploy', return_value=Path('/installed')) as install, \
+                 patch.object(stages, 'test_deployment') as execute:
+                stages.run_pipeline(root, args)
+                self.assertEqual(build.call_count, int(prepared is None))
+                self.assertEqual(install.call_args.args[1].nightly_prepared, prepared or Path('/built'))
+                submitted = execute.call_args.args[1]
+                self.assertEqual(submitted.nightly_deployment, Path('/installed'))
+                self.assertEqual(submitted.tpcds_trace, [64])
+                self.assertFalse(submitted.submit_only)
+
+    def test_pipeline_rejects_ignored_options_before_installation(self):
+        from run_tests import main
+        for flags in (['--build-type', 'Debug'], ['--optimization', 'O0'], ['--spark-baseline', 'unused']):
+            with self.subTest(flags=flags), patch.object(stages, 'install_deploy') as install, \
+                 contextlib.redirect_stderr(io.StringIO()), patch.dict(os.environ, LEMO_TPCDS_REMOTE_CONFIG=''):
+                self.assertEqual(main(['--nightly', '--deploy-only', '--nightly-pipeline',
+                                       '--nightly-prepared', '/fixture', *flags]), 2)
+                install.assert_not_called()
+
+    def test_pipeline_releases_unconsumed_installation_on_submission_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-pipeline',
+                                        '--nightly-prepared', '/fixture'])
+            with patch.object(stages, 'install_deploy', return_value=directory), \
+                 patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease'):
+                create.return_value.cleanup.return_value = True
+                with self.assertRaisesRegex(ValueError, 'test mode differs'):
+                    stages.run_pipeline(root, args)
+                create.return_value.cleanup.assert_called_once()
+                create.return_value.execute.assert_not_called()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
+
+    def test_script_entrypoints_select_only_the_requested_stages(self):
+        import runpy
+        for script, flags, stage in (
+            ('run_nightly', ['--tpcds-trace', '64'], 'run_pipeline'),
+            ('submit_tests', ['--tpcds-trace', '64', '--nightly-deployment', '/fixture'], 'test_deployment'),
+            ('cleanup_deployment', ['--nightly-deployment', '/fixture'], 'test_deployment'),
+        ):
+            path = Path(__file__).with_name(script + '.py')
+            with self.subTest(script=script), patch.object(sys, 'argv', [str(path), *flags]), \
+                 patch.object(stages, stage) as call, patch.dict(os.environ, LEMO_TPCDS_REMOTE_CONFIG=''), \
+                 self.assertRaises(SystemExit) as result:
+                runpy.run_path(str(path), run_name='__main__')
+            self.assertEqual(result.exception.code, 0)
+            call.assert_called_once()
+            args = call.call_args.args[1]
+            self.assertEqual(args.cleanup_deployment, script == 'cleanup_deployment')
+            self.assertEqual(args.submit_only, script == 'submit_tests')
+            self.assertEqual(args.tpcds_trace, None if script == 'cleanup_deployment' else [64])
+
+    def test_trace_submission_runs_client_and_releases_only_oracle(self):
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = Deployment.__new__(Deployment)
+            deployment.directory = Path(temp) / 'submission'
+            deployment.directory.mkdir()
+            deployment.base = '/remote/session'
+            deployment.runtime = {'workload': ['control', 'worker'], 'mounts': [[deployment.base, '/work', False]]}
+            deployment.site = {'resources': {'spark_worker_cpus': '1-2'}, 'images': {'lemo': 'runtime'},
+                               'oracle_python': '/oracle'}
+            deployment.remote = Mock()
+            deployment.remote.run.side_effect = lambda cmd, **kw: b'archive' if cmd[0] == 'tar' else '123.00'
+            deployment.docker = Mock(return_value='trace')
+            deployment.wait = Mock()
+            deployment.cleanup = Mock(return_value=True)
+            deployment.owned = ['control', 'worker']
+            def launch(*args):
+                self.assertIn(('/remote/session/submissions/submission', '/work', False), args[5])
+                deployment.owned.append('oracle')
+                return 'oracle'
+            deployment.launch = launch
+            with patch('nightly_remote.extract_evidence'), patch('nightly_compare.assemble_lemo_once'):
+                deployment.submit_trace({'mode': 'lemo-trace', 'rounds': [0]})
+            self.assertEqual(deployment.base, '/remote/session')
+            self.assertEqual(deployment.owned, ['control', 'worker'])
+            self.assertEqual([call.args[0] for call in deployment.docker.call_args_list], ['exec', 'logs', 'logs'])
+            deployment.cleanup.assert_called_once_with(['oracle'])
+            self.assertEqual(deployment.wait.call_args.args[0], 'oracle.done')
+
+    def test_submit_and_release_are_independent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            submit = parser().parse_args(['--tpcds-lemo-once', '--submit-only', '--nightly-deployment', str(directory)])
+            cleanup = parser().parse_args(['--nightly', '--cleanup-deployment', '--nightly-deployment', str(directory)])
+            with patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease') as lease, \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}):
+                deployment = create.return_value
+                deployment.cleanup.return_value = True
+                stages.test_deployment(root, submit)
+                deployment.cleanup.assert_not_called()
+                lease.return_value.close.assert_called_once_with(handoff=True)
+                with self.assertRaisesRegex(ValueError, 'already been consumed'):
+                    stages.test_deployment(root, submit)
+                stages.test_deployment(root, cleanup)
+                deployment.execute.assert_called_once()
+                deployment.cleanup.assert_called_once()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
+
+    def test_repeated_trace_submissions_keep_services_and_separate_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode': 'lemo-trace', 'queries': [64], 'reusable_trace': True})
+            for name in ('source-manifest.json', 'resource-allocation.json', 'run.json'):
+                write(directory / name, {})
+            with patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease') as lease, \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}), \
+                 patch('nightly.resource_sampling.ResourceSampling'), patch('tpcds_trace.render_trace'):
+                deployment = create.return_value
+                outputs = []
+                for q in (64, 39, 64):
+                    args = parser().parse_args(['--submit-only', '--tpcds-trace', str(q), '--nightly-deployment', str(directory)])
+                    outputs.append(stages.test_deployment(root, args))
+                    self.assertEqual(read(directory / 'deployment.json')['status'], 'installed')
+                self.assertEqual(len(set(outputs)), 3)
+                self.assertEqual([read(d / 'run.json')['queries'] for d in outputs], [[64], [39], [64]])
+                self.assertEqual(deployment.submit_trace.call_count, 3)
+                deployment.install.assert_not_called()
+                deployment.cleanup.assert_not_called()
+                self.assertEqual(lease.return_value.close.call_count, 3)
+                deployment.submit_trace.side_effect = RuntimeError('client failed')
+                deployment.cleanup.return_value = True
+                with self.assertRaisesRegex(RuntimeError, 'client failed'):
+                    stages.test_deployment(root, args)
+                deployment.cleanup.assert_called_once()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'failed')
+
     def test_execution_consumes_installation_and_cleans_even_on_failure(self):
         for failed in (False, True):
             with self.subTest(failed=failed), tempfile.TemporaryDirectory() as temp:
