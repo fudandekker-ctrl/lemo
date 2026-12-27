@@ -1485,7 +1485,7 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂实现归既有 `lemo_catalyst_analysis` 的 `data_source_relation.cpp`，复用同处的 V2 columns→schema 元数据消费者；纯描述仍不反向链接 analysis 或查询执行，未新增模块依赖。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。
 
 
-`execution/datasources/v2/show_create_table_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 V2 角色、LeafExecNode 与 ResolvedTable；ddl_runtime 的 StringBuilder/Iterable[String] 只用于 private helper 的不透明临时引用签名，不实例化或留存于规划图，不新增模块、运行 API 或 JVM/serde 依赖。字段、十个 helper 及 mock 边界见 [ShowCreateTable owner](spark-plan.md#show-create-table-definition)。
+`execution/datasources/v2/show_create_table_exec.hpp/.cpp` 归 `lemo_spark_execution`。[ShowCreateTableExec](spark-plan.md#show-create-table-definition) 与 ResolvedTable 组合，保留输出属性和目标表。
 
 
 `execution/datasources/v2/show_functions_exec.hpp/.cpp` 归 `lemo_spark_execution`。它复用 Catalyst 会话注册表与 FunctionCatalog、既有 V2 命令结果和原生字符串结果运行时。CLI 的名称来自前端已支持的函数语法，见 [ShowFunctions 的两种入口](spark-plan.md#show-functions-definition)。
@@ -1494,15 +1494,13 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/show_namespaces_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，只消费原 SupportsNamespaces/CatalogPlugin 角色和 V2/LeafExecNode 单根组合；四字段受管持有，不新增目录状态、RPC、模块或 JVM/运行依赖。字段/复制/default、legacy 与 pattern 的待实现执行合同及 mock 边界见 [ShowNamespaces owner](spark-plan.md#show-namespaces-definition)。
 
 
-`execution/datasources/v2/show_tables_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，沿原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode 组合持有四字段；private helper 的 Identifier 仅为现有 connector 类型的瞬态参数，不新增模块、目录/临时视图状态、provider、RPC 或 JVM 依赖。接口、复制/default 与 run/isTempView mock 边界见 [ShowTables owner](spark-plan.md#show-tables-definition)。
+`execution/datasources/v2/show_tables_exec.hpp/.cpp` 归 `lemo_spark_execution`。[ShowTablesExec](spark-plan.md#show-tables-definition) 保存目录、命名空间、可选模式及输出属性。
 
 
-`execution/datasources/v2/show_tables_extended_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode，四字段中 pattern 为 String；private helper 的 catalogName/connector Identifier/Table 只为临时参数，不新增详情存储、分区/临时视图状态、模块、provider 或 JVM 依赖。定义与 run/getTableDetails mock 见 [ShowTablesExtended owner](spark-plan.md#show-tables-extended-definition)，源同文件分区 PP 不合并入此实现。
+`execution/datasources/v2/show_tables_extended_exec.hpp/.cpp` 归 `lemo_spark_execution`。[ShowTablesExtendedExec](spark-plan.md#show-tables-extended-definition) 保存目录、命名空间、必填模式及输出属性。
 
 Catalyst 的 [BatchWrite](catalyst-catalog.md#batch-write-definition) 仅表示逻辑计划中的提供方身份。
 
-
-`catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
 
 
 

@@ -76,7 +76,4 @@ size_t ShowTablesExtendedExec::parameter_hash() const {
 CollectedPlanResult::Ptr ShowTablesExtendedExec::run() const {
     throw std::logic_error("ShowTablesExtendedExec execution is not implemented (definition-only translation)");
 }
-std::string ShowTablesExtendedExec::get_table_details(const std::string &, std::shared_ptr<const catalyst::Identifier>, PlanningBorrow<const catalyst::Table>) const {
-    throw std::logic_error("ShowTablesExtendedExec getTableDetails is not implemented (definition-only translation)");
-}
 } // namespace lemo::execution::datasources::v2

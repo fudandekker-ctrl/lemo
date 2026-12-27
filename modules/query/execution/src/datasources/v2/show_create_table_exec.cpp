@@ -63,34 +63,4 @@ size_t ShowCreateTableExec::parameter_hash() const {
 CollectedPlanResult::Ptr ShowCreateTableExec::run() const {
     throw std::logic_error("ShowCreateTableExec execution is not implemented (definition-only translation)");
 }
-void ShowCreateTableExec::show_create_table(PlanningBorrow<const catalyst::ResolvedTable>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_create_table is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_data_columns(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_data_columns is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_using(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_using is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_options(Builder, const Options &) const {
-    throw std::logic_error("ShowCreateTableExec show_table_options is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_partitioning(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_partitioning is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_location(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_location is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_properties(PlanningBorrow<const catalyst::Table>, Builder, const Options &) const {
-    throw std::logic_error("ShowCreateTableExec show_table_properties is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_comment(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_comment is not implemented (definition-only translation)");
-}
-void ShowCreateTableExec::show_table_collation(PlanningBorrow<const catalyst::Table>, Builder) const {
-    throw std::logic_error("ShowCreateTableExec show_table_collation is not implemented (definition-only translation)");
-}
-std::string ShowCreateTableExec::concat_by_multi_lines(Strings) const {
-    throw std::logic_error("ShowCreateTableExec concat_by_multi_lines is not implemented (definition-only translation)");
-}
 } // namespace lemo::execution::datasources::v2

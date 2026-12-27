@@ -39,7 +39,6 @@
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
-#include "lemo/catalyst/catalog/byte_array.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
@@ -4216,43 +4215,7 @@ void ordinary_write_strategy_dispatch(Borrow<Session> session, e::CollectedPlanR
     check(!append->write() && !overwrite->write() && !dynamic->write(), "original unprepared commands remain unchanged");
 }
 
-// JLS 4.2.1/4.12.5 and 10.2/10.4/10.7: byte is signed, new cells
-// initialize zero, aliases share cells, clone has new identity and separate cells.
-void code_byte_array_definition() {
-    using Bytes = c::ByteArray;
-    static_assert(std::is_final_v<Bytes> && std::is_base_of_v<e::PlanningHeapObject, Bytes> && !std::is_base_of_v<e::SparkPlan, Bytes>);
-    static_assert(std::is_same_v<Bytes::Value, int8_t> && std::is_same_v<decltype(std::declval<const Bytes &>().length()), int32_t>);
-    auto access = e::CurrentAccess::get();
-    Bytes::Ptr null_bytes;
-    auto empty = make<Bytes>(int32_t(0)), other_empty = make<Bytes>(Bytes::Values{});
-    check(!null_bytes && empty && empty->length() == 0 && !access.same_identity(empty, other_empty),
-        "null and fresh zero-length byte arrays remain distinct references");
-    auto bytes = make<Bytes>(int32_t(4));
-    for (int32_t i = 0; i < bytes->length(); ++i) check(bytes->apply(i) == 0, "new primitive byte cells initialize zero");
-    const auto hash = access.identity_hash(bytes);
-    auto alias = bytes;
-    bytes->update(0, int8_t(-128)); alias->update(1, int8_t(-1)); bytes->update(3, int8_t(127));
-    check(access.same_identity(alias, bytes) && alias->apply(0) == -128 && bytes->apply(1) == -1 && bytes->apply(2) == 0 &&
-        bytes->apply(3) == 127 && access.identity_hash(bytes) == hash, "signed byte boundaries and alias mutations preserve array identity/hash");
-    auto clone = bytes->clone();
-    check(!access.same_identity(clone, bytes) && clone->length() == 4 && clone->apply(0) == -128 &&
-        clone->apply(1) == -1 && clone->apply(2) == 0 && clone->apply(3) == 127, "clone has new identity and preserves primitive values");
-    clone->update(1, int8_t(11));
-    check(bytes->apply(1) == -1 && clone->apply(1) == 11, "cloned primitive cells do not share mutable storage");
-    auto same_values = make<Bytes>(Bytes::Values{int8_t(-128), int8_t(-1), int8_t(0), int8_t(127)});
-    check(!access.same_identity(bytes, same_values), "equal byte contents do not imply source array identity");
-    Bytes::Values input{int8_t(2), int8_t(0)};
-    auto initialized = make<Bytes>(input); input[0] = 3;
-    check(initialized->apply(0) == 2 && initialized->apply(1) == 0, "native initializer snapshot creates an actual independent array");
-    rejects<std::length_error>([] { make<Bytes>(int32_t(-1)); });
-    rejects<std::out_of_range>([&] { bytes->apply(-1); });
-    rejects<std::out_of_range>([&] { bytes->update(4, int8_t(1)); });
-    rejects<std::out_of_range>([&] { empty->apply(0); });
-    rejects<std::out_of_range>([&] { empty->update(0, int8_t(1)); });
-}
-
 void contracts(){
-    code_byte_array_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);

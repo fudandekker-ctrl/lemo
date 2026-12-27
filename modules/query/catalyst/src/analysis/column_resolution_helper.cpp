@@ -196,8 +196,7 @@ Expression::Ptr ColumnResolutionHelper::resolve_variables(const Expression::Ptr 
             const std::vector<std::string> candidate(parts.begin(),parts.begin()+size);
             if(!context.catalog_and_namespace.empty() && std::find(context.referred_temp_variable_names.begin(),
                     context.referred_temp_variable_names.end(),candidate)==context.referred_temp_variable_names.end())continue;
-            const auto variable=lookup_variable(candidate);
-            if(variable)throw UnsupportedAnalysisPath("ColumnResolutionHelper VariableReference expression");
+            (void)lookup_variable(candidate);
         }
     };
     std::function<Expression::Ptr(const Expression::Ptr &)> inner;

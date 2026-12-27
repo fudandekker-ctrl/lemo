@@ -288,13 +288,13 @@ Epic `EPIC-OPERATORS` 以[算子迁移范围](../design/planning/spark-framework
 | 074 | 待讨论 | AtomicReplaceTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ReplaceTableExec.scala:58 | LeafV2CommandExec | **目录 provider 或命令接线待补。** **定义已翻译，run mock**；保留七字段、StagingTableCatalog 类型、eager tableProperties/commitMetrics，独立于普通 ReplaceTable；所需 staging 接口及全部重载已补，非空指标工厂仍明确 mock。stage/commit/abort 和原子发布未接，见[定义边界](#atomic-replace-table-definition)。； StagingTableCatalog 已有 stage_replace 和 stage_create_or_replace；仍需既有事务 owner 给出 staged commit 成功、失败或未知结果与 abort 的交接，不能把所有异常都当作可回滚。 OPERATOR-AtomicReplaceTableExec |
 | 075 | 方案成型 | SetCatalogAndNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/SetCatalogAndNamespaceExec.scala:27 | LeafV2CommandExec | **节点已接，生产策略待接。** 命令依次委托现有 CatalogManager 设置 catalog 和 namespace，保留 None 与 Some(empty) 的差异；默认生产选择仍待接。 新增断言未运行。见[执行边界](#set-catalog-and-namespace-definition)。  现有 CatalogManager setter 与选项顺序已接；当前生产 BoundCatalogManager 明确拒绝会话 catalog／namespace 修改。 OPERATOR-SetCatalogAndNamespaceExec |
 | 076 | 待讨论 | ShowColumnsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowColumnsExec.scala:28 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **两字段定义已翻译，run mock**；真实 V2CommandExec + LeafExecNode 单根组合，保留独立 output/ResolvedTable、复制/表达式和默认合同；所需四字段 ResolvedTable 及 create schema factory mock 见[定义边界](#show-columns-definition)。尚无命令结果或生产策略接线； 源列顺序可从 ResolvedTable 取得；需要输出 Schema 对齐的单列原生结果构造后才能交付。 OPERATOR-ShowColumnsExec |
-| 077 | 待讨论 | ShowCreateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowCreateTableExec.scala:36 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **两字段定义与十个 private helper 签名已翻译，run/helper mock**；独立 V2CommandExec + LeafExecNode，复用真实 ResolvedTable，保留复制、表达式及默认合同，见[定义边界](#show-create-table-definition)。尚未生成业务表 DDL 或安装生产命令； 除最终结果构造，仍需列注解、分区变换、表属性及 SerDe 的完整 DDL 格式化合同。 OPERATOR-ShowCreateTableExec |
+| 077 | 待讨论 | ShowCreateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowCreateTableExec.scala:36 | V2CommandExec, LeafExecNode | [计划节点](#show-create-table-definition)已定义，`run()` 明确拒绝执行。保留输出属性和 ResolvedTable，尚未生成表 DDL。 OPERATOR-ShowCreateTableExec |
 | 078 | 待讨论 | ShowFunctionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowFunctionsExec.scala:34 | V2CommandExec, LeafExecNode | 已实现[作用域、匹配与目录列举](#show-functions-definition)。需宿主提供相应注册表和目录，待编译和运行验证。OPERATOR-ShowFunctionsExec 看板说明待同步。 |
 | 079 | 方案成型 | ShowNamespacesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowNamespacesExec.scala:32 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **四字段定义已翻译，run mock**；真实 V2CommandExec + LeafExecNode，保留 SupportsNamespaces、原 namespace 和 Option pattern，见[定义边界](#show-namespaces-definition)。既有 metadata namespace RPC/CLI 能力独立，未接本节点的列表/legacy/过滤结果或生产策略； SupportsNamespaces 已提供分层枚举；待接 pattern 和按 SQL 结果合同保留多段 namespace 的输出。 OPERATOR-ShowNamespacesExec |
 | 080 | 待讨论 | ShowPartitionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowPartitionsExec.scala:33 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认Planner对应选择仍未安装；分区管理provider、原生命令结果构造及分区显示格式化未安装，run明确拒绝；未执行表操作。见[本批边界](#batch-pp-definitions-20261203)； 实际分区标识可通过 provider 获得；缺类型感知的分区值转义／路径表示及原生结果交接。 OPERATOR-ShowPartitionsExec |
 | 081 | 待讨论 | ShowTablePropertiesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablePropertiesExec.scala:27 | LeafV2CommandExec | **目录 provider 或命令接线待补。** **定义已翻译，run mock**；保留 output、实际 catalogTable、独立 tableName、Option propertyKey，None 与空键不同；输出、复制/表达式映射、相等/hash 保持四参数边界。属性读取、脱敏、保留键过滤、排序及结果行未实现，见[定义边界](#show-table-properties-definition)。； 表属性读取已具备；待接隐藏属性规则、指定键缺失行和对应原生结果列布局。 OPERATOR-ShowTablePropertiesExec |
-| 082 | 方案成型 | ShowTablesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExec.scala:32 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **四字段定义与 private isTempView 签名已翻译，run/helper mock**；真实 V2CommandExec + LeafExecNode，保留 TableCatalog/namespace/pattern，见[定义边界](#show-tables-definition)。既有 ListTables RPC/CLI 独立，未接本节点结果/临时标记或生产策略； 目录表列表接口已存在；仍需 Session 临时视图归属、pattern 及含 isTemporary 的原生输出。 OPERATOR-ShowTablesExec |
-| 083 | 待讨论 | ShowTablesExtendedExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExtendedExec.scala:39 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **四字段定义与 private getTableDetails 签名已翻译，run/helper mock**；独立 V2CommandExec + LeafExecNode，pattern 为必填 String，见[定义边界](#show-tables-extended-definition)。持久表详情/追加临时视图与格式化未接；同文件 ShowTablePartitionExec 仍独立未实现； 需要同一快照下的表详情与临时视图识别，以及预计的四列原生描述结果。 OPERATOR-ShowTablesExtendedExec |
+| 082 | 方案成型 | ShowTablesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExec.scala:32 | V2CommandExec, LeafExecNode | [计划节点](#show-tables-definition)已定义，`run()` 明确拒绝执行。保留可选的 pattern。Spark SQL CLI 独立处理 SHOW TABLES。 OPERATOR-ShowTablesExec |
+| 083 | 待讨论 | ShowTablesExtendedExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExtendedExec.scala:39 | V2CommandExec, LeafExecNode | [计划节点](#show-tables-extended-definition)已定义，`run()` 明确拒绝执行。pattern 为必填字符串。表详情和临时视图列表尚未接入。 OPERATOR-ShowTablesExtendedExec |
 | 084 | 待讨论 | ShowTablePartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExtendedExec.scala:130 | V2CommandExec, LeafExecNode | **目录 provider 或命令接线待补。** **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。默认Planner对应选择仍未安装；分区管理provider、原生命令结果构造及分区显示格式化未安装，run明确拒绝；未执行表操作。见[本批边界](#batch-pp-definitions-20261203)； 待确定 ResolvedPartitionSpec 到实际目录分区详情的读取、格式化和结果所有权。 OPERATOR-ShowTablePartitionExec |
 | 085 | 待讨论 | TruncatePartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/TruncatePartitionExec.scala:29 | LeafV2CommandExec | **目录 provider 或命令接线待补。** 已写实际catalog委托控制流程、原子性门禁、条件缓存刷新及副作用前typed-empty结果。 真实catalog provider、默认策略、完整分区值错误文本及运行验收尚未完成。 **未编译/测试**；见[行为批次](#basic-pp-behavior-20261203)； 完整分区直接 truncate，部分分区仅原子 provider；已复核 false 不刷新。剩余真实 provider 与分派。 OPERATOR-TruncatePartitionExec |
 | 086 | 方案成型 | TruncateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/TruncateTableExec.scala:27 | LeafV2CommandExec | **节点已接，生产策略待接。** 命令调用已绑定 TruncatableTable，只在 provider 返回 true 时刷新缓存，正常返回原生空结果。生产原子清空能力和策略仍待接。 新增断言未运行。见[执行边界](#truncate-table-definition)。  已复核正／负布尔分支和只刷新成功变更的原合同；生产原子清空能力仍由实际表 provider 决定。 OPERATOR-TruncateTableExec |
@@ -2788,7 +2788,7 @@ output 是实际命令结果描述，producedAttributes 为 outputSet；表达�
 
 
 <a id="show-create-table-definition"></a>
-## ShowCreateTableExec：独立 DDL 展示节点（定义完成，run/格式化 helper mock）
+## ShowCreateTableExec 的 DDL 展示计划
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShowCreateTableExec.scala 全文、ShowCreateTableSuite 的 CTAS/simple/multi-partition/特殊标识符/嵌套 NOT NULL/comment 用例，以及 ShowCreateTableSuiteBase 的 SPARK-36012、SPARK-24911、SPARK-37494 和 schema/CTAS/属性案例。上述 JVM 测试只作格式化边界取证，本轮未运行。
 
@@ -2796,13 +2796,11 @@ output 是实际命令结果描述，producedAttributes 为 outputSet；表达�
 
 output 是唯一表达式参数，producedAttributes 为 outputSet，references 扣除自产属性；继承 row-based、UnknownPartitioning(0)、空 ordering/metrics/孩子要求。复制保留实际 native Session 与非 child ResolvedTable，重建自身类型和冷的 V2 成功结果缓存；Session 不进入两字段 case key。ResolvedTable 按逻辑结构而非节点地址比较，输出属性按源顺序/重复比较，具体 ShowCreateTable 与相同字段的 ShowColumns 仍是不同节点。mapExpressions 只改命令结果描述，保持原逻辑表元信息。
 
-源十个 private 方法均保留各自名称、参数顺序和返回类型：showCreateTable、showTableDataColumns、showTableUsing、showTableOptions、showTablePartitioning、showTableLocation、showTableProperties、showTableComment、showTableCollation、concatByMultiLines。原 StringBuilder 与 Iterable[String] 仅作 ddl_runtime 下的不透明临时名义类型，以 shared_ptr 保留可空/可别名的对象引用签名；没有定义对象内容、构造实例、迭代/写操作或在 PP 保存这类 payload。options 参数沿既有 native TableCatalog 字符串 map 域作只读临时值；不新增规划 native qualification、通用对象桥、序列化或 JVM 依赖。源 private 辅助方法没有改为公共生产接口。
-
-[实现](../../modules/query/execution/src/datasources/v2/show_create_table_exec.cpp)的 protected run 及全部 private helper 都明确抛 definition-only 未实现错误，在 StringBuilder 实例化、provider 列/属性/partitioning、原始 schema/DDL、SQLConf 格式化、UTF8String 或结果行构造之前拒绝。没有返回伪 CREATE 字符串或成功空行，也不复用 PG lemo_source_ddl：后者只重建 PG 映射，不等于源业务表 DDL。继承的实际 Session 作用域与失败不缓存合同沿 V2 owner，不因 mock 而跳过或复制其状态。
+[执行入口](../../modules/query/execution/src/datasources/v2/show_create_table_exec.cpp) `run()` 在访问目录或生成 DDL 前抛出未实现错误。PG 的 `lemo_source_ddl` 只重建 PG 映射。会话作用域与失败处理遵循 [V2 命令合同](#v2-command-composition)。
 
 后续运行需保留源次序与规则：CREATE 名称后先数据列/getRawSchema/toDDL 与 USING，再提取 option. 前缀，依次 options、partitioning/bucket、comment、collation、location、properties。options/properties 需按 conf.redactOptions 和键序输出并转义单引号；properties 排除保留键、option. 键和已提取 options 同名键。bucket transform 的兼容显示包括 CLUSTERED/SORTED/INTO BUCKETS；managed location 为 true（不区分大小写）时不显示 LOCATION。源 concatByMultiLines 的换行/缩进和空 iterable 规则也尚未实现。这里是已核源码的待实现合同，不是已具备格式化能力。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增实际双角色/唯一根、独立类型、两字段相等/hash/复制、非 child 持有、表达式隔离/类型拒绝、默认属性、Session 不入 key、空/重复输出及两次精确 mock 拒绝且 provider 无读取的断言。十个私有签名由静态源码审查核对，未用假 builder/iterable 或私有访问后门执行它们。C++ 未编译/未运行，模板实例化、GC、所有 DDL/脱敏/资源/SQL 运行和生产策略/COMMAND 均未验证或安装；静态脚本与独立 review 的证据单独报告。四个自定义 PP 与其它待决保持原范围。
+[命令测试](../../modules/query/execution/tests/command_exec_test.cpp)覆盖两字段的相等性、复制和输出改写，并检查重复执行时仍明确报错且不读取目录。
 
 
 <a id="show-functions-definition"></a>
@@ -2849,7 +2847,7 @@ output 是唯一表达式参数，producedAttributes 为 outputSet，references 
 
 
 <a id="show-tables-definition"></a>
-## ShowTablesExec：表列表与临时标记描述（定义完成，run/isTempView mock）
+## ShowTablesExec 的表列表计划
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShowTablesExec.scala 全文、TableCatalog.java 的 CatalogPlugin 超类型/listTables 合同，以及 ShowTablesSuite/ShowTablesSuiteBase 的已有表、pattern、current catalog/namespace、SPARK-34560 属性身份、USE、缺 namespace 和 V2 多级/空 namespace 用例。相邻 extended/temp-view suite 内容只用于辨别其他节点范围，不代表 ShowTableExtended 或临时视图机制迁移；上游测试未执行。
 
@@ -2857,15 +2855,15 @@ output 是唯一表达式参数，producedAttributes 为 outputSet，references 
 
 只有 output 进入表达式映射；producedAttributes 为 outputSet，references 扣除自产属性。row-based、UnknownPartitioning(0)、空 ordering/metrics/孩子要求沿源默认。clone 保留四字段及实际 native Session、新建冷 V2 状态，Session 不入源 case key；catalog 按现有服务身份，其他字段按序列/属性结构或 Option 值比较/hash。同名不同服务不合并，typed 输出重写不改 catalog/namespace/pattern。原 native graph null、字符串序列/Option 与诊断/JSON/hash 表示边界保持，不宣称任意 JVM equals/反射或逐字显示支持。
 
-[实现](../../modules/query/execution/src/datasources/v2/show_tables_exec.cpp)保留 protected run 和 private isTempView(Identifier, TableCatalog): Boolean。私有 Identifier 沿既有 connector Identifier 的临时 shared_ptr 引用域，不缩成 TableIdentifier、短名字符串，也未增加持久字段或 native qualification。两个函数体都明确抛 definition-only 错误，在 listTables、过滤、命名空间引用、session catalog/临时视图查询或行转换之前拒绝；非 session catalog 也不以返回假 false 声称临时判断已实现。继承的实际 Session 作用域和失败不缓存沿[公共 V2 owner](#v2-command-composition)保持。
+[执行入口](../../modules/query/execution/src/datasources/v2/show_tables_exec.cpp) `run()` 在列举表或判断临时视图前抛出未实现错误。[Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 通过独立的 `show_tables` 处理已配置的来源与会话视图。
 
 待实现的源行为：调用 catalog.listTables(namespace.toArray)，对每个返回 Identifier 的**短名**按 Some(pattern) 过滤，None 不调用过滤；匹配项依次用返回 Identifier 自身 namespace 的 NamespaceHelper.quoted、原短名和 isTempView 组成结果，不能用请求 namespace 冒充返回值。保留 provider 原序，无额外排序/去重；未匹配项不转换行或调用临时判断。isTempView 先用 CatalogV2Util.isSessionCatalog 判断传入 catalog，只在该分支以 ident.namespace + ident.name 的原分段序列查询 SessionCatalog.isTempView，否则返回 false。这些 provider/过滤/引用/临时标记/行结果及错误处理都未实现或认证，不把三列属性描述当执行结果。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增准确角色/唯一根、四字段独立键/clone/hash、原 namespace、None/空/star、typed 输出改写且保留 BOOLEAN 类型、Session 非 key、默认属性及空/重复输出。两种 catalog 名下空 root 描述均重复精确 mock 拒绝，沿既有 metadata-only 目录夹具调用计数检查不 name/list/load，未消费其空列表来证明业务结果，也没有测试私有访问后门。C++ 未编译/未运行；模板、GC、私有临时判断、provider/pattern、SQL/COMMAND/策略和 BoundCatalogManager 生产装配仍缺运行证据。旧 metadata ListTables RPC/CLI 只是独立底座，四个自定义 PP 与其他待决未变。
+[命令测试](../../modules/query/execution/tests/command_exec_test.cpp)覆盖可选模式、命名空间、复制和输出类型，并检查重复执行时仍明确报错且不读取目录。
 
 
 <a id="show-tables-extended-definition"></a>
-## ShowTablesExtendedExec：无分区选择的扩展列表（定义完成，run/getTableDetails mock）
+## ShowTablesExtendedExec 的扩展表列表计划
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShowTablesExtendedExec.scala:39–124、TableCatalog.java，以及 ShowTablesSuiteBase 的缺 namespace、无匹配表、multi tables 扩展信息及 local/global temp-view 案例。读取同源文件 ShowTablePartitionExec 部分用于明确分区分支边界，没有在本节点增加 partSpec/table 字段，也没有将同文件两个 PP 合并。源 suite 中分区失败等案例不算本轮已翻译/运行能力，上游测试未执行。
 
@@ -2873,13 +2871,13 @@ output 是唯一表达式参数，producedAttributes 为 outputSet，references 
 
 只有 output 是表达式参数，producedAttributes 为 outputSet，references 扣除自产属性；row-based、UnknownPartitioning(0)、空排序/metrics/孩子要求沿源默认。四字段分别参加相等/hash，catalog 按既有服务身份，原 namespace/pattern 与属性结构按值/顺序比较。clone 重建自身类型和冷 V2 状态，保留实际 Session 与四字段；typed mapExpressions 只改输出描述，不改目标/namespace/pattern 或强制运行四列 schema。native 字符串/graph null/诊断和 hash 的既有表示边界不因本节点扩大为任意 JVM equals、反射或逐字兼容。
 
-[实现](../../modules/query/execution/src/datasources/v2/show_tables_extended_exec.cpp)保留 protected run 与 private getTableDetails(catalogName: String, identifier: Identifier, table: Table): String。三个参数各自完整保留，Identifier 仅为既有 connector 类型的临时 shared_ptr 引用，Table 为受管借用；没有新增持久 Table/Identifier/详情 map 字段或通用 native qualification。两个函数体都明确抛 definition-only 错误，在列表、过滤、loadTable、属性/schema/分区查询、Session listTempViews、redaction、文本或结果构造之前拒绝。V2 实际 Session 作用域/失败不缓存保持[公共 owner](#v2-command-composition)合同。
+[执行入口](../../modules/query/execution/src/datasources/v2/show_tables_extended_exec.cpp) `run()` 在读取表详情、列举临时视图或构造结果前抛出未实现错误。会话作用域与失败处理遵循 [V2 命令合同](#v2-command-composition)。
 
 待实现的源次序：先 listTables(namespace)，以必填 pattern 过滤返回的短名，只为匹配项 loadTable/getTableDetails；持久项输出返回 Identifier 的 quoted namespace、短名、false、详情加换行。之后取 SessionCatalog.listTempViews，只有 namespace 恰有一段时将该段作为 db，否则传空字符串；此阶段不以目标是否 session catalog 为门禁，不能复用普通 ShowTables.isTempView 分支代替。临时项用其 CatalogTable 的 database（缺省空）、table、true、simpleString 加换行，追加在持久项之后，无新增统一排序/去重。
 
-getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存在性**选择 Type、非 external 保留属性、脱敏且排除保留键并排序的普通属性、partition provider/quoted columns、schema.treeString。LinkedHashMap 插入顺序、属性的源拼接层次、空值标签规则及最终换行文本均未实现，不擅自整理成另一种展示格式。SupportsPartitionManagement 查询、SessionCatalog.listTempViews 及完整格式化接口也没有因私有签名存在而宣称接通。既有 describe/CLI 结果不是本 PP 的信息文本或临时视图列表。
+getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存在性**选择 Type、非 external 保留属性、脱敏且排除保留键并排序的普通属性、partition provider/quoted columns、schema.treeString。LinkedHashMap 插入顺序、属性的源拼接层次、空值标签规则及最终换行文本均未实现，不擅自整理成另一种展示格式。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补准确双角色/唯一根/独立类型、pattern getter 的 String 类型、四字段独立键/clone/hash、原 namespace/空与星号区别、typed 输出改写保留 BOOLEAN、Session 非 key、默认属性和空/重复输出。root/nested/空 pattern 的多次精确 mock 与目录计数核对无 name/list/load，未消费 metadata stub 空列表证明结果。私有详情签名按固定源静态核查，不为测试开放访问后门。C++ 未编译/未运行；模板、GC、provider/详情/临时视图、SQL/策略/COMMAND 与 BoundCatalogManager 接线均未认证。同文件 ShowTablePartitionExec 及 ResolvedPartitionSpec/分区管理域仍在独立剩余范围，四个自定义 PP 和其他待决未改变。
+[命令测试](../../modules/query/execution/tests/command_exec_test.cpp)覆盖必填模式、命名空间、复制和输出类型，并检查重复执行时仍明确报错且不读取目录。
 
 <a id="batch-write-prerequisite"></a>
 ## 批写提供方身份
@@ -2907,17 +2905,9 @@ Spark/JVM 代码生成不属于当前执行职责；该专属节点/接口及测
 旧具体扫描节点已退出，专属公共基类、显示 mock 及描述夹具一并删除，不再保留旧扫描执行框架。批处理扫描、RDD 和准备阶段的流式输入拒绝仍沿各自合同保留。本次未编译、未运行测试。
 
 <a id="code-byte-array-definition"></a>
-## R/Arrow PP 所需的 Array[Byte] 字段域（已补，消费者未接）
+## R/Arrow 专用字节数组（范围外）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` objects.scala 的 MapPartitionsInRWithArrowExec、FlatMapGroupsInRExec、FlatMapGroupsInRWithArrowExec 字段都明确为 func/packageNames: Array[Byte]，不是 Seq[Byte]、String 或按内容比较的值 vector。这里仅补必要数组域，不计为新增 PP，也不宣称以上 R 节点已经完成。
-
-[ByteArray](../../modules/query/catalyst/include/lemo/catalyst/catalog/byte_array.hpp)复用既有受管 MetadataArray<int8_t>，共享模板只新增 exact int8_t 的无图标量 store 分支，不放开任意 native 对象资格。新建长度为 signed Int，零长度仍有独立对象身份，负长度/越界拒绝；字节为 signed 8-bit，初值零。固定长度、别名共享可变槽、clone 新数组/独立字节槽和对象身份遵循 [JLS 10.2/10.4/10.7](https://docs.oracle.com/javase/specs/jls/se17/html/jls-10.html)，signed byte 与零初值依 [JLS 4.2.1/4.12.5](https://docs.oracle.com/javase/specs/jls/se17/html/jls-4.html)。JLS10.7-1 的 clone 后修改不影响原槽示例已核读；未运行 JVM/Scala/R 上游测试。
-
-字段使用 ByteArray::Ptr 的受管引用；null 数组与新空数组分别表示，字段相等/hash 使用已有 PlanningBorrow/CurrentAccess 的对象身份，不能调用用于其他 TableChange 合同的按内容 array_equal/array_hash。Native Values initializer 仅用于新建数组时拷入数值，不暴露 resize 或共享 vector 存储；后续 PP 接口必须持同一数组引用，不在构造/复制时静默重建数组。clone 保留元素值但不保留数组对象身份，修改内容不改变该数组身份/hash。native length_error/out_of_range、hash 数值和显式 owner/frame 是既有语言/生命周期适配，不声称 JVM 异常类、反射、Serializable 或 Scala Array 集合库全部已实现。
-
-这些字节仅为 opaque 函数/包元信息，容许 0、负值及所有 Byte 位值，不解析或执行代码，不将其用于 SQL ARRAY、InternalRow、通用 SQL 值或传输 codec，也不新增 NativeQualification、任务资源或协议。原 MetadataArray 的字符串/受管描述对象路径保持不变。
-
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增准确类型、null/空与新对象、零初始化、signed 边界、别名更新/身份 hash 不变、clone/相同内容异身份、initializer 独立拷入、负长度及两端索引的定义断言，预期来自上述独立规格与源字段。C++ 未编译/运行，GC/运行行为尚未认证。Array[Broadcast[Object]]、R/Arrow 具体 PP、PythonFunction/AnyRef 等引用域及 runner/真正代码/包内容处理仍未完成；四处自定义 PP 和其他待决不变。
+[R 和 Arrow 批处理算子](../design/README.md#函数执行范围)已退出产品范围。其专用字节数组及测试已移除。TableChange 继续使用字符串数组和命名引用数组。
 
 <a id="code-and-comment-definition"></a>
 ## CodeAndComment：WholeStage codegen 的代码元信息（范围外，已移除）

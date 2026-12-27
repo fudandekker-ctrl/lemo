@@ -50,7 +50,6 @@ protected:
     size_t parameter_hash() const override;
     CollectedPlanResult::Ptr run() const override;
 private:
-    std::string get_table_details(const std::string &, std::shared_ptr<const catalyst::Identifier>, PlanningBorrow<const catalyst::Table>) const;
     const Fields fields_;
 };
 } // namespace lemo::execution::datasources::v2

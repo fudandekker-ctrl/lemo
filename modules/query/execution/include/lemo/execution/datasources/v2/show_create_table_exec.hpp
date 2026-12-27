@@ -19,9 +19,6 @@
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 namespace lemo::execution::datasources::v2 {
-// Nominal transient source StringBuilder and Iterable[String] reference domains.
-// No instances/operations or persistent planning payload are supplied here.
-namespace ddl_runtime { class StringBuilder; class StringIterable; }
 class ShowCreateTableExec final : public V2CommandExecNode<LeafExecNode> {
     using Shape = V2CommandExecNode<LeafExecNode>;
     using StoredOutput = std::vector<cppgc::Member<const catalyst::Attribute>>;
@@ -50,19 +47,6 @@ protected:
     size_t parameter_hash() const override;
     CollectedPlanResult::Ptr run() const override;
 private:
-    using Builder = std::shared_ptr<ddl_runtime::StringBuilder>;
-    using Strings = std::shared_ptr<ddl_runtime::StringIterable>;
-    using Options = catalyst::TableCatalog::Properties;
-    void show_create_table(PlanningBorrow<const catalyst::ResolvedTable>, Builder) const;
-    void show_table_data_columns(PlanningBorrow<const catalyst::Table>, Builder) const;
-    void show_table_using(PlanningBorrow<const catalyst::Table>, Builder) const;
-    void show_table_options(Builder, const Options &) const;
-    void show_table_partitioning(PlanningBorrow<const catalyst::Table>, Builder) const;
-    void show_table_location(PlanningBorrow<const catalyst::Table>, Builder) const;
-    void show_table_properties(PlanningBorrow<const catalyst::Table>, Builder, const Options &) const;
-    void show_table_comment(PlanningBorrow<const catalyst::Table>, Builder) const;
-    void show_table_collation(PlanningBorrow<const catalyst::Table>, Builder) const;
-    std::string concat_by_multi_lines(Strings) const;
     const Fields fields_;
 };
 } // namespace lemo::execution::datasources::v2

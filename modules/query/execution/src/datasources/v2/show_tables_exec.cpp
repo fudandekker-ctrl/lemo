@@ -77,7 +77,4 @@ size_t ShowTablesExec::parameter_hash() const {
 CollectedPlanResult::Ptr ShowTablesExec::run() const {
     throw std::logic_error("ShowTablesExec execution is not implemented (definition-only translation)");
 }
-bool ShowTablesExec::is_temp_view(std::shared_ptr<const catalyst::Identifier>, PlanningBorrow<const catalyst::TableCatalog>) const {
-    throw std::logic_error("ShowTablesExec isTempView is not implemented (definition-only translation)");
-}
 } // namespace lemo::execution::datasources::v2

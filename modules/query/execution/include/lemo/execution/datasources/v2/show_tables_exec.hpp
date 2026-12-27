@@ -50,7 +50,6 @@ protected:
     size_t parameter_hash() const override;
     CollectedPlanResult::Ptr run() const override;
 private:
-    bool is_temp_view(std::shared_ptr<const catalyst::Identifier>, PlanningBorrow<const catalyst::TableCatalog>) const;
     const Fields fields_;
 };
 } // namespace lemo::execution::datasources::v2
