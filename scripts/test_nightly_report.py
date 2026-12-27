@@ -1388,12 +1388,12 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import Mock, patch
         with patch.object(Path, 'read_text', return_value=json.dumps({'master_endpoint': 'fixture'})):
             client = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
-        start = client['start_frontend']
+        from nightly.trace_services import start_frontend
         command = Mock(side_effect=[RuntimeError('starting'), 'header', 'header\n' + 'a b c d alive 0 0\n' * 2, ''])
         with tempfile.TemporaryDirectory() as directory, patch('time.sleep'), \
-             patch.dict(start.__globals__, command=command, FRONT=Path(directory)):
+             patch.dict(client['idle'].__globals__, command=command, FRONT=Path(directory)):
             front = Path(directory)
-            start(['pg'], front)
+            start_frontend(['pg'], front, command, ['bin', 'cluster-members', 'fixture'], client['idle'])
             self.assertEqual([call.args[0][1] for call in command.call_args_list], ['cluster-members'] * 3 + ['start'])
             (front / 'logs').mkdir()
             first = front / 'logs/pg-1.log'

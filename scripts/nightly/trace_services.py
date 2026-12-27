@@ -2,6 +2,22 @@
 import hashlib
 import json
 import sys
+import time
+
+
+def start_frontend(launcher, front, command, members, idle):
+    # Restoring the PG projection requires a live Master and registered Workers.
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            command(members)
+            break
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.5)
+    idle()
+    command([*launcher, 'start', front])
 
 
 def refresh_module(front, release):
@@ -20,7 +36,7 @@ def refresh_module(front, release):
 
 def main(action):
     sys.path.insert(0, '/work/source/scripts')
-    from nightly.lemo_client import P, CONFIG, BINARY, command, idle, connect, start_frontend
+    from nightly.lemo_client import P, CONFIG, MASTER, BINARY, command, idle, connect
     front = P / 'worker/frontend'
     launcher = ['python3', P / 'release/modules/frontend/postgres/runtime/pg_frontend.py']
     if action == 'stop':
@@ -28,7 +44,7 @@ def main(action):
         return
     if action == 'restart':
         refresh_module(front, P / 'release')
-        start_frontend(launcher, front)
+        start_frontend(launcher, front, command, [BINARY, 'cluster-members', MASTER], idle)
     elif action != 'inspect':
         raise ValueError('unknown trace operation')
     idle()

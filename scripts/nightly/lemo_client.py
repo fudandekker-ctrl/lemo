@@ -99,21 +99,6 @@ def connect():
     return client, query
 
 
-def start_frontend(launcher, front):
-    # Restoring the PG projection requires a live Master and registered Workers.
-    deadline = time.monotonic() + 90
-    while True:
-        try:
-            command([BINARY, 'cluster-members', MASTER])
-            break
-        except RuntimeError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(.5)
-    idle()
-    command([*launcher, 'start', front])
-
-
 def trace_offsets():
     return {path: path.stat().st_size for path in (FRONT / 'logs').glob('pg-*.log')}
 
@@ -157,7 +142,8 @@ def main():
              '--frontend-pg-port', '56058', '--frontend-pg-listen-address', '', '--frontend-pg-password-file', password, '--frontend-pg-local-auth-method', 'trust'])
     started = False
     try:
-        start_frontend(['python3', script], front)
+        from nightly.trace_services import start_frontend
+        start_frontend(['python3', script], front, command, [BINARY, 'cluster-members', MASTER], idle)
         started = True
         idle()
         from nightly.iceberg_sql import initialize
