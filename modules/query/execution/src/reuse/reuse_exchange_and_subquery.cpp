@@ -25,6 +25,7 @@
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -150,7 +151,11 @@ bool unsafe_scalar_expression(const c::Expression::Ptr &expression) {
 // A canonical match is useful only for a pure computation with a fixed input.
 // In particular, exclude dynamic filters, nested plans, metrics, LIMIT/sample,
 // adaptive stages and opaque leaves. BatchScan equality requires the same Batch.
-bool fixed_scalar_input(const SparkPlan::Ptr &node) {
+bool fixed_scalar_input(const SparkPlan::Ptr &node, bool staged_scans = false) {
+    if (staged_scans) {
+        if (const auto *stage = dynamic_cast<const adaptive::ShuffleQueryStageExec *>(&*node))
+            return stage->is_materialized() && fixed_scalar_input(stage->shuffle());
+    }
     if (const auto *scan = dynamic_cast<const datasources::v2::BatchScanExec *>(&*node))
         return scan->runtime_filters().empty();
     if (const auto *range = dynamic_cast<const RangeExec *>(&*node))
@@ -174,7 +179,7 @@ bool fixed_scalar_input(const SparkPlan::Ptr &node) {
             !dynamic_cast<const exchange::BroadcastExchangeExec *>(op)) return false;
     for (const auto &expression : node->expressions())
         if (expression->exists(unsafe_scalar_expression)) return false;
-    for (const auto &child : node->children()) if (!fixed_scalar_input(child)) return false;
+    for (const auto &child : node->children()) if (!fixed_scalar_input(child, staged_scans)) return false;
     return true;
 }
 
@@ -283,9 +288,9 @@ SparkPlan::Ptr reuse_native_broadcast(PlanningOwnerAccess &access, SparkPlan::Pt
 // fixed partition. Keep the very same stream root (and therefore the same
 // execution RDD) and restore reader ExprIds *above* the join. An alias under
 // the join would create two different narrow region roots.
-using ProbeInputs = std::unordered_map<SparkPlan::Ptr, SparkPlan::Ptr, PlanHash, PlanEqual>;
+using PlanProducers = std::unordered_map<SparkPlan::Ptr, SparkPlan::Ptr, PlanHash, PlanEqual>;
 
-SparkPlan::Ptr reuse_fixed_probe(PlanningOwnerAccess &access, Shuffle writer, ProbeInputs &inputs) {
+SparkPlan::Ptr reuse_fixed_probe(PlanningOwnerAccess &access, Shuffle writer, PlanProducers &inputs) {
     if (writer->shuffle_origin() != exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
             !access.cast<const c::HashPartitioning>(writer->output_partitioning()) ||
             writer->advisory_partition_size()) return {};
@@ -365,6 +370,46 @@ bool fixed_merge_scan(PlanningOwnerAccess &access, Shuffle occurrence) {
     return true;
 }
 
+// Keep Partial's opaque state slots and their Final consumer together. Only
+// ordinary result columns can be rebound at the second occurrence.
+SparkPlan::Ptr reuse_grouped_join(PlanningOwnerAccess &access, SparkPlan::Ptr node, PlanProducers &producers) {
+    using Hash = aggregate::HashAggregateExec;
+    const auto final = access.cast<const Hash>(node);
+    if (!final || final->grouping_expressions().empty() || final->aggregate_expressions().empty()) return {};
+    const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(final->child());
+    if (!shuffle || shuffle->shuffle_origin() != exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+            shuffle->advisory_partition_size() || !access.cast<const c::HashPartitioning>(shuffle->output_partitioning())) return {};
+    const auto partial = access.cast<const Hash>(shuffle->child());
+    if (!partial || partial->required_child_distribution_expressions() ||
+            partial->aggregate_expressions().size() != final->aggregate_expressions().size()) return {};
+    const auto project = access.cast<const ProjectExec>(partial->child());
+    const auto join = access.cast<const joins::SortMergeJoinExec>(project ? project->child() : partial->child());
+    if (!join || join->is_skew_join() || join->condition() || !access.cast<const c::Inner>(join->join_type())) return {};
+    for (const auto &side : join->children()) {
+        const auto sort = access.cast<const SortExec>(side);
+        if (!sort || sort->global()) return {};
+        const auto view = access.cast<const ProjectExec>(sort->child());
+        if (view && !view->get_tag_value(ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) return {};
+        const auto input = view ? view->child() : sort->child();
+        const auto stage = access.cast<const adaptive::ShuffleQueryStageExec>(input);
+        const auto scan = access.cast<const exchange::ShuffleExchangeExec>(stage ? stage->shuffle() : input);
+        if (!requirements_occurrence(access, scan) || !fixed_merge_scan(access, scan)) return {};
+    }
+    for (const auto &call : final->aggregate_expressions())
+        if (call->mode() != c::AggregateMode::Final || call->is_distinct()) return {};
+    for (const auto &call : partial->aggregate_expressions())
+        if (call->mode() != c::AggregateMode::Partial || call->is_distinct()) return {};
+    if (node->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION) ||
+            !node->deterministic() || !fixed_scalar_input(node, true)) return {};
+    const auto producer = producers.emplace(node->canonicalized(), node).first->second;
+    if (producer == node || !node->logical_link()) return {};
+    const auto occurrence = alias_output(access, producer, node);
+    if (!occurrence) return {};
+    occurrence->set_tag_value(SparkPlan::LOGICAL_PLAN_TAG, node->logical_link());
+    occurrence->set_tag_value(ReuseExchangeAndSubquery::NATIVE_GROUPED_JOIN_OCCURRENCE, true);
+    return occurrence;
+}
+
 SparkPlan::Ptr reuse_native_merge_inputs(PlanningOwnerAccess &access, SparkPlan::Ptr node,
         JoinProducers &semi_producers, JoinProducers &aggregate_producers, JoinProducers &scan_producers) {
     const auto join = access.cast<const joins::SortMergeJoinExec>(node);
@@ -440,26 +485,31 @@ SparkPlan::Ptr reuse_native_join_shuffle(PlanningOwnerAccess &access, SparkPlan:
 }
 
 }
-SparkPlan::Ptr ReuseExchangeAndSubquery::reuse_native_broadcasts(const Ptr &plan) const {
+SparkPlan::Ptr ReuseExchangeAndSubquery::reuse_native_join_subplans(const Ptr &plan, bool grouped_only) const {
     if (!fields_.get<2>() || !exchange_reuse_enabled()) return plan;
     // Run after redundant occurrence cleanup. A retained view must reference
     // a surviving producer, and revisiting a shared shuffle must not copy it.
     auto access = c::CurrentAccess::get();
     // Leave range-stage replanning and its broadcast materializations to AQE.
-    if (plan->exists([&](const Ptr &node) {
-            const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(node);
-            return shuffle && access.cast<const c::RangePartitioning>(shuffle->output_partitioning());
-        })) return plan;
+    const bool skip_broadcast = grouped_only || plan->exists([&](const Ptr &node) {
+        const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(node);
+        return shuffle && access.cast<const c::RangePartitioning>(shuffle->output_partitioning());
+    });
     BroadcastProducers producers;
-    ProbeInputs probes;
+    PlanProducers probes, grouped_joins;
     std::unordered_map<const SparkPlan *, Ptr> visited;
     const auto visit = [&](const auto &self, const Ptr &node) -> Ptr {
         if (!node->tree_pattern_bits().contains_pattern(c::TreePattern::EXCHANGE)) return node;
         if (const auto it = visited.find(&*node); it != visited.end()) return it->second;
         auto current = node->map_children([&](const Ptr &child) { return self(self, child); });
-        if (auto joined = reuse_native_broadcast(access, current, producers)) current = joined;
-        if (const auto writer = access.cast<const exchange::ShuffleExchangeExec>(current))
-            if (auto shared = reuse_fixed_probe(access, writer, probes)) current = shared;
+        // Materialized CTE identities have already been checked. Visiting each
+        // retained producer once avoids inserting a view inside its definition.
+        if (auto grouped = reuse_grouped_join(access, current, grouped_joins)) current = grouped;
+        if (!skip_broadcast) {
+            if (auto joined = reuse_native_broadcast(access, current, producers)) current = joined;
+            if (const auto writer = access.cast<const exchange::ShuffleExchangeExec>(current))
+                if (auto shared = reuse_fixed_probe(access, writer, probes)) current = shared;
+        }
         visited.emplace(&*node, current);
         return current;
     };

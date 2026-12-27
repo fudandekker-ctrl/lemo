@@ -1361,6 +1361,12 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 非 skew 的 `Inner SortMergeJoin` 优先沿用对称自连接的成对复用规则。未命中时，在同一物理计划内按每个输入独立匹配已有的 requirements Hash Shuffle。匹配不依赖输入在连接左侧还是右侧，生产者集合与成对复用、半连接分开。允许完成 Final 的 HashAggregate 输出，或按直接属性分区的固定扫描。其上可有 Project 和 Filter。固定扫描要求同一 Batch、无运行时过滤，该路径的投影和过滤须确定、无异常且可安全规范化。排除子计划、顺序敏感聚合及无法安全规范化的表达式。消费者保留各自的局部排序和列身份，Partial 状态及其与 Final 的绑定留在生产者内部。
 
+两个分支在固定扫描的非倾斜 Inner SortMergeJoin 后按相同键重新分组时，[原生复用规则](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)在物化 CTE 校验和冗余投影清理后匹配整个 `Final → Hash Shuffle → Partial → 可选 Project → Join`。两侧须为局部排序的固定扫描 Hash Shuffle 或其复用投影，连接无剩余条件。只接受规范化计划相同、确定、无子计划且与输入顺序无关的普通分组 Hash 聚合，排除 DISTINCT 和流式聚合。复用已有的 Partial 输出 Shuffle，保留原 Final 与状态槽的绑定，在 Final 之上按位置恢复各分支的输出身份。匹配限于本次物理计划，关闭 Exchange 复用时各分支独立执行。[PG 分支用例](../../scripts/pg_spark_aqe.py)比较相同与不同聚合参数下的结果行袋和连接生产阶段数。
+
+[AQE 重规划](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)可能重新生成不同的 Partial 状态标识。原生准备作业在候选计划校验前重新匹配上述分组连接，允许局部排序下已有的物化扫描阶段，仍检查实际扫描及完整规范化计划。分布或排序要求不满足时保留原候选。已绑定执行图的重规划不应用此改写。不同连接算法保持独立，现有阶段缓存对状态身份的校验不变。阶段物化后，复用分支用 Final 上方的逐列别名投影关联自己的逻辑聚合，让后续重规划能使用该分支的阶段统计。[非空分组连接用例](../../scripts/pg_native_query_join_trees.py)在 AQE 和复用同时开启时核对结果。
+
+AQE 合并分区后，读取端的位置别名投影可能位于 `AQEShuffleReadExec` 上方。[ProjectExec](../../modules/query/execution/src/basic_physical_operators.cpp) 只在带有复用标记、逐列直接转发且底层为 requirements Hash Shuffle 时，使用完整的合并读取计划作为规范化键。分区规格仍参与比较，本地 Mapper 读取、倾斜分区读取和普通投影不适用。执行时保留别名。参见 [AQE 分区合并测试](../../modules/query/execution/tests/query_stage_test.cpp)。
+
 固定扫描的 Inner SortMergeJoin 输入还可在同一查询的普通单列标量准备作业与父计划之间匹配。沿用 Spark 4.0.1 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) 递归访问子查询的方式，原生路径要求标量收集上限为两行且子计划内无嵌套计划表达式。Final 聚合输入、半连接和对称自连接的匹配表仍各自局限于当前计划。每次规则调用独立匹配。跨作业沿用 [NativeJobStageIds](../../modules/query/integration/src/native_job_compilation.cpp) 的生产者和阶段定义校验，以及 [OutputTracker](../../modules/query/runtime/master/src/query/output_tracker.cpp) 保留的同一 SQL 执行域内已选输出。[PG 分支用例](../../scripts/pg_spark_aqe.py) 比较相同与不同过滤、关闭复用时的结果行袋和真实产生输出的阶段，排除零任务的再次完成事件。
 
 对[已内联的普通 CTE](planning-kernel.md#bound-materialized-cte-lp)，多个读者独立下推过滤、裁列后，只有仍等价的输入能共用已有 Shuffle。关闭 Exchange 复用或资格检查不通过时保留独立输入。显式物化的定义仍按词法 ID 共享。嵌套物化的同 ID 引用仅在定义比较时忽略经过验证的逐列别名。

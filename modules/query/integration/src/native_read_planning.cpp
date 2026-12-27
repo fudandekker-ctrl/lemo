@@ -826,7 +826,7 @@ public:
         if (!options || !options->requirements.reuse_hash_partitioning) return sort;
         const auto reuse = c::NodeFactory<e::reuse::ReuseExchangeAndSubquery>::make(
             access, options->exchange_reuse, options->subquery_reuse, true);
-        const auto candidate = reuse->reuse_native_broadcasts(sort->with_new_children({grouped}));
+        const auto candidate = reuse->reuse_native_join_subplans(sort->with_new_children({grouped}));
         return e::exchange::ValidateRequirements::validate(*candidate) ? candidate : sort;
     }
     e::SparkPlan::Ptr simplify_terminal_distribution(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan,

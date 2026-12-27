@@ -28,11 +28,12 @@ class ReuseExchangeAndSubquery final : public catalyst::Rule<SparkPlan> {
 public:
     inline static const catalyst::TreeNodeTag<bool> NATIVE_BROADCAST_OCCURRENCE{"native_broadcast_occurrence"};
     inline static const catalyst::TreeNodeTag<bool> NATIVE_SHUFFLE_OCCURRENCE{"native_shuffle_occurrence"};
+    inline static const catalyst::TreeNodeTag<bool> NATIVE_GROUPED_JOIN_OCCURRENCE{"native_grouped_join_occurrence"};
     ReuseExchangeAndSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule<SparkPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
-    Ptr reuse_native_broadcasts(const Ptr &) const;
+    Ptr reuse_native_join_subplans(const Ptr &, bool grouped_only = false) const;
 private:
     bool exchange_reuse_enabled() const { return fields_.get<0>(); }
     bool subquery_reuse_enabled() const { return fields_.get<1>(); }

@@ -25,6 +25,20 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
     assert hash_exchanges(repartitioned) > hash_exchanges(reused), (reused, repartitioned)
     print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
 
+    # Both AQE and Exchange reuse are on. Regroup the same joined scans,
+    # then join the results on an aggregate instead of the grouping key.
+    def branch(key):
+        return (f'SELECT a.amount AS k,count({key}) AS n,max(b.amount) AS m FROM business.orders a '
+                'JOIN business.native_values b ON a.user_id=b.user_id GROUP BY a.amount')
+
+    for second in ('b.amount', 'a.amount'):
+        body = (f'SELECT l.k,l.n,r.n,l.m,r.m FROM ({branch("b.amount")}) l '
+                f'JOIN ({branch(second)}) r ON l.n=r.n ORDER BY l.k,r.k')
+        expected = native_expected(body)
+        actual = query(body)
+        assert expected and numeric_bag(actual) == numeric_bag(expected.elements()), (body, actual, expected)
+        print(f'PASS adaptive grouped join with count({second}), {len(actual)} rows match DuckDB', flush=True)
+
     from plan_description import source_stages
     grouped = (
         'WITH g AS (SELECT a.id AS k,b.amount AS part,sum(a.n) AS total '
