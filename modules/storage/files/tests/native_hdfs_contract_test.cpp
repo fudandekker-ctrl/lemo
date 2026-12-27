@@ -38,6 +38,77 @@ class NativeResultCursors : public Directory {
         Directory::TearDown();
     }
 };
+TEST_F(NativeResultCursors, DirectReadReusesOnlyFetchedFooterAndChecksIdentity) {
+    environment_.set("LEMO_STORAGE_HDFS_READ_BACKEND", "libhdfspp");
+    environment_.set("LEMO_STORAGE_HDFS_RPC_ENDPOINT", "127.0.0.1:8020");
+    environment_.set("LEMO_STORAGE_HDFS_AUTHORITY", "warehouse");
+    const std::string uri = "hdfs://warehouse/result.parquet";
+    hdfs::fixture = std::make_shared<hdfs::FixtureState>();
+    hdfs::fixture->bytes = "abcdefghij";
+    hdfs::fixture->info.length = 10;
+    DuckDBExecutor executor((root_ / "spill").string());
+    HdfsReadSession session;
+    session.configure(executor);
+    EXPECT_THROW(session.direct_result_location(uri, 9), std::runtime_error);
+    const auto path = session.direct_result_location(uri, 10);
+    auto &fs = executor.register_file_system("lemo-hdfs-scan", std::make_unique<lemo::HdfsFileSystem>());
+    auto file = fs.OpenFile(path, duckdb::FileFlags::FILE_FLAGS_READ, nullptr);
+    EXPECT_EQ(session.stats().range_bytes, 0u);
+    char out[4]{};
+    file->Read(out, 4, 6);
+    EXPECT_EQ(std::string(out, 4), "ghij");
+    EXPECT_EQ(session.stats().range_bytes, 4u);
+    file->Read(out, 4, 4);
+    EXPECT_EQ(std::string(out, 4), "efgh");
+    EXPECT_EQ(session.stats().range_bytes, 6u);
+    auto second = fs.OpenFile(path, duckdb::FileFlags::FILE_FLAGS_READ, nullptr);
+    second->Read(out, 4, 6);
+    EXPECT_EQ(std::string(out, 4), "ghij");
+    EXPECT_EQ(session.stats().range_requests, 2u);
+    hdfs::fixture->short_read = true;
+    EXPECT_THROW(file->Read(out, 4, 0), std::runtime_error);
+    hdfs::fixture->short_read = false;
+    ++hdfs::fixture->info.fileid;
+    EXPECT_THROW(second->Read(out, 4, 6), std::runtime_error);
+    session.request_stop();
+    EXPECT_THROW(file->Read(out, 4, 6), Cancelled);
+    EXPECT_EQ(ResultTail::retained.load(), 0u);
+}
+TEST_F(NativeResultCursors, DirectSmallParquetReadsOnceWithoutDigestPass) {
+    environment_.set("LEMO_STORAGE_HDFS_READ_BACKEND", "libhdfspp");
+    environment_.set("LEMO_STORAGE_HDFS_RPC_ENDPOINT", "127.0.0.1:8020");
+    environment_.set("LEMO_STORAGE_HDFS_AUTHORITY", "warehouse");
+    auto db = std::make_shared<DuckDBInstance>((root_ / "spill").string(), ExecutorResources{});
+    DuckDBExecutor executor(db);
+    executor.query("SET enable_external_file_cache=false");
+    const auto file = root_ / "tiny.parquet";
+    executor.query("COPY (SELECT i FROM range(500) t(i)) TO " + sql_string(file.string()) +
+                   " (FORMAT PARQUET, COMPRESSION 'uncompressed')");
+    hdfs::fixture = std::make_shared<hdfs::FixtureState>();
+    hdfs::fixture->bytes = read(file);
+    const auto size = hdfs::fixture->bytes.size();
+    ASSERT_LT(size, 16384u);
+    hdfs::fixture->info.length = size;
+    HdfsReadSession session;
+    session.configure(executor);
+    const auto path = session.direct_result_location("hdfs://warehouse/tiny.parquet", size);
+    EXPECT_EQ(session.stats().range_requests, 0u);
+    {
+        ParquetResultStream stream(db, path, LogicalSchema{{1, "i", {}, false}});
+        for (int i = 0; i < 500; ++i) {
+            const auto row = stream.next();
+            ASSERT_TRUE(row);
+            ASSERT_EQ(row->size(), 1u);
+            EXPECT_EQ((*row)[0], std::to_string(i));
+        }
+        EXPECT_FALSE(stream.next());
+    }
+    EXPECT_EQ(session.stats().range_requests, 1u);
+    EXPECT_EQ(session.stats().range_bytes, size);
+    RecordProperty("direct_small_bytes", std::to_string(size));
+    session.request_stop();
+    EXPECT_EQ(ResultTail::retained.load(), 0u);
+}
 TEST_F(NativeResultCursors, ConcurrentReadersFallBackAndReclaimVerifiedBytes) {
     environment_.set("LEMO_STORAGE_HDFS_READ_BACKEND", "libhdfspp");
     environment_.set("LEMO_STORAGE_HDFS_RPC_ENDPOINT", "127.0.0.1:8020");
@@ -79,7 +150,7 @@ TEST_F(NativeResultCursors, ConcurrentReadersFallBackAndReclaimVerifiedBytes) {
     const auto small_digest = fingerprint_bytes(small).sha256;
     auto holder = prepare(big, large);
     ASSERT_EQ(holder->fingerprint(big, large.size(), [] {}, large_digest).sha256, large_digest);
-    ASSERT_EQ(VerifiedResult::retained.load(), limit);
+    ASSERT_EQ(ResultTail::retained.load(), limit);
     RecordProperty("small_bytes", std::to_string(small.size()));
     RecordProperty("large_bytes", std::to_string(large.size()));
     auto check_row = [](const std::optional<ResultRow> &row, int i) {
@@ -133,14 +204,33 @@ TEST_F(NativeResultCursors, ConcurrentReadersFallBackAndReclaimVerifiedBytes) {
         EXPECT_FALSE(stream.next());
         measure("reader_a", first.get(), true);
         measure("reader_b", second.get(), true);
-        EXPECT_EQ(VerifiedResult::retained.load(), limit);
+        EXPECT_EQ(ResultTail::retained.load(), limit);
         EXPECT_GT(holder->stats().range_bytes, large.size());
         RecordProperty("large_read_bytes", std::to_string(holder->stats().range_bytes));
     }
     holder->request_stop();
-    EXPECT_EQ(VerifiedResult::retained.load(), 0u);
+    EXPECT_EQ(ResultTail::retained.load(), 0u);
     measure("reused", consume(*prepare(little, small)), false);
-    EXPECT_EQ(VerifiedResult::retained.load(), 0u);
+    EXPECT_EQ(ResultTail::retained.load(), 0u);
+    // Use the identical Parquet bytes and row oracle without a digest pass.
+    hdfs::fixture = std::make_shared<hdfs::FixtureState>();
+    hdfs::fixture->bytes = large;
+    hdfs::fixture->info.length = large.size();
+    HdfsReadSession direct;
+    direct.configure(executor);
+    const auto path = direct.direct_result_location(big, large.size());
+    EXPECT_EQ(direct.stats().range_bytes, 0u);
+    {
+        ParquetResultStream stream(db, path, schema);
+        for (int i = 0; i < 32; ++i) check_row(stream.next(), i);
+        EXPECT_FALSE(stream.next());
+    }
+    RecordProperty("direct_read_bytes", std::to_string(direct.stats().range_bytes));
+    EXPECT_GT(direct.stats().range_bytes, 0u);
+    EXPECT_LE(direct.stats().range_bytes, large.size());
+    EXPECT_LE(ResultTail::retained.load(), 256u * 1024);
+    direct.request_stop();
+    EXPECT_EQ(ResultTail::retained.load(), 0u);
 }
 struct ScopeCase {const char *name;HdfsNativeScope scope;unsigned expected_opens;};
 class NativeHdfsScope : public NativeHdfsContract,public testing::WithParamInterface<ScopeCase> {};

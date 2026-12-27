@@ -2015,6 +2015,8 @@ cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 
 
 当前存储合同入口包括 `storage_hdfs_contract`、`storage_native_hdfs_contract`、`storage_hdfs_writer_contract`、`storage_s3_contract`、`storage_s3_engine_contract` 和 `storage_s3_metadata_contract`。它们不能直接替代旧测试的全部覆盖声明。旧 HDFS TCP 跨块读取、Worker RPC 取消/槽位围栏及 S3 完整扫描故障场景的迁移尚未逐项核对。
 
-`storage_native_hdfs_contract` 的 `ConcurrentReadersFallBackAndReclaimVerifiedBytes` 用独立的 libhdfspp 夹具会话和真实 DuckDB Parquet 游标核对共享 8 MiB 校验缓存。大结果占满额度时，两个小结果各自校验后回源读取；停止持有会话后再验证一次读取即可交付。报告记录各小结果从开始校验到首行及读完的耗时和读取字节，排除预先注册文件和逐行比对的时间。夹具不代表远端网络耗时。
+`native_exchange_preparation` 的 `ExchangePreparationNeverRequestsResultStorage` 区分 Exchange、表写与 SELECT 的结果端口。`cluster_hdfs_candidates` 的 `OnlySelectedLiveCandidateAllowsDirectRead` 和 `RecoveredArchiveRequiresDigestEvenWhenPinnedAndPromoted` 区分当前保留的原生候选与恢复的归档。`storage_native_hdfs_contract` 的 `DirectReadReusesOnlyFetchedFooterAndChecksIdentity` 核对长度、短读、身份变化、取消及跨句柄重复读取。`DirectSmallParquetReadsOnceWithoutDigestPass` 关闭 DuckDB 外部文件缓存，检查小文件一次读取及逐行结果。大文件用下述同一份 Parquet 对照直读和兼容路径的实际读取字节。
+
+`storage_native_hdfs_contract` 的 `ConcurrentReadersFallBackAndReclaimVerifiedBytes` 用独立的 libhdfspp 夹具会话和真实 DuckDB Parquet 游标核对兼容路径的共享 8 MiB 校验缓存。大结果占满额度时，两个小结果各自校验后回源读取；停止持有会话后再验证一次读取即可交付。报告记录各小结果从开始校验到首行及读完的耗时和读取字节，排除预先注册文件和逐行比对的时间。夹具不代表远端网络耗时。
 
 未注册的 `sql_group_capture_cases.py` 与 `sql_join_predicate_cases.py` 已清理。前者的单/多计算分组键捕获、ROLLUP/重复 GROUPING SETS、PG 字段类型断言，后者的 Join 匹配后标量多行错误与未匹配行求值需求，尚未确认现行入口具有等价覆盖。恢复这些场景应扩展现有常驻 PG 测试并独立注册，不能将旧辅助文件存在视为已运行覆盖。

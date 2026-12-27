@@ -122,12 +122,17 @@ public:
     ~HdfsSink() override {if(!entry_->sealed)entry_->cancel();entry_->active=false;}
     void append(const void *data,uint64_t bytes) override {
         if(entry_->sealed)throw std::logic_error("HDFS candidate is already sealed");
+        if (failed_) throw std::runtime_error("HDFS candidate append failed");
+        failed_ = true;
         check_();charge_(bytes);
         measure(append_ns_, [&] { entry_->writer->append(data,bytes); });
         check_();
+        failed_ = false;
     }
     std::shared_ptr<const ManagedBuffer> seal() override {
         if(entry_->sealed)throw std::logic_error("HDFS candidate is already sealed");
+        if (failed_) throw std::runtime_error("HDFS candidate cannot seal after failure");
+        failed_ = true;
         check_();
         uint64_t close_ns = 0;
         measure(close_ns, [&] { entry_->writer->close(); });
@@ -153,6 +158,7 @@ private:
     const bool trace_ = lemo_query_trace_enabled();
     uint64_t ready_ns_ = 0, append_ns_ = 0;
     std::shared_ptr<HdfsResultEntry> entry_;
+    bool failed_ = false;
     std::function<void(uint64_t)> charge_;
     std::function<void()> check_,persist_;
 };
@@ -217,6 +223,15 @@ std::shared_ptr<BlockSinkFactory> HdfsResultStore::scoped(std::string query,std:
     };
     auto result=std::make_shared<Factory>();result->owner=impl_;result->query=std::move(query);result->task=std::move(task);result->port=port;
     result->check=std::move(check);return result;
+}
+bool HdfsResultStore::is_live_result(const std::string &uri, uint64_t bytes) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto found = impl_->entries.find(uri);
+    if (found == impl_->entries.end()) return false;
+    const auto &entry = *found->second;
+    // Only this process's successful writer close sets sealed. Recovered
+    // archives can be promoted and pinned but still need full verification.
+    return entry.sealed && entry.promoted && entry.pinned && !entry.deleted && entry.bytes == bytes;
 }
 void HdfsResultStore::request_stop() {
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->stopping=true;

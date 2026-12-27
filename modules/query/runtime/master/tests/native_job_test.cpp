@@ -1,4 +1,5 @@
 #include "../src/query/adaptive_installation.hpp"
+#include "../src/query/task_result_port.hpp"
 #include <tuple>
 #include "allocation_fault.hpp"
 #include "gtest_runner.hpp"
@@ -1446,6 +1447,24 @@ TEST(NativeJob, FailureListenerCannotReplaceFirstErrorOrInterruptCompletion) {
 
 TEST(NativeJob, ExchangePreparationHandoff) {
     exchange_preparation_handoff();
+}
+
+TEST(NativeJob, ExchangePreparationNeverRequestsResultStorage) {
+    lemo::ExecutionPlan plan;
+    plan.result_stage = 32;
+    plan.result_port = 2;
+    lemo::NativeJobCompilation job;
+    job.action = lemo::NativeJobCompilation::Action::ExchangePreparation;
+    job.preparation_stages = {plan.result_stage};
+    using lemo::master_detail::task_result_port;
+    EXPECT_FALSE(task_result_port(plan, 32, &job));
+    EXPECT_FALSE(task_result_port(plan, 31, &job));
+    job.action = lemo::NativeJobCompilation::Action::TableWrite;
+    EXPECT_FALSE(task_result_port(plan, 32, &job));
+    job.action = lemo::NativeJobCompilation::Action::Result;
+    EXPECT_EQ(task_result_port(plan, 32, &job), 2u);
+    EXPECT_EQ(task_result_port(plan, 32, nullptr), 2u);
+    EXPECT_FALSE(task_result_port(plan, 31, &job));
 }
 
 TEST(NativeJob, TableActionHandoff) {

@@ -10,7 +10,9 @@
 
 在 `cluster` 且结果根为 HDFS 时，含该依赖的 Worker 默认使用 native 写入；`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=native` 显式要求此能力，未构建则拒绝启动。`LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=webhdfs` 保留先本地封存、选中后上传的兼容路径；未包含可选依赖且未显式要求 native 的旧部署仍走兼容路径。两种方式都需要 Worker 配置 WebHDFS 清理端点，见[任务执行配置](#任务执行配置)。额外 Hadoop 配置使用独立的 `HADOOP_CONF_DIR`。
 
-原生写出时，Master 通过 [`TaskSpec`](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp) 的 `result_port` 指定 SELECT 最终输出端口。只有该端口由 DuckDB 原生 Parquet writer 直接写入独占 HDFS 候选文件，没有本地 Parquet 数据副本；本地仍有候选清单、Shuffle、Broadcast、spill 和日志。写入必须关闭成功才能形成候选回执，Master 仍选择唯一有效 Attempt；RetainResult 只固定已选候选，不重新编码或上传。消费仍校验完整 SHA256，再走既有原生读取和有界结果批次。
+原生写出时，Master 通过 [`TaskSpec`](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp) 的 `result_port` 指定 SELECT 最终输出端口。只有该端口由 DuckDB 原生 Parquet writer 直接写入独占 HDFS 候选文件，没有本地 Parquet 数据副本；本地仍有候选清单、Shuffle、Broadcast、spill 和日志。写入必须关闭成功才能形成候选回执，Master 仍选择唯一有效 Attempt；RetainResult 只固定已选候选，不重新编码或上传。消费采用下文的[结果读取与校验](#select-结果读取与校验)。
+
+`ExchangePreparation` 即使复用计划的 `result_stage` 也不设置 `result_port`。中间输出仍归 Worker 的 Shuffle 管理，按原策略驻留内存或落本地盘。这里参考 Spark 4.0.1 的 [DAGScheduler](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1586-L1604) 和[独立提交 Map Stage 的测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2370-L2424)，用已有作业动作区分 Exchange 与最终结果，保留原调度和重试机制。
 
 Worker 候选所有者在派发 CREATE 前登记责任，`overwrite=false`；已存在的文件不能被覆盖或由本次失败清理删除。候选按实际编码字节占用独立 8 GiB/4096 条预算，已选结果继续受原保留预算约束。CREATE 前先检查已存在对象；CREATE 在连接重试与 NameNode 切换两层均禁止自动重发，其他操作沿用原重试。CREATE 派发后发生未知错误时，不推断本次未创建，也不凭文件存在删除它：继续保留责任，需取得所有权证据或由操作者处理独占前缀。原生调用取消只让对应 Task 退出等待，在途 RPC 持有独立字节和候选责任，排空后再由现有 reaper 删除。固定原生客户端的发送、ACK 与心跳子任务在错误出口均须中断并等待退出，不能以丢弃 JoinHandle 当作排空。未选中候选未排空或删除失败时 Query 保持 draining；已交付结果租约独立于 Query 关闭。全部产物/结果/传输读者退出、删除成功后才归还相应额度。
 
@@ -54,21 +56,23 @@ Worker 使用 `StorageScanSession` 准备本地、S3、HDFS 输入并取得进�
 
 WebHDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器，不再为每次 FileStatus 编译/执行 SQL，也不新增 JSON 运行时依赖。按固定 DuckDB JSON reader flags 解析；根对象和 FileStatus 对象的重复键（含转义后相同的键）、必需字段、FILE 类型、非负有界整数和可选 fileId 继续严格检查。
 
-DuckDB 扫描仍在注册、打开和每次非空读取前后校验长度、mtime 和可用的 fileId。Iceberg 元数据单次读取用查询长度时取得的身份作为读前基准，读取后再次核对，共 2 次状态查询。Worker 取回 HDFS 查询结果时，`HdfsReadSession::fingerprint` 按最多 8 MiB 分段，同一次摘要计算中，相邻两段共用一次边界校验。除首次注册外，N 段共查询 N + 1 次状态，空文件也核对一次。摘要只在最终校验成功后返回。不同读取操作之间不复用校验结论。该身份检查不提供内容快照或事务版本锁。
+DuckDB 扫描仍在注册、打开和每次非空读取前后校验长度、mtime 和可用的 fileId。Iceberg 元数据单次读取用查询长度时取得的身份作为读前基准，读取后再次核对，共 2 次状态查询。Worker 对 HDFS 查询结果执行兼容路径的全文校验时，`HdfsReadSession::fingerprint` 按最多 8 MiB 分段，同一次摘要计算中，相邻两段共用一次边界校验。除首次注册外，N 段共查询 N + 1 次状态，空文件也核对一次。摘要只在最终校验成功后返回。不同读取操作之间不复用校验结论。该身份检查不提供内容快照或事务版本锁。
 
 每个 WebHdfsReader 会话保留自己的 libcurl GET handle，逐请求 reset 选项并复用连接缓存；同一 reader 的副本共享会话、计数和永久取消标志。handle 同时只允许一个请求，等待会话使用权时也检查取消；独立 reader 不共享连接或取消状态。`status_ns` / `range_ns` 包含等待会话使用权及 GET 的时间，不能直接解释为纯网络耗时。写入请求仍使用各自请求对象。析构在使用者退出后释放 handle；不增加全进程连接池或后台请求。服务器关闭连接时由 libcurl 按既有协议重新连接，仍拒绝短读、越界和不合法重定向。
 
 机制依据：实际读取 DuckDB v2.0.0 的 `extension/json/include/json_common.hpp::ReadDocument/READ_FLAG`、内置 `third_party/yyjson/include/yyjson.hpp` 对象迭代/类型接口及 `test/sql/json/test_json_cast.test`；读取同版 `src/main/http/http_client_pool.cpp` 的独占借用、关闭及等待取消边界和 `test/sql/settings/http_client_pool_capacity.test`，以及固定 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 的 `src/http/httpfs.cpp`。采用直接元数据解析、会话内连接复用和取消隔离，未迁移内核完整池策略，未运行上游测试。libcurl 的 [reset 语义](https://curl.se/libcurl/c/curl_easy_reset.html)保留连接缓存，[线程约束](https://curl.se/libcurl/c/threadsafe.html)要求 handle 不被并发使用；本实现用会话互斥保证，不共享全局连接缓存。依赖准备从同一校验过的 DuckDB 源归档安装 parser 头文件，不升级内核或 httpfs。
 
-### SELECT 结果读取时复用已校验字节
+### SELECT 结果读取与校验
 
-Worker 在创建结果流之前，仍须核对已发布文件的长度和完整 SHA256。非空文件摘要匹配后，当前会话可接管计算摘要用的原始 Parquet 缓冲区。文件不超过 8 MiB 时保留全文，更大时保留末尾 8 MiB。每段从缓冲区起点写入，最后一段较短时，其后仍是上一段未覆盖的尾部。按文件偏移取模定位这些字节，无需重排或复制整个缓冲区。
+原生 HDFS 结果由输出 Writer 随写入计算一次 SHA256，供 Task 回执和结果保留使用。HDFS 候选写入不再生成第二份全文摘要或分块摘要。只有当前 Worker 进程成功封存、已选中且仍持有的候选，URI 和长度与保留记录一致时，才由 DuckDB 直接读取。打开及读取前后继续检查文件长度、mtime 和可用的 fileId，短读、越界或身份变化时拒绝交付。
 
-DuckDB 通过原只读文件系统按偏移读取。完全落在保留区内的请求不再从 HDFS 取数据，跨边界请求只读取缺失的前缀，其余请求按原路径读取。打开和读取前后仍校验 HDFS 身份，短读或身份变化时拒绝交付。不同会话或不同 URI 不共享数据，普通表扫描、Iceberg 元数据和写入路径不参与复用。
+直读不按校验块扩读，也不在取数时重新计算 SHA256。若文件内容改变但身份检查无法识别，Lemo 不再独立保证内容与写出时一致。会话可复用 DuckDB 已读取的文件尾，最多 256 KiB。小文件可能一次预取完，重叠读取仅补齐缺失的前缀。
 
-进程内所有结果游标合计最多保留 8 MiB 缓冲区容量。这个上限不包含原有的在途摘要计算和 DuckDB 自身内存。大文件需要完整额度，先占用额度的会话不会被抢占。额度不足或复用分配失败时，DuckDB 按原路径从 HDFS 读取。摘要不符仍拒绝交付。游标读到文件末尾、关闭或会话停止时释放会话持有的字节，在途读取结束后归还额度。跨操作仍须校验身份，不能将复用视为文件快照。
+旧结果、重启后恢复的归档和兼容上传的 HDFS 文件，在创建结果流前仍须校验全文 SHA256。校验成功后可复用计算摘要的缓冲区，小文件保留全文，大文件保留末尾 8 MiB，跨边界读取只补齐缺失前缀。
 
-参考 DuckDB 2.0.0 的 `CachingFileHandle::Read`、`ReconcileCacheAfterRead` 和 `test/common/test_external_file_cache.cpp` 的小文件整块读取与在途引用语义。大文件对照 `parquet_reader.cpp` 的文件尾预取、`thrift_tools.hpp` 的 `GetReadHead` 和 `parquet_prefetch_overlapping_ranges.test`，复用已读的重叠范围。这里仅在结果会话内复用摘要读取的字节，不改变 DuckDB 的预取或缓存设置。
+两种路径在进程内合计最多保留 8 MiB 文件尾数据，不含在途缓冲和 DuckDB 内存。数据限本会话、本 URI 使用。额度不足或缓存分配失败时按需回源，不能保证任意访问顺序都只读一次。文件读完、关闭或停止时释放会话持有的数据，在途引用释放后归还额度。普通表扫描和 Iceberg 元数据不参与复用。开启查询跟踪时，Worker 的 `hdfs_result_read` 在文件读完或游标提前关闭时记录候选标识摘要、是否直读（`direct_read`）、文件长度和 Range 请求数及字节数，不能单凭该事件判断消费成功。
+
+参考 DuckDB 2.0.0 的 `CachingFileHandle::Read`、`ReconcileCacheAfterRead` 和 `test/common/test_external_file_cache.cpp` 的小文件整块读取与在途引用语义。大文件对照 `parquet_reader.cpp` 的文件尾预取、`thrift_tools.hpp` 的 `GetReadHead` 和 `parquet_prefetch_overlapping_ranges.test`，复用已读的重叠范围。这里仅在结果会话内复用已读字节，不改变 DuckDB 的预取或缓存设置。
 
 ## Task 扫描的原生文件系统适配
 
@@ -149,7 +153,7 @@ const auto location = io.scan_location("hdfs://warehouse/table/data.parquet");
 
 canonical_uri 只接受配置的同一 namespace，且不发出网络请求；read_metadata 使用配置的 HDFS 读取后端，先检查 FILE 状态和 1..8 MiB 大小，再精确读取并复核状态。它返回原始字节，JSON 语义由表格式层验证。空文件、超限、短读和读取中状态变化均失败。
 
-`HdfsReadSession`（`modules/storage/files/include/lemo/storage/hdfs_files.hpp`）统一精确文件注册、原始元信息读取、结果全文摘要及 DuckDB 文件系统接入。`scan_location` 缓存进程内能力地址，不缓存文件内容；元信息可在创建执行器前读取，`configure` 可重复调用并接入不同 DuckDB 实例。每个实例保持自己的路由表，会话析构撤销全部注册，已打开读者保留停止状态。调用方可跨线程调用 request_stop；其余 FileIO 接口按单调用方使用。停止后元信息读取、配置及缓存地址访问均拒绝。FileIO 的 configure 不接管调用方取消，调用方仍须停止 FileIO；Task 和结果游标已绑定会话取消。结果消费保留发布长度及完整 SHA 校验，摘要和扫描复用同一后端，逐块继续检查长度、mtime/fileId。
+`HdfsReadSession`（`modules/storage/files/include/lemo/storage/hdfs_files.hpp`）统一精确文件注册、原始元信息读取、结果校验及 DuckDB 文件系统接入。`scan_location` 缓存进程内能力地址，不缓存文件内容；元信息可在创建执行器前读取，`configure` 可重复调用并接入不同 DuckDB 实例。每个实例保持自己的路由表，会话析构撤销全部注册，已打开读者保留停止状态。调用方可跨线程调用 request_stop；其余 FileIO 接口按单调用方使用。停止后元信息读取、配置及缓存地址访问均拒绝。FileIO 的 configure 不接管调用方取消，调用方仍须停止 FileIO；Task 和结果游标已绑定会话取消。结果消费见[结果读取与校验](#select-结果读取与校验)。
 
 模拟 WebHDFS 测试覆盖原始元信息往返、空/超大文件在 OPEN 前拒绝、跨 namespace 零请求拒绝、短读/mtime 改变拒绝，以及通过 HdfsFileIO 读取 Parquet 与 DuckDB 对照。这些是当前模拟传输和 FileIO 合同，不代表 Iceberg Catalog/SQL 或真实服务的端到端验收。
 

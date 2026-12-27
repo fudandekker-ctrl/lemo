@@ -32,6 +32,7 @@ public:
         std::function<void()> check);
     void reap();
     void request_stop();
+    bool is_live_result(const std::string &uri, uint64_t bytes) const;
     uint64_t charged_bytes() const;
     size_t pending_candidates(bool include_promoted = true) const;
     bool query_drained(const std::string &) const;

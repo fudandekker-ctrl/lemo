@@ -48,24 +48,33 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
             hdfs=std::make_shared<HdfsReadSession>();
             hdfs->configure(configuration);
         }
+        const bool direct = hdfs && hdfs_results_ && hdfs_results_->is_live_result(file, bytes);
         return std::make_shared<ResultCursor>(instance,std::vector<std::string>{file},descriptor,
-            [file,bytes,sha256,stop,hdfs](size_t,const std::function<void()> &check) {
+            [file,bytes,sha256,stop,hdfs,direct](size_t,const std::function<void()> &check) {
                 check();
                 if(!hdfs) {
                     if(!verify_s3_receipt(file,{bytes,sha256},fingerprint_bytes(file).sha256,stop.get()))
                         throw ResultFetchError("08006","remote result fingerprint differs");
                     return file;
                 }
-                // Result paths are private and immutable. The native session
-                // pins FileStatus across reads and verifies the published bytes.
+                if (direct) return hdfs->direct_result_location(file, bytes);
+                // Legacy uploads and restored results still require a full digest.
                 const auto location=hdfs->location(file,bytes);
                 if(hdfs->fingerprint(file,bytes,check,sha256).sha256!=sha256)
                     throw ResultFetchError("08006","remote result fingerprint differs");
                 check();return location;
-            },[hdfs](size_t) {
-                // This cursor owns exactly one result file. Release its verified
-                // bytes at EOF even when the last batch remains replayable.
-                if(hdfs)hdfs->request_stop();
+            },[hdfs, file, bytes, direct](size_t) {
+                // Release the result tail even when the last batch remains replayable.
+                if (!hdfs) return;
+                hdfs->request_stop();
+                if (lemo_query_trace_enabled()) capture_log([&] {
+                    const auto stats = hdfs->stats();
+                    LogRecord record("worker", "result_store", "DEBUG", "hdfs_result_read");
+                    record.field("candidate_id", fingerprint_bytes(file).sha256)
+                        .field("direct_read", direct).field("bytes", bytes)
+                        .field("range_bytes", stats.range_bytes).field("range_requests", stats.range_requests);
+                    emit_log(std::clog, std::move(record));
+                });
             },[stop,hdfs] {
                 stop->store(true);if(hdfs)hdfs->request_stop();
             });

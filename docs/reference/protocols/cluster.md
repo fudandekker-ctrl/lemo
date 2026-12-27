@@ -143,7 +143,7 @@ Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记
 
 Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，按后端使用 session/results 下独立文件或直接持有远端候选；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
-cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。上传确认后立即删除独立暂存文件，原 Task 文件按原生命周期清理。远端删除失败或结果不确定时保留所有者及额度。远端结果不注册为可下载的 transport artifact。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
+cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。上传确认后立即删除独立暂存文件，原 Task 文件按原生命周期清理。远端删除失败或结果不确定时保留所有者及额度。远端结果不注册为可下载的 transport artifact。ReadResult 使用保留的远端 URI，按[结果存储合同](../result-storage.md)校验后交给固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
 
 首次保留和每次读批使用[独立的结果 RPC 期限](../result-storage.md#result-publication-handoff)，可响应查询或游标取消。调整 Task 执行期限不改变这两种调用的超时。控制和生命周期 RPC 使用各自的期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 

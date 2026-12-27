@@ -88,11 +88,33 @@ TEST_F(HdfsCandidates, CandidatePinPreventsDeletionAndReturnsQuotaAfterDrain) {
     EXPECT_EQ(store.charged_bytes(), 0u);
     EXPECT_TRUE(store.query_drained("query"));
 }
+TEST_F(HdfsCandidates, OnlySelectedLiveCandidateAllowsDirectRead) {
+    lemo::HdfsResultStore store("hdfs://warehouse/results", "session", 3);
+    auto factory = store.scoped("query", "task", 0, [] {});
+    auto sink = factory->create("port-0-0.parquet");
+    sink->append("a", 1);
+    sink->append("bc", 2);
+    auto result = std::dynamic_pointer_cast<const lemo::HdfsResultBuffer>(sink->seal());
+    ASSERT_TRUE(result);
+    const auto path = lemo::hdfs_result_uri(*result->entry());
+    EXPECT_FALSE(store.is_live_result(path, 3));
+    lemo::promote_hdfs_result(*result->entry());
+    EXPECT_TRUE(store.is_live_result(path, 3));
+    EXPECT_FALSE(store.is_live_result(path, 2));
+    EXPECT_FALSE(store.is_live_result(path + "-other", 3));
+    sink.reset();
+    EXPECT_TRUE(store.is_live_result(path, 3));
+    result.reset();
+    EXPECT_FALSE(store.is_live_result(path, 3));
+    store.reap();
+    EXPECT_FALSE(store.is_live_result(path, 3));
+}
 TEST_F(HdfsCandidates, CapacityAndAppendFailureRetainAttemptChargeUntilCleanup) {
     lemo::HdfsResultStore store("hdfs://warehouse/results", "session", 3);
     auto factory = store.scoped("query", "task", 0, [] {}); auto sink = factory->create("port-0-0.parquet");
     fake::fail_append = true;
     EXPECT_THROW(sink->append("abc", 3), std::runtime_error);
+    EXPECT_THROW(sink->seal(), std::runtime_error);
     EXPECT_EQ(store.charged_bytes(), 3u);
     EXPECT_THROW(sink->append("x", 1), std::runtime_error);
     EXPECT_EQ(store.charged_bytes(), 3u);
@@ -123,8 +145,22 @@ TEST_F(HdfsCandidates, RecoveryUnknownReservesWholeBudgetAndRefusesNewCreation) 
     EXPECT_EQ(store.pending_candidates(), 1u);
     EXPECT_EQ(store.charged_bytes(), 10u);
 }
+TEST_F(HdfsCandidates, RecoveredArchiveRequiresDigestEvenWhenPinnedAndPromoted) {
+    record(2);
+    lemo::wire::ArchivedResultRecord archive;
+    archive.set_confirmed(true);
+    archive.set_uri(uri());
+    archive.set_bytes(3);
+    fs::create_directories(root / "retained-results");
+    lemo::durable_metadata::write(root / "retained-results" / "archived.pb", archive.SerializeAsString());
+    lemo::HdfsResultStore store("hdfs://warehouse/results", "session", 10, root / "journal");
+    EXPECT_EQ(store.charged_bytes(), 3u);
+    EXPECT_EQ(store.pending_candidates(false), 0u);
+    EXPECT_FALSE(store.is_live_result(uri(), 3));
+}
 TEST_F(HdfsCandidates, ConfirmedRecoveryKeepsChargeOnDeleteFailureThenUnblocksCreation) {
     record(2); fake::fail_delete = true; lemo::HdfsResultStore store("hdfs://warehouse/results", "session", 10, root / "journal");
+    EXPECT_FALSE(store.is_live_result(uri(), 3));
     EXPECT_EQ(store.charged_bytes(), 10u);
     EXPECT_THROW(store.reap(), std::runtime_error);
     EXPECT_FALSE(fs::is_empty(root / "journal"));

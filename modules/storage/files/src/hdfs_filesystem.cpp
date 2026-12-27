@@ -15,19 +15,19 @@ namespace lemo {
 namespace {
 constexpr const char *prefix = "hdfs://lemo-scan-";
 constexpr uint64_t range_bytes = 8 * 1024 * 1024;
-struct Entry { std::string uri; hdfs_detail::Status status; };
+struct Entry { std::string uri; hdfs_detail::Status status; bool direct_result = false; };
 // Only the byte allowance is shared across cursors. Each session keeps its own
 // immutable result tail, charged until the last in-flight read drops its reference.
-struct VerifiedResult {
-    VerifiedResult() = default;
-    VerifiedResult(const VerifiedResult &) = delete;
-    VerifiedResult &operator=(const VerifiedResult &) = delete;
+struct ResultTail {
+    ResultTail() = default;
+    ResultTail(const ResultTail &) = delete;
+    ResultTail &operator=(const ResultTail &) = delete;
     inline static std::atomic<uint64_t> retained{0};
     std::string uri;
     std::vector<char> data;
 
-    static std::shared_ptr<const VerifiedResult> take(const std::string &uri, std::vector<char> &buffer) {
-        auto result = std::make_shared<VerifiedResult>();
+    static std::shared_ptr<const ResultTail> take(const std::string &uri, std::vector<char> &buffer) {
+        auto result = std::make_shared<ResultTail>();
         result->uri = uri;
         const auto bytes = buffer.capacity();
         auto used = retained.load();
@@ -46,18 +46,18 @@ struct VerifiedResult {
             out += missing;
             count -= missing;
         }
-        // Each digest range starts at buffer index zero. A short final range
-        // overwrites only the beginning, leaving the preceding bytes after it.
+        // Only the legacy 8 MiB digest buffer can wrap. A prefetched
+        // Parquet footer is contiguous and starts at an arbitrary offset.
         while (count) {
-            const auto index = offset % range_bytes;
-            const auto size = std::min(count, range_bytes - index);
+            const auto index = data.size() == range_bytes ? offset % range_bytes : offset - start;
+            const auto size = std::min<uint64_t>(count, data.size() - index);
             std::memcpy(out, data.data() + index, size);
             offset += size;
             out += size;
             count -= size;
         }
     }
-    ~VerifiedResult() {
+    ~ResultTail() {
         const auto bytes = data.capacity();
         std::vector<char>().swap(data);
         retained.fetch_sub(bytes);
@@ -69,7 +69,21 @@ struct State {
     std::atomic<bool> stopped{false};
     void check() const { if (stopped.load()) throw Cancelled(); }
     std::mutex result_mutex;
-    std::shared_ptr<const VerifiedResult> result;
+    std::shared_ptr<const ResultTail> result;
+    void remember_footer(const Entry &entry, const char *out, uint64_t count) {
+        // DuckDB prefetches at most 256 KiB at EOF. Keep only bytes already
+        // fetched, never round a read up or fetch the whole result here.
+        if (count > 256 * 1024) return;
+        std::lock_guard<std::mutex> lock(result_mutex);
+        check();
+        if (result) return;
+        try {
+            std::vector<char> buffer(out, out + count);
+            result = ResultTail::take(entry.uri, buffer);
+        } catch (const std::bad_alloc &) {
+            // Reuse is optional.
+        }
+    }
     void stop() {
         stopped = true;
         reader->request_stop();
@@ -103,7 +117,7 @@ struct Handle : duckdb::FileHandle {
         std::lock_guard<std::mutex> lock(state->result_mutex);
         if (state->result && state->result->uri == entry.uri) result = state->result;
     }
-    std::weak_ptr<const VerifiedResult> result;
+    std::weak_ptr<const ResultTail> result;
     std::shared_ptr<State> state;
     Entry entry;
     std::atomic<bool> closed{false};
@@ -148,12 +162,20 @@ public:
         while (bytes) {
             handle.check();
             const auto count = std::min<int64_t>(bytes, range_bytes);
-            if (auto result = handle.result.lock())
+            auto result = handle.result.lock();
+            if (!result && handle.entry.direct_result) {
+                std::lock_guard<std::mutex> lock(handle.state->result_mutex);
+                if (handle.state->result && handle.state->result->uri == handle.entry.uri)
+                    result = handle.state->result;
+            }
+            if (result)
                 result->read(*handle.state->reader, handle.entry.status.bytes, offset, out, count);
             else
                 handle.state->reader->read_range(handle.entry.uri, offset, out, count);
             verify(*handle.state, handle.entry);
             handle.check();
+            if (handle.entry.direct_result && !result && offset + count == handle.entry.status.bytes)
+                handle.state->remember_footer(handle.entry, out, count);
             out += count; offset += count; bytes -= count;
         }
     }
@@ -227,16 +249,24 @@ void HdfsReadSession::configure(DuckDBExecutor &executor) {
     impl_->registries.push_back(registry);
 }
 std::string HdfsReadSession::location(const std::string &uri, std::optional<uint64_t> expected_bytes) {
+    return register_location(uri, expected_bytes, false);
+}
+std::string HdfsReadSession::direct_result_location(const std::string &uri, uint64_t expected_bytes) {
+    return register_location(uri, expected_bytes, true);
+}
+std::string HdfsReadSession::register_location(const std::string &uri, std::optional<uint64_t> expected_bytes, bool direct) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->state->check();
     const auto found = impl_->locations.find(uri);
     if (found != impl_->locations.end()) {
+        if (impl_->entries.at(found->second).direct_result != direct)
+            throw std::runtime_error("HDFS file read mode changed");
         if (expected_bytes && impl_->entries.at(found->second).status.bytes != *expected_bytes)
             throw std::runtime_error("result length differs from receipt");
         return found->second;
     }
     validate_hdfs_uri(uri);
-    Entry entry{uri, impl_->state->reader->stat(uri)};
+    Entry entry{uri, impl_->state->reader->stat(uri), direct};
     if (expected_bytes && entry.status.bytes != *expected_bytes) throw std::runtime_error("result length differs from receipt");
     impl_->state->check();
     if (impl_->locations.size() >= 10000) throw std::runtime_error("too many registered HDFS files");
@@ -292,7 +322,7 @@ FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t ex
         std::lock_guard<std::mutex> lock(impl_->state->result_mutex);
         impl_->state->check();
         try {
-            impl_->state->result = VerifiedResult::take(uri, buffer);
+            impl_->state->result = ResultTail::take(uri, buffer);
         } catch (const std::bad_alloc &) {
             // Reuse is optional. The verified source remains readable over HDFS.
         }

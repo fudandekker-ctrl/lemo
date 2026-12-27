@@ -18,6 +18,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
+#include "task_result_port.hpp"
 #include "broadcast_description.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/adaptive/stage_statistics.hpp"
@@ -594,6 +595,7 @@ struct NetworkCoordinator::Impl {
             // Deferred dispatch must resolve both the binding and its computation
             // from the same revision, even after a later graph installation.
             return [snapshot = active_plan, stage_id = planned.id, shared_views = std::move(shared_views), read_hold,
+                    result_port = master_detail::task_result_port(active_plan->plan(), planned.id, native_job_compilation.get()),
                     tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     cache_generations = cache_read_generations,
                     partition_files = std::move(partition_files), master_session = scheduling.master_session,
@@ -613,8 +615,7 @@ struct NetworkCoordinator::Impl {
                     task, identity, "/network/output");
                 request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
-                if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
-                    request.spec.result_port=snapshot->plan().result_port;
+                if (!request.spec.table_output) request.spec.result_port = result_port;
                 // Standalone Range and collection recipes use the existing dense output protocol.
                 request.spec.sparse_shuffle=!request.spec.range_partition && !request.spec.collection_partition &&
                     identity.stage_id!=snapshot->plan().result_stage &&
