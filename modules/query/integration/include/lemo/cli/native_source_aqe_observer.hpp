@@ -52,11 +52,6 @@ public:
         bool required = true;
     };
     std::vector<ReplanBinding> replan_bindings(std::shared_ptr<const ExecutionPlanSnapshot>) const;
-    // Consume the original Coordinator's installed receipt for a sealed compiled
-    // suffix. This changes binding/dependency metadata only; runtimes, records,
-    // historical publications and the original output digest retain their owner.
-    void install_source_revision(const NativeSourceReplanPrefix &,
-        std::shared_ptr<const ExecutionPlanSnapshot> installed) const;
     // Construct a source-owned child substitution from an already issued
     // Exchange. This records exact derived identity; it never looks up a
     // caller-created clone by equality, canonical form or name.
@@ -99,12 +94,6 @@ private:
     void bind_compiled_aliases(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
         const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
         const std::vector<ReplanBinding> &) const;
-    void install_source_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
-        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
-        const std::shared_ptr<const NativeJobCompilation> &, bool read_specs_replayed,
-        const std::vector<uint32_t> &retained,
-        const std::function<std::vector<ReplanBinding>(execution::PlanningOwnerAccess &)> &bindings,
-        const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const;
 
     mutable cppgc::Member<const State> state_;
 };

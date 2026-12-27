@@ -52,10 +52,8 @@ public:
     const std::map<uint32_t,uint32_t> &stage_ids() const { return stage_ids_; }
     const std::map<uint32_t,uint32_t> &exchange_ids() const { return exchange_ids_; }
     const std::map<int32_t,int32_t> &job_stage_ids() const { return job_stage_ids_; }
-    const std::vector<uint32_t> &retained_stages() const { return retained_; }
     const std::vector<uint32_t> &revised_stages() const { return revised_; }
     const std::vector<uint32_t> &retired_stages() const { return retired_; }
-    bool read_specs_replayed() const { return read_specs_replayed_; }
     const std::vector<EmptyReducerPadding> &empty_reducer_padding() const { return padding_; }
     struct BroadcastBinding {
         execution::PlanningRoot<const execution::SparkPlan> exchange;
@@ -136,7 +134,6 @@ public:
     execution::SparkPlan::Ptr task_plan(execution::PlanningOwnerAccess &) const;
     execution::PlanningRDD::Ptr rdd(execution::PlanningOwnerAccess &) const;
     execution::PlanningRDD::Ptr input_rdd(execution::PlanningOwnerAccess &, size_t input) const;
-    std::vector<NativeShuffleQueryStageBinding> lowered_bindings(execution::PlanningOwnerAccess &) const;
     // Recheck after compilation or before constructing a provisional revision;
     // this does not replace the Coordinator's prepare/commit materialization fences.
     void validate_current_inputs(execution::PlanningOwnerAccess &) const;

@@ -427,14 +427,6 @@ NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_
     return prepared;
 }
 
-void NativeSourceShuffleStageRegistry::install_source_revision(const NativeSourceReplanPrefix &prefix,
-        std::shared_ptr<const ExecutionPlanSnapshot> installed) const {
-    install_source_bindings(prefix.base(), prefix.definition(), prefix.native_job(), prefix.read_specs_replayed(),
-        prefix.retained_stages(), [&](execution::PlanningOwnerAccess &access) {
-            return prefix.registry_bindings(access);
-        }, installed);
-}
-
 std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceReplanPrefix::registry_bindings(
         execution::PlanningOwnerAccess &access) const {
     owner_.assert_owner_thread();

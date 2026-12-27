@@ -625,10 +625,6 @@ void NativeJobExecution::install_plan(PlanInstallation prepared) {
     }
     impl_->installed.swap(prepared.next_);
 }
-void NativeJobExecution::replace_unstarted_plan(const ValidatedAdaptivePlan &proof,
-        std::shared_ptr<const NativeJobCompilation> replacement) {
-    install_plan(prepare_plan(proof,std::move(replacement)));
-}
 void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage,
     uint64_t next_round, const std::vector<uint32_t> &missing) {
     require(!impl_->closed && !impl_->publication && snapshot && snapshot == impl_->installed &&

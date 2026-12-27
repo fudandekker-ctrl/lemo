@@ -405,21 +405,4 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
             "source replan input changed during compilation");
     }
 }
-std::vector<NativeShuffleQueryStageBinding> NativeSourceReplanCompilation::lowered_bindings(e::PlanningOwnerAccess &access) const {
-    owner_.assert_owner_thread();
-    std::vector<NativeShuffleQueryStageBinding> result;
-    std::set<const NativeBatchPlanningRDD *> visited;
-    std::vector<e::PlanningRDD::Ptr> pending{access.borrow(rdd_)};
-    while (!pending.empty()) {
-        auto node=pending.back();pending.pop_back();
-        if (auto sql=access.cast<const e::SQLPlanningRDD>(node)) {pending.push_back(sql->sql_rdd());continue;}
-        const auto native=access.cast<const NativeBatchPlanningRDD>(node);
-        require(bool(native),"source candidate has foreign native RDD lineage");
-        if (!visited.insert(&*native).second) continue;
-        if (auto reader=access.cast<const NativeShuffledPlanningRDD>(native))
-            result.push_back(lowered_.result_plan.source_shuffle(access,reader,lowered_.query));
-        for (auto child:native->inputs()) pending.push_back(child);
-    }
-    return result;
-}
 } // namespace lemo

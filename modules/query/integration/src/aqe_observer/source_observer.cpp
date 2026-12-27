@@ -55,14 +55,13 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     // Source Job metadata retains dependencies even when an execution Stage
     // has no Tasks. Task inputs alone cannot recover that graph.
     static Parents source_dependency_graph(const ExecutionPlanSnapshot &definition,
-            const NativeJobCompilation &job, const std::vector<ReplanBinding> &bindings,
-            std::set<uint32_t> &required, bool verify_required = true) {
+            const NativeJobCompilation &job, const std::vector<NativeShuffleQueryStageBinding> &bindings,
+            std::set<uint32_t> &required) {
         nd::require(execution_plan_matches_validation(definition.plan(),job.definition),
             "source registry Job and installed definition have different validation");
         std::map<uint32_t,const NativeShuffleQueryStageBinding *> cuts;
         std::map<uint32_t,std::pair<uint32_t,uint32_t>> producers;
-        for (const auto &value : bindings) {
-            const auto &b = value.binding;
+        for (const auto &b : bindings) {
             nd::require(cuts.emplace(b.exchange_id,&b).second &&
                 producers.emplace(b.producer_stage,std::make_pair(b.exchange_id,b.output_port)).second,
                 "source registry graph requires unique cuts and producer Stages");
@@ -146,9 +145,6 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
                 pending.push_back(producer_by_cut.at(cut));
             }
         }
-        if (verify_required) for (const auto &value : bindings)
-            nd::require(value.required == bool(required.count(value.binding.exchange_id)),
-                "source registry cut has a foreign Result requirement witness");
         return graph;
     }
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
@@ -189,10 +185,8 @@ public:
             before->fields_.get<9>().get() == base && fields_.get<1>() == base->query(),
             "source registry revision has a stale or foreign base");
         const auto values = bindings();
-        std::vector<ReplanBinding> graph_bindings;
-        for (const auto &value : values) graph_bindings.push_back({value,{},false});
         std::set<uint32_t> required;
-        auto parents = source_dependency_graph(*fields_.get<9>().get(),job,graph_bindings,required,false);
+        auto parents = source_dependency_graph(*fields_.get<9>().get(), job, values, required);
         for (const auto &old : before->bindings()) {
             if (!before->fields_.get<4>().count(old.exchange_id)) continue;
             const auto found = std::find_if(values.begin(),values.end(),[&](const auto &b) {
@@ -321,100 +315,6 @@ public:
             result.push_back(std::move(value));
         }
         return result;
-    }
-    void install_source_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
-            const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
-            const std::shared_ptr<const NativeJobCompilation> &job, bool read_specs_replayed,
-            const std::vector<uint32_t> &retained_stages,
-            const std::function<std::vector<ReplanBinding>(e::PlanningOwnerAccess &)> &bindings,
-            const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const {
-        validate_replan_base(base);
-        nd::require(installed && installed == definition && read_specs_replayed && job &&
-            installed->query() == fields_.get<1>() && installed->plan().result_stage == base->plan().result_stage,
-            "source registry requires the exact installed compiled suffix receipt");
-        auto access = e::CurrentAccess::get();
-        const auto next = bindings(access);
-        std::set<uint32_t> required;
-        auto parents = source_dependency_graph(*installed,*job,next,required);
-        const std::set<uint32_t> retained(retained_stages.begin(),retained_stages.end());
-        const auto old = replan_bindings(base);
-        std::map<uint32_t,const ReplanBinding *> previous;
-        for (const auto &value : old) previous.emplace(value.binding.exchange_id,&value);
-        std::map<uint32_t,const PlanStage *> stages;
-        for (const auto &stage : installed->plan().stages) stages.emplace(stage.id,&stage);
-        std::vector<NativeShuffleQueryStageBinding> factory_bindings;
-        // Retired, possibly pending source cells remain owned until the original
-        // observer closes. Only current bindings can issue new source runtimes.
-        auto maps = fields_.get<3>();
-        auto readers = fields_.get<8>();
-        Derived derived;
-        std::set<uint32_t> current;
-        std::map<const e::exchange::ShuffleExchangeLike *,uint32_t> aliases;
-        const auto add_alias = [&](e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> alias,uint32_t id) {
-            nd::require(bool(alias),"source registry version has a null Exchange alias");
-            const auto owner = aliases.emplace(&*alias,id);
-            nd::require(owner.second || owner.first->second == id,
-                "source registry version assigns an Exchange object to different cuts");
-            if (owner.second) derived.emplace_back(access.member(alias),id);
-        };
-        for (const auto &value : next) {
-            const auto &b = value.binding;
-            nd::require(current.insert(b.exchange_id).second,"source registry version repeats a cut");
-            const auto found = previous.find(b.exchange_id);
-            if (found != previous.end()) {
-                const auto &before = found->second->binding;
-                nd::require(retained.count(b.producer_stage) && before.exchange == b.exchange && before.reader == b.reader &&
-                    before.shuffle_id == b.shuffle_id && before.producer_stage == b.producer_stage &&
-                    before.output_port == b.output_port && before.buckets == b.buckets,
-                    "source registry replaced an existing cut's actual runtime/reader coordinates");
-                // Child substitutions issued during Worker admission remain
-                // valid. They are never reconstructed by canonical equality.
-                for (const auto &alias : derived_.get<0>()) if (alias.second == b.exchange_id)
-                    add_alias(access.local(alias.first),b.exchange_id);
-            } else {
-                nd::require(!maps.count(b.exchange_id) && !retained.count(b.producer_stage),
-                    "source registry reused a retired cut identity");
-                const auto &stage = *stages.at(b.producer_stage);
-                nd::require(stage.tasks.size() <= size_t(INT32_MAX) && b.buckets <= uint32_t(INT32_MAX) && b.reader,
-                    "source registry new cut exceeds its native reader domain");
-                validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
-                    b.reader->parent()->get_num_partitions(),int32_t(b.buckets));
-                std::vector<uint32_t> tasks;
-                for (const auto &task : stage.tasks) tasks.push_back(task.id);
-                std::sort(tasks.begin(),tasks.end());
-                maps.emplace(b.exchange_id,std::move(tasks));
-                readers.emplace(b.exchange_id,access.member(e::PlanningRDD::Ptr(b.reader)));
-            }
-            factory_bindings.push_back(b);
-            add_alias(b.exchange,b.exchange_id);
-            for (auto alias : value.aliases) add_alias(alias,b.exchange_id);
-        }
-        for (const auto &value : old) if (retained.count(value.binding.producer_stage))
-            nd::require(current.count(value.binding.exchange_id),"source registry omitted a retained cut");
-        auto factory = c::NodeFactory<nd::Factory>::make(access,factory_bindings,true,true);
-        auto archives = archived_factories_.get<0>();
-        archives.push_back(fields_.get<0>());
-        auto coalesced = coalesced_stages_.get<0>();
-        for (auto it = coalesced.begin(); it != coalesced.end();)
-            if (!retained.count(it->first)) it = coalesced.erase(it); else ++it;
-        auto positions = read_positions_.get<0>();
-        for (auto it=positions.begin();it!=positions.end();)
-            if (!retained.count(it->first)) it=positions.erase(it); else ++it;
-        auto snapshot = c::qualify_native(installed);
-        // Validation/allocation precedes publication. Do not replace State or
-        // its original digest, runtime/outcome/registration/history objects.
-        fields_.get<0>() = access.member(factory);
-        fields_.get<3>().swap(maps);
-        fields_.get<8>().swap(readers);
-        fields_.get<9>() = std::move(snapshot);
-        fields_.get<10>().swap(parents);
-        derived_.get<0>().swap(derived);
-        archived_factories_.get<0>().swap(archives);
-        coalesced_stages_.get<0>().swap(coalesced);
-        read_positions_.get<0>().swap(positions);
-        required_.swap(required);
-        source_graph_ = true;
-        admitted_result_ = nullptr;
     }
     NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,
             e::PlanningBorrow<const aq::AdaptiveExecutionContext> source_cache) const {
@@ -1321,16 +1221,6 @@ void NativeSourceShuffleStageRegistry::validate_replan_base(std::shared_ptr<cons
 std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceShuffleStageRegistry::replan_bindings(
         std::shared_ptr<const ExecutionPlanSnapshot> base) const {
     return e::CurrentAccess::get().local(state_)->replan_bindings(base);
-}
-void NativeSourceShuffleStageRegistry::install_source_bindings(
-        const std::shared_ptr<const ExecutionPlanSnapshot> &base,
-        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
-        const std::shared_ptr<const NativeJobCompilation> &job, bool replayed,
-        const std::vector<uint32_t> &retained,
-        const std::function<std::vector<ReplanBinding>(e::PlanningOwnerAccess &)> &bindings,
-        const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const {
-    e::CurrentAccess::get().local(state_)->install_source_bindings(
-        base, definition, job, replayed, retained, bindings, installed);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
         e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,

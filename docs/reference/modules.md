@@ -1434,7 +1434,7 @@ DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Anal
 
 `plan/physical_lowering.hpp` 的 ComputationInputOrigin/PhysicalTaskInputTrace 是原编译器暂存元数据，仍归 `lemo_plan`；`lowering/physical/src/physical_regions.cpp` 及 multi-output 合成沿既有端口重排生成/传递，归 `lemo_physical_compilation`。entry 消费它签发 exact lowering 的 source_read，不进入 Task wire/状态或反向引用 entry，见[原候选图 owner](spark-aqe.md#native-source-replan-graph)。
 
-`aqe_observer/source_observer.cpp` 的 source registry 版本安装归 `lemo_native_source_aqe_observer`。重规划侧从私有 Prefix 提供已安装的编译快照、原 NativeJob 父域与实际 cut/alias/reader 见证；仅更新当前绑定与 Result required 闭包，原 State/output digest/runtime/outcome/registration/历史 cell 不替换。旧 Factory 以 Member 保活，未完成 cell 仍由原 observer close 收尾；新单桶 Hash 仅扩 source Factory，legacy coalesce 资格不变。无新下层依赖或 Worker wire；生产 driver 已接安装回执与 source 采用，运行验收仍未完成，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
+`aqe_observer/source_observer.cpp` 的 source registry 版本安装归 `lemo_native_source_aqe_observer`。重规划侧通过 `prepare_revision(prefix)` 准备候选状态。生产 driver 收到成功回执并复核候选后，调用 `install_revision` 在原 registry 上切换到已准备的 State。保留的 Shuffle 继续使用原 runtime、outcome 和注册记录，旧 Factory 由 Member 保活。依赖校验和安装边界见 [SourceReplan](spark-aqe.md#native-source-replan-graph)。
 
 `execution/shuffle_partition_spec.hpp` 的 `shuffle_partition_range` 归 `lemo_spark_execution`，是四种 Spark 读取规格的共用区间转换；native reader 与候选 compiler 共同消费。`plan/shuffle_read_layout.hpp` 归原 `lemo_plan`，只提供数值矩形／配对覆盖证明，无运行时对象或 Worker wire；entry compiler 持原 mapper 基数并在围栏复核，普通 reducer replay 已消费覆盖证明。mapper/split Task 重放及 Join 配对到实际计算的签发尚未接通，见[输入域 owner](spark-aqe.md#native-source-replan-graph)。
 
