@@ -284,6 +284,14 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
     d::Planner::VerifyPlan(*connection.context, root);
     require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), types),
         "native fragment rebuilt result type mismatch");
+    if (region && !region->enabled && region->sole_intermediate) {
+        // The fallback just assembled the whole surviving tree in this
+        // binder's index space. LogicalPlanStatement seeded it above and
+        // child binders share its counter. Resume only on the next node,
+        // which must still pass prepare_region_inputs independently.
+        region->allocator = std::move(binder);
+        region->enabled = true;
+    }
 }
 }
 

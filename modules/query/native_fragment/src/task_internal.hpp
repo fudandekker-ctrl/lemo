@@ -10,6 +10,7 @@ namespace d = duckdb;
 struct RegionIndexes {
     d::shared_ptr<d::Binder> allocator;
     bool enabled = true;
+    bool sole_intermediate = false;
 };
 using RegionPlans = std::map<uint32_t, std::shared_ptr<NativeLogicalPlan>>;
 NativeFragmentSource native_source(const NativeTaskSource &source);

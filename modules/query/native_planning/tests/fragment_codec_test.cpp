@@ -2598,9 +2598,34 @@ void pruned_map_filter_contracts() {
     const auto slice = native_task_fragment(slice_native, {sources[1]}, producer.output_schema);
     NativeExecutionRegionNode sliced_node{1, slice, {{2, 0, 2}}};
     const auto sliced = make_native_region_base({{sliced_node, consumer}, {{0, 2}}}, sources)->fragment();
-    auto sliced_root = restore_native_task(receiver, sliced, inputs);
-    const auto sliced_rows = collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(sliced_root))));
-    require(sliced_rows == Rows{{"0", "259", "0"}}, "Join lost the ORDER BY below a local LIMIT");
+    // LIMIT needs the local binder. If it owns the sole surviving subtree,
+    // the Join can take that subtree directly, including its checked footers.
+    // With a live sibling the two local index spaces must still be reconciled.
+    NativeExecutionRegionNode first_left{1, left, {{1, 0, 1}}};
+    NativeExecutionRegionNode second_slice{2, slice, {{2, 0, 2}}};
+    NativeExecutionRegionNode merge{3, fragment, {{1, 1, 0}, {2, 2, 0}}};
+    const auto branches = make_native_region_base({{first_left, second_slice, merge}, {{0, 3}}}, sources)->fragment();
+    const auto empty = (directory / "empty.parquet").string();
+    execute(receiver, "COPY (SELECT " + columns + " FROM range(0) t(i)) TO " + sql_string(empty) + " (FORMAT PARQUET)");
+    auto files = inputs;
+    files[1].locations.push_back(empty);
+    files[1].physical_files = {std::make_shared<const char>(0), std::make_shared<const char>(0)};
+    for (const auto *candidate : {&sliced, &branches}) {
+        files[1].preparation = std::make_shared<NativeFilePreparation>();
+        auto sliced_root = restore_native_task(receiver, *candidate, files);
+        size_t retained = 0;
+        const auto inspect = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+                const auto &get = op.Cast<d::LogicalGet>();
+                retained += get.bind_data->Cast<d::MultiFileBindData>().union_readers.size();
+            }
+            for (auto &child : op.children) self(self, *child);
+        };
+        inspect(inspect, *sliced_root);
+        require(retained == (candidate == &sliced ? 2U : 0U), "Region resumed in the wrong index space");
+        const auto rows = collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(sliced_root))));
+        require(rows == Rows{{"0", "259", "0"}}, "Join lost the ORDER BY below a local LIMIT");
+    }
     auto expected_result=receiver.Query(sql(relations[0],relations[1]));
     auto expected=collect(*expected_result);std::sort(expected.begin(),expected.end());
     register_filter_observer(receiver);

@@ -124,7 +124,9 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("lemo_execution_region_connections_v1");
     lifetime->connections.clear();
     RegionIndexes indexes;
-    indexes.enabled = !metadata && !recipe && single_use_region(region);
+    const bool single_use = !metadata && !recipe && single_use_region(region);
+    indexes.enabled = single_use;
+    size_t live_plans = 0;
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
     std::map<uint32_t,std::shared_ptr<NativeLogicalPlan>> definitions;
     for (const auto &node : region.nodes) {
@@ -198,8 +200,17 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
                 node.fragment.range_input ? partition : std::optional<uint32_t>{}, {}, {}, {});
         } else {
+            // In this tree every internal edge consumes its producer once.
+            // A local binder cannot account for a still-live sibling's indexes.
+            if (single_use) {
+                for (const auto &input : node.inputs) {
+                    if (input.node) --live_plans;
+                }
+                ++live_plans;
+                indexes.sole_intermediate = live_plans == 1 && plans.size() + 1 < region.nodes.size();
+            }
             plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
-                &plan->shared_references, {}, indexes.enabled ? &indexes : nullptr);
+                &plan->shared_references, {}, single_use ? &indexes : nullptr);
         }
         plan->binding_environment=capture_native_binding_environment(local);
         plan->types = plan->root->types;

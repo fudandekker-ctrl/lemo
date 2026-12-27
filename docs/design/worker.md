@@ -68,7 +68,7 @@ Worker 通过 DuckDB v2.0.0 的 `TableFunctionRelation::GetTableRef` 和 `Binder
 
 Worker 在片段恢复事务内用 DuckDB v2.0.0 的 `LogicalPlanStatement` 初始化表索引分配器，再用同一分配器绑定本次独占的普通文件输入。最后一次引用直接接收计划，先前各次引用仍用 `LogicalOperatorDeepCopy` 独立复制并重映射索引。一般跨连接输入仍独立复制。保留来源校验、列映射和计划验证，遵循 Spark 4.0.1 的 `FileSourceScanExec` / `FileScanRDD` 各次读取独立的语义，读取和绑定仍由 DuckDB 完成。
 
-Worker 对单输出、无共享和拼接、每个节点恰好被消费一次的普通执行区域，在片段内再核对每个输入代理只出现一次。各本地连接独立恢复并绑定文件，仅共用 DuckDB 的表索引分配器。参照 DuckDB v2.0.0 的 `CTEInlining::Inline` 和 `LogicalOperatorDeepCopy`，按后序收集新片段和新扫描的表索引，先排除歧义，再由 `TableBindingReplacer` 更新列引用。接入的上游子树已有独立索引，直接转移给消费方或唯一 Shuffle 输出，保留投影、绑定环境检查及各连接到查询结束的生命周期。无法证明安全的算子、索引冲突、私有输入或重复代理从当前片段起沿用原复制路径。恢复或输出失败仍终止本次尝试，重试从不可变片段重新恢复。
+Worker 对单输出、无共享和拼接、每个节点恰好被消费一次的普通执行区域，在片段内再核对每个输入代理只出现一次。各本地连接独立恢复并绑定文件，仅共用 DuckDB 的表索引分配器。参照 DuckDB v2.0.0 的 `CTEInlining::Inline` 和 `LogicalOperatorDeepCopy`，按后序收集新片段和新扫描的表索引，先排除歧义，再由 `TableBindingReplacer` 更新列引用。接入的上游子树已有独立索引，直接转移给消费方或唯一 Shuffle 输出，保留投影、绑定环境检查及各连接到查询结束的生命周期。无法证明安全的算子、索引冲突、私有输入或重复代理使当前片段沿用原复制路径。单次消费树中，每生成一个节点就加入一棵待消费子树，每条内部输入边消耗一棵。回退后若还有其他分支待消费，继续复制。只剩一棵中间子树且通过验证时，保留刚完成绑定的本地 Binder 作为后续索引分配器。DuckDB 的 `Binder::Bind(LogicalPlanStatement &)` 从原树最大表索引之后开始分配，子 Binder 共用该计数器，复制接入的各输入与新投影都在这一索引空间内。下一节点仍须独立通过所有权与索引检查，才直接接收上游。恢复或输出失败仍终止本次尝试，重试从不可变片段重新恢复。
 
 私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
 
