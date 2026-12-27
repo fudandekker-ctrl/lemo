@@ -479,7 +479,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 ## 获取边界
 
-默认本地及精确远端 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。`collect_parquet_footer_statistics` 是已有本地固定来源的补采入口，仍把远端对象标记 unsupported-source；远端事实由 `discover_object_parquet_table` 在其 FileIO 元数据会话内采集，预算及身份边界见[扫描规划](scan-planning.md#remote-parquet-column-statistics)。
+默认本地及精确远端 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。格式层用 `collect_parquet_metadata_statistics` 补采已固定的本地文件统计，传入远端对象时将列统计标记为 `unsupported-source`。远端统计由 `inspect_parquet_objects` 在 FileIO 元数据会话内采集，预算及身份边界见[扫描规划](scan-planning.md#remote-parquet-column-statistics)。
 
 不提供主动扫描数据补齐统计的 API 或 CLI 入口；页脚缺项保持未知。页脚收集不会覆盖合法已有来源统计。没有固定来源统计时不会凭空建立零行统计。本地文件仍须遵守不可变约定；核对Schema、行数和大小不构成事务快照或内容摘要。
 

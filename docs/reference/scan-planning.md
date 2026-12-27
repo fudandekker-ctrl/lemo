@@ -105,7 +105,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 <a id="显式来源列统计"></a>
 ## 来源元信息统计
 
-`discover_parquet_table(files)` 与 `discover_object_parquet_table(uris, io)` 发现 Schema、页脚行数、压缩存储字节及有预算的页脚 NULL/包含范围等已有事实，不读取数据页或扫描补齐列统计。缺失的 NDV、NULL 数、平均宽度、常见值频率保持未知，不提供额外全量分析入口。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。
+本地表发现入口 `discover_parquet_table(files)` 调用格式层的 `inspect_parquet_files`。格式层通过 `inspect_parquet_objects(uris, io)` 检查指定的远端对象。两者都获取 Schema、页脚行数和文件大小（`file_size_bytes`），并在预算内采集 NULL 数、包含范围等已有事实，不读取数据页或扫描补齐列统计。缺失的 NDV、NULL 数、平均宽度、常见值频率保持未知，不提供额外全量分析入口。指标、预算与回退详见[统计信息清单](optimizer-statistics.md)。
 
 [旧 Catalog 的本地 Iceberg 扫描](../../modules/query/table_access/src/scan.cpp)在逻辑和物理 Schema 一致时，对通过列名、类型、顺序和字段 ID 校验的文件，复用当前可取消的 DuckDB 执行器读取列元信息。非空文件额外查询一次 `parquet_metadata`，沿用[格式层](../../modules/storage/formats/src/parquet.cpp)的列块解析与整份固定输入共 10,000 项的预算，最多支持 256 列。超预算不采用部分行组的列事实，保留文件行数和存储字节。空文件跳过列采集。含对象 URI 的输入、受管快照路径和逻辑类型映射路径不走这项新增采集。
 
@@ -172,7 +172,7 @@ HDFS/S3 精确原始文件通过标准文件导入作业初始化 metastore 内�
 
 格式层固定远端文件页脚采集器在已有 Schema、行数/字节和 row-group 读取后，复用 `modules/storage/formats/src/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
 
-列块预算为每来源默认 10000，`discover_object_parquet_table` 的 `max_entries` 可取 `0..10000`，零跳过列统计，仍取得既有基础元数据与 row group。每个唯一文件只采集一次、只扣一次预算；重复 occurrence 的行数、字节和 NULL 数按袋累加，不能累加 NDV。全部 occurrence 指向同一不可变文件时保留该文件的 NDV 证据。预算耗尽、不完整或非法统计不把部分范围作为完整来源事实；缺统计、不支持类型及无限 DATE 等继续保持未知，不能伪造零值。
+列块预算为每来源默认 10000，`inspect_parquet_objects` 的 `max_entries` 可取 `0..10000`，零跳过列统计，仍取得既有基础元数据与 row group。每个唯一文件只采集一次、只扣一次预算；重复 occurrence 的行数、字节和 NULL 数按袋累加，不能累加 NDV。全部 occurrence 指向同一不可变文件时保留该文件的 NDV 证据。预算耗尽、不完整或非法统计不把部分范围作为完整来源事实；缺统计、不支持类型及无限 DATE 等继续保持未知，不能伪造零值。
 
 实际读取固定 DuckDB **2.0.0**（归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `extension/parquet/parquet_metadata.cpp` 列块/NULL/精确标志输出、`parquet_statistics.cpp` 缺统计及 NULL 有效性处理，以及 `test/sql/copy/parquet/test_parquet_stats.test`。采用原页脚事实与缺项保持未知的边界；本项目仍只把受支持、完整且精确的整数/有限 DATE 范围交给现有原生来源注册，不迁移上游全部类型统计推导，未运行上游测试套件。
 
