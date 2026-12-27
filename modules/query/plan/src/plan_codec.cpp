@@ -309,14 +309,26 @@ ExecutionPlanSnapshot::ExecutionPlanSnapshot(ExecutionPlan plan, std::string que
     if (wire_size_.bytes > max_bytes) throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
 }
 std::string ExecutionPlanSnapshot::wire() const {
-    // Explicit export only. Runtime AQE admission uses the owned graph and sizes.
+    // A query-local set of Exchange targets has no standalone Result action.
+    if (!preparation_roots().empty()) throw std::logic_error("cannot export an Exchange preparation graph");
     std::ostringstream out;
     write_plan(out, plan_, query_, this);
     return out.str();
 }
 const std::string &ExecutionPlanSnapshot::sha256() const {
     std::call_once(digest_once_, [&] {
-        const auto encoded = [&] { StartupTrace timing("plan","snapshot.canonical_wire"); return wire(); }();
+        const auto encoded = [&] {
+            StartupTrace timing("plan","snapshot.canonical_wire");
+            if (preparation_roots().empty()) return wire();
+            // Bind the internal action to the exact targets without extending
+            // the saved-plan or Worker wire formats.
+            std::ostringstream out;
+            out << "ExchangePreparation";
+            for (auto id : preparation_roots()) out << ' ' << id;
+            out << '\n';
+            write_plan(out, plan_, query_, this);
+            return out.str();
+        }();
         StartupTrace timing("plan","snapshot.hash");
         digest_ = fingerprint_bytes(encoded).sha256;
     });

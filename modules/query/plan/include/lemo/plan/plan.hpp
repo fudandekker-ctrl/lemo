@@ -226,8 +226,13 @@ struct PlanValidationReuse {
 std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &,
     const std::shared_ptr<const ExecutionPlanValidation> &base,
     std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &);
+// Query-local action only. The normal saved-plan validator still requires
+// every active Stage to be reachable from the single Result.
+std::shared_ptr<const ExecutionPlanValidation> validate_exchange_preparation_graph(
+    const ExecutionPlan &, const std::vector<uint32_t> &targets);
 class ExecutionPlanSnapshot {
 public:
+    const std::vector<uint32_t> &preparation_roots() const;
     const ExecutionPlan &plan() const { return plan_; }
     const std::string &query() const { return query_; }
     std::string wire() const;

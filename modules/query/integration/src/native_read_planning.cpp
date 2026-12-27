@@ -927,7 +927,7 @@ public:
     }
     e::SparkPlan::Ptr fixed_terminal_plan() const { return e::CurrentAccess::get().local(fixed_terminal_plan_); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
-            std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
+            std::optional<PendingSubqueryInput> &subquery_pending,std::optional<NativePreparedExchangeJob> &exchanges,
             std::vector<NativePreparedCacheJob> &caches, std::optional<PendingCacheInput> &plain_cache,
             const std::shared_ptr<NativeJobStageIds> &stage_ids,
             physical::PlanIdentity identity,physical::SessionId session,
@@ -1018,9 +1018,9 @@ public:
             } else if (!access.local(controller_)->provisional_result_plan() && !access.local(controller_)->provisional_shuffle_plan()) {
                 access.local(controller_)->advance_final_plan_update();
             }
-            exchanges = access.local(prepared_services_)->take_jobs(access);
+            exchanges = access.local(prepared_services_)->take_exchange_graph(access);
             caches = access.local(prepared_services_)->take_cache_jobs(access);
-            if (!exchanges.empty() || !caches.empty()) return;
+            if (exchanges || !caches.empty()) return;
             const auto controller=access.local(controller_);
             plan=controller->provisional_result_plan();
             if (!plan) {
@@ -1193,9 +1193,9 @@ public:
                     }
                     require_range(!adaptive->provisional_shuffle_plan(),
                         "adaptive pruning subquery does not support Range Exchange admission");
-                    exchanges = services->take_jobs(access);
+                    exchanges = services->take_exchange_graph(access);
                     caches = services->take_cache_jobs(access);
-                    if (!exchanges.empty() || !caches.empty()) return true;
+                    if (exchanges || !caches.empty()) return true;
                     child = adaptive->provisional_result_plan();
                     require_range(bool(child), "adaptive subquery did not select a Result plan");
                 } else if (const auto maximum = subquery->max_num_rows()) {
@@ -1848,7 +1848,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
             check_execution();
             std::optional<PendingRangeInput> pending;
             std::optional<PendingSubqueryInput> subquery_pending;
-            std::vector<NativePreparedExchangeJob> exchanges;
+            std::optional<NativePreparedExchangeJob> exchanges;
             std::vector<NativePreparedCacheJob> caches;
             std::optional<PendingCacheInput> plain_cache;
             const auto settle_preparation_failure = [&](e::PlanningOwnerAccess &access, std::exception_ptr error) {
@@ -1857,7 +1857,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 c::PlanningFailureHandle failure;
                 try { failure = c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error)); }
                 catch (...) { /* Pending owners can still close their original futures. */ }
-                for (auto &job : exchanges) for (auto &exchange : job.owners) if (!exchange.settled) {
+                if (exchanges) for (auto &exchange : exchanges->owners) if (!exchange.settled) {
                     try {
                         if (failure) exchange.producer.failure(failure);
                         else exchange.producer.close();
@@ -1929,14 +1929,15 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                 restart_without_cache();
                 continue;
             }
-            if (!exchanges.empty() || !caches.empty()) {
+            if (exchanges || !caches.empty()) {
                 bool cache_declined = false;
                 try {
                     if (std::any_of(caches.begin(),caches.end(),[](const auto &cache) { return !cache.query; })) {
                         cache_declined = true;
                         throw ClusterQueryError("0A000","cache preparation has no current Worker-backed generation");
                     }
-                    for (auto &exchange : exchanges) {
+                    if (exchanges) {
+                        auto &exchange = *exchanges;
                         check_execution();
                         auto captured=request.activate_captured();
                         auto rule_trace = observe_rule_executor_trace();

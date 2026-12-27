@@ -66,7 +66,7 @@ public:
     void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
     void register_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
     execution::adaptive::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const override;
-    std::vector<NativePreparedExchangeJob> take_jobs(execution::PlanningOwnerAccess &) const;
+    std::optional<NativePreparedExchangeJob> take_exchange_graph(execution::PlanningOwnerAccess &) const;
     std::vector<NativePreparedCacheJob> take_cache_jobs(execution::PlanningOwnerAccess &) const;
     bool completed_cache(execution::PlanningOwnerAccess &, NativePreparedCacheJob &) const;
     void failed_cache(execution::PlanningOwnerAccess &, NativePreparedCacheJob &,

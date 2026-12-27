@@ -22,6 +22,7 @@ class ExecutionPlanValidation {
 public:
     using Stage = validation_detail::StageEvidence;
     ExecutionPlan header;
+    std::vector<uint32_t> preparation_roots;
     std::map<uint32_t, std::shared_ptr<const Stage>> stages;
 };
 namespace {
@@ -693,7 +694,8 @@ static std::string graph_metadata_breakdown(const validation_detail::GraphView &
     return out.str();
 }
 
-static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphView &plan, const std::set<uint32_t> &reused, const std::set<uint32_t> &selected_domains = {}) {
+static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphView &plan, const std::set<uint32_t> &reused, const std::set<uint32_t> &selected_domains = {},
+        const std::vector<uint32_t> &preparation_roots = {}) {
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     std::map<uint32_t, const NodeView *> stages;
     std::map<std::pair<uint32_t,uint32_t>,bool> local_union_domains;
@@ -1967,6 +1969,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         colors[id] = 2; order.push_back(id);
     };
     visit(plan.result_stage,0);
+    // Additional roots are admitted only by the bound Exchange action. A
+    // producer can itself have parents, including other requested producers.
+    for (auto id : preparation_roots) visit(id, 0);
     const std::set<uint32_t> active(order.begin(),order.end());
     std::set<uint32_t> declared;
     for(const auto *stage:plan.original_stages)if(plan.historical_stages.count(stage->id)) {
@@ -2118,7 +2123,8 @@ bool execution_plan_matches_validation(const ExecutionPlan &plan,
     }
     return true;
 }
-std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
+static std::vector<uint32_t> validate_graph(const ExecutionPlan &plan,
+    const std::vector<uint32_t> &roots,
     const std::shared_ptr<const ExecutionPlanValidation> &base,
     std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &reuse) {
     validate_plan_header(plan);
@@ -2135,6 +2141,7 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
         StartupTrace timing("master", "plan_validation.evidence");
         return build_validation_evidence(plan,previous);
     }();
+    checked->preparation_roots = roots;
     validation_detail::GraphView graph(plan);
     {
         StartupTrace timing("master", "plan_validation.view");
@@ -2169,7 +2176,7 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     }
     const auto proof_order = [&] {
         StartupTrace timing("master", "plan_validation.semantic");
-        return validate_typed_impl(graph,reused,selected_range_actions(plan));
+        return validate_typed_impl(graph,reused,selected_range_actions(plan),roots);
     }();
     {
         StartupTrace timing("master", "plan_validation.range");
@@ -2178,6 +2185,36 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     auto order = execution_stage_order(*checked, proof_order);
     reuse={reused.size(),graph.stages.size()-reused.size()};result=std::move(checked);return order;
 }
+std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
+    const std::shared_ptr<const ExecutionPlanValidation> &base,
+    std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &reuse) {
+    if (base && !base->preparation_roots.empty()) {
+        require(execution_plan_matches_validation(plan, base), "changed Exchange preparation graph");
+        return validate_graph(plan, base->preparation_roots, base, result, reuse);
+    }
+    return validate_graph(plan, {}, base, result, reuse);
+}
+
+std::shared_ptr<const ExecutionPlanValidation> validate_exchange_preparation_graph(
+        const ExecutionPlan &plan, const std::vector<uint32_t> &targets) {
+    std::set<uint32_t> missing(targets.begin(), targets.end());
+    require(!targets.empty() && missing.size() == targets.size() && plan.historical_stages.empty(),
+        "invalid Exchange preparation roots");
+    for (const auto &stage : plan.stages) {
+        require(!stage.table_output, "Exchange preparation contains a table write");
+        if (missing.erase(stage.id)) require(!stage.exchanges.empty(), "Exchange root has no output");
+    }
+    require(missing.empty(), "unknown Exchange preparation root");
+    std::shared_ptr<const ExecutionPlanValidation> result;
+    PlanValidationReuse reuse;
+    validate_graph(plan, targets, {}, result, reuse);
+    return result;
+}
+
+const std::vector<uint32_t> &ExecutionPlanSnapshot::preparation_roots() const {
+    return validation_->preparation_roots;
+}
+
 const PlanTask *ExecutionPlanSnapshot::find_task(uint32_t stage,uint32_t task) const {
     const auto found=validation_->stages.find(stage);
     if(found==validation_->stages.end())return nullptr;

@@ -304,6 +304,8 @@ void DAGScheduler::defer_fetch_recovery(uint32_t consumer, std::optional<uint32_
     resubmit_stages_.insert(affected.begin(),affected.end());
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
+    require(!plan_snapshot_ || plan_snapshot_->preparation_roots().empty() || !exchange_roots_.empty(),
+        "Exchange graph cannot run as a Result action");
     require(!aborted_, "query already aborted");
     auto access = scheduler.access_dag();
     if (!callbacks.make_task && !callbacks.make_task_factory)
@@ -536,6 +538,11 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
 }
 void DAGScheduler::run_exchanges(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
         const std::set<uint32_t> &producers) {
+    if (plan_snapshot_ && !plan_snapshot_->preparation_roots().empty()) {
+        const auto &roots = plan_snapshot_->preparation_roots();
+        require(producers == std::set<uint32_t>(roots.begin(), roots.end()),
+            "Exchange preparation changed the admitted root set");
+    }
     require(!producers.empty() && exchange_roots_.empty(), "Exchange preparation requires fresh nonempty roots");
     for (auto id : producers) {
         const auto stage = std::find_if(plan_->stages.begin(), plan_->stages.end(),

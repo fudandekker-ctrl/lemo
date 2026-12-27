@@ -417,6 +417,12 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one Job only");
         check(!definition || definition->query() == query,"execution definition belongs to another query");
         auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
+        const auto &roots = active_plan->preparation_roots();
+        check(roots.empty() || (native_job_compilation &&
+                native_job_compilation->action == NativeJobCompilation::Action::ExchangePreparation &&
+                roots == native_job_compilation->preparation_stages &&
+                exchange_preparation_roots == std::set<uint32_t>(roots.begin(), roots.end())),
+            "multi-root graph requires its original Exchange preparation action");
         check(active_plan->plan().historical_stages.empty(),"initial execution cannot claim an AQE historical Stage domain");
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
         const auto policy_plan = physical_plan;
