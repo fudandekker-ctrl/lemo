@@ -474,6 +474,45 @@ def _check_join_branches(client, db, scan, endpoint, root, reuse_enabled):
     check('WITH pairs AS ' + pairs, 'cte-both', share_left=True, share_right=True)
     check('WITH pairs AS MATERIALIZED ' + pairs, 'cte-materialized', materialized=True)
 
+    # The scalar runs as a preparation Job. Only identical fixed scan inputs
+    # can use its selected Shuffle outputs again in the main Job.
+    for different in (False, True):
+        sql = ('WITH pairs AS (SELECT l.user_id AS k,l.amount AS x,r.amount AS y '
+               'FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id '
+               'WHERE l.amount IS NOT NULL) '
+               'SELECT k,x,y,(SELECT count(x)+count(y) FROM pairs' +
+               (' WHERE y IS NULL' if different else '') + ') FROM pairs ORDER BY k,x,y')
+        reference = Counter(tuple(None if v is None else str(v) for v in row)
+                            for row in db.execute(sql.replace('business.orders', scan)).fetchall())
+        previous = set(observe_queries(endpoint))
+        rows, errors, _, _ = client.query(sql)
+        assert reference and not errors and Counter(map(tuple, rows)) == reference, (sql, errors, rows, reference)
+        observed = observe_queries(endpoint)
+        query_id, = set(observed) - previous
+        plan = observed[query_id].execution_plan
+        sources = source_stages(plan)
+        assert len(sources) == 2, plan
+        history = root / 'master' / 'logs' / 'query-history.log'
+
+        def completed_history():
+            if not history.is_file():
+                return None
+            records = list(map(json.loads, history.read_text().rpartition('\n')[0].splitlines()))
+            eof = next((r for r in records if r.get('request_id') == query_id and r['event'] == 'result_eof'), None)
+            if eof:
+                return [r for r in records if r.get('query_id') == eof['query_id']]
+
+        events = _wait_for(completed_history, f'missing scalar result EOF for {query_id}')
+        assert any(r['event'] == 'planning_job_started' for r in events), events
+        end = next(i for i, r in enumerate(events) if r['event'] == 'native_job_closed')
+        # Re-adopting an already available Stage completes a zero-task round.
+        completed = [(i, r['stage_id']) for i, r in enumerate(events)
+                     if r['event'] == 'stage_state' and r['state'] == 'completed' and r['round_selected_tasks']]
+        shared = {s for i, s in completed if i < end} & sources
+        assert len(shared) == (2 - int(different) if reuse_enabled else 0), (sources, completed, end)
+        assert Counter(s for _, s in completed if s in sources) == Counter(sources), completed
+        print(f'PASS scalar preparation reused {len(shared)} fixed scan stages, different={different}', flush=True)
+
 
 def _assert_branch_switches(observation, reuse_enabled):
     plan = observation.execution_plan

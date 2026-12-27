@@ -1348,6 +1348,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 非 skew 的 `Inner SortMergeJoin` 优先沿用对称自连接的成对复用规则。未命中时，在同一物理计划内按每个输入独立匹配已有的 requirements Hash Shuffle。匹配不依赖输入在连接左侧还是右侧，生产者集合与成对复用、半连接分开。允许完成 Final 的 HashAggregate 输出，或按直接属性分区的固定扫描。其上可有 Project 和 Filter。固定扫描要求同一 Batch、无运行时过滤，该路径的投影和过滤须确定、无异常且可安全规范化。排除子计划、顺序敏感聚合及无法安全规范化的表达式。消费者保留各自的局部排序和列身份，Partial 状态及其与 Final 的绑定留在生产者内部。
 
+固定扫描的 Inner SortMergeJoin 输入还可在同一查询的普通单列标量准备作业与父计划之间匹配。沿用 Spark 4.0.1 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) 递归访问子查询的方式，原生路径要求标量收集上限为两行且子计划内无嵌套计划表达式。Final 聚合输入、半连接和对称自连接的匹配表仍各自局限于当前计划。每次规则调用独立匹配。跨作业沿用 [NativeJobStageIds](../../modules/query/integration/src/native_job_compilation.cpp) 的生产者和阶段定义校验，以及 [OutputTracker](../../modules/query/runtime/master/src/query/output_tracker.cpp) 保留的同一 SQL 执行域内已选输出。[PG 分支用例](../../scripts/pg_spark_aqe.py) 比较相同与不同过滤、关闭复用时的结果行袋和真实产生输出的阶段，排除零任务的再次完成事件。
+
 [普通 CTE 的内联规则](planning-kernel.md#bound-materialized-cte-lp)不变。多个读者独立下推过滤、裁列后，只有仍等价的输入能共用已有 Shuffle。关闭 Exchange 复用或资格检查不通过时保留独立输入。显式物化的定义仍按词法 ID 共享。嵌套物化的同 ID 引用仅在定义比较时忽略经过验证的逐列别名。
 
 [ProjectExec 规范化](../../modules/query/execution/src/basic_physical_operators.cpp)对带有原生 Shuffle 复用标记的投影核对实际输入。只有每个别名都直接引用相同位置的完整输入属性，且子计划规范化为 requirements Hash Shuffle 时，才用该 Shuffle 的规范化结果参与上层 Exchange 比较。普通投影、列重排、重复取列或额外计算仍参与比较。执行计划保留原投影及消费者的列身份。这样，AQE 用 QueryStage 替换输入前后都能识别同一个生产者，沿用原有缓存的准入与失效规则。对照 Spark 4.0.1 的 [ReusedExchangeExec.doCanonicalize](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala#L44-L49)。参考 Spark 4.0.1 的 [InlineCTE](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InlineCTE.scala) 和 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)。[PG 分支用例](../../scripts/pg_spark_aqe.py)检查相同与不同过滤、HAVING、结果行袋和选中源任务，[连接输入用例](../../scripts/pg_native_query_join_trees.py)检查 AQE 开启下的跨侧复用计划与结果。
@@ -2060,6 +2062,9 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 <a id="scalar-subquery-execution"></a>
 ### 物理 ScalarSubquery 与原生单值交接
+
+<a id="aqe-scalar-join-exprid"></a>
+**AQE-SCALAR-JOIN-EXPRID · Task · 待核实**　Query Execution / AQE，工作线待分配，L2 专项分析，未验收，总览待同步。基线 `addd72fa7` 本地 Release 的 PG 双 Worker 复现中，关闭 Exchange 复用和自动广播，用普通 CTE 定义按 user_id 自连接的两侧金额 x、y，主查询同时输出明细和标量 `(SELECT count(x)+count(y) FROM pairs)`，无排序时收到 XX000。[PlanAdaptiveSubqueries](../../modules/query/execution/src/adaptive/plan_adaptive_subqueries.cpp) 未在已编译映射中找到表达式 ID。保留排序的变体与关闭 AQE 的无排序查询均可返回对照结果。尚未确定映射缺失原因。应核对该无排序输入的 AQE 准入和 ExprId 传递，验证开关组合下的结果及失败行为，不外推到其他子查询。
 
 本项属于 `CORE-EXECUTION-SUBQUERIES` 完整模块包，不单独作为一次标量接口交付。固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `execution/subquery.scala` 全文；按 ExecSubqueryExpression、ScalarSubquery、InSubqueryExec、PlanSubqueries 的原职责和依赖翻译。实际读取 `SubquerySuite.scala:90–105,140–163,485–505` 的空/NULL、单行及多行错误主题和 `basicPhysicalOperators.scala:891–895` 的两行工厂；源码及测试文件摘要与移植索引匹配，未运行上游测试。普通准备、collection 后端和 PG 子查询支持分别核验，不由节点存在推导完成。
 

@@ -288,8 +288,7 @@ bool fixed_final_aggregate_input(PlanningOwnerAccess &access, Shuffle shuffle) {
         fixed_scalar_input(shuffle);
 }
 
-bool fixed_merge_input(PlanningOwnerAccess &access, Shuffle occurrence) {
-    if (fixed_final_aggregate_input(access, occurrence)) return true;
+bool fixed_merge_scan(PlanningOwnerAccess &access, Shuffle occurrence) {
     if (!fixed_scan_input(access, occurrence->child())) return false;
     const auto hash = access.cast<const c::HashPartitioning>(occurrence->output_partitioning());
     for (const auto &key : hash->expressions())
@@ -298,7 +297,7 @@ bool fixed_merge_input(PlanningOwnerAccess &access, Shuffle occurrence) {
 }
 
 SparkPlan::Ptr reuse_native_merge_inputs(PlanningOwnerAccess &access, SparkPlan::Ptr node,
-        JoinProducers &semi_producers, JoinProducers &inner_producers) {
+        JoinProducers &semi_producers, JoinProducers &aggregate_producers, JoinProducers &scan_producers) {
     const auto join = access.cast<const joins::SortMergeJoinExec>(node);
     if (!join || join->is_skew_join()) return {};
     const bool inner = bool(access.cast<const c::Inner>(join->join_type()));
@@ -306,7 +305,6 @@ SparkPlan::Ptr reuse_native_merge_inputs(PlanningOwnerAccess &access, SparkPlan:
 
     // After CTE inlining, pushdown may change just one input. Match each
     // existing exchange independently, keeping the consumer's local sort.
-    auto &producers = inner ? inner_producers : semi_producers;
     SparkPlan::Children inputs{join->left(), join->right()};
     bool changed = false;
     for (size_t side = inner ? 0 : 1; side < inputs.size(); ++side) {
@@ -314,7 +312,10 @@ SparkPlan::Ptr reuse_native_merge_inputs(PlanningOwnerAccess &access, SparkPlan:
         if (!sort || sort->global()) continue;
         const auto occurrence = access.cast<const exchange::ShuffleExchangeExec>(sort->child());
         const auto logical = requirements_occurrence(access, occurrence);
-        if (!logical || (inner && !fixed_merge_input(access, occurrence))) continue;
+        if (!logical) continue;
+        const bool scan = inner && fixed_merge_scan(access, occurrence);
+        if (inner && !scan && !fixed_final_aggregate_input(access, occurrence)) continue;
+        auto &producers = !inner ? semi_producers : (scan ? scan_producers : aggregate_producers);
         const auto producer = producers.emplace(occurrence->canonicalized(), occurrence).first->second;
         // A self-join must still have distinct logical occurrences, as in
         // the paired-input rule. Never turn one binding into both sides.
@@ -403,9 +404,9 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
     const auto has_plan_expression = [](const c::TreePatternBits &bits) {
         return bits.contains_pattern(c::TreePattern::PLAN_EXPRESSION);
     };
-    const auto reuse = [&](const auto &self, const Ptr &current) -> Ptr {
+    const auto reuse = [&](const auto &self, const Ptr &current, JoinProducers &scan_producers) -> Ptr {
         JoinProducers join_producers;
-        JoinProducers semi_join_producers, inner_merge_producers;
+        JoinProducers semi_join_producers, aggregate_producers;
         return current->transform_up_with_pruning([](const c::TreePatternBits &bits) {
             return bits.contains_pattern(c::TreePattern::EXCHANGE) ||
                 bits.contains_pattern(c::TreePattern::PLAN_EXPRESSION);
@@ -447,7 +448,8 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 const bool native_hash = fields_.get<2>();
                 if (native_hash) {
                     if (auto joined = reuse_native_join_shuffle(access, node, join_producers)) return joined;
-                    if (auto joined = reuse_native_merge_inputs(access, node, semi_join_producers, inner_merge_producers)) return joined;
+                    if (auto joined = reuse_native_merge_inputs(access, node, semi_join_producers,
+                            aggregate_producers, scan_producers)) return joined;
                 }
                 if (auto exchange_plan = access.cast<const exchange::Exchange>(node)) {
                     if (native_hash && (!access.cast<const exchange::ShuffleExchangeExec>(exchange_plan) ||
@@ -468,7 +470,17 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 [&](const c::Expression::Ptr &expression) -> std::optional<c::Expression::Ptr> {
                     auto sub = c::CurrentAccess::get().cast<const ExecSubqueryExpression>(expression);
                     if (!sub) return {};
-                    auto subquery = c::CurrentAccess::get().cast<const BaseSubqueryExec>(self(self, sub->plan()));
+                    // An ordinary scalar preparation and its parent share the SQL
+                    // execution domain. Only fixed scan Shuffles may cross that
+                    // boundary. Keep other subquery kinds and their children local.
+                    JoinProducers local_scans;
+                    const auto ordinary = access.cast<const SubqueryExec>(sub->plan());
+                    const bool scalar = fields_.get<2>() && exchange_reuse_enabled() &&
+                        access.cast<const ScalarSubquery>(expression) && ordinary &&
+                        ordinary->max_num_rows() == 2 && ordinary->output().size() == 1 &&
+                        !has_plan_expression(ordinary->child()->tree_pattern_bits());
+                    auto subquery = access.cast<const BaseSubqueryExec>(self(self, sub->plan(),
+                        scalar ? scan_producers : local_scans));
                     if (!subquery) throw std::logic_error("subquery reuse lost BaseSubqueryExec type");
                     if (subquery_reuse_enabled() && (!fields_.get<2>() ||
                             (access.cast<const ScalarSubquery>(expression) && reusable_scalar(*subquery)))) {
@@ -488,6 +500,7 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 });
         });
     };
-    return reuse(reuse, plan);
+    JoinProducers scan_producers;
+    return reuse(reuse, plan, scan_producers);
 }
 } // namespace lemo::execution::reuse
