@@ -12,6 +12,12 @@ cluster 的 SubmitPlan 和 SubmitCursorPlan 共用已选分区、保留及回收
 
 核对 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TaskResultGetter.enqueueSuccessfulTask、TaskResultGetterSuite 间接结果丢失用例，沿用按身份取回、校验和回收的边界。Spark 可重算丢失的任务，Lemo 的成功结果只重开已提交的远端清单。Catalog 使用[受管表恢复](../design/managed-tables.md)相同的独立持久权威。核对 Utils.startServiceOnPort 及 UtilsSuite 的 isBindCollision 用例。采用实际绑定判定冲突，继任证明要求原端口独占，不能像新服务那样改用任意端口。未运行上游测试。
 
+## 活跃查询与归档
+
+核对 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 中成功、失败和取消时的 `cleanupStateForJobAndIndependentStages`，以及 [DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 对共享 Stage 和失败后活跃集合的断言。[AppStatusListener](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/status/AppStatusListener.scala) 在作业结束后移出 `liveJobs`，按完成时间清理历史并排除仍运行的作业。[AppStatusListenerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/status/AppStatusListenerSuite.scala) 覆盖先启动的作业后结束时的淘汰顺序。
+
+Lemo 采用活跃登记与终态保留分离的原则。[接纳容量](../guides/deployment/cluster.md) 由本项目设定。结果文件仍受 Catalog 记录、保留时间、读者和 Worker 额度保护，不按 Spark 状态展示记录的条数淘汰。恢复索引不占活跃名额。未运行上游测试。
+
 ## 本地运行会话
 
 已核对 Spark 4.0.1 固定版本 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockManager.createLocalDirs/doStop`、`Worker.WorkDirCleanup`、`DiskBlockManagerSuite` 与 `WorkerSuite` 的临时目录构造、退出清理和过期目录回收场景。采用每次启动隔离临时目录、退出清理、后台排除活跃使用者的原则。Lemo 由持有独占根锁的角色管理会话，传输层只创建自身根，重启清理依赖生成身份而非最近修改时间。远端回执不在此清理范围。短期适配器通过进程级 `TMPDIR` 隔离。启动只尝试清理名称匹配、带归属标记并且能独占加锁的目录。按目录句柄删除内容，最后移除标记，跳过被替换的路径。上游测试未运行。

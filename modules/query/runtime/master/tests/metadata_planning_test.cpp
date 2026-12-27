@@ -481,9 +481,16 @@ void write_preparation_cleanup(const fs::path &root, bool cancel) {
     require(!spool.empty(), "missing preparation event directory");
     if (cancel) require(client.cancel_query(id), "preparation cancellation refused");
     resume.set_value();
-    eventually([&] { return client.query_status(id).state == (cancel ? "cancelled" : "failed"); },
-               "unexpected preparation outcome");
-    client.release_query(id);
+    // Status and release use nonblocking registry admission. Busy leaves
+    // the same request retryable, including during the terminal handoff.
+    eventually([&] {
+        try { return client.query_status(id).state == (cancel ? "cancelled" : "failed"); }
+        catch (const WorkerBusy &) { return false; }
+    }, "unexpected preparation outcome");
+    eventually([&] {
+        try { client.release_query(id); return true; }
+        catch (const WorkerBusy &) { return false; }
+    }, "preparation cleanup admission timeout");
     eventually([&] { return !fs::exists(spool); }, "uninstalled coordinator leaked event directory");
 }
 }

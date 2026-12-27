@@ -217,7 +217,9 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 查询调用上下文的接纳上限与 Worker 槽位分别管理。常驻入口不把固定少量同步执行线程作为整个集群的查询推进上限；调用上下文仍可以承担编译、等待事件、最终结果和表交接。现有发布与恢复格式保持，Query 终态交接见下一节。
 
-QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 lemo 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
+[QueryRegistry](../../modules/query/runtime/master/src/query/query_registry.hpp) 在 QueryService 登记锁下管理活跃查询、终态结果和已断开消费者的归档。前台提交、维护改写和内部维护读共用 8192 个活跃名额，最多 4096 个执行上下文和 4096 个 FIFO 排队项。排队取消、执行线程启动失败和执行结束沿同一终态路径归还活跃名额，发布中仍占用执行名额。终态结果的游标、消费租约和清理重试继续由 QueryService 管理。已提交且断开消费者的归档按过期时间索引，重读只恢复消费租约监控。Catalog 恢复的已提交结果直接进入归档，未完成发布的记录进入清理流程。两者均不占执行和排队名额。独立的 Worker 存储额度、RPC 池和结果保留时间不变。
+
+QueryService 按 FIFO 接纳查询调用上下文，已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 lemo 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
 
 同一SQL的准备Job和主Job可共用一个执行域：Job独立拥有动作/终态，域沿原OutputTracker保留选中Shuffle、有效性、Attempt身份及最终Worker关闭责任。Job结束不等于SQL退出；成功准备暂停后，后续Job只能引用经真实源依赖和完整定义核对的同一生产Stage。实例丢失/FetchFailed由原所有者撤销，已知失效先于后续派发，取消/失败不能提前归还未确认的远端资源。默认入口、保留差异与未运行验收范围见[SQL Job物化域](../reference/rdd-core.md#sql-job-shuffle-domain)。
 
@@ -288,6 +290,8 @@ Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回
 SubmitCursorPlan 和 SubmitPlan 的用户查询均由生产 Worker 将结果分区写入 S3/HDFS，确认后按独立结果租约交付。客户端从 Master 游标按序读取，可在客户端导出单文件。
 
 S3/HDFS 的 RemotePartitions 成功结果（含显式文件提交）由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
+
+<a id="result-history-restore-size"></a>**归档恢复的规模边界（Master，静态风险，待验证）**。接纳上限只约束活跃查询。当前 [Catalog 的 ClaimResultJournal](../../modules/catalog/transaction/src/iceberg/service.cpp) 在单个响应中列出该实例全部记录名，[启动恢复](../../modules/application/src/result_journal.hpp) 取得清单后逐条读取。按 `q-q-<32 位身份>-<序号>` 的最短名称及 protobuf 字段开销计，21 万条记录至少需要 840 万字节，超过[传输层](../../modules/foundation/transport/src/server.cpp)的 8 MiB 加 1024 字节限制，可能阻断重启。实际边界随名称长度变化。1025 条注入恢复记录的测试不经过清单 RPC，不能证明该规模下可恢复。后续需在真实 Catalog 验证临界大小、超限和重启重试，并评估保留代次校验的分页读取。
 
 接入 Catalog 时，Master 在 Catalog 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志。Worker 在 Catalog 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的当前代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
 

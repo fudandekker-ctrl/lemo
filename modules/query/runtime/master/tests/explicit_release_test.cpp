@@ -1,4 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/durable_metadata.hpp"
+#include "lemo/protocol/result_journal.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
 #include <transport.grpc.pb.h>
@@ -70,7 +73,9 @@ public:
     std::future<void> stopped;
     std::vector<std::unique_ptr<FileGate>> gates;
 
-    explicit Harness(fs::path path) : root(std::move(path)) {
+    explicit Harness(fs::path path, std::shared_ptr<ResultJournal> journal = {}) : root(std::move(path)) {
+        QueryConsumptionOptions consumption{600000, 10};
+        consumption.journal = std::move(journal);
         service = std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root,
             NetworkOptions{}, 10000,
             [this](const NativeQuery &, uint32_t, const std::string &principal,
@@ -86,7 +91,7 @@ public:
                     cancelled();
                 }
                 throw std::runtime_error("fixture planning failure");
-            }, QueryConsumptionOptions{600000, 10});
+            }, consumption);
         endpoint = service->endpoint();
         channel = grpc::CreateChannel(endpoint.str(), grpc::InsecureChannelCredentials());
         for (const auto &entry : fs::directory_iterator(root / "tmp"))
@@ -158,6 +163,57 @@ public:
         }
     }
 };
+void restored_history_admission(const fs::path &root) {
+    auto journal = std::make_shared<ResultJournal>();
+    journal->storage = "s3://fixture/results";
+    journal->catalog = "fixture:1";
+    journal->restore = [storage = journal->storage](const auto &, const auto &, auto &,
+                                                   const fs::path &session, const auto &) {
+        const auto directory = session / "result-history";
+        fs::create_directory(directory);
+        const LogicalSchema schema = {{1, "v", {LogicalTypeId::BigInt}, false}};
+        const auto fingerprint = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
+        wire::StoredQueryResult record;
+        record.set_version(1);
+        record.set_storage_root(storage);
+        record.set_sealed_empty(true);
+        record.set_committed(true);
+        record.set_expires_at_ms(durable_metadata::now_ms() + 600000);
+        record.set_bytes(fingerprint.bytes);
+        record.set_sha256(fingerprint.sha256);
+        *record.mutable_result_descriptor() = protobuf::to_wire(ResultDescriptor{"result-test", schema, {}});
+        for (unsigned i = 0; i < 1025; ++i) {
+            record.set_query_id("q-history-" + std::to_string(i));
+            durable_metadata::write(directory / (record.query_id() + ".pb"), record.SerializeAsString());
+        }
+    };
+    Harness host(root, journal);
+    const std::string restored = "q-history-1024";
+    host.terminal(restored, "succeeded");
+    check(host.release(restored, 2000).status.ok(), "history detach failed");
+    const auto fresh = host.submit("hold");
+    host.wait_for_planning(1);
+    ClusterClient client(host.endpoint, 2000);
+    check(client.query_artifact(restored).sealed_empty(), "restored result no longer readable");
+    check(client.cancel_query(fresh), "history blocked foreground cancellation");
+    host.terminal(fresh, "cancelled");
+    check(host.release(fresh, 2000).status.ok(), "cancelled query release failed");
+    check(host.release(restored, 2000).status.ok(), "repeat history detach failed");
+    host.terminal(restored, "succeeded");
+}
+void concurrent_planning_above_previous_limit(const fs::path &root) {
+    Harness host(root);
+    std::vector<std::string> ids;
+    for (unsigned i = 0; i < 65; ++i) ids.push_back(host.submit("hold"));
+    host.wait_for_planning(65);
+    ClusterClient client(host.endpoint, 2000);
+    for (const auto &id : ids) check(client.cancel_query(id), "running query cancellation rejected");
+    for (const auto &id : ids) host.terminal(id, "cancelled");
+    // Terminal queries still await explicit release, but no longer own slots.
+    const auto next = host.submit();
+    host.terminal(next);
+    for (const auto &id : ids) check(host.release(id, 2000).status.ok(), "cancelled query cleanup failed");
+}
 void isolation_and_admission(const fs::path &root) {
     Harness host(root);
     const auto first = host.submit(), second = host.submit();
@@ -256,6 +312,8 @@ void shutdown_drain(const fs::path &root) {
 int main() {
     const auto root = fs::temp_directory_path() / ("lemo-explicit-release-" + std::to_string(getpid()));
     try {
+        restored_history_admission(root / "restored");
+        concurrent_planning_above_previous_limit(root / "concurrent");
         isolation_and_admission(root / "isolation");
         failure_retry(root / "failure");
         inflight_timeout(root / "timeout");

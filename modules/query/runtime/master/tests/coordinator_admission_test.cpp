@@ -1,4 +1,5 @@
 #include "gtest_runner.hpp"
+#include "../src/query/query_registry.hpp"
 #include "../src/query/source_proposal_trace.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -17,6 +18,71 @@ lemo::SchedulingHooks empty_cluster_hooks() {
     hooks.accept = [](const auto &, const auto &) { return false; };
     hooks.finish_query = [](const auto &, const auto &, bool) {};
     return hooks;
+}
+
+class MasterQueryRegistry : public ::testing::Test {
+protected:
+    struct Query {
+        std::string id;
+        bool archive_committed = false;
+        uint64_t archive_expiry = 0;
+    };
+    lemo::master_detail::QueryRegistry<Query> registry;
+    static std::shared_ptr<Query> entry(const std::string &id, uint64_t expiry = 0) {
+        return std::make_shared<Query>(Query{id, expiry != 0, expiry});
+    }
+};
+
+TEST_F(MasterQueryRegistry, ExecutionAndQueueBoundariesExcludeTerminalQueries) {
+    EXPECT_TRUE(registry.can_dispatch(4095));
+    EXPECT_FALSE(registry.can_dispatch(4096));
+    EXPECT_TRUE(registry.can_admit(4095));
+    EXPECT_FALSE(registry.can_admit(4096));
+    for (unsigned i = 0; i < 8193; ++i)
+        registry.restore(entry("history-" + std::to_string(i), 300));
+    for (unsigned i = 0; i < 8192; ++i)
+        registry.admit(entry(std::to_string(i)), i < 4096 ? 0 : i - 4096);
+    EXPECT_EQ(registry.active().size(), 8192u);
+    EXPECT_THROW(registry.admit(entry("excess"), 0), std::runtime_error);
+    auto first = registry.find("0");
+    registry.finish("0");
+    EXPECT_EQ(registry.find("0"), first);
+    EXPECT_TRUE(registry.can_admit(4095));
+    EXPECT_THROW(registry.admit(entry("excess"), 4096), std::runtime_error);
+    registry.admit(entry("replacement"), 4095);
+    registry.erase(*first);
+    EXPECT_FALSE(registry.find("0"));
+    EXPECT_FALSE(registry.can_admit(0));
+}
+
+TEST_F(MasterQueryRegistry, DetachedResultsWakeOnlyForReadOrExpiry) {
+    auto result = entry("published", 300);
+    registry.admit(result, 0);
+    registry.finish(result->id);
+    registry.detach(*result);
+    registry.detach(*result);
+    auto pending = entry("pending");
+    registry.restore(pending);
+    auto other = entry("restored", 500);
+    registry.restore(other);
+    auto monitored = [&] {
+        std::size_t count = 0;
+        for (auto group : registry.monitored()) count += group->size();
+        return count;
+    };
+    registry.wake_expired(299);
+    EXPECT_EQ(monitored(), 1u);
+    registry.attach(*result);
+    EXPECT_EQ(monitored(), 2u);
+    EXPECT_TRUE(registry.active().empty());
+    registry.detach(*result);
+    registry.wake_expired(300);
+    EXPECT_EQ(monitored(), 2u);
+    EXPECT_EQ(registry.find(result->id), result);
+    registry.erase(*other);
+    registry.wake_expired(500);
+    EXPECT_EQ(registry.size(), 2u);
+    EXPECT_EQ(monitored(), 2u);
 }
 
 class CoordinatorJobDiagnostics : public ::testing::Test {
