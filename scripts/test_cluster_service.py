@@ -390,10 +390,20 @@ def verify_scheduler():
             rows=[row for row in rows if row.get('request_id')==request]
             return rows if any(row['event']=='query_released' for row in rows) else None
         return wait(read)
+    def linked_spool(job):
+        for path in (job.parent/'.query-logs').glob('*/events.log'):
+            try:
+                if path.samefile(job/'events.log'):
+                    return path.parent
+            except FileNotFoundError:
+                continue
+        raise AssertionError(f'missing event log for {job}')
+    spools={job:linked_spool(job) for job in jobs}
     for label in ('parallel-a', 'parallel-b'):
         cli('cluster-release',address,label)
     for label,job in zip(('parallel-a','parallel-b'),jobs):
         rows=released_history(label)
+        wait(lambda: not spools[job].exists())
         assert not job.exists()
         stages=[row for row in rows if row['event']=='stage_state' and row['state']=='completed']
         assert len(stages)==3,rows
@@ -452,10 +462,13 @@ def verify_scheduler():
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
     healthy_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'healthy')))
+    healthy_spool=linked_spool(healthy_job)
     cli('cluster-release',address,'healthy')
+    assert healthy_spool.is_dir()
     cli('cluster-result',address,'healthy',root/'detached.parquet')
     assert db.execute("SELECT * FROM read_parquet(?) ORDER BY ALL", [str(root/'detached.parquet')]).fetchall()==[(1,2),(1,2)]
     healthy_history=released_history('healthy')
+    wait(lambda: not healthy_spool.exists())
     assert any(row['event']=='result_consumer_detached' for row in healthy_history)
     assert any(row['event']=='query_state' and row['state']=='succeeded' and row['finished_ms']>=row['started_ms']
                for row in healthy_history),healthy_history

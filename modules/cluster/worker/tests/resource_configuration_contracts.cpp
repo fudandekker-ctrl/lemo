@@ -18,7 +18,7 @@ struct Fixture {
     unsigned managed_checks=0,drain_checks=0,calls=0;
     bool fail_apply=false,fail_restore=false;
     std::unique_ptr<worker_detail::ResourceConfiguration> controller;
-    explicit Fixture(const fs::path &root) {
+    explicit Fixture(const fs::path &root, std::size_t limit = 4096) {
         fs::create_directories(root);
         controller=std::make_unique<worker_detail::ResourceConfiguration>(root,state,changed,stopping,
             worker_detail::ResourceConfiguration::Hooks{
@@ -28,7 +28,7 @@ struct Fixture {
                     // A blocking instance reconfiguration cannot own Worker state.
                     std::lock_guard<std::mutex> lock(state);++calls;
                     if((calls==1 && fail_apply) || (calls==2 && fail_restore))throw std::runtime_error("injected configure failure");
-                },[](uint32_t) {}},[] {return WorkerResourceConfig{};});
+                },[](uint32_t) {}},[] {return WorkerResourceConfig{};}, limit);
         controller->initialize();
     }
     ~Fixture() {
@@ -114,6 +114,33 @@ void resource_configuration_contracts(const fs::path &root,const std::string &sc
         fixture.controller->update(1,"pending",target);
         fixture.wait([&] {return fixture.managed_checks>0;});
         // Destructor signals stop and joins a thread waiting for Master/drain.
+        return;
+    }
+    if (scenario=="capacity") {
+        const auto directory = root/"capacity";
+        WorkerResourceConfig first;
+        {
+            Fixture fixture(directory, 2);
+            fixture.managed = false;
+            fixture.drained = true;
+            first = fixture.controller->snapshot().effective;
+            ++first.threads;
+            fixture.controller->update(1, "first", first);
+            fixture.controller->join();
+            auto second = first;
+            ++second.threads;
+            fixture.controller->update(2, "second", second);
+            fixture.controller->join();
+            rejects([&] { fixture.controller->update(3, "excess", first); });
+            check(fixture.calls == 2 && fixture.controller->snapshot().revision == 3,
+                  "receipt overflow modified Worker resources");
+            check(!fs::exists(directory/"resource-request-excess.state"), "overflow left a receipt");
+            check(fixture.controller->update(1, "first", first).revision == 2, "lost replay at capacity");
+            rejects([&] { fixture.controller->update(1, "first", second); });
+        }
+        Fixture reopened(directory, 2);
+        rejects([&] { reopened.controller->update(3, "new", first); });
+        check(reopened.controller->update(1, "first", first).revision == 2, "lost existing receipt");
         return;
     }
     if(scenario=="restart") {

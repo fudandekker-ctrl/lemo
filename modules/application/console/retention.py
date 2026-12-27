@@ -5,10 +5,9 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import uuid
 
-_SESSION = re.compile(r'resident-(?:[a-z0-9_]{8}|[0-9a-f]{32})\Z')
+_SESSION = re.compile(r'resident-[0-9a-f]{32}\Z')
 
 
 def _open_lock(path):
@@ -20,22 +19,6 @@ def _namespace(base):
     with _open_lock(base / '.sessions.lock') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         yield
-
-
-def _legacy_console_running():
-    # Old versions did not publish leases. Conservatively leave unmarked
-    # directories alone while another official console process may own them.
-    result = subprocess.run(['ps', '-axww', '-o', 'pid=,command='], capture_output=True,
-                            text=True, check=True, timeout=2)
-    for line in result.stdout.splitlines():
-        fields = line.strip().split(None, 1)
-        if len(fields) != 2 or int(fields[0]) == os.getpid():
-            continue
-        command = fields[1]
-        if '--frontend-dir' in command and ('modules/application/console/server.py' in command or
-                                           re.search(r'(?:^|\s)server\.py(?:\s|$)', command)):
-            return True
-    return False
 
 
 class SessionWorkspace:
@@ -56,7 +39,6 @@ class SessionWorkspace:
     def collect_stale(self):
         """Called only by the background cleaner; failed removals remain retryable."""
         errors = []
-        legacy_busy = None
         for path in self.base.iterdir():
             if not _SESSION.fullmatch(path.name) or path.is_symlink() or not path.is_dir():
                 continue
@@ -65,12 +47,10 @@ class SessionWorkspace:
             lock_path = self.base / ('.' + path.name + '.lock')
             lease = None
             try:
-                if not lock_path.exists() and legacy_busy is None:
-                    legacy_busy = _legacy_console_running()
                 with _namespace(self.base):
                     if not path.is_dir() or path.is_symlink():
                         continue
-                    if not lock_path.exists() and legacy_busy is not False:
+                    if lock_path.is_symlink() or not lock_path.is_file():
                         continue
                     lease = _open_lock(lock_path)
                     try:
@@ -97,7 +77,7 @@ class SessionWorkspace:
                 continue
             try:
                 with _namespace(self.base):
-                    if (self.base / name).exists() or path.is_symlink() or not path.exists():
+                    if (self.base / name).exists() or path.is_symlink() or not path.is_file():
                         continue
                     with _open_lock(path) as lease:
                         try:

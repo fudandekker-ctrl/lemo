@@ -7,8 +7,10 @@ namespace lemo::worker_detail {
 namespace fs=std::filesystem;
 using namespace transport_detail;
 ResourceConfiguration::ResourceConfiguration(fs::path root,std::mutex &state,std::condition_variable &changed,
-    const std::atomic<bool> &stopping,Hooks hooks,const std::function<WorkerResourceConfig()> &environment)
-    : root_(std::move(root)),mutex_(state),task_ready_(changed),stopping_(stopping),hooks_(std::move(hooks)) {
+    const std::atomic<bool> &stopping,Hooks hooks,const std::function<WorkerResourceConfig()> &environment,
+    std::size_t receipt_limit)
+    : root_(std::move(root)),mutex_(state),task_ready_(changed),stopping_(stopping),hooks_(std::move(hooks)),
+      receipt_limit_(receipt_limit) {
     const auto saved = root_ / "resources.state";
     if (fs::exists(saved)) {
         require(fs::is_regular_file(fs::symlink_status(saved)) && fs::file_size(saved)<=65536, "invalid saved resource state");
@@ -26,6 +28,11 @@ void ResourceConfiguration::initialize() {
     resource_status_.confirmed_revision=resource_status_.revision;
     if (resource_status_.state=="unavailable") resource_status_.state="failed";
     save_resources(resource_status_);
+    for (const auto &entry : fs::directory_iterator(root_)) {
+        const auto name = entry.path().filename().string();
+        if (name.rfind("resource-request-", 0) == 0 && entry.path().extension() == ".state")
+            ++receipt_count_;
+    }
 }
 ResourceConfiguration::~ResourceConfiguration() {join();}
 void ResourceConfiguration::join() {if(resource_thread_.joinable())resource_thread_.join();}
@@ -117,6 +124,9 @@ WorkerResourceStatus ResourceConfiguration::update(uint64_t expected,const std::
     {
         std::lock_guard<std::mutex> lock(mutex_);
         require(!stopping_,"Worker stopping");
+        // Never evict an ID that a client could still retry in this session.
+        require(receipt_count_ < receipt_limit_, "resource request receipt limit reached for Worker session");
+        ++receipt_count_;
         // Preserve the existing thread-only drain: DuckDB rebuilds its pool
         // even on increases. Wait before entering the node/instance locks.
         const bool drain=resource_status_.effective.threads!=target.threads;

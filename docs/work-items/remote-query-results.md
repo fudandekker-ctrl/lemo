@@ -16,6 +16,10 @@ cluster 的 SubmitPlan 和 SubmitCursorPlan 共用已选分区、保留及回收
 
 已核对 Spark 4.0.1 固定版本 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockManager.createLocalDirs/doStop`、`Worker.WorkDirCleanup`、`DiskBlockManagerSuite` 与 `WorkerSuite` 的临时目录构造、退出清理和过期目录回收场景。采用每次启动隔离临时目录、退出清理、后台排除活跃使用者的原则。Lemo 由持有独占根锁的角色管理会话，传输层只创建自身根，重启清理依赖生成身份而非最近修改时间。远端回执不在此清理范围。短期适配器通过进程级 `TMPDIR` 隔离。启动只尝试清理名称匹配、带归属标记并且能独占加锁的目录。按目录句柄删除内容，最后移除标记，跳过被替换的路径。上游测试未运行。
 
+本地清理沿用上述目录隔离和排除活跃使用者的原则。原调度夹具中 12 个成功查询均已记录释放事件，独立事件目录仍在。现由最终释放路径统一退役事件流，消费者断开时保留。临时文件适配器只登记已结束使用且删除失败的目录，复用维护线程核对身份并分批重试。具体周期、上限和进程退出后的处理见[本地目录与清理](../guides/deployment/script.md#cluster-的本地目录与清理)。
+
+另核对同版 Spark 的 `AppStatusListener` 与 `AppStatusListenerSuite` 的历史任务记录淘汰。Worker 资源回执承担同会话重放和冲突检测，淘汰后重新接受旧 ID 会破坏幂等性。Lemo 限制新 ID 的接纳，保留既有回执到会话结束。未运行 Spark 测试。
+
 ## 固定源码与采用方式
 
 已核对 Spark v4.0.1 `SparkPlan.executeToIterator`、`executeCollect` 和 `SparkPlanSuite`：分区结果消费与 SQL 计算分离。Spark 默认 SELECT 收集并不等于远端结果存储；本项远端保留是明确的项目需求，不宣称照搬 Spark 的结果落盘机制。

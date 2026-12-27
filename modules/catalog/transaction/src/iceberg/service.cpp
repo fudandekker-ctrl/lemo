@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "service_algorithms.hpp"
 #include "lemo/storage/uri.hpp"
 #include "file_plan_cache.hpp"
@@ -1641,6 +1642,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
             if (std::chrono::steady_clock::now() >= next_cache_sweep) {
                 next_cache_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                lemo::temporary_cleanup().retry();
                 try { warehouse->sweep_cache(); }
                 catch (const std::exception &error) {
                     capture_log([&] { log_stderr("metadata", "gc", "WARN", "cache_cleanup_pending", error.what()); });

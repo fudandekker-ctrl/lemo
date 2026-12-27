@@ -19,7 +19,8 @@ public:
         std::function<void(uint32_t)> grow_threads; // Under state locking.
     };
     ResourceConfiguration(std::filesystem::path root,std::mutex &state,std::condition_variable &changed,
-        const std::atomic<bool> &stopping,Hooks,const std::function<WorkerResourceConfig()> &environment);
+        const std::atomic<bool> &stopping,Hooks,const std::function<WorkerResourceConfig()> &environment,
+        std::size_t receipt_limit = 4096);
     ~ResourceConfiguration();
     ResourceConfiguration(const ResourceConfiguration &)=delete;
     ResourceConfiguration &operator=(const ResourceConfiguration &)=delete;
@@ -46,6 +47,8 @@ private:
     Hooks hooks_;
     WorkerResourceStatus resource_status_;
     std::mutex resource_request_mutex_;
+    const std::size_t receipt_limit_;
+    std::size_t receipt_count_ = 0;
     std::thread resource_thread_;
     std::string master_observed_request_;
 };

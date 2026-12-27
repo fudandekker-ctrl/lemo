@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/iceberg_day.hpp"
 #include "lemo/common/environment.hpp"
@@ -125,7 +126,7 @@ struct Temporary {
         auto name = (fs::temp_directory_path() / "lemo-iceberg-XXXXXX").string();
         require(mkdtemp(name.data()) != nullptr, "temporary directory failed"); path = name;
     }
-    ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+    ~Temporary() { lemo::temporary_cleanup().remove(path); }
 };
 void validate_parquet_fields(DuckDBExecutor &executor, const std::string &file,
                              const LogicalSchema &schema, const StorageSchema &storage_schema,

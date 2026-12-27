@@ -63,7 +63,8 @@ def command(args,env=None,capture=False,pass_fds=()):
 def password_environment(args):
     environment=dict(os.environ)
     if args.password_file:
-        value=args.password_file.read_text().rstrip('\r\n')
+        source = sys.stdin.read() if args.password_file == Path('/dev/stdin') else args.password_file.read_text()
+        value = source.rstrip('\r\n')
         if not value or '\n' in value or '\r' in value:raise ValueError('password file requires one nonempty line')
         environment['PGPASSWORD']=value
     return environment
@@ -194,7 +195,7 @@ def main():
         if provenance.get('portal_abi')!=2 or provenance.get('patch_sha256')!=expected:raise ValueError('requires the current PG Portal patch')
         if not module.is_file():raise ValueError('build lemo_pg before provisioning')
         if not 1<=args.port<=65535:raise ValueError('invalid port')
-        password_environment(args)
+        password = password_environment(args)['PGPASSWORD'].encode()
         root.mkdir(mode=0o700)
         (root/'tmp').mkdir(mode=0o700)
         socket.mkdir(mode=0o700,exist_ok=True)
@@ -204,7 +205,6 @@ def main():
         config['managed_socket'] = socket == root/'tmp/socket'
         conf = root / 'conf'
         conf.mkdir(mode=0o700)
-        password = password_environment(args)['PGPASSWORD'].encode()
         with os.fdopen(os.open(conf / 'pg-password',os.O_EXCL|os.O_CREAT|os.O_WRONLY,0o600),'wb') as stream:
             stream.write(password + b'\n')
         (conf/'frontend.json').write_text(json.dumps(config,indent=2)+'\n')

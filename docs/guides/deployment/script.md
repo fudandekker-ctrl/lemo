@@ -48,7 +48,7 @@ python3 modules/application/deployment/deploy_cluster.py plan --config /ops/my-c
 
 本指南中的 `/ops`、`/work`、`/deps`、`/artifacts`、IP 和数据路径均为示例，不是默认部署位置。`plan` 只检查本地配置并打印配置摘要、端点和操作顺序，不连接节点，也不检查制品。后续命令使用同一配置。部署根的 `deployment.json` 记录整份配置，修改字段后不能继续按原部署操作。
 
-凭据不放进 JSON、脚本、命令示例或版本库。SSH 私钥留在 SSH 管理的位置；脚本不支持交互式密码登录。PG 初始化密码由脚本生成并保存在该部署的 state 目录，不需要每次手填。
+凭据不放进 JSON、脚本、命令示例或版本库。SSH 私钥留在 SSH 管理的位置；脚本不支持交互式密码登录。PG 初始化密码由部署器生成，通过容器标准输入传给初始化进程，仅写入前端实例的 `conf/pg-password`。
 
 每次实际部署后，在该环境自己的操作记录中保留：使用的配置副本、源码提交、版本包 SHA256、镜像 ID、部署时间以及预检/验收结果。尚未执行的步骤标为待执行，不能把模板或本地检查结果当作真实部署成功记录。记录中不包含密码或私钥。
 
@@ -128,12 +128,14 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 |---|---|---|
 | Catalog `metadata` | `data/catalog.db` 及 SQLite 配套文件、`warehouse.txt`、事务和上传恢复材料、`read-scopes/`、`write-handoffs/`、`result-journals/`、`frontend/`，以及同盘互斥的 `service.lock` | 读保护释放后撤销。归档结果默认保留 8 小时，过期后等读者排空和远端删除确认。终态写交接文件满 24 小时后分批压缩为回执。未决操作、权限和当前投影不按时间删除 |
 | Catalog 缓存 | `tmp/warehouse-cache/`、`tmp/maintenance-cache/`、`tmp/endpoint` | 启动清理已知旧缓存，约每 30 秒清理空闲满 10 分钟的条目，合计超过 256 MiB 时先淘汰最久未使用的可释放文件。跳过在用文件 |
-| Master `master` | `tmp/session-*/` 中的查询工作区、`tmp/coordinator.lock`，自动合并子进程共用实例根 | 查询退役时清理，重启清旧会话。调度和查询历史日志分别按 8、32 MiB 轮转 |
-| Worker `worker` | `tmp/session-*/` 中的 Task、Shuffle、spill、缓存、上传暂存、在线配置和恢复索引，另有 `tmp/worker.lock`、`tmp/endpoint` | 上传确认后释放独立暂存，原输出随 Task 和读者退役。重启清旧会话，失败重试。`logs/worker.log` 按 8 MiB 轮转 |
+| Master `master` | `tmp/session-*/` 中的查询工作区、`tmp/coordinator.lock`，自动合并子进程共用实例根 | 结果保留期内断开消费者时保留查询工作区。最终释放时删除工作区并异步清理 `.query-logs/` 下对应的事件目录，重启清旧会话。调度和查询历史日志分别按 8、32 MiB 轮转 |
+| Worker `worker` | `tmp/session-*/` 中的 Task、Shuffle、spill、缓存、上传暂存、在线配置和恢复索引，另有 `tmp/worker.lock`、`tmp/endpoint` | [资源调整回执](worker.md)每次启动最多 4096 个请求 ID。上传确认后释放独立暂存，原输出随 Task 和读者退役。重启清旧会话，失败重试。`logs/worker.log` 按 8 MiB 轮转 |
 | PG `frontend` | `tmp/data/` 是临时 PGDATA，另有 `tmp/modules/`、`tmp/.lemo-pg-staging/`、`tmp/socket/`、管理锁和初始化标记 | 正常停机回收 PGDATA 和模块，异常退出后启动重建。启动日志保留当前和前一份。运行日志每小时或约 8 MiB 轮转，约每 10 秒清理满 24 小时或超出最近 23 份的已关闭日志，保护当前文件 |
 | Web `console` | `tmp/resident-*/` 会话工作区、`tmp/console-deployment.json` 部署状态 | 作业默认保留一小时，30 秒巡检，跳过持锁会话。部署器更新状态文件 |
 
-角色启动器覆盖 `tmp/<角色>.startup.json`。Master、Worker 和 Catalog 的短期文件适配器使用 `tmp/lemo-io-XXXXXX/`，包括外部表描述和自动合并子进程的临时文件。正常退出清理本进程目录，下次启动只回收带归属标记且能取得独占锁的旧目录，跳过未知文件和符号链接。锁文件可跨重启复用，不能在运行时删除。容器标准输出由 Docker 每份 20 MiB 轮转，保留两份。部署根的 `deployment.json`、`state/.initialized-release` 记录制品和部署关系，独立于实例运行数据。
+角色启动器覆盖 `tmp/<角色>.startup.json`。启动快照和控制台部署状态在各自实例的 `tmp/` 目录锁下写入同目录的 `.<目标文件名>.pending`，再原子替换目标。写入失败立即清理，进程被强杀后由同一目标的下次发布清理。
+
+Master、Worker 和 Catalog 的短期文件适配器使用 `tmp/lemo-io-XXXXXX/`，包括外部表描述和自动合并子进程的临时文件。临时子目录用完即删。删除失败时按原目录的设备号和 inode 登记，每进程最多排队 4096 项，Master 和 Worker 约每 10 秒、Catalog 约每 30 秒各重试最多 32 项。无法确认身份或队列已满的残留由外层目录清理兜底。正常退出清理本进程目录，下次启动只回收带归属标记且能取得独占锁的旧目录，跳过未知文件和符号链接。锁文件可跨重启复用，不能在运行时删除。容器标准输出由 Docker 每份 20 MiB 轮转，保留两份。部署根的 `deployment.json`、`state/.initialized-release` 记录制品和部署关系，独立于实例运行数据。
 
 ### 新部署与换盘
 
@@ -157,9 +159,9 @@ python3 modules/application/deployment/deploy_cluster.py status \
   --config /ops/my-cluster.json --bundle /artifacts/lemo-release.tar.gz
 ```
 
-新部署的 PG 默认监听 `control:pg_port`，允许同子网客户端直接通过 TCP 和 SCRAM 密码认证连接。跨子网来源可用 `pg_client_networks` 明确配置。PG 同时保留 Unix socket 和 peer 认证，供控制台和本地绑定操作使用。初始化密码在所属 state 目录随机生成，脚本不输出密码。控制容器的非 root 用户必须与 PG 用户同名。已有部署可继续用 `verify` 检查原有监听方式。
+新部署的 PG 默认监听 `control:pg_port`，允许同子网客户端直接通过 TCP 和 SCRAM 密码认证连接。跨子网来源可用 `pg_client_networks` 明确配置。PG 同时保留 Unix socket 和 peer 认证，供控制台和本地绑定操作使用。脚本不输出初始化密码。控制容器的非 root 用户必须与 PG 用户同名。已有部署可继续用 `verify` 检查原有监听方式。
 
-控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务，PG 本地绑定由 metastore 的表描述生成。部署阶段和失败节点记录在 cluster 的 `state/instances/console/tmp/console-deployment.json` 或 local 的 `state/console-deployment.json`。
+控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务，PG 本地绑定由 metastore 的表描述生成。部署阶段和失败节点记录在 `state/instances/console/tmp/console-deployment.json`。
 
 ## 重复运行、更新与失败
 

@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/storage/parquet.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -79,7 +80,7 @@ struct Temporary {
         if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create schema inspection directory");
         path = pattern;
     }
-    ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+    ~Temporary() { lemo::temporary_cleanup().remove(path); }
 };
 }
 TableStatistics parquet_statistics(DuckDBExecutor &executor, const std::string &location, uint64_t *group_count) {

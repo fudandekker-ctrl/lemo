@@ -2,7 +2,6 @@
 from contextlib import redirect_stderr
 import io
 import json
-import os
 from pathlib import Path
 import select
 import subprocess
@@ -254,44 +253,35 @@ class RetentionContracts(unittest.TestCase):
             finally:
                 self.stop(console);other.remove()
 
-    def test_restart_collects_old_sessions_without_following_foreign_paths(self):
-        with tempfile.TemporaryDirectory() as directory,tempfile.TemporaryDirectory() as foreign:
-            base=Path(directory);old=base/'resident-abcdefgh';old.mkdir();(old/'partial.csv').write_text('partial')
-            link=base/'resident-ijklmnop';link.symlink_to(foreign,target_is_directory=True)
-            (Path(foreign)/'keep').write_text('data');(base/'unrelated').mkdir()
-            workspace=SessionWorkspace(base)
-            orphan=base/('.resident-'+'0'*32+'.lock');orphan.touch()
+    def test_restart_collects_only_leased_sessions_and_unpublished_locks(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as foreign:
+            base = Path(directory)
+            old = SessionWorkspace(base)
+            (old.root/'partial.csv').write_text('partial')
+            old.lease.close()
+            workspace = SessionWorkspace(base)
+            orphan = base/('.resident-'+'0'*32+'.lock')
+            orphan.touch()
+            link = base/('resident-'+'1'*32)
+            link.symlink_to(foreign, target_is_directory=True)
+            unowned = base/('resident-'+'2'*32)
+            unowned.mkdir()
+            short = base/'resident-abcdefgh'
+            short.mkdir()
+            (Path(foreign)/'keep').write_text('data')
             try:
-                with patch('retention._legacy_console_running',return_value=True):
-                    self.assertEqual(workspace.collect_stale(),[]);self.assertTrue(old.exists())
-                    self.assertFalse((base/('.'+old.name+'.lock')).exists())
-                with patch('retention._legacy_console_running',return_value=False):
-                    self.assertEqual(workspace.collect_stale(),[])
-                self.assertFalse(old.exists());self.assertFalse(orphan.exists())
-                self.assertTrue(link.is_symlink());self.assertTrue((Path(foreign)/'keep').exists())
-                self.assertTrue((base/'unrelated').is_dir())
+                self.assertEqual(workspace.collect_stale(), [])
+                self.assertFalse(old.root.exists())
+                self.assertFalse(old.lock_path.exists())
+                self.assertFalse(orphan.exists())
+                self.assertTrue(link.is_symlink())
+                self.assertTrue((Path(foreign)/'keep').exists())
+                self.assertTrue(unowned.is_dir())
+                self.assertFalse((base/('.'+unowned.name+'.lock')).exists())
+                self.assertTrue(short.is_dir())
                 self.assertTrue(workspace.root.is_dir())
-            finally:workspace.remove()
-
-    def test_legacy_probe_uses_full_arguments_and_ignores_itself(self):
-        command='python /'+('long-path/'*20)+'modules/application/console/server.py --frontend-dir /frontend'
-        output=str(os.getpid())+' '+command+'\n'
-        with patch.object(retention.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output,'')) as probe:
-            self.assertFalse(retention._legacy_console_running())
-            self.assertIn('-axww',probe.call_args[0][0])
-        output=str(os.getpid()+100000)+' '+command+'\n'
-        with patch.object(retention.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output,'')):
-            self.assertTrue(retention._legacy_console_running())
-
-    def test_legacy_probe_failure_is_conservative_and_retryable(self):
-        with tempfile.TemporaryDirectory() as directory:
-            workspace=SessionWorkspace(directory);old=Path(directory)/'resident-legacy01';old.mkdir()
-            try:
-                with patch('retention._legacy_console_running',side_effect=OSError('ps unavailable')):
-                    self.assertTrue(workspace.collect_stale());self.assertTrue(old.exists())
-                with patch('retention._legacy_console_running',return_value=False):
-                    self.assertEqual(workspace.collect_stale(),[]);self.assertFalse(old.exists())
-            finally:workspace.remove()
+            finally:
+                workspace.remove()
 
     def test_slow_stale_deletion_does_not_block_new_session_publication(self):
         with tempfile.TemporaryDirectory() as directory:

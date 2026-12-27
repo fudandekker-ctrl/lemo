@@ -62,7 +62,7 @@ public:
     std::shared_ptr<grpc::Channel> channel;
     std::vector<Call> calls;
     std::future<void> stopping;
-    explicit Harness(const fs::path &root) {
+    explicit Harness(const fs::path &root, ClusterWriteResolver write = {}) {
         service = std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root,
             NetworkOptions{}, 10000,
             [this](const NativeQuery &, uint32_t, const std::string &principal,
@@ -75,7 +75,7 @@ public:
                 for(const auto &name:names)result.push_back(source_binding(name,TableDefinition({},LogicalSchema{{1,"v",{LogicalTypeId::BigInt},false}})));
                 return result;
             },
-            std::vector<ClusterCatalogSource>{}, ClusterWriteResolver{},
+            std::vector<ClusterCatalogSource>{}, std::move(write),
             [this](const NativeAnalysisRequest &, const std::string &principal, const PlanningCheck &check) {
                 resolve(principal, check);
                 NativeAnalysisResult result;
@@ -448,10 +448,50 @@ void shutdown(const fs::path &root) {
     std::lock_guard<std::mutex> lock(h.mutex);
     require(h.entered["queued"] == 0 && h.entered["after-stop"] == 0, "shutdown executed fenced work");
 }
+void write_preparation_cleanup(const fs::path &root, bool cancel) {
+    std::promise<std::string> prepared;
+    std::promise<void> resume;
+    auto gate = resume.get_future().share();
+    Harness h(root, [&](const StatementPlan &, uint32_t, const std::string &, const std::string &,
+                        bool, const PlanningCheck &, PlanningJobExecutor &) {
+        PreparedClusterWrite write{CompiledQuery(ExecutionPlan{}), {}, {}, {}, {}};
+        write.publish = [](const auto &, const auto &) -> WriteResult {
+            throw std::runtime_error("unexpected publication");
+        };
+        write.prepare = [&](const std::string &id) {
+            prepared.set_value(id);
+            require(gate.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                    "write preparation gate timeout");
+            if (!cancel) throw std::runtime_error("write preparation refused");
+        };
+        return write;
+    });
+    ClusterClient client(h.service->endpoint(), 2000);
+    auto ready = prepared.get_future();
+    StatementPlan statement{query(), SourceBinding{"target", {{1, "v", {LogicalTypeId::BigInt}, false}},
+        SourceSnapshot{"target-id", 1, "s3://fixture/metadata/v1.json", 1}}};
+    const auto id = client.submit_write("prepare-test", 1, "owner", statement);
+    require(ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "write preparation not entered");
+    const auto execution = ready.get();
+    fs::path spool;
+    for (const auto &entry : fs::directory_iterator(root/"tmp")) {
+        const auto candidate = entry.path()/".query-logs"/execution;
+        if (fs::is_directory(candidate)) spool = candidate;
+    }
+    require(!spool.empty(), "missing preparation event directory");
+    if (cancel) require(client.cancel_query(id), "preparation cancellation refused");
+    resume.set_value();
+    eventually([&] { return client.query_status(id).state == (cancel ? "cancelled" : "failed"); },
+               "unexpected preparation outcome");
+    client.release_query(id);
+    eventually([&] { return !fs::exists(spool); }, "uninstalled coordinator leaked event directory");
+}
 }
 int main() {
     const auto root = fs::temp_directory_path() / ("lemo-metadata-planning-" + std::to_string(getpid()));
     try {
+        write_preparation_cleanup(root/"write-failure", false);
+        write_preparation_cleanup(root/"write-cancel", true);
         client_busy_retry(root/"client-retry");
         read_context(root/"read-context");read_context_shutdown(root/"read-context-stop");
         write_receipt(root/"receipt");write_receipt_shutdown(root/"receipt-stop");

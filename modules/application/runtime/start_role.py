@@ -7,7 +7,7 @@ import sys
 import signal
 import subprocess
 import time
-from tempfile import NamedTemporaryFile
+import fcntl
 from pathlib import Path
 
 
@@ -165,14 +165,20 @@ def main():
             raise ValueError('unsafe instance tmp directory')
         runtime.mkdir(mode=0o700,exist_ok=True)
         snapshot = runtime / (args.role + '.startup.json')
-        with NamedTemporaryFile(mode='w', dir=runtime, prefix='.startup-', delete=False) as stream:
-            temporary = Path(stream.name)
-            try:
-                json.dump({key: config[key] for key in ROLE_FIELDS[args.role] if key in config}, stream)
-                stream.flush()
-                temporary.replace(snapshot)
-            finally:
-                temporary.unlink(missing_ok=True)
+        guard = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            temporary = runtime / ('.' + snapshot.name + '.pending')
+            temporary.unlink(missing_ok=True)  # Interrupted publication for this role.
+            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+                try:
+                    json.dump({key: config[key] for key in ROLE_FIELDS[args.role] if key in config}, stream)
+                    stream.flush()
+                    temporary.replace(snapshot)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        finally:
+            os.close(guard)
         validate_environment(os.environ)
         os.execve(argv[0], argv, {**os.environ, **environment})
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:

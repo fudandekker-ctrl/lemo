@@ -3,6 +3,7 @@
 #include "lemo/common/managed_buffer.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/common/runtime_sessions.hpp"
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/common/cancelled.hpp"
 #include <sys/stat.h>
 namespace {
@@ -10,6 +11,35 @@ namespace fs = std::filesystem;
 class FoundationFile : public lemo::test::FoundationFiles {};
 constexpr auto abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 constexpr auto empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+TEST_F(FoundationFile, FailedTemporaryDeletesRetryOnlyRetiredDirectoryIdentities) {
+    lemo::TemporaryCleanup cleanup([](const fs::path &path, std::error_code &error) -> std::uintmax_t {
+        if (fs::exists(path/"busy")) {
+            error = std::make_error_code(std::errc::device_or_resource_busy);
+            return 0;
+        }
+        return fs::remove_all(path, error);
+    });
+    for (int i = 0; i < 40; ++i) {
+        auto path = root/std::to_string(i);
+        fs::create_directory(path);
+        write(path/"busy", "x");
+        ASSERT_EQ(cleanup.remove(path), std::errc::device_or_resource_busy);
+    }
+    cleanup.retry();
+    fs::rename(root/"0", root/"original");
+    fs::create_directory(root/"0");
+    fs::rename(root/"1", root/"moved");
+    fs::create_directory(root/"live");
+    fs::create_directory_symlink(root/"live", root/"1");
+    for (int i = 2; i < 40; ++i) fs::remove(root/std::to_string(i)/"busy");
+    cleanup.retry();
+    cleanup.retry();
+    EXPECT_TRUE(fs::is_directory(root/"0"));
+    EXPECT_TRUE(fs::is_symlink(root/"1"));
+    EXPECT_TRUE(fs::exists(root/"live"));
+    for (int i = 2; i < 40; ++i) EXPECT_FALSE(fs::exists(root/std::to_string(i)));
+}
+
 TEST_F(FoundationFile, FixedShaVectorsAcrossStreamingAndChunkBoundary) {
     EXPECT_EQ(lemo::fingerprint_bytes("").sha256, empty);
     EXPECT_EQ(lemo::empty_sha256(), empty);

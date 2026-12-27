@@ -6,6 +6,7 @@ from http.client import HTTPConnection, HTTPException
 from ipaddress import ip_network
 import json
 import os
+import fcntl
 from pathlib import Path, PurePosixPath
 import platform
 import re
@@ -379,15 +380,21 @@ def write_console_status(config, release, manifest, phase, host, failed=False, c
                                'master': f'{config["control"]}:{config["master_port"]}',
                                'state_directory': '/state/instances/worker'} for n in config['nodes']},
               }}
-    with tempfile.NamedTemporaryFile(mode='w', prefix='.console-deployment-', dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(status, stream)
-            stream.flush()
-            temporary.chmod(0o644)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    guard = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        temporary = path.with_name('.console-deployment.json.pending')
+        temporary.unlink(missing_ok=True)
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+            try:
+                json.dump(status, stream)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o644)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    finally:
+        os.close(guard)
 
 
 def console_ready(port, name, release):
@@ -488,24 +495,16 @@ def runtime_mounts(release_path, state, uid):
 
 
 def initialize_frontend(config, node, release_path, state):
-    password = state / 'instances/master/tmp/pg-password'
-    password.parent.mkdir(exist_ok=True)
-    os.chown(password.parent, config['uid'], config['uid'])
-    with os.fdopen(os.open(password, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
-        stream.write(os.urandom(32).hex() + '\n')
-        os.fchown(stream.fileno(), config['uid'], config['uid'])
-    try:
-        networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
-        access = [arg for network in networks for arg in ('--frontend-pg-allowed-host-network', network)]
-        command(['docker', 'run', '--rm', '--network', 'none',
-                 *runtime_mounts(release_path, state, config['uid']), node['image'],
-                 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend_path(config),
-                 '--frontend-pg-dependency-directory', '/release/pg', '--frontend-pg-module-path', '/release/lib/lemo_pg.so',
-                 '--frontend-pg-master-endpoint', f'{config["control"]}:{config["master_port"]}', '--frontend-pg-port', str(config['pg_port']),
-                 '--frontend-pg-socket-directory', socket_path(config), '--frontend-pg-listen-address', config['control'], '--frontend-pg-user', config['pg_user'],
-                 '--frontend-pg-password-file', str(Path('/state') / password.relative_to(state)), '--frontend-pg-local-auth-method', 'peer', *access])
-    finally:
-        password.unlink(missing_ok=True)
+    networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
+    access = [arg for network in networks for arg in ('--frontend-pg-allowed-host-network', network)]
+    command(['docker', 'run', '--rm', '-i', '--network', 'none',
+             *runtime_mounts(release_path, state, config['uid']), node['image'],
+             'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend_path(config),
+             '--frontend-pg-dependency-directory', '/release/pg', '--frontend-pg-module-path', '/release/lib/lemo_pg.so',
+             '--frontend-pg-master-endpoint', f'{config["control"]}:{config["master_port"]}', '--frontend-pg-port', str(config['pg_port']),
+             '--frontend-pg-socket-directory', socket_path(config), '--frontend-pg-listen-address', config['control'], '--frontend-pg-user', config['pg_user'],
+             '--frontend-pg-password-file', '/dev/stdin', '--frontend-pg-local-auth-method', 'peer', *access],
+            input=(os.urandom(32).hex() + '\n').encode())
 
 
 def pg_sql(config, statement, tcp_host=None):

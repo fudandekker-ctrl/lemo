@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
@@ -26,7 +27,7 @@ struct Temporary {
         auto name = (fs::temp_directory_path() / "lemo-iceberg-XXXXXX").string();
         require(mkdtemp(name.data()) != nullptr, "temporary directory failed"); path = name;
     }
-    ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+    ~Temporary() { lemo::temporary_cleanup().remove(path); }
 };
 }
 void S3FileIO::configure(DuckDBExecutor &executor) const { configure_s3(executor); }

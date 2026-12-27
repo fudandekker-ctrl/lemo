@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/common/log_record.hpp"
 #include <filesystem>
 #include <cstdlib>
@@ -132,7 +133,10 @@ public:
         if (!::mkdtemp(name.data())) throw std::runtime_error("cannot create process scratch");
         path_ = name;
         int marker = ::open((path_/".lemo-owned").c_str(), O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0600);
-        if (marker < 0) throw std::runtime_error("cannot mark process scratch");
+        if (marker < 0) {
+            ::rmdir(name.c_str());
+            throw std::runtime_error("cannot mark process scratch");
+        }
         ::close(marker);
         lease_ = std::make_unique<DirectoryLock>(path_);
         if (!lease_->acquire(LOCK_EX | LOCK_NB) || ::setenv("TMPDIR", name.c_str(), 1))
@@ -193,6 +197,7 @@ public:
     }
 
     void sweep() const noexcept {
+        temporary_cleanup().retry();
         if (valid_parent()) reap_runtime_sessions(parent_, name_);
     }
 

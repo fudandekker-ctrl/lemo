@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "result_retention.hpp"
 #include "lemo/protocol/result_journal.hpp"
 #include "lemo/common/query_partitions.h"
@@ -662,6 +663,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             log_stderr("master", "query_service", "WARN", "query_cleanup_failed", detail, {}, query_context(q));
         });
     }
+    void retire_query_files(const Query &snapshot) {
+        fs::remove_all(root/snapshot.id);
+        try {
+            if (snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty())
+                retire_log_files({snapshot.diagnostics->events}, snapshot.diagnostics->owned_directory);
+        } catch (...) { note_log_capture_failure(); }
+    }
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
         auto retained=found->second;auto &q=*retained;
         require(!q.releasing,"query cleanup already in progress");
@@ -688,7 +696,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(drained,"retained result deletion still draining; retry cleanup");
                 consumption.journal->erase("q-" + snapshot.id);
                 durable_metadata::erase(root / "result-history" / (snapshot.id + ".pb"));
-                fs::remove_all(root/snapshot.id);
+                retire_query_files(snapshot);
             } catch(...) {guard.lock();q.releasing=false;throw;}
             guard.lock();query_event(q,"query_released");queries.erase(found);return;
         }
@@ -719,11 +727,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 }
                 catch (...) {query_event(snapshot,"remote_result_release_unconfirmed");}
             }
-            fs::remove_all(root/snapshot.id);
-            if(snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty()) {
-                retire_log_files({snapshot.diagnostics->events},
-                    snapshot.diagnostics->owned_directory);
-            }
+            retire_query_files(snapshot);
         } catch(const std::exception &e) {
             guard.lock();q.releasing=false;
             report_cleanup_error(q,e.what(),guard);
@@ -1841,8 +1845,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                                 if (diagnostics && !diagnostics->owned_directory.empty())
                                     retire_log_files({diagnostics->events}, diagnostics->owned_directory);
                             } catch (...) { note_log_capture_failure(); }
-                            std::error_code error;
-                            fs::remove_all(directory, error);
+                            auto error = lemo::temporary_cleanup().remove(directory);
                             if (error) capture_log([&] {
                                 log_stderr("master", "query_service", "WARN", "planning_job_cleanup_failed",
                                     error.message(), {{"directory", directory.string()}});
@@ -2266,6 +2269,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 }
             }
             std::lock_guard<std::mutex> guard(mutex);
+            // Preparation, binding or cancellation can fail after construction
+            // but before installing the main or fallback execution. Its spool
+            // already belongs to the query and must reach final retirement.
+            if (execution && !q->execution) {
+                q->diagnostics = execution->diagnostics();
+                q->execution_id = execution->query_id();
+            }
             if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
             else if(dynamic_cast<const WorkerCapabilityError *>(&e))q->sqlstate="0A000";
             else if(q->phase==QueryPhase::Planning && dynamic_cast<const std::invalid_argument *>(&e))q->sqlstate="0A000";

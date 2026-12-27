@@ -57,6 +57,54 @@ class DeploymentContracts(unittest.TestCase):
     def config(self):
         return deploy.load_config(ROOT / 'examples/deployment/cluster.json')
 
+    def test_console_status_replaces_interrupted_publication_and_cleans_failed_write(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy.os, 'chown'):
+            config = dict(self.config(), root=directory)
+            runtime = Path(directory)/'state/instances/console/tmp'
+            runtime.mkdir(parents=True)
+            pending = runtime/'.console-deployment.json.pending'
+            pending.write_text('partial')
+            snapshot = runtime/'console-deployment.json'
+            manifest = {'files': {}}
+            deploy.write_console_status(config, 'release', manifest, 'startup', 'control')
+            self.assertFalse(pending.exists())
+            self.assertEqual(json.loads(snapshot.read_text())['phase'], 'startup')
+            with patch.object(deploy.json, 'dump', side_effect=OSError('full')), self.assertRaises(OSError):
+                deploy.write_console_status(config, 'release', manifest, 'failed', 'control')
+            self.assertFalse(pending.exists())
+            self.assertEqual(json.loads(snapshot.read_text())['phase'], 'startup')
+
+    def test_frontend_init_consumes_one_password_from_stdin_without_master_file(self):
+        import hashlib
+        import pg_frontend
+        config = self.config()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with patch.object(deploy, 'command') as command:
+                deploy.initialize_frontend(config, config['nodes'][0], '/release', state)
+            argv = command.call_args.args[0]
+            secret = command.call_args.kwargs['input']
+            self.assertIn('-i', argv)
+            self.assertEqual(argv[argv.index('--frontend-pg-password-file')+1], '/dev/stdin')
+            self.assertNotIn(secret.decode().strip(), ' '.join(map(str, argv)))
+            self.assertEqual(list(state.iterdir()), [])
+            root = state/'pg'
+            patch_file = ROOT/'patches/postgresql/0001-portal-engine.patch'
+            (state/'portal-build.json').write_text(json.dumps({
+                'portal_abi': 2, 'patch_sha256': hashlib.sha256(patch_file.read_bytes()).hexdigest()}))
+            (state/'lemo_pg.so').write_bytes(b'fixture')
+            args = argv[argv.index('python3')+1:]
+            args = [str(arg).replace('/state/instances/frontend', str(root)).replace('/release/pg', tmp)
+                    .replace('/release/lib/lemo_pg.so', str(state/'lemo_pg.so')) for arg in args]
+            with patch.object(sys, 'argv', args), patch.object(sys, 'stdin', io.StringIO(secret.decode())), \
+                 patch.object(pg_frontend, 'command', return_value='PostgreSQL 17.4'), \
+                 patch.object(pg_frontend, 'require_unprivileged_user'):
+                pg_frontend.main()
+            saved = root/'conf/pg-password'
+            self.assertTrue(saved.read_bytes() == secret)
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((state/'instances/master').exists())
+
     def test_default_master_consumes_only_metastore_namespace_locations(self):
         config = self.config()
         settings = deploy.role_configuration(config, config['nodes'][0], 'master', 'metadata:19092')
@@ -228,7 +276,7 @@ class DeploymentContracts(unittest.TestCase):
                 events = []
                 with patch.object(deploy.os, 'chown'), patch.object(deploy.os, 'fchown'), \
                      patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
-                     patch.object(deploy, 'command', side_effect=lambda argv: events.append(argv)), \
+                     patch.object(deploy, 'command', side_effect=lambda argv, input=None: events.append(argv)), \
                      patch.object(deploy, 'list_catalogs', side_effect=lambda *args, **kwargs: events.append('catalog-ready')), \
                      patch.object(deploy, 'console_ready', side_effect=lambda port, name, release: events.append(port)):
                     deploy.node_action(config, config['nodes'][0], 'initialize', 'a')

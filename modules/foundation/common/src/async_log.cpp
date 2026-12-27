@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/common/async_log.hpp"
 #include <condition_variable>
 #include <deque>
@@ -175,6 +176,8 @@ struct Logging {
     bool process_dirty=false;
     AsyncLogQueue files{{8192,128ULL*1024*1024},[this]{backend.flush();}};
     AsyncLogQueue process{{8192,64ULL*1024*1024},[this]{if(process_dirty){flush_log_streams();process_dirty=false;}}};
+    // The cleanup queue must outlive deferred retirements during final drain.
+    Logging() { (void)temporary_cleanup(); }
     ~Logging() {files.drain();process.drain();}
 };
 Logging &logging() {static Logging value;return value;}
@@ -253,14 +256,16 @@ bool retire_log_files(std::vector<AsyncLogFile> files,std::filesystem::path dire
                         std::filesystem::copy_file(state->path,destination,std::filesystem::copy_options::overwrite_existing);
                 });
             }
-            attempt([&]{std::filesystem::remove_all(directory);});
+            attempt([&]{
+                if (auto error = lemo::temporary_cleanup().remove(directory)) throw std::system_error(error);
+            });
             if(failure)std::rethrow_exception(failure);
         };
         if(logging().files.submit(bytes,action))return true;
     }catch(...) {note_log_capture_failure();}
     // Queue pressure is already counted. Never leave unbounded retired spools
     // or wait for the logger on a release path when admission failed.
-    std::error_code error;std::filesystem::remove_all(directory,error);
+    auto error = lemo::temporary_cleanup().remove(directory);
     if(error)note_log_capture_failure();return false;
 }
 void start_logging() noexcept {try{(void)logging();}catch(...){note_log_capture_failure();}}

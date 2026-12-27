@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/environment.hpp"
 #include "external_catalog.hpp"
@@ -176,7 +177,7 @@ struct Temporary {
         if (!mkdtemp(name.data())) fail(MetadataErrorCode::IO, "create bridge response directory");
         path = name;
     }
-    ~Temporary() { std::error_code ec; fs::remove_all(path, ec); }
+    ~Temporary() { lemo::temporary_cleanup().remove(path); }
 };
 void hudi(const std::string &bridge, const fs::path &table, const fs::path &result, const fs::path &log,
           const std::function<void()> &cancelled) {

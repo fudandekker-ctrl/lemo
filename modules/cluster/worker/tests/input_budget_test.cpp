@@ -857,6 +857,10 @@ TEST_F(WorkerInputBudget, ResourceConfigurationShutdown) {
     lemo::test::resource_configuration_contracts(directory / "resource-configuration","shutdown");
 }
 
+TEST_F(WorkerInputBudget, ResourceConfigurationCapacity) {
+    lemo::test::resource_configuration_contracts(directory / "resource-configuration","capacity");
+}
+
 TEST_F(WorkerInputBudget, ResourceConfigurationRestart) {
     lemo::test::resource_configuration_contracts(directory / "resource-configuration","restart");
 }

@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "adaptive_installation.hpp"
 #include "coalesce_groups.hpp"
 #include "source_proposal_trace.hpp"
@@ -222,8 +223,7 @@ struct NetworkCoordinator::Impl {
                         if (!diagnostics->owned_directory.empty())
                             retire_log_files({diagnostics->events}, diagnostics->owned_directory);
                     } catch (...) { note_log_capture_failure(); }
-                    std::error_code ignored;
-                    fs::remove_all(job, ignored);
+                    auto ignored = lemo::temporary_cleanup().remove(job);
                     if (ignored) note_log_capture_failure();
                 } catch (...) { note_log_capture_failure(); }
             }
@@ -242,7 +242,7 @@ struct NetworkCoordinator::Impl {
                 // directories are removed. Keep their independent spool and tail.
                 if (!preparation_job) fs::create_hard_link(events, job / "events.log");
                 log_directory=owned;diagnostics->owned_directory=owned;
-            }catch(...) {note_log_capture_failure();std::error_code ignored;fs::remove_all(owned,ignored);}
+            }catch(...) {note_log_capture_failure();lemo::temporary_cleanup().remove(owned);}
         }
         diagnostics->events=AsyncLogFile(log_directory/"events.log",32768);
 

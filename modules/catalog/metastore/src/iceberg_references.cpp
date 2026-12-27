@@ -1,3 +1,4 @@
+#include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "lemo/executor/executor.hpp"
@@ -22,7 +23,7 @@ struct Temporary {
         auto pattern = (fs::temp_directory_path() / "lemo-references-XXXXXX").string();
         require(::mkdtemp(pattern.data()) != nullptr, "cannot create temporary directory"); path = pattern;
     }
-    ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+    ~Temporary() { lemo::temporary_cleanup().remove(path); }
 };
 }
 std::vector<std::string> collect_iceberg_references(const std::string &metadata_uri,

@@ -119,6 +119,12 @@ class ApplicationParameters(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             instance = Path(directory); (instance / 'conf').mkdir()
             (instance / 'conf/worker.conf').write_text(json.dumps(config))
+            runtime = instance / 'tmp'
+            runtime.mkdir()
+            pending = runtime / '.worker.startup.json.pending'
+            pending.write_text('interrupted')
+            neighbor = runtime / '.master.startup.json.pending'
+            neighbor.write_text('foreign')
             original = dict(os.environ)
             with patch.object(sys, 'argv', ['start_role.py', 'worker', '--instance-dir', directory]), \
                  patch.object(start_role.os, 'execve', side_effect=OSError('exec refused')) as execute:
@@ -127,7 +133,8 @@ class ApplicationParameters(unittest.TestCase):
             snapshot = json.loads((instance / 'tmp/worker.startup.json').read_text())
             self.assertEqual(snapshot, {key: config[key] for key in start_role.ROLE_FIELDS['worker']})
             self.assertNotIn('not-in-snapshot', (instance / 'tmp/worker.startup.json').read_text())
-            self.assertEqual(list(instance.glob('.startup-*')), [])
+            self.assertFalse(pending.exists())
+            self.assertEqual(neighbor.read_text(), 'foreign')
             self.assertEqual(execute.call_args.args[2]['LEMO_TEST_SECRET'], 'not-in-snapshot')
             self.assertTrue(dict(os.environ) == original, 'launcher mutated caller environment')
             (instance / 'conf/worker.conf').write_text('{bad')

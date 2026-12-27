@@ -44,7 +44,7 @@
 - 实际实例线程数变化报告 draining，停止新接纳。托管 Worker 还须等对应的心跳上报被 Master 接受。已接纳任务排空后才在同一实例上执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
 - 多参数 SET 不构成原子事务；失败时尝试恢复实例设置。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
-- [资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在接入 Catalog 的 cluster 会话目录中保存 `resources.state` 和每个请求的 `resource-request-<id>.state`。回复丢失时，用原请求 ID、原预期版本和相同目标重放。换版本或改目标都会冲突。历史回执不会随后续心跳刷新，当前状态另行查询。
+- [资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在接入 Catalog 的 cluster 会话目录中保存 `resources.state` 和每个请求的 `resource-request-<id>.state`。每个运行会话最多接纳 4096 个不同的调整请求 ID。达到上限后，新的调整在修改资源前被拒绝，已有 ID 仍可重放并检查冲突。回执随会话清理，重启后应先重新读取资源版本。回复丢失时，用原请求 ID、原预期版本和相同目标重放。换版本或改目标都会冲突。历史回执不会随后续心跳刷新，当前状态另行查询。
 
 Worker 重启后重新读取角色配置。在线资源调整只对当前进程有效，需长期保留的调整应写入实例配置。
 
