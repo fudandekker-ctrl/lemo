@@ -2,6 +2,9 @@
 #define LEMO_WITH_HDFSPP 1
 #include "../src/hdfs_native_backend.cpp"
 #undef LEMO_WITH_HDFSPP
+#include "../src/hdfs_filesystem.cpp"
+#include "lemo/executor/result_stream.hpp"
+#include <array>
 namespace {
 using namespace lemo;
 using namespace lemo::storage_test;
@@ -28,6 +31,116 @@ TEST_F(NativeHdfsContract, CatalogListingReturnsOnlyDirectoriesAndRejectsPartial
     hdfs::fixture->listing_status = 5;
     EXPECT_THROW(reader->directories(uri), std::runtime_error);
     EXPECT_THROW(reader->directories("hdfs://other/sales"), std::invalid_argument);
+}
+class NativeResultCursors : public Directory {
+    void TearDown() override {
+        hdfs::fixture.reset();
+        Directory::TearDown();
+    }
+};
+TEST_F(NativeResultCursors, ConcurrentReadersFallBackAndReclaimVerifiedBytes) {
+    environment_.set("LEMO_STORAGE_HDFS_READ_BACKEND", "libhdfspp");
+    environment_.set("LEMO_STORAGE_HDFS_RPC_ENDPOINT", "127.0.0.1:8020");
+    environment_.set("LEMO_STORAGE_HDFS_AUTHORITY", "warehouse");
+    using Clock = std::chrono::steady_clock;
+    constexpr uint64_t limit = 8 * 1024 * 1024;
+    auto db = std::make_shared<DuckDBInstance>((root_ / "cursor-spill").string(), ExecutorResources{});
+    DuckDBExecutor executor(db);
+    executor.query("SET threads=2");
+    executor.query("SET enable_external_file_cache=false");
+    auto parquet = [&](const std::string &name, int rows) {
+        const auto file = root_ / (name + ".parquet");
+        executor.query("COPY (SELECT i, repeat(chr(65+i::INT), 300000) AS label FROM range(" +
+                       std::to_string(rows) + ") t(i) ORDER BY i) TO " + sql_string(file.string()) +
+                       " (FORMAT PARQUET, COMPRESSION 'uncompressed', DICTIONARY_SIZE_LIMIT 0)");
+        return read(file);
+    };
+    const auto large = parquet("large", 32);
+    const auto small = parquet("small", 3);
+    ASSERT_GT(large.size(), limit);
+    ASSERT_LT(large.size(), 2 * limit);
+    ASSERT_LT(2 * small.size(), limit);
+    // Bind a separate mock SDK filesystem to each session before starting
+    // any threads. The regular NameNode lookup creates and pins that client.
+    const std::string big = "hdfs://warehouse/large.parquet";
+    const std::string little = "hdfs://warehouse/small.parquet";
+    auto prepare = [&](const std::string &uri, const std::string &data) {
+        hdfs::fixture = std::make_shared<hdfs::FixtureState>();
+        hdfs::fixture->bytes = data;
+        hdfs::fixture->info.length = data.size();
+        auto session = std::make_unique<HdfsReadSession>();
+        session->configure(executor);
+        session->location(uri, data.size());
+        EXPECT_EQ(hdfs::fixture->connected, 1u);
+        return session;
+    };
+    const LogicalSchema schema{{1, "i", {}, false}, {2, "label", {LogicalTypeId::Varchar}, false}};
+    const auto large_digest = fingerprint_bytes(large).sha256;
+    const auto small_digest = fingerprint_bytes(small).sha256;
+    auto holder = prepare(big, large);
+    ASSERT_EQ(holder->fingerprint(big, large.size(), [] {}, large_digest).sha256, large_digest);
+    ASSERT_EQ(VerifiedResult::retained.load(), limit);
+    RecordProperty("small_bytes", std::to_string(small.size()));
+    RecordProperty("large_bytes", std::to_string(large.size()));
+    auto check_row = [](const std::optional<ResultRow> &row, int i) {
+        ASSERT_TRUE(row);
+        ASSERT_EQ(row->size(), 2u);
+        EXPECT_EQ((*row)[0], std::to_string(i));
+        ASSERT_TRUE((*row)[1]);
+        EXPECT_TRUE(*(*row)[1] == std::string(300000, static_cast<char>('A' + i)));
+    };
+    auto consume = [&](HdfsReadSession &session) {
+        std::array<std::optional<ResultRow>, 3> rows;
+        const auto begin = Clock::now();
+        const auto receipt = session.fingerprint(little, small.size(), [] {}, small_digest);
+        const auto verified_bytes = session.stats().range_bytes;
+        ParquetResultStream stream(db, session.location(little), schema, ResultStreamStart::Deferred);
+        rows[0] = stream.next();
+        const auto first = Clock::now();
+        for (int i = 1; i < 3; ++i) rows[i] = stream.next();
+        const auto extra = stream.next();
+        const auto end = Clock::now();
+        EXPECT_EQ(receipt.sha256, small_digest);
+        EXPECT_EQ(verified_bytes, small.size());
+        EXPECT_FALSE(extra);
+        for (int i = 0; i < 3; ++i) check_row(rows[i], i);
+        auto us = [begin](auto time) {
+            return std::chrono::duration_cast<std::chrono::microseconds>(time - begin).count();
+        };
+        return std::make_tuple(session.stats(), us(first), us(end));
+    };
+    auto measure = [&](const std::string &name, const auto &sample, bool contended) {
+        const auto &[stats, first, end] = sample;
+        if (contended) {
+            EXPECT_GT(stats.range_bytes, small.size());
+        } else {
+            EXPECT_EQ(stats.range_bytes, small.size());
+            EXPECT_EQ(stats.range_requests, 1u);
+        }
+        EXPECT_EQ(stats.failed_requests, 0u);
+        RecordProperty(name + "_bytes", std::to_string(stats.range_bytes));
+        RecordProperty(name + "_first_us", std::to_string(first));
+        RecordProperty(name + "_full_us", std::to_string(end));
+    };
+    {
+        auto a = prepare(little, small);
+        auto b = prepare(little, small);
+        ParquetResultStream stream(db, holder->location(big), schema);
+        check_row(stream.next(), 0);
+        auto first = std::async(std::launch::async, consume, std::ref(*a));
+        auto second = std::async(std::launch::async, consume, std::ref(*b));
+        for (int i = 1; i < 32; ++i) check_row(stream.next(), i);
+        EXPECT_FALSE(stream.next());
+        measure("reader_a", first.get(), true);
+        measure("reader_b", second.get(), true);
+        EXPECT_EQ(VerifiedResult::retained.load(), limit);
+        EXPECT_GT(holder->stats().range_bytes, large.size());
+        RecordProperty("large_read_bytes", std::to_string(holder->stats().range_bytes));
+    }
+    holder->request_stop();
+    EXPECT_EQ(VerifiedResult::retained.load(), 0u);
+    measure("reused", consume(*prepare(little, small)), false);
+    EXPECT_EQ(VerifiedResult::retained.load(), 0u);
 }
 struct ScopeCase {const char *name;HdfsNativeScope scope;unsigned expected_opens;};
 class NativeHdfsScope : public NativeHdfsContract,public testing::WithParamInterface<ScopeCase> {};
@@ -99,11 +212,14 @@ TEST_F(NativeHdfsContract, CancellationDrainsPendingSdkReadBeforeCallerBufferRet
     EXPECT_EQ(hdfs::fixture->cancel_files,1u);
     EXPECT_THROW(reader->stat("hdfs://warehouse/path"),Cancelled);
 }
-TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsWaiters) {
+void check_scan_window(unsigned limit) {
     auto reader = native_hdfs_backend("127.0.0.1:8020", "warehouse", "user");
     const auto uri = "hdfs://warehouse/path";
     char first;
     reader->read_range(uri, 0, &first, 1); // Open once before sharing the handle.
+    EXPECT_EQ(reader->stats().range_limit, limit);
+    EXPECT_EQ(reader->stats().range_waits, 0u);
+    EXPECT_EQ(reader->stats().range_wait_ns, 0u);
     auto &fixture = *hdfs::fixture;
     fixture.hold_read = true;
     std::vector<std::future<bool>> callers;
@@ -124,21 +240,22 @@ TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsW
         }));
     }
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (reader->stats().range_requests < 7 && std::chrono::steady_clock::now() < deadline)
+    while (reader->stats().range_waits < 6 - limit && std::chrono::steady_clock::now() < deadline)
         std::this_thread::yield();
     EXPECT_EQ(reader->stats().range_requests, 7u);
+    EXPECT_EQ(reader->stats().range_waits, 6 - limit);
     {
         std::unique_lock<std::mutex> lock(fixture.mutex);
-        const auto saturated = [&] { return !fixture.pending.empty(); };
+        const auto saturated = [&] { return fixture.pending.size() >= limit; };
         if (fixture.entered.wait_until(lock, deadline, saturated)) {
-            EXPECT_EQ(fixture.pending.size(), 1u);
+            EXPECT_EQ(fixture.pending.size(), limit);
             auto fail = std::move(fixture.pending.back());
             fixture.pending.pop_back();
             lock.unlock();
             fail();
             lock.lock();
             EXPECT_TRUE(fixture.entered.wait_until(lock, deadline, saturated));
-            EXPECT_EQ(fixture.pending.size(), 1u);
+            EXPECT_EQ(fixture.pending.size(), limit);
         } else {
             ADD_FAILURE() << "concurrent scan reads did not reach the limit";
         }
@@ -151,9 +268,41 @@ TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsW
         cancelled += caller.get();
     }
     EXPECT_EQ(cancelled, 5u);
-    EXPECT_EQ(fixture.reads, 3u); // Warmup, one failed read and one replacement.
+    EXPECT_EQ(fixture.reads, limit + 2); // Warmup, saturated window and one replacement.
+    EXPECT_EQ(reader->stats().range_peak, limit);
+    EXPECT_GT(reader->stats().range_wait_ns, 0u);
+    EXPECT_GE(reader->stats().range_ns, reader->stats().range_wait_ns);
     EXPECT_EQ(reader->stats().range_bytes, 1u);
     EXPECT_EQ(reader->stats().failed_requests, 6u);
+}
+TEST_F(NativeHdfsContract, ScanBoundsOutstandingReadsReleasesFailedSlotAndStopsWaiters) {
+    Environment env;
+    env.set("LEMO_WORKER_TRACE_HDFS_SCAN_RANGES", std::nullopt);
+    check_scan_window(1);
+}
+class NativeHdfsScanWindow : public NativeHdfsContract, public testing::WithParamInterface<unsigned> {};
+TEST_P(NativeHdfsScanWindow, DiagnosticWindowBoundsAndDrainsConcurrentReads) {
+    Environment env;
+    env.set("LEMO_QUERY_TRACE_ENABLED", "1");
+    env.set("LEMO_WORKER_TRACE_HDFS_SCAN_RANGES", std::to_string(GetParam()));
+    check_scan_window(GetParam());
+}
+INSTANTIATE_TEST_SUITE_P(Trace, NativeHdfsScanWindow, testing::Values(1u, 2u, 4u),
+    [](const testing::TestParamInfo<unsigned> &info) { return "Limit" + std::to_string(info.param); });
+TEST_F(NativeHdfsContract, ScanOverridesRejectUntracedAndUnsupportedValuesButIgnoreWarehouse) {
+    Environment env;
+    env.set("LEMO_QUERY_TRACE_ENABLED", "0");
+    env.set("LEMO_WORKER_TRACE_HDFS_SCAN_RANGES", "2");
+    EXPECT_THROW(native_hdfs_backend("127.0.0.1:8020", "warehouse", "user"), std::invalid_argument);
+    env.set("LEMO_QUERY_TRACE_ENABLED", "1");
+    env.set("LEMO_WORKER_TRACE_HDFS_SCAN_RANGES", "3");
+    EXPECT_THROW(native_hdfs_backend("127.0.0.1:8020", "warehouse", "user"), std::invalid_argument);
+    auto reader = native_hdfs_backend("127.0.0.1:8020", "warehouse", "user", HdfsNativeScope::Warehouse);
+    char byte;
+    reader->read_range("hdfs://warehouse/path", 0, &byte, 1);
+    EXPECT_EQ(byte, 'a');
+    EXPECT_EQ(reader->stats().range_limit, 0u);
+    EXPECT_EQ(reader->stats().range_waits, 0u);
 }
 TEST_F(NativeHdfsContract, StatReturnsFixedIdentityAndRejectsDirectories) {
     auto reader=native_hdfs_backend("127.0.0.1:8020","warehouse","user");

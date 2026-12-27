@@ -481,6 +481,10 @@ def parser():
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-cbo', choices=['on', 'off'], help='Set base CBO at selected SQL trace installation')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
+    result.add_argument('--trace-hdfs-scan-ranges', type=int, choices=(1, 2, 4),
+                        help='Diagnostic trace only: in-flight native HDFS reads per scan session')
+    result.add_argument('--trace-native-hdfs-results', action='store_true',
+                        help='Diagnostic HDFS trace only: store SELECT results under this run-specific HDFS root')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-lemo-once', dest='tpcds_lemo_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
@@ -1489,6 +1493,10 @@ def _main(args):
         print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
     if args.skip_oracle and not args.tpcds_lemo_once:
         print('--skip-oracle requires --tpcds-lemo-once', file=sys.stderr); return 2
+    if args.trace_native_hdfs_results and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
+        print('HDFS result experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
+    if args.trace_hdfs_scan_ranges is not None and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
+        print('HDFS range experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:

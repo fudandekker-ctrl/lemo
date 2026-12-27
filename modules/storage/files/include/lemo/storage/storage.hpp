@@ -15,6 +15,7 @@ struct ScanReadStats {
     uint64_t status_ns = 0, range_ns = 0, range_bytes = 0;
     // Native range subintervals, cumulative across concurrent calls; not wall time.
     uint64_t range_connect_ns = 0, range_open_ns = 0, range_lock_ns = 0, range_read_ns = 0;
+    uint64_t range_wait_ns = 0, range_waits = 0, range_limit = 0, range_peak = 0;
 };
 class StorageScanSession {
 public:

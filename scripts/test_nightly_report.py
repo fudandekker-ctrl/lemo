@@ -1464,6 +1464,11 @@ class SelectedTrace(unittest.TestCase):
                               'execution72'.encode().hex() + '-stage-1-task-0-attempt-0/output.tmp/port-0.parquet',
                               hash_ns=100, sink_ns=1000, write_ns=50))
             output_path = spans[-1]['output_path']
+            hdfs = dict(event='hdfs_request_summary', query_id='execution72', stage_id=1,
+                        task_id=0, attempt_id=0, range_wait_ns=410, range_waits=3, range_limit=2, range_peak=2)
+            spans.extend([hdfs, hdfs, dict(hdfs, query_id='foreign', range_waits=999)])
+            hold = dict(event='native_hdfs_result_sealed', query_id='execution72', close_ns=13, bytes=100)
+            spans.extend([hold, dict(hold, query_id='foreign', close_ns=42)])
             spans.extend([dict(event='parquet_internal_timing', output_path=output_path, buffer_ns=200, prepare_ns=600, compress_ns=150),
                           dict(event='shuffle_store_timing', output_path=output_path, copy_ns=20, disk_write_ns=30)])
             spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='lemo-shuffle://fixture/1.parquet'),
@@ -1488,6 +1493,10 @@ class SelectedTrace(unittest.TestCase):
             self.assertEqual(len(report['queries'][0]['reader_breakdown']), 1)
             self.assertEqual(report['queries'][0]['reader_breakdown'][0]['stats_checks'], 4)
             self.assertEqual(report['queries'][0]['input_io'][0]['read_bytes'], 256)
+            self.assertEqual(report['queries'][0]['hdfs_reads'], [hdfs])
+            self.assertEqual(report['queries'][1]['hdfs_reads'], [])
+            self.assertEqual(report['queries'][0]['hdfs_result_writes'], [hold])
+            self.assertEqual(report['queries'][1]['hdfs_result_writes'], [])
             self.assertFalse(report['queries'][1]['reader_breakdown'])
             self.assertFalse(report['queries'][1]['store_breakdown'])
             self.assertFalse(report['queries'][1]['writer_breakdown'])

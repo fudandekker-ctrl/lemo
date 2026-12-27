@@ -21,7 +21,7 @@ def render_trace(directory):
                 row = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing', 'parquet_reader_timing', 'shuffle_input_link', 'shuffle_input_io', 'fragment_execution_timing', 'task_execution_timing', 'task_result_confirmation_timing'):
+            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing', 'parquet_reader_timing', 'shuffle_input_link', 'shuffle_input_io', 'fragment_execution_timing', 'task_execution_timing', 'task_result_confirmation_timing', 'hdfs_request_summary', 'native_hdfs_result_sealed'):
                 continue
             key = json.dumps(row, sort_keys=True)
             if key not in seen:
@@ -98,6 +98,8 @@ def render_trace(directory):
         read_timings = [r for r in records if r['event'] == 'parquet_reader_timing' and r.get('input_path') in input_paths]
         input_io = [r for r in records if r['event'] == 'shuffle_input_io' and r.get('input_path') in input_paths]
         task_timings = [r for r in records if r['event'] == 'task_execution_timing' and r.get('query_id') in execution_ids]
+        hdfs = [r for r in records if r['event'] == 'hdfs_request_summary' and r.get('query_id') in execution_ids]
+        writes = [r for r in records if r['event'] == 'native_hdfs_result_sealed' and r.get('query_id') in execution_ids]
         confirmation_timings = [r for r in records if r['event'] == 'task_result_confirmation_timing' and r.get('query_id') in execution_ids]
         expected_tasks = set().union(*(dispatched[q] for q in execution_ids))
         explain_path = directory / 'results' / ('q%d-r%d-explain.json' % (item['query'], item.get('round', 0)))
@@ -108,7 +110,8 @@ def render_trace(directory):
                         'oracle_check': item['check'], 'explain_diagnostic_failure': explain_failure, 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
                         'task_link_coverage_complete': bool(expected_tasks) and expected_tasks == set(tasks),
                         'stages': stages, 'tasks': list(tasks.values()), 'writer_breakdown': writers,
-                        'store_breakdown': stores, 'parquet_breakdown': parquet,
+                        'store_breakdown': stores, 'parquet_breakdown': parquet, 'hdfs_reads': hdfs,
+                        'hdfs_result_writes': writes,
                         'input_links': input_links, 'reader_breakdown': read_timings, 'input_io': input_io,
                         'fragment_timings': fragment_timings, 'task_timings': task_timings,
                         'result_confirmation_timings': confirmation_timings})
@@ -146,7 +149,7 @@ def render_trace(directory):
         if q['writer_breakdown']:
             content.append('<details><summary>Writer trace (inclusive nanoseconds; I/O may overlap callbacks)</summary><pre>' +
                            esc(json.dumps(q['writer_breakdown'], ensure_ascii=False, indent=2)) + '</pre></details>')
-        for key, label in [('parquet_breakdown', 'Parquet internal timing'), ('store_breakdown', 'Managed storage timing'), ('reader_breakdown','Shuffle Parquet reader timing'), ('input_io','Shuffle file read timing'), ('result_confirmation_timings','Master result confirmation timing')]:
+        for key, label in [('hdfs_result_writes', 'Native HDFS result candidates'), ('hdfs_reads', 'HDFS scan requests'), ('parquet_breakdown', 'Parquet internal timing'), ('store_breakdown', 'Managed storage timing'), ('reader_breakdown','Shuffle Parquet reader timing'), ('input_io','Shuffle file read timing'), ('result_confirmation_timings','Master result confirmation timing')]:
             if q[key]:
                 content.append('<details><summary>' + label + ' (inclusive nanoseconds)</summary><pre>' +
                                esc(json.dumps(q[key], ensure_ascii=False, indent=2)) + '</pre></details>')

@@ -230,7 +230,9 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 ## 选配 Parquet 内部计时制品
 
-`--duckdb-parquet-diagnostics` 可用于本地准备及远端选定 SQL trace。远端构建、安装和执行参数见 [runner 的三阶段说明](runner.md#跨-stage-多跳过滤对照)。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存已打补丁头文件、配方及实际库摘要。内部计时在 `LEMO_QUERY_TRACE_ENABLED=1` 时开启，观测本身沿用原压缩参数、行组阈值、回调和执行顺序。
+`--duckdb-parquet-diagnostics` 可用于本地准备及远端选定 SQL trace。远端构建、安装和执行参数见 [runner 的三阶段说明](runner.md#跨-stage-多跳过滤对照)。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存已打补丁头文件、配方及实际库摘要。选定 SQL 的诊断部署在 Worker 进程设置 `LEMO_QUERY_TRACE_ENABLED=1`，DuckDB 内部计时直接读取此设置。仅有 PG 会话追踪无法代替该设置。进程级开关也可能增加后台日志，对照组须保持一致。报告的 `hdfs_reads` 按执行查询 ID 关联[原生读取计数](../guides/storage/hdfs.md)，没有记录时不得推断等待或压缩耗时为零。内部计时在 `LEMO_QUERY_TRACE_ENABLED=1` 时开启，观测本身沿用原压缩参数、行组阈值、回调和执行顺序。
+
+原生结果专项的 `hdfs_result_writes` 按执行查询 ID 汇总 Worker 已封存的候选文件。`bytes` 为每个候选的字节数，`ready_ns`、`append_ns`、`close_ns` 分别累计等待写入器就绪、追加和关闭调用的墙钟时间。调用可能与后台写重叠，不含全部创建和持久化成本。封存后仍需 Master 选中，检查实际候选数、查询校验及 `result-cleanup.json`，不能仅凭候选日志判断交付和清理成功。选定 SQL 单轮仅描述本次结果规模，不替代[独立写出对比](#hdfs-select-结果写出对比)。
 
 每个完整 Parquet 文件的 `parquet_internal_timing` 以 `output_path` 关联 Task/Attempt/端口/桶：`buffer_ns` 为原生 ColumnDataCollection 追加（包含其分配/复制及可能的内部等待，不是纯 memcpy）；`prepare_ns` 为 PrepareRowGroup 的扫描、类型转换、统计、编码及压缩，`prepare_cpu_ns` 为同线程 CPU；`compress_ns` 为其内部 CompressPage（含压缩输出分配），已嵌套，不能重复相加。`flush_ns` 为 FlushRowGroup 的写出交接，`flush_lock_ns` 只计其显式锁获取，不代表所有队列/调度等待。CPU 与墙钟差额不直接等同锁等待。固定源码读取了 ParquetWriteSink/Combine/Finalize、PrepareRowGroup/FlushRowGroup/Flush、CompressPage；未运行 DuckDB 上游测试，不声称迁移新机制。
 

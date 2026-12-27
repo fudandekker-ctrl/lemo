@@ -189,6 +189,14 @@ def workload_config(root, site, directory, run_id, package, args, facts):
         config['nightly']['series'] += '-' + str(build_config['build_type']) + '-' + str(build_config['optimization'] or 'default')
     if args.duckdb_parquet_diagnostics and not config['duckdb_parquet_diagnostics']:
         raise ValueError('diagnostic trace requires a diagnostic package')
+    if args.tpcds_trace and config['duckdb_parquet_diagnostics'] and site.get('hdfs_dataset') and not site.get('object_source'):
+        config['hdfs_scan_ranges'] = args.trace_hdfs_scan_ranges or 1
+        if args.trace_native_hdfs_results:
+            config['native_hdfs_results'] = True
+    elif args.trace_native_hdfs_results:
+        raise ValueError('HDFS result experiments require a diagnostic trace on the native HDFS dataset')
+    elif args.trace_hdfs_scan_ranges is not None:
+        raise ValueError('HDFS range experiments require a diagnostic trace on the native HDFS dataset')
     config['nightly']['environment']['topology'] = 'single host, %d Workers%s' % (
         len(site['resources']['worker_cpus']), '' if config.get('mode') else ', two Spark Executors')
     return config
@@ -392,6 +400,10 @@ def test_deployment(root, args):
             raise ValueError('runtime-filter is fixed by installation')
         if args.trace_shuffle_parquet and args.trace_shuffle_parquet != config.get('parquet_experiment'):
             raise ValueError('Parquet experiment is fixed by installation')
+        if args.trace_hdfs_scan_ranges is not None and args.trace_hdfs_scan_ranges != config.get('hdfs_scan_ranges'):
+            raise ValueError('HDFS scan ranges are fixed by installation')
+        if args.trace_native_hdfs_results and not config.get('native_hdfs_results'):
+            raise ValueError('HDFS result backend is fixed by installation')
         for key, value in (('memory', args.trace_shuffle_memory_bytes), ('disk', args.trace_shuffle_disk_bytes)):
             if value is not None and value != config.get('shuffle_output_budgets', {}).get(key):
                 raise ValueError('Shuffle budgets are fixed by installation')

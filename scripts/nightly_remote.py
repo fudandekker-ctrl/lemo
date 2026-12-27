@@ -1093,13 +1093,20 @@ exit "$result"
                                environment=metadata_env)
         instances = [('control', 'master', master_config, resources['control_cpus'],
                       resources['control_memory'], mounts)]
+        worker_env = {**native_env, 'LEMO_WORKER_RESOURCE_MODE': 'shared'}
+        if config.get('mode') == 'lemo-trace' and config.get('duckdb_parquet_diagnostics'):
+            # DuckDB's patched Parquet extension reads the process environment,
+            # independently of the session trace bit propagated to Worker Tasks.
+            worker_env['LEMO_QUERY_TRACE_ENABLED'] = '1'
+            if 'hdfs_scan_ranges' in config:
+                worker_env['LEMO_WORKER_TRACE_HDFS_SCAN_RANGES'] = str(config['hdfs_scan_ranges'])
         for index in range(len(resources['worker_cpus'])):
             name = f'worker{index}'
             worker_config = dict(worker_master_endpoint=master, worker_listen_endpoint=f'{host}:{site["ports"][name]}', worker_advertise_host=host,
                                  worker_state_directory=f'/work/worker/state{index}', worker_slots=resources['slots'],
                                  worker_engine_threads=resources['threads'], worker_engine_memory_bytes=resources['worker_execution_bytes'],
                                  options={'--worker-heartbeat-interval-ms': 1000},
-                                 environment={**native_env, 'LEMO_WORKER_RESOURCE_MODE': 'shared'})
+                                 environment=worker_env)
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
                               resources['worker_memory'],
                               [mount for mount in mounts if mount[1] != '/work/dataset'] if source else mounts))
@@ -1157,6 +1164,12 @@ exit "$result"
                        LEMO_STORAGE_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
             if s['hdfs_dataset'].get('table_write_backend') == 'native':
                 env['LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'] = 'native'
+            if config.get('native_hdfs_results'):
+                env.update(LEMO_STORAGE_RESULT_MODE='cluster',
+                           LEMO_STORAGE_RESULT_ROOT_URI='hdfs://' + urlsplit(prefix).netloc +
+                               '/lemo/nightly/' + self.run_id + '/results',
+                           LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='native',
+                           LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS='5000')
         if source:
             env['LEMO_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'lemo-trace':
@@ -1178,7 +1191,7 @@ exit "$result"
         client = ('python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1; '
                   'rc=$?; if [ ! -f /work/lemo.ready ] && [ ! -s /work/harness-error ]; then '
                   'echo "lemo client exited before readiness (status $rc), see logs/lemo.log" > /work/harness-error; '
-                  'fi; exit "$rc"')
+                  'fi; touch /work/lemo-client-exited; exit "$rc"')
         self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
                                  for arg in ('-e',f'{key}={value}')],control,
                     'sh','-c',client)
@@ -1201,6 +1214,37 @@ exit "$result"
         self.runtime = {'workload': workload, 'mounts': mounts}
         return self.runtime
 
+    def wait_result_cleanup(self, failed=False):
+        # Leave deletion to the owning Workers. Check only this deployment's
+        # durable records after consumption, outside the SQL timer.
+        roots = [self.base + '/worker/state' + str(i) + '/' + name
+                 for i in range(len(self.site['resources']['worker_cpus']))
+                 for name in ('retained-results', 'hdfs-candidates')]
+        report = self.directory / 'result-cleanup.json'
+        evidence = dict(backend='native', status='unknown', worker_state=self.base + '/worker',
+                        root_uri='hdfs://' + urlsplit(self.site['hdfs_dataset']['prefix']).netloc +
+                                 '/lemo/nightly/' + self.run_id + '/results')
+        deadline = time.monotonic() + 60
+        try:
+            while True:
+                # A failing harness can leave its detached client active.
+                # Never infer completion from empty journals while it can submit.
+                if not failed or self.remote.run(['find', self.base, '-maxdepth', '1', '-name',
+                                                  'lemo-client-exited', '-print'], timeout=5).strip():
+                    pending = self.remote.run(['find', *roots, '-name', '*.pb', '-print', '-quit'],
+                                              timeout=5).strip()
+                    evidence.update(checked_directories=len(roots), status='pending' if pending else 'drained')
+                    if not pending:
+                        write(report, dict(evidence, pending_records=0))
+                        return
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('HDFS result cleanup did not drain before shutdown')
+                time.sleep(1)
+        except BaseException:
+            write(report, dict(evidence, recovery='Inspect the deployment-specific retained-results and hdfs-candidates '
+                               'journals with its stable Worker identity before reclaiming the private root.'))
+            raise
+
     def execute(self,config):
         runtime = getattr(self, 'runtime', None)
         if runtime is None:
@@ -1210,12 +1254,22 @@ exit "$result"
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
         from nightly.cpu_profile import CPUProfile
         round_seconds = max(33000, (config.get('query_timeout_seconds', 300) + 30) * len(config.get('queries', [])))
-        with CPUProfile(self, config):
-            for round_id in config['rounds']:
-                for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
-                    print('Nightly %s R%d'%(engine,round_id),flush=True)
-                    self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
-                    self.wait(engine+'-round'+str(round_id)+'.done',round_seconds,workload)
+        try:
+            with CPUProfile(self, config):
+                for round_id in config['rounds']:
+                    for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
+                        print('Nightly %s R%d'%(engine,round_id),flush=True)
+                        self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
+                        self.wait(engine+'-round'+str(round_id)+'.done',round_seconds,workload)
+        except BaseException:
+            if config.get('native_hdfs_results'):
+                try:
+                    self.wait_result_cleanup(failed=True)
+                except BaseException as error:
+                    print('HDFS result cleanup unconfirmed:', error, flush=True)
+            raise
+        if config.get('native_hdfs_results'):
+            self.wait_result_cleanup()
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):

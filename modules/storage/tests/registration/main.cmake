@@ -540,7 +540,7 @@ macro(lemo_register_file_io_api_tests)
   set_tests_properties(storage_engine_contract PROPERTIES TIMEOUT 60)
 
   add_executable(storage_native_hdfs_contract_test modules/storage/files/tests/native_hdfs_contract_test.cpp)
-  target_link_libraries(storage_native_hdfs_contract_test PRIVATE lemo_storage_base)
+  target_link_libraries(storage_native_hdfs_contract_test PRIVATE lemo_storage)
   target_include_directories(storage_native_hdfs_contract_test BEFORE PRIVATE modules/storage/files/tests/mock_hdfspp)
   add_test(NAME storage_native_hdfs_contract COMMAND storage_native_hdfs_contract_test)
   lemo_use_googletest(storage_native_hdfs_contract_test storage_native_hdfs_contract)

@@ -1,4 +1,8 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/query_trace.h"
+#include <chrono>
+#include <iostream>
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/worker/hdfs_results.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
@@ -111,20 +115,43 @@ public:
     HdfsSink(std::shared_ptr<HdfsResultEntry> entry,std::function<void(uint64_t)> charge,std::function<void()> check,
         std::function<void()> persist)
         : entry_(std::move(entry)),charge_(std::move(charge)),check_(std::move(check)),persist_(std::move(persist)) {
-        check_();entry_->writer->ready();persist_();check_();
+        check_();
+        measure(ready_ns_, [&] { entry_->writer->ready(); });
+        persist_();check_();
     }
     ~HdfsSink() override {if(!entry_->sealed)entry_->cancel();entry_->active=false;}
     void append(const void *data,uint64_t bytes) override {
         if(entry_->sealed)throw std::logic_error("HDFS candidate is already sealed");
         check_();charge_(bytes);
-        entry_->writer->append(data,bytes);check_();
+        measure(append_ns_, [&] { entry_->writer->append(data,bytes); });
+        check_();
     }
     std::shared_ptr<const ManagedBuffer> seal() override {
         if(entry_->sealed)throw std::logic_error("HDFS candidate is already sealed");
-        check_();entry_->writer->close();check_();
-        auto payload=std::make_shared<HdfsResultBuffer>(entry_);persist_();entry_->sealed=true;return payload;
+        check_();
+        uint64_t close_ns = 0;
+        measure(close_ns, [&] { entry_->writer->close(); });
+        check_();
+        auto payload=std::make_shared<HdfsResultBuffer>(entry_);persist_();entry_->sealed=true;
+        if (trace_) capture_log([&] {
+            LogRecord record("worker", "result_store", "DEBUG", "native_hdfs_result_sealed");
+            record.field("query_id", entry_->query).field("bytes", payload->size())
+                .field("candidate_id", fingerprint_bytes(entry_->uri).sha256)
+                .field("ready_ns", ready_ns_).field("append_ns", append_ns_).field("close_ns", close_ns);
+            emit_log(std::clog, std::move(record));
+        });
+        return payload;
     }
 private:
+    template<class Action> void measure(uint64_t &elapsed, Action action) {
+        if (!trace_) return action();
+        const auto start = std::chrono::steady_clock::now();
+        action();
+        elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count();
+    }
+    const bool trace_ = lemo_query_trace_enabled();
+    uint64_t ready_ns_ = 0, append_ns_ = 0;
     std::shared_ptr<HdfsResultEntry> entry_;
     std::function<void(uint64_t)> charge_;
     std::function<void()> check_,persist_;
