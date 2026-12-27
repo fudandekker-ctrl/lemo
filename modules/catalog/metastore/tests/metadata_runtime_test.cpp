@@ -688,6 +688,84 @@ void metadata_description_expiration_contract(const fs::path &root) {
     check(!fs::exists(original.metadata), "expiration retained a released description JSON");
     server.stop(); server.join();
 }
+void result_journal_paging_contract(const fs::path &root) {
+    fs::create_directories(root);
+    metadata::ServiceFixture service(root);
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    service.install_rpc(server);
+    server.start();
+    auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
+    wire::ResultJournalClaim claim;
+    auto &owner = *claim.mutable_owner();
+    owner.set_role("master");
+    owner.set_address("fixture:1234");
+    owner.set_generation(std::string(32, 'a'));
+    owner.set_root_sha256(std::string(64, 'b'));
+    wire::ResultJournalDirectory page;
+    auto fetch = [&](const auto &request, auto method) {
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+        page.Clear();
+        return (stub.get()->*method)(&context, request, &page);
+    };
+    const auto begin = &wire::Metadata::Stub::ClaimResultJournal;
+    const auto more = &wire::Metadata::Stub::ListResultJournal;
+    constexpr auto limit = wire::ResultJournalDirectory::MAX_NAMES;
+    check(!fetch(claim, begin).ok(), "accepted an unpaged recovery");
+    claim.set_page_size(limit + 1);
+    check(!fetch(claim, begin).ok(), "accepted an oversized result page");
+    claim.set_page_size(limit);
+    check(fetch(claim, begin).ok() && !page.has_more() && !page.names_size(), "empty result directory");
+    const auto dir = fs::directory_iterator(root / "result-journals")->path();
+
+    // Only the names are enumerated here. The disk replacement case restores
+    // actual records through the application, including a forced continuation.
+    constexpr size_t transport_limit = 8 * 1024 * 1024 + 1024;
+    const auto name = [](int i) { return "q-" + std::string(234, 'x') + std::to_string(100000 + i); };
+    wire::ResultJournalDirectory whole;
+    *whole.mutable_owner() = owner;
+    int count = 0;
+    auto add = [&] {
+        auto key = name(count++);
+        check(std::ofstream(dir / (key + ".pb")).good(), "create journal name fixture");
+        whole.add_names(key);
+    };
+    while (count < limit) add();
+    check(fetch(claim, begin).ok() && !page.has_more() && page.names_size() == limit,
+          "exactly full final result page");
+    // Each 242-byte name takes a one-byte tag and a two-byte length.
+    const auto remaining = (transport_limit - whole.ByteSizeLong()) / 245;
+    for (size_t i = 0; i < remaining; ++i) add();
+    check(whole.ByteSizeLong() <= transport_limit, "journal boundary fixture");
+    add();
+    check(whole.ByteSizeLong() > transport_limit, "unpaged directory must exceed the RPC limit");
+    check(fetch(claim, begin).ok(), "claim above the unpaged limit");
+    wire::ResultJournalPageRequest next;
+    *next.mutable_owner() = owner;
+    next.set_page_size(limit);
+    int seen = 0;
+    for (;;) {
+        check(page.owner().SerializeAsString() == owner.SerializeAsString() && page.names_size() > 0 &&
+              page.names_size() <= limit && page.ByteSizeLong() < 4 * 1024 * 1024, "unbounded result page");
+        for (const auto &key : page.names()) check(key == name(seen++), "missing or duplicate result");
+        if (!page.has_more()) break;
+        next.set_start_after(page.names(page.names_size() - 1));
+        check(fetch(next, more).ok(), "fetch next result page");
+    }
+    check(seen == count, "incomplete result directory");
+    const auto last = page.SerializeAsString();
+    check(fetch(next, more).ok() && page.SerializeAsString() == last, "result page retry changed");
+    auto invalid = next;
+    invalid.set_start_after("q-missing");
+    check(!fetch(invalid, more).ok(), "accepted a missing cursor");
+    claim.set_previous(owner.generation());
+    owner.set_generation(std::string(32, 'c'));
+    check(fetch(claim, begin).ok(), "replacement generation claim");
+    check(!fetch(next, more).ok(), "stale result page crossed generations");
+    server.stop();
+    server.join();
+}
+
 void catalog_reload_rpc_contract(const fs::path &root) {
     fs::create_directories(root);
     metadata::ServiceFixture service(root);
@@ -1778,6 +1856,7 @@ int main(int argc, char **argv) {
     try {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
+        result_journal_paging_contract(root / "result-journal-paging");
         catalog_reload_contract(root);
         view_publication_contract(root / "view-publication");
         view_rpc_contract(root / "view-rpc");

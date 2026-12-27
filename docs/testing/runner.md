@@ -101,7 +101,7 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="iceberg-read-fixtures"></a>
 本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。
 
-模拟 HDFS 的 `pg_hdfs_iceberg --case hdfs_result_disk_replacement` 更换 Master、两个 Worker 和 PG 的本地目录后按原 ID 导出。同时检查实例目录、PG 日志回收和符号链接保护。PG 只复制 conf，先用错误密钥确认无法覆盖 Catalog，再验证角色继承、跨角色列授权、默认权限、函数撤权、视图依赖和自引用拒绝、初始化锁和中断清理、回滚、已提交数据、写入和 DDL 回执。另暂停结果清单恢复和 PG 投影发布，检查直接 RPC 门禁与 DDL 确认顺序。`publication_receipt_without_manifest` 覆盖终态交接压缩后原回执确认，Begin、Seal 和 Commit 中断场景覆盖未决记录保护。模拟 HDFS 的 create_published_restart_recovery 与 add_column_recover_after_frontend_restart 还会重建 PGDATA。 `pg_hdfs_iceberg_auto_rewrite_worker_proof` 核对保护端口占用、复制身份和注册前退出。 `deployment_common_s3_warehouse` 用 S3 夹具验证换盘重开与到期清理。
+模拟 HDFS 的 `pg_hdfs_iceberg --case hdfs_result_disk_replacement` 更换 Master、两个 Worker 和 PG 的本地目录后按原 ID 导出。代理把恢复页长限制为一条，先向 Master 返回重复游标并要求启动失败，再重启并逐项核对 Master 和 Worker 的清单。同时检查实例目录、PG 日志回收和符号链接保护。PG 只复制 conf，先用错误密钥确认无法覆盖 Catalog，再验证角色继承、跨角色列授权、默认权限、函数撤权、视图依赖和自引用拒绝、初始化锁和中断清理、回滚、已提交数据、写入和 DDL 回执。另暂停结果清单恢复和 PG 投影发布，检查直接 RPC 门禁与 DDL 确认顺序。`publication_receipt_without_manifest` 覆盖终态交接压缩后原回执确认，Begin、Seal 和 Commit 中断场景覆盖未决记录保护。模拟 HDFS 的 create_published_restart_recovery 与 add_column_recover_after_frontend_restart 还会重建 PGDATA。 `pg_hdfs_iceberg_auto_rewrite_worker_proof` 核对保护端口占用、复制身份和注册前退出。 `deployment_common_s3_warehouse` 用 S3 夹具验证换盘重开与到期清理。
 
 模拟 HDFS 的 `pg_hdfs_iceberg_auto_rewrite_unsealed` 在文件创建中暂停 Worker，移走 Master 目录，逆序排列预览。要求旧参与者退出前保留读取保护及原操作，退出后放弃未封存操作并只发布一次替代合并。
 

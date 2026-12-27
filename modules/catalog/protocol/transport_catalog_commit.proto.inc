@@ -463,8 +463,23 @@ message ResultJournalOwner {
   uint64 boot_generation = 9;
   string lock_identity = 10;
 }
-message ResultJournalClaim { ResultJournalOwner owner = 1; string previous = 2; }
-message ResultJournalDirectory { ResultJournalOwner owner = 1; repeated string names = 2; }
+message ResultJournalClaim {
+  ResultJournalOwner owner = 1;
+  string previous = 2;
+  uint32 page_size = 3; // Required so an unpaged caller cannot accept a partial restore.
+}
+message ResultJournalPageRequest {
+  ResultJournalOwner owner = 1;
+  string start_after = 2;
+  uint32 page_size = 3;
+}
+message ResultJournalDirectory {
+  // At most 245 encoded bytes per name, plus the bounded owner.
+  enum Limit { UNSPECIFIED = 0; MAX_NAMES = 16384; }
+  ResultJournalOwner owner = 1;
+  repeated string names = 2;
+  bool has_more = 3;
+}
 message ResultJournalKey { ResultJournalOwner owner = 1; string name = 2; }
 message ResultJournalEntry {
   oneof record {
@@ -494,6 +509,7 @@ service Metadata {
   rpc ProjectFrontend(.lemo.wire.CatalogFrontendProjection) returns (.lemo.wire.FrontendProjection);
   rpc ResultJournalStatus(.lemo.wire.ResultJournalOwner) returns (.lemo.wire.ResultJournalDirectory);
   rpc ClaimResultJournal(.lemo.wire.ResultJournalClaim) returns (.lemo.wire.ResultJournalDirectory);
+  rpc ListResultJournal(.lemo.wire.ResultJournalPageRequest) returns (.lemo.wire.ResultJournalDirectory);
   rpc LoadResultJournal(.lemo.wire.ResultJournalKey) returns (.lemo.wire.ResultJournalEntry);
   rpc UpdateResultJournal(.lemo.wire.ResultJournalUpdate) returns (.lemo.wire.Empty);
   rpc SaveWriteHandoff(.lemo.wire.MetadataSealRequest) returns (.lemo.wire.Empty);

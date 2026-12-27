@@ -59,14 +59,28 @@ public:
         wire::ResultJournalClaim claim;
         claim.set_previous(last.owner().generation());
         *claim.mutable_owner() = owner_;
-        auto list = rpc<wire::ResultJournalDirectory>(claim, &wire::Metadata::Stub::ClaimResultJournal);
-        for (const auto &name : list.names()) {
-            wire::ResultJournalKey key;
-            *key.mutable_owner() = owner_;
-            key.set_name(name);
-            const auto record = rpc<wire::ResultJournalEntry>(key, &wire::Metadata::Stub::LoadResultJournal);
-            const auto [path, bytes] = decode(record, name);
-            durable_metadata::write(session / path, bytes);
+        claim.set_page_size(wire::ResultJournalDirectory::MAX_NAMES);
+        auto page = rpc<wire::ResultJournalDirectory>(claim, &wire::Metadata::Stub::ClaimResultJournal);
+        wire::ResultJournalPageRequest next;
+        *next.mutable_owner() = owner_;
+        next.set_page_size(claim.page_size());
+        for (;;) {
+            check(page.owner().SerializeAsString() == owner_.SerializeAsString() &&
+                  page.names_size() <= wire::ResultJournalDirectory::MAX_NAMES &&
+                  (page.names_size() || (!page.has_more() && next.start_after().empty())),
+                  "invalid Catalog result page");
+            for (const auto &name : page.names()) {
+                check(name > next.start_after(), "unordered Catalog result page");
+                wire::ResultJournalKey key;
+                *key.mutable_owner() = owner_;
+                key.set_name(name);
+                const auto record = rpc<wire::ResultJournalEntry>(key, &wire::Metadata::Stub::LoadResultJournal);
+                const auto [path, bytes] = decode(record, name);
+                durable_metadata::write(session / path, bytes);
+                next.set_start_after(name);
+            }
+            if (!page.has_more()) break;
+            page = rpc<wire::ResultJournalDirectory>(next, &wire::Metadata::Stub::ListResultJournal);
         }
     }
 };

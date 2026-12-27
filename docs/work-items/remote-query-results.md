@@ -12,6 +12,10 @@ cluster 的 SubmitPlan 和 SubmitCursorPlan 共用已选分区、保留及回收
 
 核对 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TaskResultGetter.enqueueSuccessfulTask、TaskResultGetterSuite 间接结果丢失用例，沿用按身份取回、校验和回收的边界。Spark 可重算丢失的任务，Lemo 的成功结果只重开已提交的远端清单。Catalog 使用[受管表恢复](../design/managed-tables.md)相同的独立持久权威。核对 Utils.startServiceOnPort 及 UtilsSuite 的 isBindCollision 用例。采用实际绑定判定冲突，继任证明要求原端口独占，不能像新服务那样改用任意端口。未运行上游测试。
 
+## 恢复目录分页
+
+已读 Hadoop `rel/release-3.4.2` 的 [DistributedFileSystem.DirListingIterator](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-client/src/main/java/org/apache/hadoop/hdfs/DistributedFileSystem.java)、[DirectoryListing](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs-client/src/main/java/org/apache/hadoop/hdfs/protocol/DirectoryListing.java) 和 [TestFileStatus](https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-hdfs-project/hadoop-hdfs/src/test/java/org/apache/hadoop/hdfs/TestFileStatus.java) 的空目录、有序遍历和迭代结束断言。采用末名排他续读和非空进度约束，续读失败终止遍历。Lemo 只返回是否还有下一页，保留原 Catalog 代次校验与逐条恢复。按[恢复合同](../reference/result-storage.md#期限与恢复交接)从本机目录选出有界页，不引入 NameNode 的目录索引。未运行上游测试。
+
 ## 活跃查询与归档
 
 核对 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 中成功、失败和取消时的 `cleanupStateForJobAndIndependentStages`，以及 [DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 对共享 Stage 和失败后活跃集合的断言。[AppStatusListener](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/status/AppStatusListener.scala) 在作业结束后移出 `liveJobs`，按完成时间清理历史并排除仍运行的作业。[AppStatusListenerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/status/AppStatusListenerSuite.scala) 覆盖先启动的作业后结束时的淘汰顺序。

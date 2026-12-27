@@ -60,6 +60,10 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 [Catalog 适配器](../../modules/application/src/result_journal.hpp)在 `data/result-journals/<角色>-<公布地址摘要>/` 管理 owner、查询清单 q、文件回执 a 和候选 c。启动先绑定服务端口再按上一代声明所有权。读写核对代次，旧进程不能更新新代。会话内恢复索引可丢弃。
 
+[Catalog](../../modules/catalog/transaction/src/iceberg/service.cpp) 按名称升序返回每页 1 至 16,384 条记录名，空目录允许首批为空。每个名称最长 242 字节，含 protobuf 字段开销最多 245 字节。加上不超过 4096 字节的所有者和消息开销，单页低于 4 MiB。启动期间该代尚未开始发布或回收。Catalog 在结果日志锁内扫描目录，只保留游标之后最小的一页，每页重扫目录，不在服务端保存跨请求游标。单页耗时仍受目录规模、磁盘速度与 RPC 期限影响。
+
+[续页请求](protocols/transport.md)复核所有者和末名，换代后拒绝旧请求。同一代、目录未变时可重复读取同一页。接收端检查所有者、页长和跨页严格递增顺序，逐条调用 `LoadResultJournal`。续页失败、游标不前进或记录校验失败时终止启动。重启重新声明代次，从首页恢复，不从上次临时索引续跑。
+
 原生 HDFS CREATE 返回未知且没有创建证明时，Worker 保留候选和额度。按日志中的 `uri_sha256` 在 Catalog 的 `data/result-journals/worker-<公布地址摘要>/` 中定位 `c-<摘要>` 候选记录，核对原操作、集群的创建记录和租约。仅文件名相符、单次查询不到对象或过期都不足以证明可删除。缺少证明时不自动裁决，禁止手工清空候选目录来释放额度。
 
 成功结果期限、配置和所有者身份见[Master 生命周期合同](../design/master.md#result-storage-modes)。首次保留的 Worker 租约、客户端消费租约和归档期限各自生效。状态查询可续消费租约，不能延长归档期限。
@@ -80,6 +84,8 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 去关联的整数 SUM 可以经已有 Broadcast 准备动作传递 HUGEINT。准备动作在提交前将临时结果改成实际 Broadcast Exchange 并重新验证。消费方沿现有原生列适配校验文件类型与槽位，公开投影使用既有 NUMERIC 表示。
 
 ## 验证入口与限制
+
+`metadata_runtime` 的 [result_journal_paging_contract](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) 构造最长合法名称，检查原整份目录跨过传输上限时的分页、重读和换代。该用例不加载数万条真实记录。[模拟 HDFS 换盘用例](../../scripts/test_pg_iceberg.py)以单条分页验证应用端恢复和错误处理。
 
 结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同及 PG 对应入口分层覆盖。`cluster_service_remote_result` 使用模拟 WebHDFS 检查有序分区导出、重启和损坏文件拒绝。[空结果用例](../../modules/query/integration/tests/native_local_table_rdd_execution_test.cpp)检查归档重启、未提交记录和损坏的 Schema 回执。[PG 期限用例](../../scripts/test_pg_resident_catalog.py)检查游标打开事件中的读取期限。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
 

@@ -14,6 +14,8 @@ Shuffle 输出资格核验使用 Cluster 的 `CheckShuffleOutput(ShuffleBlockIde
 
 `Catalog` 和 `Metadata` 虽在[同一份协议源](../../../modules/catalog/protocol/transport_catalog_commit.proto.inc)声明，却由[不同的服务入口](../modules.md#元信息服务的目录与对象访问)注册。即使两边都有 `BeginWrite`，也必须使用与目标服务匹配的客户端、请求和端点。
 
+`Metadata.ClaimResultJournal` 要求提供非零页长，返回当前所有者与首批记录名。`has_more` 为真时，`ListResultJournal` 用同一所有者和上页末名 `start_after` 续读。续读不重新声明所有权。Catalog、Master 和 Worker 需要配套升级。分页与失败处理见[恢复交接](../result-storage.md#期限与恢复交接)。
+
 Protobuf 消息 `DataType` 沿用既有字段号。[值适配器](../../../modules/foundation/transport/src/value_wire.cpp)按上下文解码，`from_wire` 返回逻辑标量，`storage_from_wire` 返回存储描述。存储的内部枚举固定为 STRUCT=19、LIST=20。STRUCT 的 `child_names(4)` 与 `children(5)` 等长；LIST 只有一个无名 `children`，`child_names` 必须为空。解码继续校验整棵类型树的深度、节点和参数，公共 SQL/PG Schema 仍拒绝内部类型。枚举与字段号不重排；缺少 LIST=20 的旧制品会拒绝 LIST，因此节点仍须使用匹配制品。这项值转换合同不授予跨 Task LIST 执行能力，实际准入仍由 [Task 协议](task.md)与原生片段合同决定。
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB，角色可有更小上限。队列或配额耗尽使用 `RESOURCE_EXHAUSTED`。传输不可达、超过截止时间或调用取消时，不能据此认定远端操作已回滚。Worker 客户端将进程代不符及 Attempt 不存在保留为 NetworkError，供调度核对。查询执行和消费错误的 SQLSTATE 随类型化响应传递。

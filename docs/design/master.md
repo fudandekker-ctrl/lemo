@@ -291,7 +291,7 @@ SubmitCursorPlan 和 SubmitPlan 的用户查询均由生产 Worker 将结果分�
 
 S3/HDFS 的 RemotePartitions 成功结果（含显式文件提交）由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
 
-<a id="result-history-restore-size"></a>**归档恢复的规模边界（Master，静态风险，待验证）**。接纳上限只约束活跃查询。当前 [Catalog 的 ClaimResultJournal](../../modules/catalog/transaction/src/iceberg/service.cpp) 在单个响应中列出该实例全部记录名，[启动恢复](../../modules/application/src/result_journal.hpp) 取得清单后逐条读取。按 `q-q-<32 位身份>-<序号>` 的最短名称及 protobuf 字段开销计，21 万条记录至少需要 840 万字节，超过[传输层](../../modules/foundation/transport/src/server.cpp)的 8 MiB 加 1024 字节限制，可能阻断重启。实际边界随名称长度变化。1025 条注入恢复记录的测试不经过清单 RPC，不能证明该规模下可恢复。后续需在真实 Catalog 验证临界大小、超限和重启重试，并评估保留代次校验的分页读取。
+<a id="result-history-restore-size"></a>**归档恢复的规模边界**。接纳额度只计活跃查询。[Catalog 分页恢复](../reference/result-storage.md#期限与恢复交接)按页返回记录名，Master 与 Worker 逐条加载，完整恢复后才就绪。分页限制单个清单响应的大小。单条记录仍受原 RPC 上限约束，恢复用时和会话索引空间随保留量增长。
 
 接入 Catalog 时，Master 在 Catalog 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志。Worker 在 Catalog 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的当前代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
 

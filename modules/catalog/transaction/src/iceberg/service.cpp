@@ -3015,6 +3015,36 @@ struct Service::Impl : wire::Metadata::CallbackService {
             *response->mutable_owner() = saved;
         }, true);
     }
+    // Called under result_journals. The restoring generation does not publish
+    // updates before startup completes. Retain only one ordered page even
+    // when directory_iterator visits the files in arbitrary order.
+    static void result_page(const fs::path &dir, const wire::ResultJournalOwner &owner,
+                            const std::string &after, uint32_t limit, wire::ResultJournalDirectory &page) {
+        require(limit && limit <= wire::ResultJournalDirectory::MAX_NAMES && owner.ByteSizeLong() <= 4096,
+                "invalid result journal page bounds");
+        if (!after.empty()) {
+            result_key(owner, after);
+            require(fs::is_regular_file(fs::symlink_status(dir / (after + ".pb"))),
+                    "missing result journal cursor");
+        }
+        std::set<std::string> names;
+        for (const auto &file : fs::directory_iterator(dir)) {
+            if (file.path().extension() != ".pb") continue;
+            auto name = file.path().stem().string();
+            result_key(owner, name);
+            require(fs::is_regular_file(file.symlink_status()), "invalid result journal file");
+            if (name <= after) continue;
+            if (names.size() == limit) {
+                page.set_has_more(true);
+                if (name > *names.rbegin()) continue;
+                names.erase(std::prev(names.end()));
+            }
+            names.insert(std::move(name));
+        }
+        require(after.empty() || !names.empty(), "empty result journal continuation");
+        *page.mutable_owner() = owner;
+        for (const auto &name : names) page.add_names(name);
+    }
     grpc::ServerUnaryReactor *ClaimResultJournal(grpc::CallbackServerContext *context,
             const wire::ResultJournalClaim *request, wire::ResultJournalDirectory *response) override {
         return result_journal(context, request->owner(), [request, response](const auto &dir, const auto &saved) {
@@ -3034,16 +3064,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
                             "Worker guard chain changed");
                 }
             }
-            for (const auto &file : fs::directory_iterator(dir)) {
-                if (file.path().extension() != ".pb") continue;
-                const auto name = file.path().stem().string();
-                result_key(owner, name);
-                require(fs::is_regular_file(file.symlink_status()), "invalid result journal file");
-                response->add_names(name);
-            }
+            result_page(dir, owner, {}, request->page_size(), *response);
             durable_metadata::write(dir / "owner", owner.SerializeAsString());
-            *response->mutable_owner() = owner;
         }, true);
+    }
+    grpc::ServerUnaryReactor *ListResultJournal(grpc::CallbackServerContext *context,
+            const wire::ResultJournalPageRequest *request, wire::ResultJournalDirectory *response) override {
+        return result_journal(context, request->owner(), [request, response](const auto &dir, const auto &saved) {
+            require(!request->start_after().empty() && saved.SerializeAsString() == request->owner().SerializeAsString(),
+                    "invalid result journal continuation");
+            result_page(dir, saved, request->start_after(), request->page_size(), *response);
+        });
     }
     grpc::ServerUnaryReactor *LoadResultJournal(grpc::CallbackServerContext *context,
             const wire::ResultJournalKey *request, wire::ResultJournalEntry *response) override {

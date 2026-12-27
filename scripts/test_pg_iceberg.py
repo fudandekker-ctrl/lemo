@@ -985,6 +985,15 @@ def main():
             if (request.service == 'Metadata' and request.method == 'ProjectFrontend'
                     and request.message.projection.action == request.message.projection.PUBLISH and faults.get('publish_gate')):
                 assert faults['publish_gate'][1].wait(5), 'test did not release publication'
+            if (request.service == 'Metadata' and request.method in ('ClaimResultJournal', 'ListResultJournal')
+                    and 'restore_pages' in faults):
+                # Route both generations through the real Catalog with single-name pages.
+                request.message.page_size = 1
+                reply = forward(connection, request)
+                if request.method == 'ListResultJournal' and faults.pop('repeat_cursor', False):
+                    reply.names[0] = request.message.start_after
+                faults['restore_pages'].append((reply.owner.role, reply.owner.address, list(reply.names)))
+                return reply
             if request.service == 'Metadata' and request.method == 'LoadResultJournal' and faults.get('hold_restore'):
                 entered, released = faults['hold_restore']
                 entered.set()
@@ -3361,6 +3370,9 @@ def main():
             reads_drained()
             history, = set(journals.glob('master-*/q-*.pb')) - prior
             query_id = history.stem[2:]
+            repeated = query('SELECT user_id,amount FROM business.orders')
+            assert Counter(map(tuple, repeated)) == Counter(map(tuple, rows))
+            reads_drained()
             assert list(journals.glob('worker-*/a-*.pb'))
             assert not (root / 'master/result-history').exists()
             for directory in (root/'master',root/'worker-0',root/'worker-1'):
@@ -3379,6 +3391,15 @@ def main():
                 (root / folder).rename(root / ('retired-' + folder))
             coordinator_args[2] = master_ep
             from grpc_transport import message_class, method_descriptor
+            faults['restore_pages'] = []
+            faults['repeat_cursor'] = True
+            failed_restore = subprocess.run(list(map(str, coordinator_args)), env=coordinator_env,
+                                            capture_output=True, text=True, timeout=20)
+            assert failed_restore.returncode != 0 and 'unordered Catalog result page' in (
+                failed_restore.stdout + failed_restore.stderr), failed_restore
+            assert 'repeat_cursor' not in faults
+            faults['restore_pages'].clear()
+            expected_keys = sorted(path.stem for path in journals.glob('*/*.pb'))
             entered, released = faults['hold_restore'] = Event(), Event()
             with ThreadPoolExecutor(max_workers=1) as executor:
                 restart = executor.submit(start,coordinator_args,'coordinator',coordinator_env)
@@ -3405,6 +3426,12 @@ def main():
             while run([binary, 'cluster-members', master_ep]).count(' alive ') != len(workers):
                 assert time.monotonic() < deadline
                 time.sleep(.05)
+            pages = faults.pop('restore_pages')
+            assert all(len(names) <= 1 for _, _, names in pages), pages
+            assert sorted(key for _, _, names in pages for key in names) == expected_keys, pages
+            for role in ('master', 'worker'):
+                counts = Counter(address for kind, address, names in pages if kind == role and names)
+                assert counts and max(counts.values()) > 1, pages
             path = root / 'reopened.parquet'
             run([binary, 'cluster-result', master_ep, query_id, path])
             table = parquet.read_table(path)
