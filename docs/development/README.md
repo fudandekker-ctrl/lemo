@@ -24,6 +24,7 @@
 | 问题 | 唯一正文 |
 |---|---|
 | PG INSERT 目标列的 NUMERIC 隐式转换 | [前端待核查](../reference/frontend.md#insert-target-projection-followup) |
+| 查询结果获取 | [PG 单批预取](../design/frontend.md#pg-result-prefetch)、[Web 按需预览](../design/frontend.md#web-result-preview) |
 | 集合查询历史失败的字段身份与空输入证据 | [RDD 证据边界](../reference/rdd-core.md#generic-set-scope-producer-occurrence) |
 | 子查询约束的日期广播裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-subquery-partition-pruning) |
 | 共享周聚合的日期分区裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-shared-aggregate-partition-pruning) |
