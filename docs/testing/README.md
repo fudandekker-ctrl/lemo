@@ -625,7 +625,7 @@ backend 边界已经逐项沿源码核对：`plan_adapter.c` 的 Query/Node/Pars
 
 状态：已补用例。原盘点基线为 `51205fde1`。`result_stream` 已检查读完和 EOF、类型转换、Schema 类型不符、打开前取消以及单个超大 VARCHAR/BLOB 单元。依据为[结果流实现](../../modules/engine/executor/src/result_stream.cpp)及[结果流测试](../../modules/engine/executor/tests/result_stream_test.cpp)。
 
-单元格大小与整行累计大小是两个独立上限。原有大值用例只有一列，会先命中单元格校验。已补反例使用两个均合法的 VARCHAR 单元，分别组成恰好 512 KiB 和超过上限一字节的行，断言前者完整返回、后者按行大小限制失败。另一个已补反例是在已经读出首行、结果仍有缓冲行时取消，断言下一次读取抛出 `Cancelled`，且独立流仍可读。该场景不要求并发协调 Fetch，也不声明覆盖远端取消。
+单元格大小与整行累计大小是两个独立上限。原有大值用例只有一列，会先命中单元格校验。已补反例使用两个均合法的 VARCHAR 单元，分别组成 512 KiB 和 512 KiB 加一字节的行，两者均可完整返回。大行的分片与重组边界见[结果游标](../reference/protocols/frontend-master.md#分区结果与结果游标)。另一个已补反例是在已经读出首行、结果仍有缓冲行时取消，断言下一次读取抛出 `Cancelled`，且独立流仍可读。该场景不要求并发协调 Fetch，也不声明覆盖远端取消。
 
 #### 优化器规则抽查
 
@@ -1918,7 +1918,9 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 `cluster_service` 验证调度、取消、Worker 故障重试和查询结果生命周期。
 `cluster_service_cli` 使用生产 Master 验证 CLI、SQL 结果及协议拒绝。
 `cluster_service_master_identity` 在同一自有工作目录依次启动两次 Master，以同一查询计划核对新执行身份及旧句柄拒绝。
-三个入口分别拥有输入、进程和目录，保留 180 秒超时与原资源槽位。
+`cluster_service_remote_result` 使用 WebHDFS 夹具验证取消清理、游标导出顺序、归档恢复和损坏文件拒绝。
+`cluster_service_s3_download` 使用模拟 S3 和受控的慢下载验证多分区消费租约。
+五个入口分别拥有输入、进程和目录，保留 180 秒超时与原资源槽位。
 
 ### 窗口聚合、真实连接与成员回收
 

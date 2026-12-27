@@ -649,7 +649,7 @@ def main():
         empty_registry();assert not proxy.errors,proxy.errors
 
         if case is None:
-            (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
+            (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_reassembled':True,'artifacts':str(root)},indent=2)+'\n')
             print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)
 
         else:

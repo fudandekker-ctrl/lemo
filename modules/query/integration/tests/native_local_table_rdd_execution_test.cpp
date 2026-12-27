@@ -512,7 +512,14 @@ void zero_result_service(const Directory &directory,const CompiledQuery &plan,co
             check(first.has_batch() && first.batch().end() && !first.batch().rows_size() &&
                 first.batch().columns()==schema.size() && first.SerializeAsString()==again.SerializeAsString(),
                 "empty EOF lost schema or replay identity");
-            client.close_result(id,cursor);client.release_query(id);
+            client.close_result(id,cursor);
+            client.open_result(id,"next-reader",{2,1024});
+            client.close_result(id,"next-reader");
+            bool stale_rejected=false;
+            try { client.open_result(id,cursor,{2,1024}); }
+            catch(const std::exception &) { stale_rejected=true; }
+            check(stale_rejected,"late OpenResult stole the empty-result cursor");
+            client.release_query(id);
         };
         // Pre-publication cancellation must not become an empty success.
         auto id=ClusterClient(service->endpoint(),3000).submit_plan(1,"cancel",query,true);
@@ -521,7 +528,6 @@ void zero_result_service(const Directory &directory,const CompiledQuery &plan,co
         check(ClusterClient(service->endpoint(),3000).cancel_query(id),"zero query cancellation not accepted");
         wait(id,"cancelled");ClusterClient(service->endpoint(),3000).release_query(id);
         for(bool remote:{false,true}) {
-            if(retained && !remote)continue;
             id=ClusterClient(service->endpoint(),3000).submit_plan(1,"reader",query,remote);wait(id,"succeeded");
             if(retained) {
                 const auto history=root/"result-history"/(id+".pb");wire::StoredQueryResult record;

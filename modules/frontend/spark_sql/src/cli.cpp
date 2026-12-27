@@ -693,16 +693,15 @@ void execute_query(const spark_sql::Query &statement, QueryAction action, const 
             descriptor.limits.bytes != limits.bytes) {
             throw std::runtime_error("result descriptor mismatch");
         }
-        for (uint64_t sequence = 0;; ++sequence) {
+        protobuf::ResultBatchDecoder decoder;
+        for (;;) {
             check_interrupt();
-            const auto response = client.fetch_batch(id, cursor, sequence);
-            const auto batch = protobuf::from_wire(response.batch(), limits);
-            if (batch.sequence != sequence || batch.columns != schema.size()) {
-                throw std::runtime_error("result batch identity or schema mismatch");
-            }
+            const auto response = client.fetch_batch(id, cursor, decoder.sequence());
+            const auto batch = decoder.consume(response.batch(), limits, schema.size());
+            if (!batch) continue;
             check_interrupt();
-            print_batch(batch, descriptor.schema, options.binary_output_style.value_or("UTF-8"));
-            if (batch.end) break;
+            print_batch(*batch, descriptor.schema, options.binary_output_style.value_or("UTF-8"));
+            if (batch->end) break;
         }
         client.close_result(id, cursor);
         opening_cursor = false;

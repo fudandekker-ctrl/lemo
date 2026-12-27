@@ -16,12 +16,12 @@ from grpc_transport import channel, call as typed_call, _messages
 from rpc_fixture import convert,values,query_id,bind_query,label_text
 
 if len(sys.argv) != 5:
-    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity> <fixture> <metadata-binary>')
+    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity|remote-result|s3-download> <fixture> <metadata-binary-or-extensions>')
 binary = Path(sys.argv[1]).resolve()
 mode = sys.argv[2]
 case_fixture = Path(sys.argv[3]).resolve()
-metadata_binary=Path(sys.argv[4]).resolve()
-if mode not in ('scheduler', 'cli', 'identity'):
+metadata_binary = Path(sys.argv[4]).resolve() if mode != 's3-download' else None
+if mode not in ('scheduler', 'cli', 'identity', 'remote-result', 's3-download'):
     raise ValueError(f'Unknown cluster service fixture: {mode}')
 root = Path(tempfile.mkdtemp(prefix=f'cluster-service-{mode}-', dir=Path(__file__).resolve().parents[1]/'runs'))
 children = []
@@ -100,6 +100,126 @@ def worker(coordinator,name):
 def stop(proc):
     if proc.poll() is None:
         proc.kill();proc.wait(timeout=10)
+
+def verify_s3_download():
+    import boto3
+    from moto.server import ThreadedMotoServer
+    from unittest.mock import patch
+    server = ThreadedMotoServer(ip_address='127.0.0.1', port=0, verbose=False)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        settings = dict(AWS_ACCESS_KEY_ID='fixture', AWS_SECRET_ACCESS_KEY='fixture', AWS_REGION='us-east-1',
+                        AWS_SESSION_TOKEN='', LEMO_STORAGE_S3_ENDPOINT=f'{host}:{port}',
+                        LEMO_STORAGE_S3_SSL_ENABLED='false', LEMO_STORAGE_S3_URL_STYLE='path',
+                        LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED='true',
+                        LEMO_METADATA_WAREHOUSE_URI='s3://lemo-results/tables',
+                        LEMO_EXTENSION_DIRECTORY=str(Path(sys.argv[4]).resolve()))
+        with patch.dict(os.environ, settings), duckdb.connect() as db:
+            for key in ('LEMO_STORAGE_RESULT_MODE', 'LEMO_STORAGE_RESULT_ROOT_URI'):
+                os.environ.pop(key, None)
+            store = boto3.client('s3', endpoint_url=f'http://{host}:{port}')
+            store.create_bucket(Bucket='lemo-results')
+            data, plan = root/'input.parquet', root/'plan.native'
+            db.execute(f"COPY (SELECT 1::BIGINT user_id, 2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
+            subprocess.run([str(case_fixture), '--query-plan', str(plan)], check=True)
+            _, address, _ = start([case_fixture, root/'master', data, '--short-consumer-lease'], root/'master', 'coordinator')
+            node, _, _ = worker(address, 'worker')
+            wait(lambda: any(m['state'] == 'alive' for m in members(address)))
+            cli('cluster-submit', address, 'slow-export', '--query-native-plan-file', plan, '--query-principal', 'fast')
+            finish(address, 'slow-export')
+            objects = lambda: store.list_objects_v2(Bucket='lemo-results', Prefix='tables-query-results/')['KeyCount']
+            assert objects() == 2
+            assert not list((root/'worker').rglob('*-held.parquet'))
+            node.send_signal(signal.SIGSTOP)
+            try:
+                output = root/'result.parquet'
+                process = subprocess.Popen([str(binary), 'cluster-result', address, query_id(address, 'slow-export'), str(output)],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                children.append(process)
+                wait(lambda: list(root.glob('.lemo-export-*')), timeout=10)
+                # Hold the first transfer across the 2s lease and multiple 100ms sweeps.
+                try:
+                    process.wait(timeout=3)
+                    raise AssertionError('download exited while the first Worker transfer was blocked')
+                except subprocess.TimeoutExpired:
+                    pass
+            finally:
+                node.send_signal(signal.SIGCONT)
+            stdout, stderr = process.communicate(timeout=30)
+            assert process.returncode == 0, (stdout, stderr)
+            assert db.execute("SELECT * FROM read_parquet(?)", [str(output)]).fetchall() == [(1, 2), (1, 2)]
+            wait(lambda: objects() == 0)
+            return {'passed': ['S3 multi-partition download survives a slow first transfer and releases its objects']}
+    finally:
+        for proc in reversed(children):
+            stop(proc)
+        server.stop()
+
+
+def verify_remote_result():
+    from hdfs_fixture import HdfsFixture
+    from unittest.mock import patch
+    fixture = HdfsFixture(root / 'hdfs')
+    data, plan = root / 'first.parquet', root / 'fixture.native'
+    settings = dict(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
+                    LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='fixture',
+                    LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
+                    LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs')
+    try:
+        with patch.dict(os.environ, settings), duckdb.connect() as db:
+            for key in ('LEMO_STORAGE_RESULT_MODE', 'LEMO_STORAGE_RESULT_ROOT_URI'):
+                os.environ.pop(key, None)
+            for path, value in ((data, 7), (root / 'second.parquet', 3)):
+                db.execute(f"COPY (SELECT {value}::BIGINT user_id, 2::BIGINT amount) TO '{path}' (FORMAT PARQUET)")
+            subprocess.run([str(case_fixture), '--query-plan', str(plan)], check=True)
+            def launch():
+                master, address, _ = start([case_fixture, root/'master', data], root/'master', 'coordinator')
+                node, _, _ = worker(address, 'worker')
+                wait(lambda: any(m['state'] == 'alive' for m in members(address)))
+                return master, address, node
+            def verify(path):
+                assert db.execute("SELECT * FROM read_parquet(?)", [str(path)]).fetchall() == [(7, 2), (3, 2)]
+            master, address, node = launch()
+            args = ('--query-native-plan-file', plan, '--query-principal', 'download')
+            fixture.pause_create = True
+            cli('cluster-submit', address, 'cancel-upload', *args)
+            assert fixture.create_entered.wait(15), 'query did not reach WebHDFS upload'
+            assert state(address, 'cancel-upload') == 'running'
+            cli('cluster-cancel', address, 'cancel-upload')
+            fixture.pause_create = False
+            fixture.create_release.set()
+            finish(address, 'cancel-upload', 'cancelled')
+            remote = fixture.root / 'tables-query-results'
+            wait(lambda: not list(remote.rglob('*.parquet')))
+            cli('cluster-submit', address, 'download', *args)
+            finish(address, 'download')
+            request = query_id(address, 'download')
+            files = list(remote.rglob('*.parquet'))
+            assert len(files) == 2, files
+            assert not list((root/'worker').rglob('*-held.parquet'))
+            assert not list((root/'master').rglob('result.parquet'))
+            cli('cluster-result', address, 'download', root/'download.parquet')
+            verify(root/'download.parquet')
+            cli('cluster-sql', address, root/'job', *args)
+            verify(root/'job'/'result.parquet')
+            assert len(list(remote.rglob('*.parquet'))) == 4
+            stop(master)
+            stop(node)
+            master, address, node = launch()
+            bind_query(address, 'reopened', request)
+            cli('cluster-result', address, 'reopened', root/'reopened.parquet')
+            verify(root/'reopened.parquet')
+            files[0].write_bytes(b'x' * files[0].stat().st_size)
+            cli('cluster-result', address, 'reopened', root/'bad.parquet', ok=False)
+            assert not (root/'bad.parquet').exists() and not list(root.glob('.lemo-export-*'))
+            assert state(address, 'reopened') == 'succeeded'
+            return {'passed': ['cancelled upload cleanup', 'ordered WebHDFS partition export', 'restart and corrupted download isolation']}
+    finally:
+        for proc in reversed(children):
+            stop(proc)
+        fixture.close()
+
 
 def verify_scheduler():
     fixture = case_fixture
@@ -730,7 +850,7 @@ def verify_master_identity():
 
 
 try:
-    run = {'scheduler': verify_scheduler, 'cli': verify_cli, 'identity': verify_master_identity}
+    run = {'s3-download': verify_s3_download, 'remote-result': verify_remote_result, 'scheduler': verify_scheduler, 'cli': verify_cli, 'identity': verify_master_identity}
     evidence = run[mode]()
     evidence.update(root=str(root), physical_multi_host=False)
     (root/'validation.json').write_text(json.dumps(evidence, indent=2))

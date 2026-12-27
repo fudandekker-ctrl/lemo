@@ -14,6 +14,8 @@ struct ResultBatch {
     bool end = false;
     std::vector<ResultRow> rows;
 };
+// Bound reassembly independently of the negotiated per-RPC budget.
+inline constexpr size_t max_result_row_bytes = 64 * 1024 * 1024;
 struct ResultLimits {
     uint32_t rows = 1024;
     uint32_t bytes = 1024 * 1024;

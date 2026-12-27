@@ -111,17 +111,31 @@ def load_config(path):
     allowed_storage = {'LEMO_METADATA_WAREHOUSE_URI', 'LEMO_STORAGE_HDFS_AUTHORITY',
                        'LEMO_STORAGE_HDFS_USER', 'LEMO_STORAGE_HDFS_WEB_ENDPOINT',
                        'LEMO_STORAGE_HDFS_RPC_ENDPOINT', 'LEMO_STORAGE_HDFS_READ_BACKEND',
-                       'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'}
+                       'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND', 'LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND',
+                       'LEMO_STORAGE_RESULT_ROOT_URI'}
     check(isinstance(storage, dict) and not storage.keys() - allowed_storage and
           all(isinstance(value, str) and value and '\0' not in value for value in storage.values()),
           'invalid storage_environment')
     warehouse = storage.get('LEMO_METADATA_WAREHOUSE_URI')
     check(len(nodes) == 1 or warehouse, 'multiple nodes require a shared HDFS warehouse')
+    result_root = storage.get('LEMO_STORAGE_RESULT_ROOT_URI')
+    check(warehouse or not (result_root or 'LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND' in storage),
+          'result settings require a shared warehouse')
     if warehouse:
         uri = urlsplit(warehouse)
         check(uri.scheme == 'hdfs' and uri.netloc == storage.get('LEMO_STORAGE_HDFS_AUTHORITY') and
               uri.path.startswith('/') and not uri.path.endswith('/') and '..' not in PurePosixPath(uri.path).parts and
               not uri.query and not uri.fragment, 'invalid HDFS warehouse/authority')
+        check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT'), 'WebHDFS endpoint required for result cleanup')
+        check(storage.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
+              'invalid HDFS result write backend')
+        if result_root:
+            result = urlsplit(result_root)
+            check(result.scheme == 'hdfs' and result.netloc == uri.netloc and result.path.startswith('/') and
+                  not result.path.endswith('/') and not result.query and not result.fragment and
+                  '..' not in PurePosixPath(result.path).parts and result.path != uri.path and
+                  not result.path.startswith(uri.path + '/') and not uri.path.startswith(result.path + '/'),
+                  'invalid or overlapping HDFS result root')
         backend = storage.get('LEMO_STORAGE_HDFS_READ_BACKEND', 'libhdfspp')
         check(backend in ('libhdfspp', 'webhdfs'), 'invalid HDFS read backend')
         check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT' if backend == 'webhdfs' else 'LEMO_STORAGE_HDFS_RPC_ENDPOINT'),
@@ -431,6 +445,9 @@ def initialize_namespaces(config, endpoint, run):
 def role_configuration(config, node, role, metadata_endpoint):
     master = f'{config["control"]}:{config["master_port"]}'
     storage = dict(config.get('storage_environment', {}))
+    if (role in ('master', 'worker') and storage.get('LEMO_METADATA_WAREHOUSE_URI') and
+            storage.get('LEMO_STORAGE_HDFS_READ_BACKEND') == 'webhdfs' and not storage.get('LEMO_STORAGE_HDFS_RPC_ENDPOINT')):
+        storage.setdefault('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', 'webhdfs')
     if role == 'master':
         return dict(master_listen_endpoint=master, master_advertise_host=node['host'],
                     master_state_directory='/state/master', master_metadata_endpoint=metadata_endpoint,
@@ -442,6 +459,8 @@ def role_configuration(config, node, role, metadata_endpoint):
                     worker_slots=node['slots'], worker_engine_threads=node['threads'],
                     worker_engine_memory_bytes=node['memory_bytes'], environment=storage)
     if role == 'metadata':
+        storage.pop('LEMO_STORAGE_RESULT_ROOT_URI', None)
+        storage.pop('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', None)
         return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/catalog', environment=storage)
     return dict(console_master_endpoint=master, console_metadata_endpoint=metadata_endpoint,
                 console_frontend_directory='/state/frontend', console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),

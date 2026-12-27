@@ -47,9 +47,9 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
         response->set_sequence(sequence);response->set_columns(descriptor_.schema.size());
         // Bound sequence/column/EOF and the enclosing typed fetch response.
         // Each row size is computed once; there is no repeated batch copying.
-        size_t bytes=32;
+        size_t bytes=64;
         while(static_cast<size_t>(response->rows_size())<descriptor_.limits.rows) {
-            while(!pending_ && file_index_<files_.size()) {
+            while(!pending_ && fragment_row_.empty() && file_index_<files_.size()) {
                 if(stopping_)throw Cancelled();
                 if(!stream_) {
                     const auto file=acquire_ ? acquire_(file_index_,[this] {if(stopping_)throw Cancelled();}) : files_[file_index_];
@@ -67,9 +67,26 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
                     ++file_index_;
                 }
             }
-            if(!pending_) {response->set_end(true);break;}
+            if(!pending_ && fragment_row_.empty()) {response->set_end(true);break;}
             if(bytes+pending_bytes_>descriptor_.limits.bytes) {
-                wire_text::require(response->rows_size()!=0,"one result row exceeds negotiated batch bytes");break;
+                if (response->rows_size()) break;
+                if (fragment_row_.empty()) {
+                    wire_text::require(pending_->ByteSizeLong() <= max_result_row_bytes, "result row exceeds transfer limit");
+                    fragment_row_ = pending_->SerializeAsString();
+                    pending_.reset();
+                }
+                const auto count = std::min(fragment_row_.size() - fragment_offset_,
+                                            size_t(descriptor_.limits.bytes - 80));
+                response->set_row_size(fragment_row_.size());
+                response->set_row_offset(fragment_offset_);
+                response->set_row_fragment(fragment_row_.data() + fragment_offset_, count);
+                fragment_offset_ += count;
+                if (fragment_offset_ == fragment_row_.size()) {
+                    std::string().swap(fragment_row_);
+                    fragment_offset_ = pending_bytes_ = 0;
+                    pending_.reset();
+                }
+                break;
             }
             bytes+=pending_bytes_;response->add_rows()->Swap(pending_.get());pending_.reset();
             pending_bytes_=0;
@@ -97,7 +114,7 @@ void ResultCursor::close() {
     auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
     stream.reset(); // Do not retain an open partition while its owner returns quota.
     std::lock_guard<std::mutex> guard(mutex_);
-    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.reset();
+    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.reset();std::string().swap(fragment_row_);
     // Cleanup failure retains owner accounting; query-directory cleanup retries.
     try {release_file();} catch (...) {}
     if(!closed_ && close_)close_();

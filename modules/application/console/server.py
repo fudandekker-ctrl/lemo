@@ -6,7 +6,6 @@ _module_root = _ModulePath(__file__).resolve().parents[3]
 _module_sys.path.insert(0, str(_module_root / "modules/application/runtime"))
 
 import argparse
-import csv
 from contextlib import contextmanager
 import math
 import os
@@ -24,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from diagnostics import plan_summary, parse_plan, attempts
 from retention import SessionWorkspace
-from resident import Catalog, PgLibrary, observations, members, source_catalogs, process_info
+from resident import result_csv, Catalog, PgLibrary, observations, members, source_catalogs, process_info
 
 ROOT=Path(__file__).resolve().parents[3]
 WEB=Path(__file__).parent/'web'
@@ -161,7 +160,7 @@ class Console:
             self.closed.wait(2)
 
     def summary(self,job):
-        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers')}
+        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers','_pending_close')}
 
     def _local_startup_config(self, role):
         if not self.opts.deployment_info:
@@ -308,18 +307,21 @@ class Console:
                 self._set(job,compile_plan=plan)
                 if job['mode']=='execute':
                     self._set(job,status='running')
-                    columns=[];preview=[];count=0
-                    with (job['folder']/'result.csv').open('w',newline='',encoding='utf8') as output:
-                        writer=csv.writer(output,quoting=csv.QUOTE_ALL)
-                        for fields,rows in connection.execute(job['sql']):
-                            if not columns and fields:columns=fields;writer.writerow([c['name'] for c in columns])
-                            for row in rows:
-                                output.write(','.join('\\N' if v is None else '"'+v.replace('"','""')+'"' for v in row)+'\r\n');count+=1
-                                if len(preview)<100:preview.append(row)
-                        output.flush()
-                    result={'columns':columns,'rows':preview,'row_count':str(count),'limit':100,'truncated':count>100,
-                            'bytes':(job['folder']/'result.csv').stat().st_size,'format':'csv'}
-                    (job['folder']/'result.json').write_text(json.dumps(result,ensure_ascii=False))
+                    connection.query('SET lemo.console_result_retention_ms='+str(math.ceil(self.retention_seconds*1000)))
+                    columns=[];preview=[];count=0;preview_bytes=0
+                    for fields,rows in connection.execute(job['sql']):
+                        if not columns and fields:columns=fields
+                        for row in rows:
+                            count+=1
+                            if len(preview)<100 and preview_bytes<=1024*1024:
+                                preview_bytes+=len(json.dumps(row,ensure_ascii=False).encode())
+                                if preview_bytes<=1024*1024:preview.append(row)
+                    identity=connection.query("SELECT current_setting('lemo.session_last_query_id',true)")[0][0]
+                    if not identity:raise ValueError('未取得查询结果 ID')
+                    with self.lock:
+                        job['execution_id']=identity
+                        job['preview']={'columns':columns,'rows':preview,'row_count':str(count),'limit':100,
+                                        'truncated':count>len(preview),'format':'csv'}
                 terminal=dict(status='succeeded',finished_at=time.time())
             except Exception as error:
                 terminal=dict(status='interrupted' if self.closed.is_set() else 'failed',finished_at=time.time(),
@@ -327,13 +329,13 @@ class Console:
             finally:
                 if connection:
                     # PG exposes the confirmed master ID; never infer it from PID or time.
-                    if job['mode']=='execute':
+                    if job['mode']=='execute' and not job['execution_id']:
                         try:
                             identity=connection.query("SELECT current_setting('lemo.session_last_query_id',true)")[0][0]
                             if identity:
                                 with self.lock:job['execution_id']=identity
                         except Exception:pass
-                        self._associate(job)
+                    if job['execution_id']:self._associate(job)
                     with self.lock:self.cancels.pop(job['id'],None)
                     if cancel:connection.lib.PQfreeCancel(cancel)
                     connection.close()
@@ -377,30 +379,33 @@ class Console:
                 if q:
                     result.update(plan=q['plan'],plan_origin='execution',stages=parse_plan(q['plan']),attempts=attempts(q['events'],q.get('observed_at')),
                                   logs=q['events'],stage_statistics=q['stage_statistics'],**plan_summary(q['plan']))
-            if job['status']=='succeeded' and (job['folder']/'result.json').exists():
-                result['result']=json.loads((job['folder']/'result.json').read_text())
+            if job['status']=='succeeded':result['result']=job.get('preview')
             return result
 
     @contextmanager
-    def result_file(self,identity):
+    def result_stream(self,identity):
         with self.lock:
             job=self.jobs.get(identity)
             if (self.closed.is_set() or not job or job['status']!='succeeded' or job['mode']!='execute' or
                     job.get('_deadline',float('inf'))<=time.monotonic()):
                 self.cleanup_event.set()
                 raise KeyError(identity)
-            job['_readers']=job.get('_readers',0)+1;self.downloads+=1
-        stream=None
+            if job.get('_readers'):raise BlockingIOError('该结果正在下载，请稍后重试')
+            job['_readers']=1;self.downloads+=1
         try:
-            stream=(job['folder']/'result.csv').open('rb')
-            yield stream,os.fstat(stream.fileno()).st_size
-        finally:
+            preview=job['preview']
+            stream=result_csv(self.master,job['execution_id'],preview['columns'],int(preview['row_count']),
+                              job.setdefault('_pending_close',{}))
             try:
-                if stream:stream.close()
+                # Open before HTTP success. Closing the generator drains the cursor on disconnect.
+                header=next(stream)
+                yield header,stream
             finally:
-                with self.lock:
-                    job['_readers']-=1;self.downloads-=1
-                self.cleanup_event.set()
+                stream.close()
+        finally:
+            with self.lock:
+                job['_readers']=0;self.downloads-=1
+            self.cleanup_event.set()
 
     def _retire_completed(self,now):
         with self.lock:
@@ -485,21 +490,42 @@ class Handler(BaseHTTPRequestHandler):
             elif re.fullmatch(r'/api/executions/[A-Za-z0-9_-]{1,80}',path):
                 self._send(200,self.server.app.execution_detail(path.rsplit('/',1)[1]))
             elif re.fullmatch(r'/api/queries/[0-9a-f]{32}/result',path):
-                with self.server.app.result_file(path.split('/')[3]) as (result,size):
+                with self.server.app.result_stream(path.split('/')[3]) as (header,stream):
+                    self.connection.settimeout(30)
+                    self.protocol_version='HTTP/1.1'
+                    self.close_connection=True
                     self.send_response(200)
                     self.send_header('Content-Type','text/csv; charset=utf-8')
                     self.send_header('Content-Disposition','attachment; filename="result.csv"')
-                    self.send_header('Content-Length',str(size))
+                    self.send_header('Transfer-Encoding','chunked')
+                    self.send_header('Connection','close')
+                    self.send_header('Cache-Control','no-store')
                     self.send_header('X-Content-Type-Options','nosniff')
                     self.end_headers()
-                    while chunk:=result.read(65536):
-                        self.wfile.write(chunk)
+                    def send(block):
+                        self.wfile.write(('%x\r\n'%len(block)).encode())
+                        data=memoryview(block)
+                        for offset in range(0,len(data),65536):
+                            self.wfile.write(data[offset:offset+65536])
+                        self.wfile.write(b'\r\n')
+                    try:
+                        send(header)
+                        for block in stream:send(block)
+                        self.wfile.write(b'0\r\n\r\n')
+                    except (BrokenPipeError,ConnectionResetError):
+                        self.close_connection=True
+                    except Exception as error:
+                        print('CSV stream aborted:', type(error).__name__, file=sys.stderr, flush=True)
+                        # No terminating chunk on a failed fetch. Never append a second HTTP response.
+                        self.close_connection=True
             elif path in ('/','/app.js','/style.css'):
                 name, kind = {'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),
                               '/style.css':('style.css','text/css; charset=utf-8')}[path]
                 self._send(200,(WEB/name).read_bytes(),kind)
             else:
                 self._send(404,{'error':'Not found'})
+        except BlockingIOError as error:
+            self._send(409,{'error':str(error)})
         except KeyError:
             self._send(404,{'error':'查询不存在或尚无结果'})
         except (BrokenPipeError,ConnectionResetError):
@@ -562,6 +588,7 @@ def options(argv=None):
     except ValueError as error:
         parser.error(str(error))
     opts=parser.parse_args(inputs)
+    if opts.result_retention_seconds>7*86400:parser.error('结果保留期不能超过 7 天')
     if not opts.master and (not opts.frontend_dir or opts.deployment_info):
         parser.error('--console-master-endpoint is required without an existing frontend or with --console-deployment-info-file')
     return opts

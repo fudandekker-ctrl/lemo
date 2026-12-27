@@ -11,7 +11,7 @@
 - PG使用bytea/OID17。常量及文本/二进制参数由PG先解码为真实字节，再按每字节`\xHH`生成现有TextLiteral→有检查BLOB CAST；不依赖bytea_output设置，不把NUL传入C字符串。4倍转义受现有16KiB表达式文本上限限制，因此业务字面量/参数原始字节上限为4096；先检查再编码，4097拒绝，参数NULL与空串分别处理。
 - 计算/Shuffle/Parquet继续使用原生BLOB，比较与Hash不降为文本。范围分桶使用原始字节的无符号字典序估计，保留前缀/长度和空值顺序；不使用BLOB转义显示串计算位置。UUID范围路径继续使用规范等序文本，VARCHAR路径保留原字节表示。
 - 公共结果Schema仍标记Blob；其非NULL单元格采用`\x`加小写十六进制的无损规范文本，经原有结果协议编码，再由PG原生bytea输入函数构造Datum。NULL使用独立缺失标记，空BLOB表示为`\x`，两者不同。PG再按客户端请求返回文本或原生二进制；这只定义传输表示，不改变业务类型。
-- 结果在构造十六进制文本前检查原始长度，单值预检上限262143字节，同时仍受512KiB整行及协商批次的实际编码字节限制（因此该预检上限不是所有批次配置下的可返回保证）。超过边界明确报错，不截断。来源Parquet及计算输入不受4096字节参数门限限制。
+- 结果在构造十六进制文本前检查原始长度。展开后的十六进制文本、前缀及其他列受[结果游标](../reference/protocols/frontend-master.md#分区结果与结果游标)编码整行限制，超过单批预算时分片传输。超过整行上限明确报错，不截断。来源Parquet及计算输入不受4096字节参数门限限制。
 - 接通既有投影、NULL、同型比较、CASE/COALESCE、COUNT/分组/去重、Join、集合、窗口排序及全局排序。未开放一般PG文本列CAST、二进制函数族、Iceberg/Hudi二进制读写；写桥显式拒绝，不凭通用Parquet Writer通过宣称内部表业务写入全链路已验收。
 
 固定源码依据：DuckDB1.4.3 `common/types.cpp::GetInternalType`将BLOB映射PhysicalType::VARCHAR，`common/types/value.cpp::StringValue::Get`读取原始字节，`common/types/blob.cpp::ToBlob`处理逐字节hex转义。PG17.4原生bytea输入/输出/recv/send处理协议值。共享同一物理表示不意味着使用文本collation或UTF-8语义。

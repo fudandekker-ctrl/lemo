@@ -9,14 +9,15 @@ template<class Client> struct BasicSession {
     uint32_t partitions;ResultLimits limits;LogicalSchema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     CancellationSource cancellation;
-    bool pg_receipt=false;
+    bool pg_receipt=false, retained=false;
+    uint32_t retain_ms=0;
     bool ready=false,want=true,opened=false;int failed=0;LemoPgError failure{};
     RpcCompletion completion;
     std::string trace_parent=new_rpc_trace_parent(current_rpc_trace_parent());
     std::thread thread;uint64_t sequence=0,affected=0;
 
-    BasicSession(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={})
-        :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
+    BasicSession(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds,std::string write_operation={},uint32_t retention=0)
+        :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds),retain_ms(retention){
         limits.validate();require(valid_query_partitions(partitions) && !principal.empty() && principal.size()<=256,"invalid session options");
         if (!write_operation.empty()) {
             require(statement.insert_target.has_value(), "operation identity requires an INSERT target");
@@ -173,6 +174,8 @@ template<class Client> struct BasicSession {
         require(result_schema_matches_binding(d.schema,schema) && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");
         opened=true;
         auto next_renewal=Clock::now()+std::chrono::seconds(1);
+        protobuf::ResultBatchDecoder decoder;
+        bool pending_eof=false;
         for(;;) {
             renew_if_due(next_renewal);
             {
@@ -182,13 +185,30 @@ template<class Client> struct BasicSession {
                 if(!want)continue;
                 want=false;
             }
-            const auto response=fetch_next(next_renewal);
-            auto next=protobuf::from_wire(response.batch(),limits);
-            require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
+            std::optional<ResultBatch> next;
+            if (pending_eof) {
+                next=ResultBatch{sequence,static_cast<uint32_t>(schema.size()),true,{}};
+            }
+            while (!next) {
+                const auto response=fetch_next(next_renewal);
+                require(response.batch().sequence()==sequence && response.batch().columns()==schema.size(),
+                        "result batch identity/schema mismatch");
+                next=decoder.consume(response.batch(), limits, schema.size());
+                sequence=decoder.sequence();
+            }
+            // PG must convert and consume every final row before handing the
+            // lease to Web. Wait for the Portal's next demand, without an RPC.
+            if (retain_ms && next->end && !next->rows.empty()) {
+                next->end=false;
+                pending_eof=true;
+            }
+            if (retain_ms && next->end) client.close_result(id,cursor,retain_ms);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if(stopping)throw Cancelled();
-                batch=std::move(next);ready=true;completion.notify();
+                retained=retain_ms && next->end;
+                batch=std::move(*next);ready=true;completion.notify();
+                if (retained) return;
             }
         }
     }
@@ -196,7 +216,7 @@ template<class Client> struct BasicSession {
     void cleanup() noexcept {
         // A lost Submit response leaves no known query handle. Its consumer
         // lease owns cleanup; never submit again or invent a cancellation ID.
-        if(id.empty())return;
+        if(id.empty() || retained)return;
         // Open requires authoritative success. After publishing validated EOF
         // the Master can only answer "terminal" to CancelQuery. The Portal may
         // still own rows, so keep close and release here at Session teardown.

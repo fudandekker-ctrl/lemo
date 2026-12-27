@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/common/file_segments.hpp"
+#include "lemo/common/result_batch.hpp"
 #include "lemo/common/block_sink.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/common/partition_rows.hpp"
@@ -38,6 +39,8 @@ public:
     // any output is opened; batches still obey the declared schema contract.
     void encode_required_fields();
     void append(duckdb_data_chunk chunk);
+    // Explicit client-side final result export only.
+    void append_result(const ResultBatch &batch);
     // Shuffle-owned routing IDs are a sidecar vector, not a stored business
     // column. Consumes borrowed native batches synchronously, as append does.
     void append_partitioned(duckdb_data_chunk chunk, duckdb::Vector &partitions);

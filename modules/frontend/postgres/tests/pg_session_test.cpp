@@ -247,6 +247,32 @@ TEST(PgSession, CloseCancelsAndDrainsInflightFetchBeforeReleasingResources) {
     EXPECT_LT(complete,cancel);EXPECT_LT(cancel,close);EXPECT_LT(close,release);
 }
 
+TEST(PgSession, ConsoleRetainsOnlyAfterThePortalConsumesTheLastRow) {
+    for (bool consume : {false,true}) {
+        TransportScope scope;
+        const auto wire=prepare(scope);
+        {
+            Session session(scope.endpoint,wire,"reader",1,{1,256},{},3600000);
+            auto last=batch(0,1,false);
+            last.mutable_batch()->set_end(true);
+            scope.state->fetch()->finish(std::move(last));
+            LemoPgError error{};
+            ASSERT_EQ(wait(session,error),1);
+            EXPECT_FALSE(session.batch.end);
+            ASSERT_EQ(session.batch.rows.size(),1u);
+            if (consume) {
+                session.next();
+                ASSERT_EQ(wait(session,error),1);
+                EXPECT_TRUE(session.batch.end);
+                EXPECT_TRUE(session.batch.rows.empty());
+            }
+        }
+        EXPECT_EQ(scope.state->count("retain:query-1"),consume ? 1u : 0u);
+        EXPECT_EQ(scope.state->count("release:query-1"),consume ? 0u : 1u);
+        EXPECT_EQ(scope.state->sequences.size(),1u);
+    }
+}
+
 TEST(PgSession, WrongBatchSequenceOrWidthFailsBeforePublishing) {
     for(bool width:{false,true}) {
         TransportScope scope;const auto wire=prepare(scope);

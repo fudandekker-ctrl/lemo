@@ -153,7 +153,7 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
         if(admission==2)
             ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("lemo business queries require autocommit or BEGIN READ ONLY")));
         ExecCheckPermissions(plan->rtable,plan->permInfos,true);
-        if(!state->session){state->session=lemo_pg_session_start(lemo_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),lemo_partition_count,lemo_batch_rows,lemo_batch_bytes,&error);if(!state->session)lemo_pg_abi_error(&error);}
+        if(!state->session){state->session=lemo_pg_read_session_start(lemo_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),lemo_partition_count,lemo_batch_rows,lemo_batch_bytes,lemo_result_retention_ms,&error);if(!state->session)lemo_pg_abi_error(&error);}
         while((count==FETCH_ALL || processed<(uint64)count) && next(state)){
             ++processed;
             if(!dest->receiveSlot(state->slot,dest))break;

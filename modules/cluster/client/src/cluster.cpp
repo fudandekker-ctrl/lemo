@@ -101,7 +101,10 @@ QueryStatus ClusterClient::wait_query(const std::string &id,uint32_t wait_ms,con
     // channels so outstanding waits cannot exhaust cancellation/renewal permits.
     return protobuf::from_wire(call<wire::QueryStatus>(request,&wire::Cluster::Stub::WaitQuery,transport_detail::RpcClass::Control,cancelled));
 }
-wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {return call<wire::QueryArtifact>(query_id(id),&wire::Cluster::Stub::QueryArtifact);}
+wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {
+    auto request = query_id(id);
+    return call<wire::QueryArtifact>(request, &wire::Cluster::Stub::QueryArtifact);
+}
 bool ClusterClient::cancel_query(const std::string &id) {
     const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery, transport_detail::RpcClass::Lifecycle).state();
     wire_text::require(state=="accepted" || state=="terminal","invalid cancel acknowledgement");return state=="accepted";
@@ -139,8 +142,8 @@ std::future<wire::FetchBatchResponse> ClusterClient::fetch_batch_async(const std
     return future;
 }
 
-void ClusterClient::close_result(const std::string &id,const std::string &cursor) {
-    wire::CloseResultRequest request;request.set_request_id(id);request.set_cursor_id(cursor);
+void ClusterClient::close_result(const std::string &id,const std::string &cursor, uint32_t retain_ms) {
+    wire::CloseResultRequest request;request.set_retain_ms(retain_ms);request.set_request_id(id);request.set_cursor_id(cursor);
     accepted(call<wire::Ack>(request,&wire::Cluster::Stub::CloseResult, transport_detail::RpcClass::Lifecycle),"closed");
 }
 WriteResult ClusterClient::write_result(const std::string &id) {return protobuf::from_wire(call<wire::WriteResult>(query_id(id),&wire::Cluster::Stub::WriteResult));}

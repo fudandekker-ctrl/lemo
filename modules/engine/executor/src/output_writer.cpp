@@ -413,6 +413,49 @@ ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::encode_required_fields() { impl_->encode_required_fields(); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
+namespace {
+d::Value export_value(const ResultCell &cell, const d::LogicalType &type) {
+    if (!cell) return d::Value(type);
+    if (type.id() == d::LogicalTypeId::BLOB) {
+        const auto digit = [](char ch) -> unsigned {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            throw std::invalid_argument("invalid result BLOB digit");
+        };
+        if (cell->compare(0, 2, "\\x") || cell->size() % 2)
+            throw std::invalid_argument("invalid result BLOB");
+        std::string bytes;
+        bytes.reserve((cell->size() - 2) / 2);
+        for (size_t i = 2; i < cell->size(); i += 2)
+            bytes.push_back(static_cast<char>(digit((*cell)[i]) * 16 + digit((*cell)[i+1])));
+        return d::Value::BLOB_RAW(bytes);
+    }
+    // The public result stream moves DuckDB's date suffix to the end for PG.
+    if ((type.id() == d::LogicalTypeId::TIMESTAMP || type.id() == d::LogicalTypeId::TIMESTAMP_TZ) &&
+        cell->size() > 3 && cell->compare(cell->size()-3, 3, " BC") == 0) {
+        auto text = cell->substr(0, cell->size()-3);
+        text.insert(text.find(' '), " (BC)");
+        return d::Value(text).DefaultCastAs(type);
+    }
+    return d::Value(*cell).DefaultCastAs(type);
+}
+}
+void ParquetOutputWriter::append_result(const ResultBatch &batch) {
+    if (batch.columns != impl_->schema.size() || batch.rows.size() > STANDARD_VECTOR_SIZE)
+        throw std::invalid_argument("invalid result export dimensions");
+    if (batch.rows.empty()) return;
+    d::vector<d::LogicalType> types;
+    for (const auto &field : impl_->schema) types.push_back(field.type);
+    d::DataChunk chunk;
+    chunk.Initialize(*impl_->connection.context, types, batch.rows.size());
+    for (size_t row = 0; row < batch.rows.size(); ++row) {
+        if (batch.rows[row].size() != types.size()) throw std::invalid_argument("result row width changed");
+        for (size_t col = 0; col < types.size(); ++col)
+            chunk.SetValue(col, row, export_value(batch.rows[row][col], types[col]));
+    }
+    chunk.SetCardinalityUnsafe(batch.rows.size());
+    append(reinterpret_cast<duckdb_data_chunk>(&chunk));
+}
 void ParquetOutputWriter::append_partitioned(duckdb_data_chunk chunk,duckdb::Vector &partitions) { impl_->append_partitioned(chunk,partitions); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }

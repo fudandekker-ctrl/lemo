@@ -42,6 +42,8 @@ private:
     std::shared_ptr<ParquetResultStream> stream_;
     std::unique_ptr<wire::ResultRow> pending_;
     size_t pending_bytes_ = 0;
+    std::string fragment_row_;
+    size_t fragment_offset_ = 0;
     std::shared_ptr<const wire::ResultBatch> last_;
     std::string failure_;
     std::string failure_state_;

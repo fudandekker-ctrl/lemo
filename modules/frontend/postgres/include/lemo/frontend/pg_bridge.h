@@ -200,6 +200,8 @@ const char *lemo_pg_context_binding(const void *context, uint32_t index);
 void lemo_pg_context_free(void *context);
 void *lemo_pg_session_start(const char *endpoint, const char *wire, const char *principal,
                              uint32_t partitions, uint32_t rows, uint32_t bytes, LemoPgError *error);
+void *lemo_pg_read_session_start(const char *endpoint, const char *wire, const char *principal,
+    uint32_t partitions, uint32_t rows, uint32_t bytes, uint32_t retain_ms, LemoPgError *error);
 void *lemo_pg_write_session_start(const char *endpoint, const char *wire, const char *principal,
     const char *scope, const char *operation, uint32_t partitions, uint32_t rows, uint32_t bytes, LemoPgError *error);
 void *lemo_pg_write_receipt_start(const char *endpoint, const char *principal,

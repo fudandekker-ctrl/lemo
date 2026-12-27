@@ -285,9 +285,9 @@ Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回
 
 发布、读取、取消与原生客户端适配细节见[结果存储参考](../reference/result-storage.md)，本节维护状态权威与生命周期合同。
 
-普通 SELECT 已接入 local / cluster 结果保留：local 保留生产 Worker 的本地文件；cluster 由生产 Worker 将完整结果写入配置的 S3/HDFS 前缀，再沿独立结果租约交付。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
+local 模式下，SubmitCursorPlan 保留生产 Worker 的本地文件，SubmitPlan 由 Master 合并本地文件。cluster 模式下，游标和显式文件提交均由生产 Worker 将结果分区写入 S3/HDFS，确认后按独立结果租约交付。两种模式统一由 Master 通过结果游标交付，单文件由客户端按需导出。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
 
-HDFS 的 PG/RemotePartitions 成功结果由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
+HDFS 的 RemotePartitions 成功结果（含显式文件提交）由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
 
 master 在稳定服务根 `result-history/` 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志；Worker 在稳定根 `retained-results/` 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的新地址/代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
 
@@ -299,7 +299,7 @@ ArchiveResult 的 Busy 重试只针对Worker明确返回的 RESOURCE_EXHAUSTED�
 
 退避依据固定Hadoop3.3.6 `rel/release-3.3.6` 的 `RetryPolicies.ExponentialBackoffRetry`、`calculateExponentialTime`：采用有界次数、指数增长和随机退避；适配为本项目ArchiveResult专用共享冷却和原总截止时间，抖动取上界的[0.5,1]，未复制Hadoop的[0.5,1.5]或通用RPC重试代理。未执行上游测试；本地协议夹具不等于多节点HDFS验收。
 
-恢复要求保留 master/Worker 的稳定根及 `worker.id`，启动时使用同一 HDFS 结果前缀；不是 master HA、磁盘丢失恢复、在途 SQL 恢复或跨部署接管。S3、local 及显式 LocalFile 调试交付继续原租约合同，不能将 HDFS 的已归档结果能力推广到这些路径。`QueryResultDelivery::LocalFile/RemotePartitions` 与存储位置仍分别表达。
+恢复要求保留 master/Worker 的稳定根及 `worker.id`，启动时使用同一 HDFS 结果前缀；不是 master HA、磁盘丢失恢复、在途 SQL 恢复或跨部署接管。S3 和 local继续原租约合同，不能将 HDFS 的已归档结果能力推广到这些路径。`QueryResultDelivery::LocalFile/RemotePartitions` 与存储位置仍分别表达。
 
 #### 模式隔离的剩余范围
 
@@ -324,7 +324,7 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 
 QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
-本地结果文件摘要和 artifact 登记在 QueryService 全局登记锁外完成；执行器仍持有查询目录，完成后按原终态交接结果。消费已过期时仍保留 artifact 身份供普通清理撤销，不能留下无主下载入口。观测先在锁内复制有界状态快照，再锁外读取诊断文件；与释放并发时文件可以缺失，观测不延长查询或结果寿命。
+本地结果文件在发布时生成摘要，首次取批在查询登记锁外核对文件大小和摘要。过期或释放后由原查询清理目录。观测先在锁内复制有界状态快照，再锁外读取诊断文件；与释放并发时文件可以缺失，观测不延长查询或结果寿命。
 
 消费扫描只识别期限、接纳后台工作和消费回执，不等待网络续租或游标退出。远端结果按 owner/incarnation 独立维护续租进度，使用有界续租池；过期取消、游标关闭及释放使用独立有界清理池。每查询至多一项过期清理、每 owner 至多一项续租；池满保留待办和原资源账本，后续扫描重试。服务关闭停止扫描后排空两个池，再销毁结果读取与传输所有者；有限池不构成任意饱和负载下的续租时限或公平保证。
 
@@ -754,7 +754,7 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 
 正常 PG 远端结果由 Worker 本地解码为有界批次，Master 只转发批次和维护消费者游标，不下载完整分区。`lemo_result` 拥有共用的 ResultCursor 批次、重放及取消适配，依赖 executor/protocol/transport，不依赖 Master 或 Worker；Worker 使用同一资源策略下的 DuckDB 实例，Master 的本地文件交付仅在被显式使用时创建本地读取实例。
 
-ResultCursor 本地文件路径对每行只构造一次 protobuf 行并计算一次预算大小；超过当前批次剩余字节的行保留到下一序号，通过所有权交换进入最终批次。仍按原行数、字节预算和文件顺序消费，保留最后一个不可变批次用于同序号重放；关闭释放暂存行，不增加预取或改变远端批次转发。
+ResultCursor 本地文件路径对每行只构造一次 protobuf 行并计算一次预算大小；超过当前批次剩余字节的行保留到下一序号。整行超过单批预算时按[游标协议](../reference/protocols/frontend-master.md#分区结果与结果游标)分片。仍按原行数、字节预算和文件顺序消费，保留最后一个不可变批次用于同序号重放；关闭释放暂存行，不增加预取或改变远端批次转发。
 
 Worker 结果 RPC 客户端将受检的解码批次以独占可修改对象交给 Master；Master 原地调整分区内序号和结束标记为全局游标语义，然后转为不可变共享批次交给 ResultCursor 重放，不为这两个字段复制行内容。Worker 自身的不可变重放批次仍独立保留；线协议、背压、取消、关闭及超时不变。
 

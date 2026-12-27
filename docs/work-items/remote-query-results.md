@@ -2,6 +2,12 @@
 
 当前职责与恢复合同见[Master](../design/master.md#result-storage-modes)，调用链和适配边界见[结果存储参考](../reference/result-storage.md)，支持与验证限制见[能力矩阵](../development/capabilities.md)。本页记录远端查询结果适配的固定源码依据和差异。业务表写入由[受管内表设计](../design/managed-tables.md)维护。
 
+## 显式文件下载与游标交付
+
+cluster 的 SubmitPlan 和 SubmitCursorPlan 共用已选分区、保留及回收。对照 [Spark 4.0.1 SparkPlan](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) 的 executeCollect、executeToIterator 和 SparkPlanSuite 的空输入及列式收集用例，保留分区顺序和空结果语义。客户端顺序消费 Master 游标，Worker 负责远端文件校验，下载不经过 Worker 文件传输接口。
+
+本次核对 DuckDB v2.0.0 `src/common/types/value.cpp` 的 ToString、DefaultCastAs，`src/common/types/data_chunk.cpp` 的 Initialize、SetValue，`plan_copy_to_file.cpp` 的顺序设置及 `copy_preserve_order.test_slow`、`parquet_bound_schema_roundtrip.test`。沿用项目单文件 ParquetOutputWriter 的 DuckDB 回调，按顺序追加有类型的批次，BLOB 和 BC 时间戳按公开结果表示还原，完整封存后才发布目标。核对 PostgreSQL 17.4 `src/backend/tcop/pquery.c` 的 PortalRunSelect 与 `src/test/regress/sql/portals.sql` 的游标关闭用例。保留 PG 逐行消费和 Portal 结束边界。Web 交接使用 Lemo 的 CloseResult、查询租约和新游标，从头重读原结果，不依赖 PG 本地物化。分片、重放、远端清理与归档仍由 Lemo 现有协议和所有者负责。上游用例仅阅读。
+
 ## 固定源码与采用方式
 
 已核对 Spark v4.0.1 `SparkPlan.executeToIterator`、`executeCollect` 和 `SparkPlanSuite`：分区结果消费与 SQL 计算分离。Spark 默认 SELECT 收集并不等于远端结果存储；本项远端保留是明确的项目需求，不宣称照搬 Spark 的结果落盘机制。

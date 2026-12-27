@@ -59,14 +59,17 @@ master 与所有 Worker 启动时使用一致的环境：
 
 | 配置 | SELECT 结果保留 |
 |---|---|
-| `LEMO_STORAGE_RESULT_MODE=local`（默认） | Worker 本地独立结果文件 |
-| `LEMO_STORAGE_RESULT_MODE=cluster` | Worker 写入 LEMO_STORAGE_RESULT_ROOT_URI 指定的 S3/HDFS 前缀 |
+| 未指定模式 | 配置远端 warehouse 或结果根时自动用 cluster，否则用 local |
+| `LEMO_STORAGE_RESULT_MODE=local` | SubmitCursorPlan 使用 Worker 本地文件，SubmitPlan 使用 Master 本地文件，均由 Master 游标交付 |
+| `LEMO_STORAGE_RESULT_MODE=cluster` | 所有用户 SELECT 由 Worker 写入 S3/HDFS，必须能确定结果根 |
 
-模式选择结果保留位置；业务来源由 metastore 固定表 Schema、快照及文件，不自动搬迁输入或禁止混合来源。cluster 必须配置 `LEMO_STORAGE_RESULT_ROOT_URI=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
+在 Master 和所有 Worker 设置同一个 `LEMO_METADATA_WAREHOUSE_URI`。例如，`hdfs://warehouse/lemo` 自动使用同级的 `hdfs://warehouse/lemo-query-results`，`s3://bucket/team/tables` 使用 `s3://bucket/team/tables-query-results`。升级前为该目录授予读、写、删除权限，确认未与其他部署共用。通过 `LEMO_STORAGE_RESULT_ROOT_URI` 指定独立前缀可覆盖默认值，禁止与仓库相同或相互嵌套。手动显式选 local 时不可再指定结果根。仅在 metadata 设置仓库或配置远端输入表、端点不会改变计算角色的默认值。结果根不同的 Worker 无法注册。各角色和 CLI 一起升级。
 
-HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。兼容模式的本地副本继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
+模式只控制结果位置，业务输入仍按固定来源读取。凭据、端点和清理要求见 [S3](../storage/s3.md) 与 [HDFS](../storage/hdfs.md)。
 
-结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。HDFS 的 PG/RemotePartitions 成功结果默认保留 8 小时，消费关闭不提前删除；到期后原 reaper 在读者退出后删除。local、S3 与显式 LocalFile 调试交付仍按原消费租约退役；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
+HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。Worker 从远端校验并解码，Master 只转发有界批次及维护顺序。上传确认后即删除独立暂存文件，远端结果继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
+
+结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。HDFS 的游标和显式下载成功结果默认保留 8 小时，消费关闭不提前删除；到期后原 reaper 在读者退出后删除。local 和 S3仍按原消费租约退役；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 
 S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
 
@@ -148,7 +151,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
   ./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
-`cluster-result` 下载 Master 发布的文件并核对大小和 SHA-256。[封存空结果](../../reference/result-storage.md#封存的终端空结果)按 Schema 回执生成空 Parquet。这条显式文件交付路径不提供重启接管。
+`cluster-result` 与 `cluster-sql` 只需连接 Master，通过同一结果游标流式写出单个 Parquet。目标文件必须不存在，目标目录需有足够临时空间并支持硬链接。失败不发布部分文件，不重新提交 SQL。HDFS 归档可在保留期内按原查询 ID 再次导出。[封存空结果](../../reference/result-storage.md#sealed-empty-result)按 Schema 回执生成空 Parquet。
 
 ## 优化开关使用手册
 

@@ -277,7 +277,6 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             auto &result=retained_results_.at(key);
             result.path.clear();result.hdfs_candidate=remote_candidate->entry();result.candidate_pin=block.buffer;
             result.remote_uri=hdfs_result_uri(*result.hdfs_candidate);result.remote_confirmed=true;
-            transport_.publish_segments({{key,{},0,file.bytes,source_pin->log_context,digest,{},block.buffer}});
             promote_hdfs_result(*result.hdfs_candidate);result.publishing=false;return key;
         }
         if(block.buffer || block.segmented) {
@@ -346,8 +345,14 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             lock.lock();
             result.remote_confirmed=true;
             require(!result.retiring && !stopping_ && source_pin->valid_locked(),"result retired during remote publication");
+            // The remote object is now the only retained payload. The Task
+            // still owns its original name until the normal Attempt cleanup.
+            fs::remove(path);
+            result.path.clear();
+        } else {
+            transport_.publish(key,path,source_pin->log_context);
         }
-        transport_.publish(key,path,source_pin->log_context);retained_results_.at(key).publishing=false;
+        retained_results_.at(key).publishing=false;
     } catch (...) {
         retained_results_.at(key).publishing=false;
         if(linked)release_locked(key,lock);
@@ -373,9 +378,7 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto &held = readable_locked();
-        if(held.archived) {
-            require(!held.closed_readers.count(cursor_id),"archived result reader already closed");
-        }
+        require(!held.closed_readers.count(cursor_id), "result cursor already closed or sequence gap");
         cursor=held.cursor;
         if(!cursor) {
             require(sequence==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
@@ -392,7 +395,7 @@ std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const 
         std::lock_guard<std::mutex> lock(mutex_);
         auto &held = readable_locked();
         if(!held.cursor) {
-            require(!held.archived || (!held.closed_readers.count(cursor_id) && held.closed_readers.size()<4096),"archived reader closed or history full");
+            require(!held.closed_readers.count(cursor_id) && held.closed_readers.size()<4096,"result reader closed or history full");
             require(held.cursor_id.empty(),"result cursor already closed");
             size_t readers=0;for(const auto &item:retained_results_)if(item.second.cursor)++readers;
             if(readers>=64)return {};
@@ -411,7 +414,7 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
         auto found=retained_results_.find(key);
         if(found!=retained_results_.end()) {
             auto &held=found->second;
-            if(held.archived && held.closed_readers.count(cursor_id))return;
+            if(held.closed_readers.count(cursor_id))return;
             if(held.cursor_id.empty())held.cursor_id=cursor_id;
             require(held.cursor_id==cursor_id,"result cursor identity conflict");cursor=held.cursor;
         }
@@ -421,11 +424,9 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
         std::lock_guard<std::mutex> lock(mutex_);auto found=retained_results_.find(key);
         if(found!=retained_results_.end() && found->second.cursor==cursor) {
             auto &held=found->second;held.cursor.reset();
-            if(held.archived) {
-                require(held.closed_readers.size()<4096,"archived result reader history exhausted");
-                held.closed_readers.insert(cursor_id);held.cursor_id.clear();held.cursor_descriptor.clear();
-                held.deadline=std::chrono::steady_clock::now();
-            }
+            require(held.closed_readers.size()<4096,"result reader history exhausted");
+            held.closed_readers.insert(cursor_id);held.cursor_id.clear();held.cursor_descriptor.clear();
+            if (held.archived) held.deadline=std::chrono::steady_clock::now();
         }
     }
 }

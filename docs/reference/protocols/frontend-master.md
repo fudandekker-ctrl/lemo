@@ -15,7 +15,7 @@
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
-| QueryArtifact | request_id | state、detail、key、bytes、sha256 |
+| QueryArtifact | request_id | state、detail、key、bytes、sha256、sealed_empty、empty_result |
 | CancelQuery / ReleaseQuery | request_id | accepted/terminal 或 released |
 | WriteResult | request_id | operation、table_id、metadata、rows、revision |
 | LookupWriteReceipt | frontend 派生的 operation、principal | TM 状态及已提交回执，或结构化 SQLSTATE |
@@ -451,7 +451,9 @@ OFFSET/COUNT仍在原scope绑定，公共builder用完整ORDER的原生排名组
 
 ## 分区结果与结果游标
 
-SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是消费 token，bytes/sha256 绑定分区清单，不提供合并文件下载。原整文件交付仍由 SubmitPlan 明确选择，不因下载失败自动换方式重新执行。
+SubmitCursorPlan 和 cluster 模式的 SubmitPlan 保留选中的 Worker 分区输出。local 的 SubmitPlan 由 Master 保留合并文件。所有客户端都通过 Master 游标读取。QueryArtifact 的 key 是消费 token，bytes/sha256 绑定原清单、本地文件或空结果 Schema 回执。客户端重新编码的 Parquet 文件可以具有不同的字节数与摘要。
+
+QueryId 的字段 2、QueryArtifact 的字段 8 和 9 已保留，客户端不再接收分区地址或文件句柄。CLI 通过 QueryStatus 在慢读取期间续租，按批次顺序导出单个 Parquet，成功封存后才发布目标，导出失败不重跑查询。Master、Worker、PG 模块、Web 和 CLI 须一起升级。
 
 保留清单绑定 Query、结果 Task Attempt、输出序号、owner/incarnation/key/bytes/SHA-256，最多 10000 条/4 MiB；它只证明已发布选择，消费还须核对原 Worker 租约及 payload。保留准备在 Publishing 围栏之前；明确不可用可按原 Attempt 预算失效重算。清单发布后不因消费失败重算，避免已经返回的行重复。
 
@@ -459,23 +461,25 @@ SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是
 |---|---|---|
 | OpenResult | request_id、cursor_id、ResultLimits(rows,bytes) | token、完整类型化 Schema、协商限制 |
 | FetchBatch | request_id、cursor_id、sequence | 当前服务延迟回复同一序号的 batch 或 error；pending 保留为兼容消息 |
-| CloseResult | request_id、cursor_id | closed |
+| CloseResult | request_id、cursor_id、可选 retain_ms | closed |
 
-每个查询同时只有一个消费游标。游标仍打开时，相同 ID 和限制的 Open 重放同一 descriptor；不同 ID 或限制的 Open 被拒绝。普通结果关闭后不能重开。已提交归档的 HDFS 结果在旧游标关闭、在途取批排空且归档仍有效时，可打开新游标，从序号 0 读取。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
+每个查询同时只有一个消费游标。游标仍打开时，相同 ID 和限制的 Open 重放同一 descriptor。不同 ID 或限制的 Open 被拒绝。关闭后在有效期内可用新的游标 ID 重开，从序号 0 读取。Master 和 Worker 分别为每个结果记录最多 4096 个关闭过的游标 ID，避免迟到的请求重开旧游标。Fetch 只接受下一序号或最近一次序号，最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
+
+控制台 PG 会话在收到 EOF 后以正数 retain_ms 关闭游标（上限 7 天），确认成功后跳过普通 ReleaseQuery。Master 对非归档结果保留到该期限与正常消费租约中较晚的时刻，显式释放仍生效。HDFS 归档始终受原绝对期限限制。其他会话默认不设置 retain_ms。
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
 
 前端核对最终 ResultDescriptor 时，字段数量、顺序、ID、名称、类型和协商限制必须与绑定布局一致。唯一允许的变化是最终物理输出将绑定时的非空字段扩展为可空；已可空字段不能被描述收紧。Spark CLI 与 PG 共用 `result_schema_matches_binding` 检查。该规则不修改消息字段、游标身份或重放约束；PG 的缓存描述保持原类型与字段布局，NULL 仍通过批次的 optional 单元格表达。物理输出与绑定布局的可空性来源见[原生读应用](../catalyst-catalog.md)。
 
-ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
+ResultBatch 包含 sequence、columns、end 和行。单元格通过 optional bytes 区分 NULL 与空值，非 NULL 按 Schema 使用规范标量表示。每批最多 1024 行、1 MiB，最小协商预算 256 字节。放不下的单行按编码后的 ResultRow 字节分片，编码上限 64 MiB（含 BLOB 十六进制展开和 Protobuf 开销）。分片批次只携带 row_fragment、row_offset、row_size 及批次身份，禁止夹带完整行或 EOF。偏移从零连续递增，总长保持不变，最后一片完成后另发后续批次或 EOF。Master 仅转发，客户端检查序号、宽度、长度和偏移，收齐后才交付该行。PG 仍检查 NUL 等无法表示的值。
 
 master 使用 4 工作线程、最多 64 排队作业的独立取数池。正常 FetchBatch RPC 挂起等待当前批次，由读取完成回调直接回复 batch/error；不占用普通控制 RPC 工作线程，也不持有 Query 全局锁等待。最多接纳 64 个挂起取批 RPC，超过上限或取数队列满时返回 RESOURCE_EXHAUSTED。每查询仅一个在途序号；同序号请求共享读取，下一序号不能越过未完成读取。请求取消/超时不推进消费序号或丢弃已读取批次，读取仍受 Worker RPC 预算约束，完成后拒绝向已取消请求交付；重试仍按最近批次重放。pending 消息保留兼容既有客户端，PG 对旧服务端 pending 仍作有界退避。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。
 
 消费错误独立携带五位 SQLSTATE 和最多 4096 字节诊断，不改变已经成功的 Query 执行事实：远端租约/传输为 08006、取消为 57014、分配失败为 53200、非法参数为 0A000、其他为 XX000。不从字符串猜码。失败序号保持同一错误，上一成功批仍可按原序号重放。
 
-结果 payload 保留在原 Worker。Master 按有序分区调用 Worker `ReadResult`，Worker 核对原 incarnation、租约、游标身份、Schema 和限制，校验保留结果摘要并用共享 DuckDB 实例从保留文件或远端对象读取 Parquet，返回有界批次；Master 不下载完整分区、不创建 `result-fetch` 副本。分区 EOF 关闭 Worker 游标并推进下一分区，空分区不提前结束整个结果。单个 Worker 最多同时保留64个结果读者；每个读者保留一个 chunk、待发行和最近批次，Master 保留最近一次外部响应以支持重放。Close 先停止并等待读取退出，再允许删除结果；消费错误保持原成功执行事实。
+cluster 结果保存在远端，生产 Worker 持有读取和清理责任。Master 按有序分区调用 Worker `ReadResult`，Worker 核对原 incarnation、租约、游标身份、Schema 和限制，校验保留结果摘要并用共享 DuckDB 实例从保留文件或远端对象读取 Parquet，返回有界批次；Master 不下载完整分区、不创建 `result-fetch` 副本。分区 EOF 须确认 Worker 关闭后才能推进下一分区。关闭遇到 Busy 或网络错误按原 ID 最多尝试三次，未确认时保留该读者身份，后续游标先补办关闭，空分区不提前结束整个结果。单个 Worker 最多同时保留64个结果读者；每个读者保留一个 chunk、待发行和最近批次，Master 保留最近一次外部响应以支持重放。Close 先停止并等待读取退出，再允许删除结果；消费错误保持原成功执行事实。
 
-结果能力要求 `result_lease_protocol=2`，包含独立保留和类型化读批；不支持的 Worker 在游标执行准备阶段明确拒绝。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试。每次取批核对租约有效性；后台保留续租不延长用户消费期限。普通整文件保留使用硬链接；容器段在 Worker 以有界缓冲提取为独立 Parquet，仍由保留额度计账，不向 Master 复制文件。HDFS 持久归档的保留期限与上述准备期租约分别管理。
+结果能力要求 `result_lease_protocol=2`，包含独立保留和类型化读批；不支持的 Worker 在游标执行准备阶段明确拒绝。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试。每次取批核对租约有效性；后台保留续租不延长用户消费期限。本地文件或容器段按[结果存储合同](../result-storage.md)准备，上传确认后删除暂存文件，远端对象继续占用保留额度。HDFS 持久归档的保留期限与上述准备期租约分别管理。
 
 ## 消费租约、终态与写入
 

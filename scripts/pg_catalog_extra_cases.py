@@ -88,8 +88,9 @@ def run_catalog_extra_case(case, *, client, query, proxy, empty_registry):
         _,errors,_,_=client.query('SELECT title FROM business.lake');assert errors and errors[0]['C']=='22021',errors;empty_registry()
         assert query('SELECT SUM(amount) AS total FROM business.lake')==[['8']]
     elif case == 'row_exceeds_batch_bytes':
-        query('SET lemo.query_result_batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
-        assert errors and errors[0]['C']=='XX000',errors;empty_registry()
+        query('SET lemo.query_result_batch_bytes=256')
+        assert query('SELECT title FROM business.lake')==[['x'*600]]
+        empty_registry()
         query('SET lemo.query_result_batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
     else:
         raise ValueError(f'Unknown Catalog extra case: {case}')

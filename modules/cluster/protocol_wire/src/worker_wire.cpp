@@ -981,6 +981,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_resource_revision(value.resource_revision);
     result.set_resource_ready(value.resource_ready);
     *result.mutable_resource_config() = to_wire(value.resource_config);
+    result.set_result_root_sha256(value.result_root_sha256);
     result.set_result_lease_protocol(value.result_lease_protocol);
     result.set_task_status_protocol(value.task_status_protocol);
     result.set_snapshot_sequence(value.snapshot_sequence);
@@ -1022,6 +1023,10 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.resource_revision = value.resource_revision();
     decoded.resource_ready = value.resource_ready();
     decoded.resource_config = from_wire(value.resource_config());
+    decoded.result_root_sha256 = value.result_root_sha256();
+    if (!decoded.result_root_sha256.empty() && (decoded.result_root_sha256.size() != 64 ||
+        decoded.result_root_sha256.find_first_not_of("0123456789abcdef") != std::string::npos))
+        throw std::invalid_argument("invalid Worker result root digest");
     decoded.result_lease_protocol = value.result_lease_protocol();
     decoded.task_status_protocol = value.task_status_protocol();
     decoded.snapshot_sequence = value.snapshot_sequence();

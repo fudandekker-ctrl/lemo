@@ -72,7 +72,12 @@ const source=fs.readFileSync(process.argv[1],'utf8');
 const prelude=source.slice(0,source.indexOf('function notify('));
 const identifier=source.slice(source.indexOf('function identifier('),source.indexOf('function sample('));
 const context={document:{},Date};vm.createContext(context);
-vm.runInContext(prelude+'\n'+identifier+String.raw`
+const render=source.slice(source.indexOf('function renderResult('),source.indexOf('function renderPlan('));
+vm.runInContext(prelude+'\n'+identifier+'\n'+render+String.raw`
+const result={row_count:'1',columns:[{name:'x',type:'TEXT'}],rows:[],truncated:true};
+assert.match(renderResult({id:'query',result}),/首行超过预览/);
+result.row_count='0';result.truncated=false;
+assert.match(renderResult({id:'query',result}),/结果为空/);
 assert.equal(h(String.fromCharCode(60,62,38,34,39)),'&lt;&gt;&amp;&quot;&#39;');
 assert.equal(h(null),'');assert.equal(h(9007199254740991),'9007199254740991');
 assert.equal(bytes(null),'未知');assert.equal(bytes(0),'0 B');assert.equal(bytes(1000),'1 kB');assert.equal(bytes(1000000),'1 MB');

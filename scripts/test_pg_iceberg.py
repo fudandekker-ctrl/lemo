@@ -548,6 +548,7 @@ def main():
             scan_backend = 'libhdfspp'
         else:
             child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
+            child_env['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'] = 'webhdfs'
             scan_backend = 'webhdfs'
         print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
 
@@ -2683,7 +2684,7 @@ def main():
                 assert client.tags == ['UPDATE 1'], client.tags
                 assert query('SELECT count(*) FROM business.native_crash WHERE user_id=1 AND amount=0') == [['1']]
                 assert not any(method == 'PUT' and request.get('user.name') == ['worker-reader']
-                               for method, _, request in fixture.requests), 'Worker fell back to WebHDFS'
+                               for method, path, request in fixture.requests if path.startswith('/tables/')), 'Worker fell back to WebHDFS'
             (root / 'result.json').write_text(json.dumps(
                 dict(status='passed', discarded_attempt=dead.root, old_inode=dead.file_id,
                      winner=files[0], snapshot=active.current_snapshot().snapshot_id,
@@ -3165,16 +3166,21 @@ def main():
         if fixture and read_write_case in (None, 'hdfs_direct_io'):
             # A separately selected direct-I/O case must perform a nonempty
             # production read before checking the Worker's HDFS request identity.
+            request_begin = len(fixture.requests)
             observed = query('SELECT user_id,amount FROM business.orders')
             assert Counter((None if key is None else int(key), None if amount is None else Decimal(amount))
                            for key, amount in observed) == expected, observed
             assert location().startswith('hdfs://warehouse/tables/')
-            assert any(method == 'GET' and path.endswith('.parquet') and q.get('user.name') == ['worker-reader']
-                       for method, path, q in fixture.requests), 'Worker did not read HDFS directly'
+            if not real_hdfs:
+                writes = [q for method, path, q in fixture.requests[request_begin:]
+                          if method == 'PUT' and path.startswith('/tables-query-results/') and path.endswith('.parquet')]
+                assert writes and all(q.get('user.name') == ['worker-reader'] for q in writes), 'missing Worker result upload'
+            assert any(method == 'GET' and path.startswith('/tables/') and path.endswith('.parquet')
+                       and q.get('user.name') == ['worker-reader'] for method, path, q in fixture.requests), 'Worker did not read HDFS directly'
             data_writes = [(path, q) for method, path, q in fixture.requests if method == 'PUT' and '/data/' in path]
             assert data_writes and all(q.get('user.name') == ['worker-reader'] for _, q in data_writes), 'table payload was uploaded by TM/Master'
             assert all(q.get('user.name') == ['metadata-user'] for method, path, q in fixture.requests
-                       if method == 'PUT' and '/data/' not in path), 'Worker wrote format metadata'
+                       if method == 'PUT' and path.startswith('/tables/') and '/data/' not in path), 'Worker wrote format metadata'
             if read_write_case is not None:
                 return
 

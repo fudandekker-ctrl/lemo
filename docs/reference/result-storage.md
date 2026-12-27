@@ -5,12 +5,12 @@
 <a id="result-publication-handoff"></a>
 ## 发布、读取与责任交接
 
-[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 按提交接口选择交付方式。结果存储位置由部署配置决定。两者分别控制如何消费结果、由谁保存文件。
+[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 根据提交接口和部署配置选择交付方式。cluster 模式下所有用户读查询共用分区保留路径，内部维护和表写入不参与。
 
 | 提交入口 | 交付方式 | 消费与重启 |
 |---|---|---|
 | [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。只有 HDFS 结果完成归档后可跨重启重新打开。 |
-| [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → `LocalFile` | 由 Master 发布下载文件，封存空结果按 Schema 导出。配置 HDFS 结果根也不会把这种交付转成分区归档。 |
+| [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → cluster 用 `RemotePartitions`，local 用 `LocalFile` | 两种模式均由 CLI 通过 [Master 游标](protocols/frontend-master.md#分区结果与结果游标)按批导出单文件。local 由 Master 发布文件。封存空结果按 Schema 导出。 |
 
 分区交付经 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files` 进入 `prepare_remote_results`。对 SELECT，优先保留指定结果端口的所有非空输出。若该端口有文件但全部为零行，保留首个文件。完全没有 Task 的情形见[封存的终端空结果](#sealed-empty-result)。
 
@@ -26,7 +26,7 @@ Release 聚焦验证 `runs/release-repair-20261215-validation/report.html` 中�
 此证据限本机，未证明所有存储模式或远端平台。
 
 
-HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
+HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。S3/WebHDFS 确认上传后立即解除独立暂存文件，原 Task 名称按原规则回收。远端结果只通过 ReadResult 消费。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
@@ -61,7 +61,7 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 成功结果期限、稳定根和所有者身份见[Master 生命周期合同](../design/master.md#result-storage-modes)。首次保留的 Worker 租约、客户端消费租约和 HDFS 归档期限各自生效。状态查询可续消费租约，不能延长归档期限。
 
 1. Master 重启时读取 `result-history/<request_id>.pb`。只有已提交的记录才按成功结果恢复。未提交记录按失败处理并进入清理，不重跑 SQL。
-2. 同一请求同时只能有一个活动游标。如果旧游标仍打开，先将它关闭。在保留期内，通过 [ClusterClient](../../modules/cluster/client/src/cluster.cpp) 用原请求 ID、一个新的游标 ID 和有效批次限制调用 `open_result`，从 `fetch_batch` 序号 0 开始。`cluster-result` 的文件下载接口不能用来拼接归档分区。
+2. 同一请求同时只能有一个活动游标。如果旧游标仍打开，先将它关闭。在保留期内，通过 [ClusterClient](../../modules/cluster/client/src/cluster.cpp) 用原请求 ID、一个新的游标 ID 和有效批次限制调用 `open_result`，从 `fetch_batch` 序号 0 开始。`cluster-result` 可用原请求 ID 从头下载。Worker 重启后按确认记录恢复远端 URI 和读取租约，删除等待活动游标退出。
 3. 读取每个文件时，Master 按稳定 Worker ID 查找已注册、存活且支持归档的实例，使用当前地址和 incarnation。打开游标成功不保证后续每个分区的所有者都已就绪。
 4. 消费结束后关闭游标并释放请求。普通结果进入回收，未到期的已提交归档只解除本次消费关系。到期后停止接纳新读者，等读者排空并确认删除后再归还额度。
 
@@ -77,7 +77,7 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 ## 验证入口与限制
 
-结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同及 PG 对应入口分层覆盖。[空结果用例](../../modules/query/integration/tests/native_local_table_rdd_execution_test.cpp)检查归档重启、未提交记录和损坏的 Schema 回执。[PG 期限用例](../../scripts/test_pg_resident_catalog.py)检查游标打开事件中的读取期限。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
+结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同及 PG 对应入口分层覆盖。`cluster_service_remote_result` 使用模拟 WebHDFS 检查有序分区导出、重启和损坏文件拒绝。[空结果用例](../../modules/query/integration/tests/native_local_table_rdd_execution_test.cpp)检查归档重启、未提交记录和损坏的 Schema 回执。[PG 期限用例](../../scripts/test_pg_resident_catalog.py)检查游标打开事件中的读取期限。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
 
 <a id="sealed-empty-result"></a>
 ## 封存的终端空结果

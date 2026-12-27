@@ -34,7 +34,7 @@
 | Worker 资源 | 每个 `nodes[]` 的 `cpus`、`threads`、`slots`、`memory_bytes`、`container_memory_bytes` | 控制节点也运行 Worker。CPU 集使用目标主机编号，槽位为 1..64，容器内存上限须大于引擎内存预算，均以字节填写 |
 | 控制节点资源 | `control_cpus`、`control_memory_bytes` | Master 与 PG 共用 control 容器。启用的 catalog 和 console 容器也各自使用同一 CPU 集和同样的内存上限。按容器分别计算，CPU 绑定不保证独占 |
 | 目录定位 | `managed_namespaces` | PG schema → Catalog.namespace；PG schema 及 Catalog/namespace 使用小写普通标识符，不重复映射同一 namespace |
-| 共享仓库 | `storage_environment` | 填写 `LEMO_METADATA_WAREHOUSE_URI`、匹配的 HDFS authority、用户和读取端点。读后端及表写入后端可选。该字段不接受 S3、凭据或 SELECT 结果存储配置 |
+| 共享仓库 | `storage_environment` | 填写 `LEMO_METADATA_WAREHOUSE_URI`、匹配的 HDFS authority、用户和读取端点。结果自动写入[独立的同级目录](cluster.md#local--cluster-存储模式)，清理需要 WebHDFS 端点。可设置同一 authority 的 `LEMO_STORAGE_RESULT_ROOT_URI` 和 `LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND`（native 或 webhdfs）。仅指定 WebHDFS 读取且未提供 RPC 端点时，部署器默认用 WebHDFS 写结果。不接受 S3 或凭据 |
 | 构建位置与固定安装 | `--source`、`--build`、`--pg-deps`、`--duckdb-root` | 在本次 Linux 构建环境中指定；只读复用合格安装，不指向其他活动 checkout 的构建目录 |
 | 制品位置 | `pack --output`、部署时 `--bundle` | 保留本次版本包及打印的 SHA256；输出使用新文件名 |
 
@@ -123,7 +123,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 
 各角色的 `.conf` 使用 JSON。[角色启动器](../../../modules/application/runtime/start_role.py)将 Master 和 Worker 的 `options` 转成命令行参数，例如 Worker 的 `"--worker-heartbeat-interval-ms": 5000`。支持重复的选项可使用数组。不能重复设置角色字段已经生成的选项。
 
-部署器把 `storage_environment` 写入 Master、Worker 和内置元信息服务的 `environment`。[Worker](worker.md) 的槽位、线程和引擎内存由专用字段生成，不要在 `environment` 重复填写。已有在线配置记录时，重启按 [Worker 恢复规则](worker.md#资源策略与在线管理)决定生效值。其他字段和覆盖范围见[实例配置](../../reference/configuration.md#实例文件与部署描述)。
+部署器把 `storage_environment` 写入 Master 和 Worker 的 `environment`，内置元信息服务只接收去掉结果根及结果写入后端的配置。[Worker](worker.md) 的槽位、线程和引擎内存由专用字段生成，不要在 `environment` 重复填写。已有在线配置记录时，重启按 [Worker 恢复规则](worker.md#资源策略与在线管理)决定生效值。其他字段和覆盖范围见[实例配置](../../reference/configuration.md#实例文件与部署描述)。
 
 容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。单独重启 control 容器后，还需在该容器内启动 PG。按[PG 启动入口](../../../modules/frontend/postgres/runtime/pg_frontend.py)执行以下命令，只启动服务，跳过 SQL 初始化。首次部署由 `deploy` 处理启动和后续绑定。
 

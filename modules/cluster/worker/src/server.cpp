@@ -48,8 +48,7 @@ namespace lemo {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
-worker_detail::ResultStore::Storage result_storage(const std::string &session, std::function<std::shared_ptr<DuckDBExecutor>()> open_writer) {
-    const auto root=query_result_storage_root();
+worker_detail::ResultStore::Storage result_storage(const std::string &root, const std::string &session, std::function<std::shared_ptr<DuckDBExecutor>()> open_writer) {
     if(root.empty())return {};
     const auto environment=[](const char *name) {const auto value=lemo::get_environment(name);return std::string(value?value:"");};
     const bool s3=root.rfind("s3://",0)==0;
@@ -187,6 +186,8 @@ public:
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
+    const std::string result_root = query_result_storage_root();
+    const std::string result_root_sha256 = result_root.empty() ? "" : fingerprint_bytes(result_root).sha256;
     enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, FetchResult, Resources, ResultLease, BroadcastLifecycle };
     struct Request {
         std::string incarnation, lease_action, key, query, digest;
@@ -226,6 +227,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
+        value.result_root_sha256 = result_root_sha256;
         value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2;value.result_archive_protocol=1; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;value.broadcast_metadata_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
@@ -403,8 +405,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             },
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
                 log_error(key,phase,detail,context,"artifact_key");
-            },result_storage(session,[this] {return node->open_task();}));
-        results->restore_archives(root/"retained-results",stable_worker_id,query_result_storage_root());
+            },result_storage(result_root,session,[this] {return node->open_task();}));
+        results->restore_archives(root/"retained-results",stable_worker_id,result_root);
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return attempts.total_executions_locked();});
         transport.set_artifact_drained_handler([this](const std::string &key) {

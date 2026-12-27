@@ -284,8 +284,8 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_STORAGE_MODE` | `storage_result_mode` | local / cluster；默认 local | SELECT 结果保存策略 |
-| `LEMO_RESULT_ROOT` | `storage_result_root_uri` | local 要求未设置；cluster 要求精确 s3:// 或 hdfs:// 前缀 | 远端结果根 |
+| `LEMO_STORAGE_MODE` | `storage_result_mode` | local / cluster；远端 warehouse 或显式结果根默认 cluster，否则 local | SELECT 结果保存策略 |
+| `LEMO_RESULT_ROOT` | `storage_result_root_uri` | local 要求未设置；cluster 默认使用远端 warehouse URI 追加 `-query-results`，可指定独立的 s3:// 或 hdfs:// 前缀 | [远端结果根](../guides/deployment/cluster.md#local--cluster-存储模式) |
 | `LEMO_S3_ENDPOINT` | `storage_s3_endpoint` | 未设置 | 自定义 S3 endpoint |
 | `LEMO_S3_USE_SSL` | `storage_s3_ssl_enabled` | true/false；默认 true | S3 SSL |
 | `LEMO_S3_URL_STYLE` | `storage_s3_url_style` | vhost / path；默认 vhost | S3 寻址方式 |
@@ -340,6 +340,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `lemo.partitions` | `query_partitions` | 2；1..4096；PGC_USERSET | 业务查询分区数 |
 | 无 | `query_plan_reuse` | 布尔，默认 on，PGC_USERSET | 当前会话后续单条 SELECT 可使用[会话计划复用](../design/frontend.md#简单查询的会话计划复用)。SET 为 off 时停止查找和新增，已有 Portal 不受影响。无别名。 |
 | `lemo.batch_rows` | `query_result_batch_rows` | 256；1..1024；PGC_USERSET | 结果 wire 批次最大行数，非 DuckDB chunk 大小 |
+| — | `console_result_retention_ms` | 0；0..604800000；PGC_SUSET | 控制台在 EOF 后申请保留结果的毫秒数，0 使用普通 PG 释放流程 |
 | `lemo.batch_bytes` | `query_result_batch_bytes` | 262144；256..1048576；PGC_USERSET | 结果 wire 批次最大编码字节数 |
 | `lemo.write_operation` | `query_write_operation_id` | NULL；PGC_USERSET；32 位小写十六进制 | 客户端管理写操作 ID |
 | `lemo.last_query_id` | `session_last_query_id` | 空；PGC_INTERNAL；状态 | 最近确认的 Master Query ID |
@@ -387,7 +388,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--port` | `console_port` | 18765 | HTTP 端口 |
 | `--ready-file` | `console_ready_file` | 未设置 | 就绪标记路径 |
 | `--workspace-root` | `console_workspace_directory` | runs/console | 自有会话工作区 |
-| `--result-retention-seconds` | `console_result_retention_ms` | 3600000，有限正数，毫秒 | 控制台终态结果文件保留时长 |
+| `--result-retention-seconds` | `console_result_retention_ms` | 3600000，正数，最多 604800000 毫秒 | 控制台记录与结果保留时长 |
 | `--cleanup-interval-seconds` | `console_cleanup_interval_ms` | 30000，有限正数，毫秒 | 控制台后台清理间隔 |
 
 ## 实例文件与部署描述
@@ -401,7 +402,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | metadata.conf | `listen → metadata_listen_endpoint`；`state_directory → metadata_state_directory` |
 | console.conf | `master → console_master_endpoint`；`metadata → console_metadata_endpoint`；`frontend_directory → console_frontend_directory`；`port → console_port`；`workspace_directory → console_workspace_directory`；`deployment_info → console_deployment_info_file`；`result_retention_seconds → console_result_retention_ms`；`cleanup_interval_seconds → console_cleanup_interval_ms` |
 
-Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS 与仓库字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
+Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS、仓库与结果字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
 
 `start_role.py --instance-dir` 默认使用当前目录。单角色启动读取 `conf/<role>.conf`，写入 `<role>.startup.json`。快照只包含角色字段，不含 `options` 和 `environment`。使用 `common` 时，同一实例目录下须同时提供 `conf/master.conf` 和 `conf/metadata.conf`，两者的元信息端点必须一致。
 

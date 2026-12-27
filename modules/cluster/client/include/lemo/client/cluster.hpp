@@ -8,6 +8,7 @@
 #include "lemo/protocol/write_result.hpp"
 #include <transport.grpc.pb.h>
 #include <future>
+#include <optional>
 namespace lemo {
 class ClusterClient : public RpcClient {
 public:
@@ -46,7 +47,7 @@ public:
     wire::FetchBatchResponse fetch_batch(const std::string &id,const std::string &cursor,uint64_t sequence);
     std::future<wire::FetchBatchResponse> fetch_batch_async(const std::string &id,const std::string &cursor,
         uint64_t sequence,const CancellationContext &cancelled,std::function<void()> completed);
-    void close_result(const std::string &id,const std::string &cursor);
+    void close_result(const std::string &id,const std::string &cursor, uint32_t retain_ms = 0);
     WriteResult write_result(const std::string &id);
     std::string diagnostics();
     wire::SourcesResponse sources();

@@ -40,12 +40,29 @@ int main() {
         }
         check(count==3000 && batches>100);rejects([&]{cursor.fetch_batch_shared(sequence);});rejects([&]{cursor.fetch_batch_shared(0);});
         cursor.close();cursor.close();check(cursor.closed());rejects([&]{cursor.fetch_batch_shared(sequence-1);});
-        // The failed row is not skipped after a size error; retries keep failing.
+        // Reassemble an oversized row, including replay of every fragment.
         const auto oversized=root/"oversized.parquet";
-        db.query("COPY (SELECT i::BIGINT n,CASE WHEN i=0 THEN NULL ELSE repeat('x',300) END label FROM range(2) t(i)) TO "+sql_string(oversized.string())+" (FORMAT PARQUET)");
-        ResultCursor small(instance,oversized.string(),{"result-small",schema,{1,256}});
-        check(protobuf::from_wire(*small.fetch_batch_shared(0),{1,256}).rows[0][0]=="0");
-        rejects([&]{small.fetch_batch_shared(1);});rejects([&]{small.fetch_batch_shared(1);});small.close();
+        db.query("COPY (SELECT i::BIGINT n,CASE WHEN i=0 THEN NULL ELSE repeat('x',1500000) END label FROM range(2) t(i)) TO "+sql_string(oversized.string())+" (FORMAT PARQUET)");
+        for (const uint32_t budget : {256u, 1024u*1024}) {
+            ResultLimits limits{1,budget};
+            ResultCursor small(instance,oversized.string(),{"result-small",schema,limits});
+            protobuf::ResultBatchDecoder decoder;
+            size_t rows=0;
+            for (;;) {
+                auto seq = decoder.sequence();
+                const auto reply = small.fetch_batch_shared(seq);
+                check(reply->ByteSizeLong()+32<=budget && small.fetch_batch_shared(seq)==reply);
+                auto batch=decoder.consume(*reply,limits,2);
+                if (!batch) continue;
+                for (const auto &row:batch->rows) {
+                    check(row.front() == std::to_string(rows));
+                    check(rows++ ? row[1] == std::string(1500000,'x') : !row[1]);
+                }
+                if (batch->end) break;
+            }
+            check(rows==2);
+            small.close();
+        }
         // Three 100-byte cells fit one at a time under the existing byte
         // accounting. A row deferred at a byte boundary survives replay.
         const auto boundary=root/"boundary.parquet";

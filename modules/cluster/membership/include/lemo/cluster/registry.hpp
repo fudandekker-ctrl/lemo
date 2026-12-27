@@ -27,7 +27,8 @@ public:
     using InventoryReader = std::function<WorkerInventory(const Endpoint &, const std::string &)>;
     // The default reader verifies the exact remote process. Injected readers
     // model Worker responses in isolated control-plane fixtures.
-    explicit ClusterRegistry(int lease_ms = 60000, int rpc_timeout_ms = 500, InventoryReader inventory_reader = {});
+    explicit ClusterRegistry(int lease_ms = 60000, int rpc_timeout_ms = 500, InventoryReader inventory_reader = {},
+                             std::string result_root_sha256 = {});
     ~ClusterRegistry();
     int lease_ms() const { return lease_ms_; }
     std::string register_worker(const std::string &id, const std::string &incarnation, const Endpoint &endpoint);
@@ -71,6 +72,7 @@ private:
     };
     int lease_ms_, rpc_timeout_ms_;
     InventoryReader inventory_reader_;
+    const std::string result_root_sha256_;
     std::shared_ptr<SchedulingSignal> changes_ = std::make_shared<SchedulingSignal>();
     SchedulingMutex<std::mutex> mutex_;
     std::map<std::string, Record> records_;

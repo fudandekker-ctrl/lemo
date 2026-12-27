@@ -16,7 +16,8 @@ void member_event(const ClusterMember &member,const char *event,const char *mess
         emit_log(std::clog,std::move(record));
     });
 }
-void compatible(const WorkerInventory &inventory, const std::string &id) {
+void compatible(const WorkerInventory &inventory, const std::string &id, const std::string &result_root_sha256) {
+    require(inventory.result_root_sha256 == result_root_sha256, "Worker result storage root differs from Master");
     identity(id);
     require(inventory.registration_protocol<=1 && (!inventory.registration_protocol || inventory.snapshot_sequence),
         "invalid Worker registration readiness protocol/order");
@@ -56,8 +57,9 @@ bool stale_inventory(const WorkerInventory &current, const WorkerInventory &next
     return current.snapshot_sequence && next.snapshot_sequence <= current.snapshot_sequence;
 }
 }
-ClusterRegistry::ClusterRegistry(int lease_ms, int rpc_timeout_ms, InventoryReader inventory_reader)
-    : lease_ms_(lease_ms), rpc_timeout_ms_(rpc_timeout_ms), inventory_reader_(std::move(inventory_reader)) {
+ClusterRegistry::ClusterRegistry(int lease_ms, int rpc_timeout_ms, InventoryReader inventory_reader, std::string result_root_sha256)
+    : lease_ms_(lease_ms), rpc_timeout_ms_(rpc_timeout_ms), inventory_reader_(std::move(inventory_reader)),
+      result_root_sha256_(std::move(result_root_sha256)) {
     mutex_.set_wake([signal=changes_] { signal->notify(); });
     require(lease_ms>=500 && lease_ms<=3600000 && rpc_timeout_ms>0 && rpc_timeout_ms<=60000,"invalid membership timeouts");
     if (!inventory_reader_) inventory_reader_=[rpc_timeout_ms](const Endpoint &endpoint,const std::string &incarnation) {
@@ -311,7 +313,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
         // Retain before reverse verification, without holding the Registry lock.
         // A failed/stale registration releases this provisional reference.
         channel_peer=retain_rpc_peer(endpoint);
-        inventory=inventory_reader_(endpoint,incarnation); compatible(inventory,id);
+        inventory=inventory_reader_(endpoint,incarnation); compatible(inventory,id,result_root_sha256_);
     }
     catch (...) { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); --registrations_inflight_; throw; }
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); --registrations_inflight_; expire_locked();
@@ -387,7 +389,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     NetworkClient client(worker.endpoint,rpc_timeout_ms_);
     std::set<std::string> closed;
     for (const auto &query:closing) if (client.close_query(incarnation,query)) closed.insert(query);
-    auto inventory=client.inventory(incarnation); compatible(inventory,id);
+    auto inventory=client.inventory(incarnation); compatible(inventory,id,result_root_sha256_);
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     auto *record=find_locked(worker);
     require(record && record->member.state!="lost","membership changed during heartbeat");
@@ -405,7 +407,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
 }
 bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &incarnation,
     const std::string &registration,WorkerInventory inventory) {
-    identity(id); identity(incarnation); identity(registration); compatible(inventory,id);
+    identity(id); identity(incarnation); identity(registration); compatible(inventory,id,result_root_sha256_);
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     auto found=records_.find(id);
     if (found==records_.end() || found->second.member.state=="lost" ||

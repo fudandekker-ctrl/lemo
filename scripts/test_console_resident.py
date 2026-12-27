@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'modules/application/console'))
-from resident import PgLibrary,rpc,observations
+from resident import PgLibrary,rpc,observations,result_csv
 
 
 class Fixture:
@@ -70,6 +70,15 @@ class Fixture:
             pq.write_table(table.slice(i * 1500, 1500), path)
         self.run([Path(a.binary).parent/'metadata_seed_fixture', self.catalog, '1500', *files])
         self.seed_reads=self.read_transactions()
+        if self.args.case == 'query_csv_download':
+            from hdfs_fixture import HdfsFixture
+            self.hdfs=HdfsFixture(self.root/'hdfs')
+            self.environment.update(LEMO_STORAGE_RESULT_MODE='cluster',
+                                    LEMO_STORAGE_RESULT_ROOT_URI='hdfs://warehouse/console-results',
+                                    LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='fixture',
+                                    LEMO_STORAGE_HDFS_WEB_ENDPOINT=self.hdfs.endpoint,
+                                    LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
+                                    LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs')
         self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
                                 '--query-source-small-file-packing-enabled','off',
                                 '--master-metadata-endpoint',self.catalog,'--master-catalog-table','orders=local.default.orders',
@@ -146,6 +155,7 @@ class Fixture:
             if getattr(self.args,'shared_read_cases',False):assert stopped.returncode==0,(stopped.stdout,stopped.stderr)
         for p in reversed(self.processes):
             if p.poll() is None:p.terminate();p.wait(timeout=10)
+        if hasattr(self,'hdfs'):self.hdfs.close()
         for log in self.logs:log.close()
         try:self.socket.rmdir()
         except OSError:pass
@@ -283,9 +293,33 @@ def query_execution_details(fixture):
 def query_csv_download(fixture):
     scan=fixture.query('SELECT user_id,amount FROM business.orders')
     assert scan['status']=='succeeded' and scan['result']['row_count']=='3000' and len(scan['result']['rows'])==100
-    with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
-        rows=list(csv.reader(response.read().decode().splitlines()))
-        assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
+    assert not list((fixture.workspace/scan['id']).glob('result.*'))
+    before=[key for key,_ in fixture.read_transactions()]
+    for attempt in range(2):
+        if hasattr(fixture,'hdfs'):
+            assert list((fixture.hdfs.root/'console-results').rglob('*.parquet'))
+            fixture.hdfs.requests.clear()
+        with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
+            rows=list(csv.reader(response.read().decode().splitlines()))
+            assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
+            assert rows[0]==['user_id','amount']
+            assert sorted((int(key),value) for key,value in rows[1:])==[
+                (i,str(i) if i%17 else '\\N') for i in range(3000)]
+        if hasattr(fixture,'hdfs'):
+            assert any(q.get('op')==['OPEN'] for _,_,q in fixture.hdfs.requests)
+            assert not list(fixture.root.glob('worker-*/**/*-held.parquet'))
+        if attempt == 0:
+            # An independent reader cannot retry the HTTP handler's pending close.
+            # Its admission proves the first download released the cursor at EOF.
+            pending_close={}
+            reader=result_csv(fixture.master,scan['execution_id'],scan['result']['columns'],3000,pending_close)
+            try:
+                assert next(reader)==b'"user_id","amount"\r\n'
+            finally:
+                reader.close()  # Stop before consuming any data rows, as on disconnect.
+            assert not pending_close, 'early disconnect left the result cursor open'
+    assert before==[key for key,_ in fixture.read_transactions()]
+    assert not list((fixture.workspace/scan['id']).glob('result.*'))
 
 
 def failed_binding_has_no_read_transaction(fixture):
@@ -320,7 +354,7 @@ def crash_restart_removes_stale_results(fixture):
     scan = fixture.query('SELECT user_id,amount FROM business.orders')
     assert scan['status'] == 'succeeded', scan
     old_workspace=fixture.workspace
-    assert (old_workspace/scan['id']/'result.csv').exists()
+    assert (old_workspace/scan['id']/'query.json').exists()
     fixture.server.kill();fixture.server.wait(timeout=10)
     assert old_workspace.exists(), 'crash test did not leave a stale console session'
     fixture.start_web(retention_seconds=1)

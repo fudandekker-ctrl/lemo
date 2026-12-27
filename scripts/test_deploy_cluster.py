@@ -75,6 +75,26 @@ class DeploymentContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'metastore endpoint'):
             launch_spec('master', settings, Path('/release'))
 
+    def test_result_root_only_reaches_query_roles(self):
+        config = self.config()
+        storage = config['storage_environment']
+        storage.update(LEMO_STORAGE_RESULT_ROOT_URI='hdfs://warehouse/exports',
+                       LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='native')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps(config))
+            loaded = deploy.load_config(path)
+            for role in ('master', 'worker', 'metadata'):
+                settings = deploy.role_configuration(loaded, loaded['nodes'][0], role, 'metadata:19092')
+                _, env = launch_spec(role, settings, Path('/release'))
+                for key in ('LEMO_STORAGE_RESULT_ROOT_URI', 'LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'):
+                    self.assertEqual(env.get(key), None if role == 'metadata' else storage[key])
+            for uri in ('hdfs://other/exports', 'hdfs://warehouse/lemo/results', 'hdfs://warehouse/lemo'):
+                storage['LEMO_STORAGE_RESULT_ROOT_URI'] = uri
+                path.write_text(json.dumps(config))
+                with self.subTest(uri=uri), self.assertRaisesRegex(ValueError, 'result root'):
+                    deploy.load_config(path)
+
     def test_bind_discovers_existing_tables_from_metastore_and_quotes_names(self):
         config = self.config()
         config['catalog_endpoint'] = 'metadata:19092'
@@ -296,7 +316,7 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(env_a['LEMO_WORKER_SLOTS'], '8')
         self.assertEqual(env_b, {'LEMO_WORKER_SLOTS': '4', 'LEMO_WORKER_ENGINE_THREADS': '6',
                                  'LEMO_WORKER_ENGINE_MEMORY_BYTES': str(4 * 1024**3),
-                                 **config['storage_environment']})
+                                 'LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND': 'webhdfs', **config['storage_environment']})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             launch_spec('worker', {**worker_b, 'options': {'--worker-advertise-host': 'other'}})
 

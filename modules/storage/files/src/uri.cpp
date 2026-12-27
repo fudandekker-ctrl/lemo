@@ -8,14 +8,26 @@ namespace lemo {
 std::string query_result_storage_root() {
     const auto env=[](const char *name){const auto value=lemo::get_environment(name);return std::string(value?value:"");};
     auto mode=env("LEMO_STORAGE_RESULT_MODE");
-    if(mode.empty())mode="local";
     auto root=env("LEMO_STORAGE_RESULT_ROOT_URI");
+    auto warehouse = env("LEMO_METADATA_WAREHOUSE_URI");
+    const bool remote = warehouse.rfind("hdfs://", 0) == 0 || warehouse.rfind("s3://", 0) == 0;
+    if (mode.empty()) mode = remote || !root.empty() ? "cluster" : "local";
     if(mode!="local" && mode!="cluster")throw std::invalid_argument("LEMO_STORAGE_RESULT_MODE requires local or cluster");
     if(mode=="local") {
         if(!root.empty())throw std::invalid_argument("LEMO_STORAGE_RESULT_ROOT_URI requires cluster storage mode");
         return {};
     }
-    if(!root.empty() && root.back()=='/')root.pop_back();
+    if (!root.empty() && root.back() == '/') {
+        root.pop_back();
+        if (root.empty()) throw std::invalid_argument("invalid remote query result root");
+    }
+    if (remote) {
+        validate_object_uri(warehouse);
+        if (warehouse.back() == '/') throw std::invalid_argument("remote warehouse requires an exact prefix");
+        if (root.empty()) root = warehouse + "-query-results";
+        if (root == warehouse || root.rfind(warehouse + "/", 0) == 0 || warehouse.rfind(root + "/", 0) == 0)
+            throw std::invalid_argument("query result and warehouse prefixes must be disjoint");
+    }
     if(root.rfind("s3://",0)==0)validate_s3_uri(root+"/result.parquet");
     else if(root.rfind("hdfs://",0)==0)validate_hdfs_uri(root+"/result.parquet");
     else throw std::invalid_argument("cluster storage requires LEMO_STORAGE_RESULT_ROOT_URI=s3://... or hdfs://...");

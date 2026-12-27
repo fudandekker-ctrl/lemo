@@ -91,6 +91,8 @@ TaskRuntime 在原 Worker 状态锁内裁决失败与先行取消，完整对象
 <a id="inventory-observation-order"></a>
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 先核对身份、注册关系及 incarnation 内不变的能力，再忽略已安装序号及更早的活动/预算快照；合法的旧快照只续租，不因携带旧资源版本而报错，也不修改容量、就绪状态、活动身份或预留。只有较新观察才检查资源版本单调性并应用资源变化；较新观察中的配置回退或未升级版本的容量变化仍拒绝。主动 HeartbeatReport 与反向 Heartbeat 遵守同一顺序。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
+`WorkerInventory.result_root_sha256` 在 local 为空，在 cluster 为规范化结果根 URI 的 SHA-256 小写十六进制摘要。注册时反向验证、心跳及报告均须与 Master 一致，缺失不能匹配远端根。摘要不校验后端网络端点或访问权限。
+
 WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。匹配构建采用 DuckDB 2.0.0 的 Hash 语义；Task 和 Remote 的能力上限见[版本总览](task.md#协议对象和版本)。消息版本不是调度或存储权威。
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
@@ -139,9 +141,9 @@ Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
-Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 下独立保留文件；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
+Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，按后端使用 session/results 下独立文件或直接持有远端候选；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
-cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。远端删除失败/不确定保留所有者及额度，本地兼容副本最后删除。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
+cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。上传确认后立即删除独立暂存文件，原 Task 文件按原生命周期清理。远端删除失败或结果不确定时保留所有者及额度。远端结果不注册为可下载的 transport artifact。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
 
 首次保留和每次读批使用[独立的结果 RPC 期限](../result-storage.md#result-publication-handoff)，可响应查询或游标取消。调整 Task 执行期限不改变这两种调用的超时。控制和生命周期 RPC 使用各自的期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 

@@ -304,12 +304,16 @@ void inventory_capabilities(const fs::path &root) {
         "inventory inferred capabilities or observation order from omitted fields");
 
     auto reply = baseline;
+    reply.set_result_root_sha256("truncated");
+    fixture.set_inventory(reply);
+    rejects([&] { client.inventory(incarnation); });
+    reply.set_result_root_sha256(std::string(64, 'a'));
     reply.set_result_lease_protocol(1);
     reply.set_task_status_protocol(1);
     reply.set_snapshot_sequence(17);
     fixture.set_inventory(reply);
     const auto advertised = client.inventory(incarnation);
-    check(advertised.result_lease_protocol==1 && advertised.task_status_protocol==1 &&
+    check(advertised.result_root_sha256==std::string(64, 'a') && advertised.result_lease_protocol==1 && advertised.task_status_protocol==1 &&
         advertised.snapshot_sequence==17,"inventory lost advertised capabilities or observation order");
 
     reply.set_task_status_protocol(2);
@@ -363,9 +367,17 @@ void result_capability_snapshot() {
     WorkerInventory inventory;
     inventory.worker_id="lease-capability";inventory.duckdb_version="v2.0.0";
     inventory.hash_semantics="duckdb_hash_2_0_0";inventory.result_lease_protocol=2;
-    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;},std::string(64,'a'));
     const Endpoint endpoint{"127.0.0.1",1};
+    rejects([&] { registry.register_worker(inventory.worker_id,"first",endpoint); });
+    inventory.result_root_sha256=std::string(64,'b');
+    rejects([&] { registry.register_worker(inventory.worker_id,"first",endpoint); });
+    check(registry.members().empty(),"misconfigured result storage admitted a Worker");
+    inventory.result_root_sha256=std::string(64,'a');
     const auto registration=registry.register_worker(inventory.worker_id,"first",endpoint);
+    auto changed=inventory;
+    changed.result_root_sha256.clear();
+    rejects([&] { registry.heartbeat_report(inventory.worker_id,"first",registration,changed); });
     auto hooks=registry.scheduling();
     auto discovery=hooks;discovery.membership_snapshot={};
     NetworkSchedulerBackend snapshots(500,hooks),fallback(500,discovery);

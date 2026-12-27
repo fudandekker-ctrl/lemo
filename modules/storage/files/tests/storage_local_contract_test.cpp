@@ -27,10 +27,11 @@ INSTANTIATE_TEST_SUITE_P(ObjectUris,StorageUri,testing::Values(
     UriCase{"FileHost","file://host/tmp/a",false},UriCase{"FileEscape","file:///tmp/a%20b",false},
     UriCase{"FileEmpty","file:///",false},UriCase{"UnknownScheme","https://host/a",false}),
     [](const testing::TestParamInfo<UriCase> &value){return value.param.name;});
-struct RootCase { const char *name;std::optional<std::string> mode,root;std::optional<std::string> expected; };
+struct RootCase { const char *name;std::optional<std::string> mode,root,expected,warehouse = {}; };
 class StorageRoot : public testing::TestWithParam<RootCase> {};
 TEST_P(StorageRoot, ResultStorageModeHasExplicitRootContract) {
     Environment env;env.set("LEMO_STORAGE_RESULT_MODE",GetParam().mode);env.set("LEMO_STORAGE_RESULT_ROOT_URI",GetParam().root);
+    env.set("LEMO_METADATA_WAREHOUSE_URI", GetParam().warehouse);
     if(GetParam().expected) EXPECT_EQ(query_result_storage_root(),*GetParam().expected);
     else EXPECT_THROW(query_result_storage_root(),std::invalid_argument);
 }
@@ -39,6 +40,16 @@ INSTANTIATE_TEST_SUITE_P(ResultRoots,StorageRoot,testing::Values(
     RootCase{"LocalRejectsRoot","local","s3://bucket/key",{}},RootCase{"UnknownMode","remote",{},{}},
     RootCase{"ClusterRequiresRoot","cluster",{},{}},RootCase{"ClusterS3","cluster","s3://bucket/results/","s3://bucket/results"},
     RootCase{"ClusterHdfs","cluster","hdfs://host/results","hdfs://host/results"},
+    RootCase{"ImplicitHdfs",{},{},"hdfs://host/wh-query-results","hdfs://host/wh"},
+    RootCase{"ImplicitS3",{},{},"s3://bucket/base/wh-query-results","s3://bucket/base/wh"},
+    RootCase{"ExplicitRoot",{},"s3://bucket/results/","s3://bucket/results","s3://bucket/wh"},
+    RootCase{"RootOnly",{},"hdfs://host/results","hdfs://host/results"},
+    RootCase{"LocalWarehouse",{},{},"","/data/warehouse"},
+    RootCase{"ExplicitLocalOverridesWarehouse","local",{},"","hdfs://host/wh"},
+    RootCase{"RejectNested",{},"hdfs://host/wh/results",{},"hdfs://host/wh"},
+    RootCase{"RejectAncestor",{},"s3://bucket/data",{},"s3://bucket/data/wh"},
+    RootCase{"RejectEqual",{},"hdfs://host/wh/",{},"hdfs://host/wh"},
+    RootCase{"RejectInvalidOverride",{},"/",{},"hdfs://host/wh"},
     RootCase{"ClusterRejectsFile","cluster","file:///tmp/results",{}}),
     [](const testing::TestParamInfo<RootCase> &value){return value.param.name;});
 class LocalMetadata : public Directory,public testing::WithParamInterface<size_t> {};

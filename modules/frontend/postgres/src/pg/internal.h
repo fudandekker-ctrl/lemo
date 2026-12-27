@@ -54,6 +54,7 @@ void lemo_pg_register_plan_reuse(void);
 List *lemo_pg_simple_plan(RawStmt *raw, const char *text);
 extern bool lemo_pg_control_command;
 extern char *lemo_master_endpoint;
+extern int lemo_result_retention_ms;
 extern int lemo_partition_count, lemo_batch_rows, lemo_batch_bytes;
 void lemo_pg_unsupported(const char *message) pg_attribute_noreturn();
 void lemo_pg_unsupported_at(const char *message,const char *file,const char *function,int line) pg_attribute_noreturn();

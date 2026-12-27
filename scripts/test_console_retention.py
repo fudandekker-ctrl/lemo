@@ -22,13 +22,21 @@ import server
 
 
 class RetentionContracts(unittest.TestCase):
+    def setUp(self):
+        def rows(*args):
+            yield b'"n"\r\n'
+            yield b'"1"\r\n'
+        mock=patch.object(server,'result_csv',side_effect=rows)
+        self.csv=mock.start()
+        self.addCleanup(mock.stop)
+
     def console(self,base):
         console=Console.__new__(Console)
         console.workspace=SessionWorkspace(base);console.root=console.workspace.root
         console.closed=threading.Event();console.lock=threading.RLock();console.cleanup_event=threading.Event()
         console.retention_seconds=3600;console.cleanup_interval=.02;console.cleanup_error=''
         console.jobs={};console.retiring={};console.downloads=0;console.query_threads=[];console.cancels={}
-        console.config={};console.gate=threading.Semaphore(2);console.pg=Mock();console.executions=[]
+        console.master='master';console.config={};console.gate=threading.Semaphore(2);console.pg=Mock();console.executions=[]
         console.pg.connect.return_value.query.return_value=[['plan']]
         console.pg.connect.return_value.execute.return_value=[([{'name':'n'}],[['1']])]
         console._associate=lambda job:None
@@ -37,10 +45,8 @@ class RetentionContracts(unittest.TestCase):
 
     def job(self,console,identity='a',status='succeeded',deadline=None,mode='execute'):
         folder=console.root/identity;folder.mkdir()
-        (folder/'result.csv').write_text('n\r\n1\r\n')
-        (folder/'result.json').write_text('{}')
         job={'id':identity,'status':status,'mode':mode,'folder':folder,'compile_plan':'plan',
-             'execution_id':None,'finished_at':time.time(),'_deadline':deadline or time.monotonic()+100}
+             'execution_id':'q-'+identity,'preview':{'columns':[{'name':'n'}],'row_count':'1'},'finished_at':time.time(),'_deadline':deadline or time.monotonic()+100}
         if status in ('queued','planning','running'):job.pop('_deadline')
         console.jobs[identity]=job
         return job
@@ -119,23 +125,23 @@ class RetentionContracts(unittest.TestCase):
             console=self.console(directory)
             try:
                 job=self.job(console)
-                with console.result_file('a') as (stream,size):
+                with console.result_stream('a') as (header,stream):
                     job['_deadline']=time.monotonic()-1
                     with self.assertRaises(KeyError):console.detail('a')
                     console._retire_completed(time.monotonic())
-                    with self.assertRaises(KeyError),console.result_file('a'):pass
+                    with self.assertRaises(KeyError),console.result_stream('a'):pass
                     self.assertTrue(job['folder'].exists())
-                    self.assertEqual(len(stream.read()),size)
+                    self.assertEqual(header+b''.join(stream), b'"n"\r\n"1"\r\n')
                 self.assertEqual(console.downloads,0)
                 console._retire_completed(time.monotonic())
                 self.assertFalse(job['folder'].exists());self.assertFalse(console.retiring)
                 job=self.job(console,'disconnect')
-                with self.assertRaises(BrokenPipeError),console.result_file('disconnect'):
+                with self.assertRaises(BrokenPipeError),console.result_stream('disconnect'):
                     raise BrokenPipeError('client disconnected')
                 self.assertEqual(job['_readers'],0)
                 self.assertEqual(console.downloads,0)
-                (job['folder']/'result.csv').unlink()
-                with self.assertRaises(FileNotFoundError),console.result_file('disconnect'):pass
+                self.csv.side_effect=FileNotFoundError('expired query')
+                with self.assertRaises(FileNotFoundError),console.result_stream('disconnect'):pass
                 self.assertEqual(job['_readers'],0)
                 self.assertEqual(console.downloads,0)
             finally:self.stop(console)
@@ -144,19 +150,18 @@ class RetentionContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             console=self.console(directory);job=self.job(console)
             entered=threading.Event();release=threading.Event();received=[];errors=[]
-            original=Path.open
-            def open_file(path,*args,**kwargs):
-                if path==job['folder']/'result.csv':
-                    entered.set()
-                    if not release.wait(5):raise RuntimeError('test open gate deadline')
-                return original(path,*args,**kwargs)
+            def open_stream(*args):
+                entered.set()
+                if not release.wait(5):raise RuntimeError('test open gate deadline')
+                yield b'header'
+                yield b'row'
             def download():
                 try:
-                    with console.result_file('a') as (stream,size):received.append((stream.read(),size))
+                    with console.result_stream('a') as (header,stream):received.append(header+b''.join(stream))
                 except Exception as error:errors.append(error)
             reader=threading.Thread(target=download)
             try:
-                with patch.object(Path,'open',open_file):
+                with patch.object(server,'result_csv',open_stream):
                     reader.start();self.assertTrue(entered.wait(2))
                     with console.lock:job['_deadline']=1
                     console._retire_completed(time.monotonic())
@@ -165,7 +170,7 @@ class RetentionContracts(unittest.TestCase):
                     query=console.query_threads[-1];query.join(2)
                     self.assertFalse(query.is_alive());self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
                     release.set();reader.join(2)
-                self.assertFalse(errors);self.assertEqual(len(received[0][0]),received[0][1])
+                self.assertFalse(errors);self.assertEqual(received,[b'headerrow'])
                 console._retire_completed(time.monotonic());self.assertFalse(job['folder'].exists())
             finally:
                 release.set()
@@ -238,12 +243,12 @@ class RetentionContracts(unittest.TestCase):
             self.job(console)
             try:
                 self.start(console)
-                with console.result_file('a') as (stream,size):
+                with console.result_stream('a') as (header,stream):
                     console.close()
                     with self.assertRaises(KeyError):console.detail('a')
                     self.assertEqual(other.collect_stale(),[])
                     self.assertTrue(console.root.exists())
-                    self.assertEqual(len(stream.read()),size)
+                    self.assertEqual(header+b''.join(stream), b'"n"\r\n"1"\r\n')
                 console.cleaner.join(3);self.assertFalse(console.cleaner.is_alive())
                 self.assertFalse(console.root.exists())
             finally:

@@ -38,6 +38,7 @@ struct WorkerInventory {
     std::string root_lock_identity = {}, previous_incarnation = {};
     std::string boot_sequence_id = {};
     uint64_t boot_generation = 0;
+    std::string result_root_sha256 = {};
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };

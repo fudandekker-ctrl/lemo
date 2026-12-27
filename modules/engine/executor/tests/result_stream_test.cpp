@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/executor/result_stream.hpp"
+#include "lemo/executor/output_writer.hpp"
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -160,13 +161,13 @@ TEST_F(ResultStream, BlobEncodingAndBounds) {
     check(!next_cell(blob_reader) && !blob_reader.next());
     const auto large_blob=root/"large-blob.parquet";
     db.query("COPY (SELECT encode(repeat('x',262144)) AS value) TO "+sql_string(large_blob.string())+" (FORMAT PARQUET)");
-    ParquetResultStream blob_bound(instance,large_blob.string(),{{1,"value",{LogicalTypeId::Blob},true}});rejects([&]{blob_bound.next();});
+    ParquetResultStream blob_bound(instance,large_blob.string(),{{1,"value",{LogicalTypeId::Blob},true}});check(next_cell(blob_bound)->size()==524290);
 }
 
 TEST_F(ResultStream, OversizedTextCell) {
     DuckDBExecutor db(instance);
     const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
-    ParquetResultStream huge(instance,big.string(),{{1,"label",{LogicalTypeId::Varchar},true}});rejects([&]{huge.next();});
+    ParquetResultStream huge(instance,big.string(),{{1,"label",{LogicalTypeId::Varchar},true}});check(next_cell(huge)==std::string(600000, 'x'));
 }
 
 TEST_F(ResultStream, MaximumRowTransferSize) {
@@ -179,11 +180,51 @@ TEST_F(ResultStream, MaximumRowTransferSize) {
     const auto exact = wide_reader.next();
     check(exact && exact->size() == 2 && (*exact)[0] == std::string(262144, 'a') &&
         (*exact)[1] == std::string(262144, 'b'));
-    bool row_limit = false;
-    try { wide_reader.next(); } catch (const std::runtime_error &error) {
-        row_limit = std::string(error.what()) == "result row exceeds transfer limit";
+    const auto second=wide_reader.next();
+    check(second && (*second)[1] == std::string(262145,'b') && !wide_reader.next());
+}
+
+TEST_F(ResultStream, OversizedCombinedRowIsRejectedWithoutSkippingIt) {
+    DuckDBExecutor db(instance);
+    const auto path=root/"oversized.parquet";
+    LogicalSchema fields;
+    std::string projection;
+    // Each original cell is 1 MiB. The BLOB text expansion plus its prefix
+    // makes the combined row just larger than the 64 MiB transfer bound.
+    for (uint32_t i=1; i<=32; ++i) {
+        const auto name="v"+std::to_string(i);
+        fields.push_back({i,name,{LogicalTypeId::Blob},false});
+        if (i>1) projection+=",";
+        projection+="encode(repeat('a',1048576)) AS "+name;
     }
-    check(row_limit);
+    db.query("COPY (SELECT "+projection+") TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    ParquetResultStream reader(instance,path.string(),fields);
+    for (unsigned i=0; i<2; ++i) {
+        try { (void)reader.next(); FAIL()<<"oversized row accepted"; }
+        catch (const std::runtime_error &error) { EXPECT_STREQ(error.what(),"result row exceeds transfer limit"); }
+    }
+}
+
+TEST_F(ResultStream, FinalExportPreservesPublicTypesAndLargeValues) {
+    DuckDBExecutor db(instance);
+    const auto path = root/"export.parquet";
+    LogicalSchema fields{
+        {1,"amount",{LogicalTypeId::Decimal,38,8},false}, {2,"raw",{LogicalTypeId::Blob},true},
+        {3,"text_value",{LogicalTypeId::Varchar},true}, {4,"instant",{LogicalTypeId::TimestampTz},false},
+        {5,"ratio",{LogicalTypeId::Double},false}, {6,"id",{LogicalTypeId::UBigInt},false}};
+    ResultRow row{"123456789012345678901234567890.01234567", "\\x00ff5c", std::string(1500000,'x') + std::string("\0y",2),
+                  "2024-01-02 03:04:05.123456+00","1.0000000000000002","18446744073709551615"};
+    auto other=row;
+    other[1]="\\x";other[2]=std::nullopt;other[3]="infinity";other[4]="-inf";
+    ParquetOutputWriter writer(db, scalar_storage_schema(fields), {path});
+    writer.append_result({0,6,false,{row}});
+    writer.append_result({1,6,true,{other,row}});
+    writer.finish();
+    ParquetResultStream reader(instance,path.string(),fields);
+    EXPECT_EQ(reader.next(),row);
+    EXPECT_EQ(reader.next(),other);
+    EXPECT_EQ(reader.next(),row);
+    EXPECT_FALSE(reader.next());
 }
 
 int main(int argc, char **argv) {

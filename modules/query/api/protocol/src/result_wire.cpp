@@ -31,18 +31,55 @@ wire::ResultBatch to_wire(const ResultBatch &value) {
 }
 void validate_result_batch(const wire::ResultBatch &value,const ResultLimits &limits) {
     limits.validate();require(value.columns()>0 && value.columns()<=10000 && value.rows_size()<=static_cast<int>(limits.rows) &&
-        value.ByteSizeLong()+32<=limits.bytes && (value.end() || value.rows_size()),"invalid result batch dimensions/bytes");
+        value.ByteSizeLong()+32<=limits.bytes && (value.end() || value.rows_size() || value.row_size()),"invalid result batch dimensions/bytes");
+    if (value.row_size()) {
+        require(!value.end() && !value.rows_size() && !value.row_fragment().empty() &&
+                value.row_size() <= max_result_row_bytes && value.row_offset() < value.row_size() &&
+                value.row_fragment().size() <= value.row_size() - value.row_offset(), "invalid result row fragment");
+    } else {
+        require(!value.row_offset() && value.row_fragment().empty(), "unexpected result row fragment");
+    }
     for(const auto &row:value.rows())
         require(row.cells_size()==static_cast<int>(value.columns()),"result row width mismatch");
 }
 ResultBatch from_wire(const wire::ResultBatch &value,const ResultLimits &limits) {
     validate_result_batch(value,limits);
+    require(!value.row_size(), "incomplete result row");
     ResultBatch batch;batch.sequence=value.sequence();batch.columns=value.columns();batch.end=value.end();
     for(const auto &row:value.rows()) {
         ResultRow cells;
         for(const auto &cell:row.cells())cells.push_back(cell.has_value()?ResultCell(cell.value()):std::nullopt);
         batch.rows.push_back(std::move(cells));
     }
+    return batch;
+}
+std::optional<ResultBatch> ResultBatchDecoder::consume(const wire::ResultBatch &value,
+                                                        const ResultLimits &limits, size_t columns) {
+    require(!ended_ && next_ != UINT64_MAX && value.sequence() == next_ && value.columns() == columns,
+            "result batch identity/schema mismatch");
+    if (!value.row_size()) {
+        require(!total_, "interrupted result row");
+        auto batch = from_wire(value, limits);
+        ended_ = batch.end;
+        ++next_;
+        return batch;
+    }
+    validate_result_batch(value, limits);
+    require(value.row_offset() == row_.size() && (!total_ || total_ == value.row_size()),
+            "result row fragment gap or size mismatch");
+    total_ = value.row_size();
+    row_.append(value.row_fragment());
+    ++next_;
+    if (row_.size() < total_) return {};
+    wire::ResultRow decoded;
+    require(decoded.ParseFromString(row_) && static_cast<size_t>(decoded.cells_size()) == columns,
+            "invalid reassembled result row");
+    std::string().swap(row_);
+    total_ = 0;
+    ResultBatch batch{value.sequence(), value.columns(), false, {}};
+    auto &row = batch.rows.emplace_back();
+    for (auto &cell : *decoded.mutable_cells())
+        row.push_back(cell.has_value() ? ResultCell(std::move(*cell.mutable_value())) : std::nullopt);
     return batch;
 }
 wire::QueryStatus to_wire(const QueryStatus &v) {

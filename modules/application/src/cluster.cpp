@@ -32,6 +32,7 @@
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/native_planning/analysis.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/executor/output_writer.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/catalog/metadata_client.hpp"
@@ -51,6 +52,7 @@
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -77,40 +79,59 @@ lemo::Endpoint bind_endpoint(const std::string &s) {
     return lemo::Endpoint::parse(s);
 }
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
-struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; bool sealed_empty=false; lemo::LogicalSchema empty_schema; };
+struct Status { std::string state,detail,key,sha256; uint64_t bytes; std::string id; bool sealed_empty; };
 Status status(const lemo::Endpoint &coordinator,const std::string &id) {
     const auto value=lemo::ClusterClient(coordinator,3000).query_artifact(id);
-    return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes(),value.sealed_empty(),
-        value.sealed_empty()?lemo::protobuf::from_wire(value.empty_result()).schema:lemo::LogicalSchema{}};
+    return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes(),id,value.sealed_empty()};
 }
-void download(const lemo::Endpoint &coordinator,const Status &s,const fs::path &destination) {
+void export_result(const lemo::Endpoint &coordinator, const Status &s, const fs::path &destination) {
     require(s.state=="succeeded","query is "+s.state+": "+s.detail);
     require(!fs::exists(destination),"result destination already exists");
-    if(s.sealed_empty) {
-        lemo::validate_schema(s.empty_schema);
-        require(lemo::fingerprint_bytes("LEMO_EMPTY_RESULT 1\n"+lemo::describe_schema(s.empty_schema)).sha256==s.sha256,
-            "empty result schema receipt mismatch");
-        // Explicit final-result export: render the sealed schema, never execute
-        // the business query or fabricate a Worker/Attempt payload.
-        auto pattern=(fs::temp_directory_path()/"lemo-empty-export-XXXXXX").string();
-        require(::mkdtemp(pattern.data())!=nullptr,"cannot create empty-result export workspace");
-        struct ExportDirectory {
-            fs::path path;
-            ~ExportDirectory(){std::error_code error;fs::remove_all(path,error);}
-        } workspace{pattern};
-        lemo::DuckDBExecutor writer((workspace.path/"spill").string());
-        std::string projection;
-        for(const auto &field:s.empty_schema) {
-            if(!projection.empty())projection+=',';
-            projection+="CAST(NULL AS "+lemo::type_sql(field.type)+") AS "+lemo::sql_identifier(field.name);
+    auto pattern = (fs::absolute(destination).parent_path() / ".lemo-export-XXXXXX").string();
+    require(::mkdtemp(pattern.data()) != nullptr, "cannot create result export workspace");
+    struct Workspace {
+        fs::path path;
+        ~Workspace() { std::error_code error; fs::remove_all(path, error); }
+    } workspace{pattern};
+    const auto output = workspace.path / "result.parquet";
+    const auto cursor = workspace.path.filename().string().substr(1);
+    auto pending = std::async(std::launch::async, [&] {
+        lemo::ClusterClient client(coordinator, 65000);
+        const lemo::ResultLimits limits;
+        try {
+            const auto descriptor = client.open_result(s.id, cursor, limits);
+            require(descriptor.token == s.key && descriptor.limits.rows == limits.rows &&
+                    descriptor.limits.bytes == limits.bytes, "result descriptor changed");
+            if (s.sealed_empty)
+                require(lemo::fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + lemo::describe_schema(descriptor.schema)).sha256 == s.sha256,
+                        "empty result schema receipt mismatch");
+            lemo::DuckDBExecutor db((workspace.path / "spill").string());
+            lemo::ParquetOutputWriter writer(db, lemo::scalar_storage_schema(descriptor.schema), {output});
+            lemo::protobuf::ResultBatchDecoder decoder;
+            for (;;) {
+                const auto reply = client.fetch_batch(s.id, cursor, decoder.sequence());
+                auto batch = decoder.consume(reply.batch(), limits, descriptor.schema.size());
+                if (!batch) continue;
+                writer.append_result(*batch);
+                if (batch->end) break;
+            }
+            writer.finish();
+            client.close_result(s.id, cursor);
+        } catch (...) {
+            try { client.close_result(s.id, cursor); } catch (...) {}
+            throw;
         }
-        writer.query("COPY (SELECT "+projection+" WHERE FALSE) TO "+lemo::sql_string((workspace.path/"result.parquet").string())+" (FORMAT PARQUET)");
-        fs::copy_file(workspace.path/"result.parquet",destination);
-        std::cout<<"result="<<fs::absolute(destination)<<'\n';return;
+    });
+    // Keep the consumption lease alive even during a slow first read or flush.
+    lemo::ClusterClient probe(coordinator, 500);
+    while (pending.wait_for(std::chrono::milliseconds(500)) != std::future_status::ready) {
+        try { (void)probe.query_status(s.id); }
+        catch (const lemo::WorkerBusy &) {}
+        catch (const lemo::NetworkError &) {}
     }
-    lemo::NetworkClient(coordinator,30000).download(s.key,s.bytes,destination);
-    require(lemo::fingerprint_local_file(destination).sha256==s.sha256,"result checksum mismatch");
-    std::cout<<"result="<<fs::absolute(destination)<<'\n';
+    pending.get();
+    fs::create_hard_link(output, destination);
+    std::cout << "result=" << fs::absolute(destination) << '\n';
 }
 }
 
@@ -737,7 +758,7 @@ bool run_cluster_cli(int argc,char **argv) {
     } else if (command=="cluster-status") {
         require(argc==4,"cluster-status COORDINATOR QUERY_ID"); auto value=status(coordinator,argv[3]);std::cout<<"LEMO_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
     } else if (command=="cluster-result") {
-        require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
+        require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); export_result(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-import-files") {
         require(argc >= 8 && argc <= 10007,
             "cluster-import-files MASTER PRINCIPAL TARGET OPERATION QUERY_PARTITIONS [--preserve-file] FILE [FILE ...]");
@@ -853,7 +874,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     continue;
                 }
                 require(current.id == id, "query status identity mismatch");
-                if (current.state=="succeeded") { download(coordinator,status(coordinator,id),destination); break; }
+                if (current.state=="succeeded") { export_result(coordinator,status(coordinator,id),destination); break; }
                 if (current.state=="failed" || current.state=="cancelled") throw std::runtime_error(current.state+": "+current.message);
                 busy_deadline = Clock::now() + busy_timeout;
             }

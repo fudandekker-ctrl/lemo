@@ -128,6 +128,13 @@ def main():
                 rows = command('frontend', 'spark-sql', '-e',
                     'SELECT count(*),count(k),sum(k) FROM `managed:business:sample`')
             assert rows == '3\t2\t2', rows
+            result_prefix = '/lemo-managed/warehouse-query-results/'
+            with lock:
+                uploads = [path for method, path, _, _ in requests
+                           if method == 'PUT' and path.startswith(result_prefix) and path.endswith('.parquet')]
+            assert uploads, 'SELECT did not publish a remote result outside the managed warehouse'
+            wait_for(lambda: not client.list_objects_v2(Bucket='lemo-managed',
+                     Prefix='warehouse-query-results/').get('Contents'))
             command('metadata-drop', catalog, 'local.default.sample', 'drop-sample', table_id, head, 'purge')
             status = wait_for(lambda: (value if 'done' in shlex.split(value) else None)
                 if (value := command('metadata-drop-status', catalog, 'drop-sample')) else None)

@@ -184,7 +184,14 @@ void *lemo_pg_context(const char *wire,LemoPgError *error){return lemo::guard(er
 uint32_t lemo_pg_context_count(const void *p){return p?static_cast<const lemo::Context *>(p)->bindings.size():0;}
 const char *lemo_pg_context_binding(const void *p,uint32_t i){if(!p)return nullptr;const auto &v=static_cast<const lemo::Context *>(p)->bindings;return i<v.size()?v[i].c_str():nullptr;}
 void lemo_pg_context_free(void *p){delete static_cast<lemo::Context *>(p);}
-void *lemo_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,LemoPgError *error){return lemo::guard(error,[&]()->void *{lemo::require(endpoint && wire && principal,"missing session input");return new lemo::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
+void *lemo_pg_read_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,
+                                 uint32_t rows,uint32_t bytes,uint32_t retain_ms,LemoPgError *error) {
+    return lemo::guard(error,[&]()->void * {
+        lemo::require(endpoint && wire && principal,"missing session input");
+        return new lemo::Session(endpoint,wire,principal,partitions,{rows,bytes},{},retain_ms);
+    });
+}
+void *lemo_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,LemoPgError *error){return lemo_pg_read_session_start(endpoint,wire,principal,partitions,rows,bytes,0,error);}
 void *lemo_pg_write_session_start(const char *endpoint, const char *wire, const char *principal,
     const char *scope, const char *operation, uint32_t partitions, uint32_t rows, uint32_t bytes, LemoPgError *error) {
     return lemo::guard(error,[&]()->void * {

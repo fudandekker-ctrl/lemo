@@ -67,6 +67,10 @@
 #include <string_view>
 #include <vector>
 extern char **environ;
+#include "lemo/protocol/result_wire.hpp"
+
+#include "lemo/executor/output_writer.hpp"
+
 namespace {
 using namespace lemo;
 std::string metadata_binary, master_binary, extension_directory;
@@ -739,7 +743,7 @@ void stop_with_heartbeats(ServiceProcess &master, const Endpoint &address, Worke
     EXPECT_EQ(report(), grpc::StatusCode::UNAVAILABLE);
 }
 
-void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQuery &query,
+void verify_read(ClusterClient &frontend, const Endpoint &, const NativeQuery &query,
                  const std::string &mode, const fs::path &output, DuckDBExecutor &oracle,
                  const std::string &expected, uint64_t rows, std::string &baseline, std::string &id, bool measure = false) {
     const auto started = std::chrono::steady_clock::now();
@@ -766,7 +770,19 @@ void verify_read(ClusterClient &frontend, const Endpoint &address, const NativeQ
     if (baseline.empty()) baseline = plan;
     EXPECT_EQ(plan, baseline);
     const auto download = std::chrono::steady_clock::now();
-    NetworkClient(address, 5000).download(result.key(), result.bytes(), output);
+    const auto descriptor = frontend.open_result(id,"ndv-export",{});
+    ASSERT_EQ(descriptor.token,result.key());
+    ParquetOutputWriter writer(oracle,scalar_storage_schema(descriptor.schema),{output});
+    protobuf::ResultBatchDecoder decoder;
+    for (;;) {
+        const auto reply = frontend.fetch_batch(id,"ndv-export",decoder.sequence());
+        auto batch = decoder.consume(reply.batch(),descriptor.limits,descriptor.schema.size());
+        if (!batch) continue;
+        writer.append_result(*batch);
+        if (batch->end) break;
+    }
+    writer.finish();
+    frontend.close_result(id,"ndv-export");
     if (measure) {
         const auto end = std::chrono::steady_clock::now();
         std::cout << "d06_sample " << mode << " " << id << " "

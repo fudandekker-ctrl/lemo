@@ -152,8 +152,8 @@ struct ControlledClient {
         std::lock_guard<std::mutex> lock(state->mutex);state->event("cancel:"+id);
         if(state->cancel_failure)std::rethrow_exception(state->cancel_failure);return true;
     }
-    void close_result(const std::string &id,const std::string &) {
-        std::lock_guard<std::mutex> lock(state->mutex);state->event("close:"+id);
+    void close_result(const std::string &id,const std::string &, uint32_t retain_ms = 0) {
+        std::lock_guard<std::mutex> lock(state->mutex);state->event((retain_ms ? "retain:" : "close:")+id);
         if(state->close_failure)std::rethrow_exception(state->close_failure);
     }
     void release_query(const std::string &id) {

@@ -162,6 +162,7 @@ message WorkerInventory {
   string previous_incarnation = 26;
   string boot_sequence_id = 27;
   uint64 boot_generation = 28;
+  string result_root_sha256 = 29; // Empty for local storage.
 }
 message TaskStatusUpdate {
   string trace_parent = 4; // Diagnostic link to the submitting server span.

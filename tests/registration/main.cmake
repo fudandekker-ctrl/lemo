@@ -2566,7 +2566,11 @@ macro(lemo_register_integration_tests_part_088)
     lemo_label_googletest(cluster_service_cli)
     add_test(NAME cluster_service_master_identity COMMAND lemo_it_scenario_test cluster_service_master_identity -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> identity $<TARGET_FILE:aggregate_contract_fixture> "${LEMO_METADATA_BINARY}")
     lemo_label_googletest(cluster_service_master_identity)
-    set_tests_properties(cluster_service cluster_service_cli cluster_service_master_identity PROPERTIES TIMEOUT 180)
+    add_test(NAME cluster_service_remote_result COMMAND lemo_it_scenario_test cluster_service_remote_result -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> remote-result $<TARGET_FILE:cluster_service_fixture> "${LEMO_METADATA_BINARY}")
+    lemo_label_googletest(cluster_service_remote_result)
+    add_test(NAME cluster_service_s3_download COMMAND lemo_it_scenario_test cluster_service_s3_download -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> s3-download $<TARGET_FILE:cluster_service_fixture> "${LEMO_DUCKDB_EXTENSIONS}")
+    lemo_label_googletest(cluster_service_s3_download)
+    set_tests_properties(cluster_service cluster_service_cli cluster_service_master_identity cluster_service_remote_result cluster_service_s3_download PROPERTIES TIMEOUT 180)
     add_test(NAME spark_sql_slice COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_slice
       --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_spark_sql.py::test_slice" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     add_test(NAME spark_sql_group_by COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_group_by

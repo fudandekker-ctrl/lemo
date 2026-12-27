@@ -63,7 +63,7 @@ std::optional<ResultRow> ParquetResultStream::next() {
             const auto strings=duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(format);
             for(duckdb::idx_t row=0;row<impl_->chunk->size();++row) {
                 auto index=format.sel->get_index(row);
-                if(format.validity.RowIsValid(index) && strings[index].GetSize()>(impl_->schema[column].type.id()==duckdb::LogicalTypeId::BLOB?(512*1024-2)/2:512*1024))
+                if(format.validity.RowIsValid(index) && strings[index].GetSize()>(impl_->schema[column].type.id()==duckdb::LogicalTypeId::BLOB?(max_result_row_bytes-2)/2:max_result_row_bytes))
                     throw std::runtime_error("result cell exceeds transfer limit");
             }
         }
@@ -91,7 +91,7 @@ std::optional<ResultRow> ParquetResultStream::next() {
                 }
             }
             row_bytes+=text.size();
-            if(row_bytes>512*1024)throw std::runtime_error("result row exceeds transfer limit");
+            if(row_bytes>max_result_row_bytes)throw std::runtime_error("result row exceeds transfer limit");
             row.push_back(std::move(text));
         }
     }

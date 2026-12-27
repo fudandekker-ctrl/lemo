@@ -281,8 +281,12 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         ResultDescriptor live_descriptor{live_key,descriptor.schema,descriptor.limits};
         auto reader=live.reader(live_key,cursor_id,live_descriptor,"archive-descriptor",0);
         live.archive(live_key,expires,false);const auto prior_removals=removals;
+        check(fs::is_empty(root/"durable-live") && !transport.acquire_local_artifact(live_key, fingerprint.bytes),
+              "archived remote result still exposed a local file");
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
+        check(!transport.acquire_local_artifact(live_key, fingerprint.bytes),
+            "expired archive admitted another download while an earlier reader was active");
         check(exists && removals==prior_removals && !reader->closed(),"duplicate archive revoked the active reader lease");
         live.close_reader(live_key,cursor_id);live.close_reader(live_key,cursor_id);
         {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
@@ -315,11 +319,13 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
     const auto remote_key=remote.hold(manifest,0,fingerprint.sha256,1000,acquire);
     check(uploaded && uploads==1 && remote.hold(manifest,0,fingerprint.sha256,1000,acquire)==remote_key && uploads==1,
         "duplicate hold repeated remote upload");
+    check(fs::is_empty(root/"remote") && !transport.acquire_local_artifact(remote_key, fingerprint.bytes),
+          "S3 result still exposed a local file");
     ResultDescriptor remote_descriptor{remote_key,descriptor.schema,descriptor.limits};
     auto remote_cursor=remote.reader(remote_key,"remote-reader",remote_descriptor,"remote",0);
     check(remote_cursor && !remote.release(remote_key) && deletes==0,"release performed remote I/O inline");
     {std::unique_lock<std::mutex> guard(state);remote.reap_locked(guard);}
-    check(uploaded && deletes==1 && remote_cursor->closed() && !fs::is_empty(root/"remote"),
+    check(uploaded && deletes==1 && remote_cursor->closed() && fs::is_empty(root/"remote"),
         "failed remote deletion lost ownership or left its reader active");
     rejects<NetworkError>([&] {remote.renew(remote_key,1000);},"result lease expired or unavailable");
     allow_delete=true;

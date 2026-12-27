@@ -130,6 +130,34 @@ TEST(QueryResultWireContracts, BatchRequiresWidthAndRowsUnlessTerminal) {
     EXPECT_EQ(protobuf::from_wire(good, limits).rows.size(), 1u);
 }
 
+TEST(QueryResultWireContracts, FragmentRequiresContinuousOffsetsAndACompleteRowBeforeEof) {
+    const ResultLimits limits{2,256};
+    const auto bytes=protobuf::to_wire(ResultRow{std::string(300,'x'),std::nullopt}).SerializeAsString();
+    wire::ResultBatch first;
+    first.set_columns(2);first.set_row_size(bytes.size());first.set_row_fragment(bytes.substr(0,160));
+    EXPECT_THROW(protobuf::from_wire(first,limits),std::runtime_error);
+    auto last=first;last.set_sequence(1);last.set_row_offset(160);last.set_row_fragment(bytes.substr(160));
+    for (int mode=0;mode<7;++mode) {
+        SCOPED_TRACE(mode);
+        protobuf::ResultBatchDecoder reader;
+        EXPECT_FALSE(reader.consume(first,limits,2));
+        auto bad=last;
+        if (mode==0) bad.set_row_offset(159);
+        if (mode==1) bad.set_row_size(bytes.size()+1);
+        if (mode==2) bad.set_end(true);
+        if (mode==3) bad.set_sequence(2);
+        if (mode==4) bad.set_row_size(max_result_row_bytes+1);
+        if (mode==5) bad.clear_row_fragment();
+        if (mode==6) {bad.Clear();bad.set_columns(2);bad.set_sequence(1);bad.set_end(true);}
+        EXPECT_THROW(reader.consume(bad,limits,2),std::runtime_error);
+    }
+    protobuf::ResultBatchDecoder reader;
+    EXPECT_FALSE(reader.consume(first,limits,2));
+    const auto batch=reader.consume(last,limits,2);
+    ASSERT_TRUE(batch);
+    EXPECT_EQ(batch->rows.at(0), (ResultRow{std::string(300,'x'),std::nullopt}));
+}
+
 TEST(QueryResultWireContracts, BatchEnvelopeIncludesReservedBytesAtExactLimit) {
     const auto wire = protobuf::to_wire(ResultBatch{1, 1, false, {{std::string(300, 'x')}}});
     const auto exact = static_cast<uint32_t>(wire.ByteSizeLong() + 32);

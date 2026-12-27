@@ -47,11 +47,10 @@ class DiagnosticContracts(unittest.TestCase):
                     self.assertFalse(thread.is_alive())
                     self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
                     self.assertEqual(len(console.query_threads),1)
-                    with console.result_file(result['id']) as (stream,size):
-                        self.assertGreater(size,0);self.assertTrue(stream.read())
+                    self.assertEqual(console.jobs[result['id']]['preview']['rows'],[['1']])
                 self.assertEqual(len(console.jobs),24)
                 self.assertEqual(len(list(console.root.glob('*/query.json'))),24)
-                self.assertEqual(len(list(console.root.glob('*/result.csv'))),24)
+                self.assertFalse(list(console.root.glob('*/result.*')))
             finally:
                 console.close()
 
@@ -103,7 +102,7 @@ class DiagnosticContracts(unittest.TestCase):
             with self.subTest(failed=failed),tempfile.TemporaryDirectory() as directory:
                 console=Console.__new__(Console)
                 console.closed=threading.Event();console.lock=threading.RLock()
-                console.gate=threading.Semaphore(1);console.cancels={};console.config={}
+                console.gate=threading.Semaphore(1);console.cancels={};console.config={};console.retention_seconds=3600
                 connection=Mock();connection.pid=123;connection.query.return_value=[['plan']]
                 connection.execute.return_value=iter([([{'name':'n'}],[['1']])])
                 if failed:connection.execute.side_effect=RuntimeError('query failed')
