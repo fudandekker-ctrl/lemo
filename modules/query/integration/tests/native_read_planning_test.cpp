@@ -29,6 +29,8 @@
 #include "lemo/plan/comparison.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
@@ -609,6 +611,34 @@ void optimizer_rule_configuration() {
     }
     host.collect(); host.close();
 }
+void projected_scalar_join_selection(e::PlanningOwnerAccess &access, const e::SparkPlanner &planner,
+        bool expect_broadcast) {
+    // JoinSelection is the first stats reader. A fresh projection must retain
+    // the global aggregate's row count only under CBO. The other side has no
+    // row-count statistics and cannot pass the non-equi row cap.
+    auto left = c::NodeFactory<c::OneRowRelation>::make(access);
+    auto aggregate = c::NodeFactory<c::Aggregate>::make(access, c::LogicalPlan::Expressions{},
+        c::Aggregate::AggregateList{}, c::NodeFactory<c::OneRowRelation>::make(access));
+    auto right = c::NodeFactory<c::Project>::make(access, c::Project::ProjectList{}, aggregate);
+    auto join = c::NodeFactory<c::Join>::make(access, left, right, c::NodeFactory<c::Cross>::make(access),
+        std::nullopt, c::JoinHint::NONE);
+    for (const auto &strategy : planner.strategies()) {
+        auto selection = access.cast<const e::JoinSelection>(strategy);
+        if (!selection) continue;
+        const auto plans = selection->apply(join);
+        check(plans.size() == 1, "scalar cross join must have one physical candidate");
+        if (expect_broadcast) {
+            auto broadcast = access.cast<const e::joins::BroadcastNestedLoopJoinExec>(plans.front());
+            check(broadcast && broadcast->build_side() == c::BuildRight,
+                "CBO must preserve the projected scalar row count for broadcast selection");
+        } else {
+            check(bool(access.cast<const e::joins::CartesianProductExec>(plans.front())),
+                "unknown row count or disabled broadcast must preserve partition pairs");
+        }
+        return;
+    }
+    throw std::runtime_error("missing native join selection strategy");
+}
 void initial_broadcast_configuration() {
     const LogicalSchema schema{{1, "key", {LogicalTypeId::BigInt}, false}};
     const TableDefinition fixed({"broadcast-configuration.parquet"}, schema);
@@ -667,8 +697,9 @@ void initial_broadcast_configuration() {
     using Bound = std::numeric_limits<int64_t>;
     for (const bool enabled : {false, true}) for (const int64_t threshold :
             {Bound::min(), Bound::min()+1, int64_t(-7), int64_t(0), int64_t(4096), Bound::max()})
-        for (const bool aqe : {false, true}) {
+        for (const bool aqe : {false, true}) for (const bool cbo : {false, true}) {
         NativePlanningOptions options; options.auto_broadcast = enabled;
+        options.optimizer.cbo_enabled = cbo;
         options.auto_broadcast_threshold_bytes = threshold;
         const auto prepared = prepare_native_read_query(query, 4, options, aqe, true, false);
         const auto expected = !enabled || threshold == Bound::min() ? int64_t(-1) : threshold;
@@ -689,6 +720,7 @@ void initial_broadcast_configuration() {
             check(settings.auto_broadcast_join_threshold == expected &&
                 settings.adaptive_auto_broadcast_join_threshold == defaults.conf->adaptive_auto_broadcast_join_threshold(),
                 "production NativeReadSession did not capture the exact initial/runtime planner thresholds");
+            projected_scalar_join_selection(access, *session->planner(), cbo && expected > 0);
         });
         check(defaults.conf->auto_broadcast_join_threshold() == 10 * 1024 * 1024,
             "one query's disabled/custom broadcast policy changed another query");

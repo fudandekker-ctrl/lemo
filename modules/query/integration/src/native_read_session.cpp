@@ -707,10 +707,13 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
                     definition ? c::OptimizerReadPhase::Before : phase);
             });
     }
-    // Physical preparation reads logical-link statistics before execution too.
-    // Reuse the query-owned evaluators and NULL-safe key defaults installed
-    // for optimization instead of estimating with empty native collaborators.
+    // Join selection and requirements can each be the first reader of a
+    // logical node's stats cache. Share the query's CBO mode without
+    // replacing planner-specific estimates such as default_size_in_bytes.
     preparations.requirements.statistics = optimizer_settings.services->statistics();
+    join_selection.statistics.cbo_enabled = preparations.requirements.statistics.cbo_enabled;
+    if (!join_selection.statistics.constant_evaluator)
+        join_selection.statistics.constant_evaluator = preparations.requirements.statistics.constant_evaluator;
     // Share existing collaborators, not a second Settings snapshot or result cache.
     const auto optimizer_services = access.member(optimizer_settings.services);
     auto grouping = c::FieldCodec<c::ExprUtils::GroupingTypeCheck>::store(access, optimizer_settings.grouping_type_check);

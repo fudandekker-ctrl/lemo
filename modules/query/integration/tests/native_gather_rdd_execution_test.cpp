@@ -494,10 +494,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     if(options_join.broadcast_threshold) {
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold",std::to_string(*options_join.broadcast_threshold));
         conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
-        if(options_join.broadcast) {
+        if(options_join.broadcast)
             conf->set_conf_string("spark.sql.cbo.enabled","true");
-            options.planner.join_selection.join_selection.statistics.cbo_enabled=true;
-        }
     }
     options.preparations.requirements.num_shuffle_partitions=4;
     options.preparations.requirements.default_num_shuffle_partitions=4;
@@ -619,7 +617,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             selected.adaptive_auto_broadcast_join_threshold==4096,
             "native session must capture distinct initial and adaptive broadcast thresholds");
         if(options_join.broadcast) {
-            const auto &statistics=options.planner.join_selection.join_selection.statistics;
+            const auto &statistics=selected.statistics;
+            check(statistics.cbo_enabled, "native join selection must honor the query CBO setting");
             size_t logical_joins=0;
             qe->optimized_plan()->foreach([&](const c::LogicalPlan::Ptr &node) {
                 if(const auto join=cast<c::Join>(node)) {
