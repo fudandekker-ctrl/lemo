@@ -161,7 +161,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 Catalog 在独占服务根后初始化 `tmp/warehouse-cache/`、`tmp/maintenance-cache/`。启动时清除上次进程在这两处及旧版同名根目录生成的 SHA-256 文件和对应的下载、发布暂存文件。仅处理命名匹配的普通文件，拒绝重定向的缓存根。数据库、仓库绑定、事务和上传恢复材料独立存放在实例 `data/`。
 
-[WarehouseCache](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 由读写和后台维护共享。文件引用覆盖延迟打开、输出流关闭、操作内复用和位置删除校验。维护循环约每 30 秒检查一次，未引用的缓存合计超过 256 MiB 时按最近访问顺序淘汰，距上次获取已满 10 分钟的空闲文件也会清除。扫描中重新获取的文件受保护，删除失败保留索引重试。预算只覆盖两次清扫之间可释放的缓存，不限制在途操作。缓存失效后按远端对象重新读取，不能据缓存存在与否判定表提交。
+[WarehouseCache](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 由读写和后台维护共享。文件引用覆盖延迟打开、输出流关闭、操作内复用和位置删除校验。维护循环约每 5 分钟检查一次，未引用的缓存合计超过 256 MiB 时按最近访问顺序淘汰，距上次获取已满 10 分钟的空闲文件也会清除。扫描中重新获取的文件受保护，删除失败保留索引重试。预算只覆盖两次清扫之间可释放的缓存，不限制在途操作。缓存失效后按远端对象重新读取，不能据缓存存在与否判定表提交。
 
 核对 Iceberg C++ `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/util/cache_internal.h` 中 LruCache 的 Find、Replace 和 ThreadSafeMemoizer，以及 `test/cache_test.cc` 的 Eviction、Caches 和 Threads。沿用命中刷新、并发取得独立引用和冷项淘汰。磁盘侧按字节和时间清理，增加在用文件保护与删除失败重试。未运行上游测试。
 

@@ -485,7 +485,7 @@ def role_configuration(config, node, role, metadata_endpoint):
                 console_frontend_directory=frontend_path(config), console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
                 console_workspace_directory=work,
                 console_deployment_info_file=work+'/console-deployment.json',
-                console_result_retention_ms=3600000, console_cleanup_interval_ms=30000)
+                console_result_retention_ms=3600000, console_cleanup_interval_ms=300000)
 
 
 def runtime_mounts(release_path, state, uid):

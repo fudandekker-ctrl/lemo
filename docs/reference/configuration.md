@@ -83,7 +83,7 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 - 环境：仅接受规范 LEMO 名称；旧名称即使与规范名称同值也拒绝。旧 presence、exact-one 和宽松布尔的外部值解释已退役，迁移时按原实际含义换成规范 true/false，不能机械照抄旧空字符串。
 - PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧作用域名称不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
 - 实例 JSON：部署器、启动器和 *.startup.json 统一使用规范字段；旧字段拒绝并提示新名。Console 在输出既有诊断响应时单独投影字段，不恢复旧实例输入支持。resources.state 及在线资源恢复合同不变。
-- Console 旧秒制选项已拒绝；迁移时乘 1000，例如 3600 秒改为 `--console-result-retention-ms 3600000`，30 秒改为 `--console-cleanup-interval-ms 30000`。支持有限正数毫秒，不截断亚秒精度。
+- Console 旧秒制选项已拒绝；迁移时乘 1000，例如 3600 秒改为 `--console-result-retention-ms 3600000`，300 秒改为 `--console-cleanup-interval-ms 300000`。支持有限正数毫秒，不截断亚秒精度。
 - 本表只描述参数作用域映射。产品标识、FDW、RPC/文件格式与 ABI 已统一为 Lemo，旧产品名称不兼容；详见部署命名边界。PostgreSQL/AWS/Hadoop 等外部标准变量保持原名。
 
 ## 角色入口
@@ -387,7 +387,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--ready-file` | `console_ready_file` | 未设置 | 就绪标记路径 |
 | `--workspace-root` | `console_workspace_directory` | runs/console | 自有会话工作区 |
 | `--result-retention-seconds` | `console_result_retention_ms` | 3600000，正数，最多 604800000 毫秒 | 控制台记录与结果保留时长 |
-| `--cleanup-interval-seconds` | `console_cleanup_interval_ms` | 30000，有限正数，毫秒 | 控制台后台清理间隔 |
+| `--cleanup-interval-seconds` | `console_cleanup_interval_ms` | 300000，有限正数，毫秒 | 控制台后台清理间隔 |
 
 ## 实例文件与部署描述
 

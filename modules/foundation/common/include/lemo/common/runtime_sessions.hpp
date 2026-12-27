@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/common/temporary_cleanup.hpp"
 #include "lemo/common/log_record.hpp"
+#include <chrono>
 #include <filesystem>
 #include <cstdlib>
 #include <fcntl.h>
@@ -15,6 +16,10 @@
 #include <string>
 
 namespace lemo {
+// Background filesystem cleanup only. Leases and cancellation marks have
+// independent deadlines.
+inline constexpr auto temporary_cleanup_interval = std::chrono::minutes(5);
+
 inline std::filesystem::path role_tmp(const std::filesystem::path &root) {
     namespace fs = std::filesystem;
     fs::create_directories(root);

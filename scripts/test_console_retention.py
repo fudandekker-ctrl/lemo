@@ -64,10 +64,48 @@ class RetentionContracts(unittest.TestCase):
         base=['--console-frontend-directory','unused','--console-metadata-endpoint','localhost:1']
         opts=options(base)
         self.assertEqual(opts.result_retention_seconds,3600)
-        self.assertEqual(opts.cleanup_interval_seconds,30)
+        self.assertEqual(opts.cleanup_interval_seconds,300)
         for value in ('0','-1','nan','inf'):
             with self.subTest(value=value),redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
                 options(base+['--console-result-retention-ms',value])
+
+    def test_notifications_preserve_the_periodic_session_sweep_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console = self.console(directory)
+            console.cleanup_interval = 300
+            waits = []
+            def wake(seconds):
+                waits.append(seconds)
+                if len(waits) == 2:
+                    console.closed.set()
+            with patch.object(console.cleanup_event, 'wait', side_effect=wake), \
+                 patch.object(console.workspace, 'collect_stale', return_value=[]) as sweep, \
+                 patch.object(server, 'time') as clock:
+                clock.monotonic.side_effect = [0, 0, 0, 240, 240, 240, 300, 300]
+                console._cleanup_loop()
+            self.assertEqual(waits, [300, 60])
+            self.assertEqual(sweep.call_count, 2)
+
+    def test_slow_job_removal_crossing_deadline_sweeps_before_sleep(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console = self.console(directory)
+            console.cleanup_interval = 300
+            sweeps = []
+            with patch.object(server, 'time') as clock:
+                clock.monotonic.return_value = 0
+                def wake(seconds):
+                    clock.monotonic.return_value = 299
+                    console.closed.set()
+                def retire(now):
+                    if now == 299:
+                        clock.monotonic.return_value = 301
+                    return []
+                with patch.object(console.cleanup_event, 'wait', side_effect=wake), \
+                     patch.object(console, '_retire_completed', side_effect=retire), \
+                     patch.object(console.workspace, 'collect_stale',
+                                  side_effect=lambda: sweeps.append(clock.monotonic()) or []):
+                    console._cleanup_loop()
+            self.assertEqual(sweeps, [0, 301])
 
     def test_terminal_states_expire_but_active_queries_do_not(self):
         with tempfile.TemporaryDirectory() as directory:

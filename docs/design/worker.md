@@ -516,7 +516,7 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 
 依据 Spark v4.0.1 `Executor.reportHeartBeat` 的失败计数/成功清零/达到阈值退出，以及 `CoarseGrainedExecutorBackend.onDisconnected` 的 Driver 断连退出。lemo Worker 是常驻服务，适配为废止执行注册并自动重连，不退出进程；gRPC 无等价的 Driver 连接生命周期事件，主要使用有限截止心跳失败。心跳成功只证明该控制链路响应，不证明调度进度；这不是查询卡住检测。阅读了 `ExecutorSuite` 的心跳接收及 SPARK-34949 关闭时禁止重注册断言，未找到该 Suite 的失败阈值退出专测，未执行本项目或上游测试。
 
-cluster 下 Worker 的 Task、缓存、spill、结果暂存都位于 `tmp/session-<incarnation>/`。正常停机在所有使用者退出后尝试移除此目录。接入 Catalog 后候选、归档回执和稳定身份由 Catalog 保存，会话内的副本仅用于启动重建。Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每10秒重试。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 lemo 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
+cluster 下 Worker 的 Task、缓存、spill、结果暂存都位于 `tmp/session-<incarnation>/`。正常停机在所有使用者退出后尝试移除此目录。接入 Catalog 后候选、归档回执和稳定身份由 Catalog 保存，会话内的副本仅用于启动重建。Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每 5 分钟重试。取消标记仍按独立的 10 秒周期清理。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 lemo 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
 
 Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB轮转文件；日志失败只报告 stderr，不进入执行恢复或阻止回收。
 

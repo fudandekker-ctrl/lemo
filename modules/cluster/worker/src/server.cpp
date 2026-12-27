@@ -246,6 +246,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::unique_ptr<worker_detail::ArtifactLifecycle> artifacts;
     std::unique_ptr<worker_detail::DiskCacheControl> disk_cache;
     std::chrono::steady_clock::time_point next_mark_cleanup{};
+    std::chrono::steady_clock::time_point next_session_cleanup{};
     struct PinnedResultSource final : worker_detail::ResultSource {
         Impl *owner;
         std::shared_ptr<AttemptReceipt> entry;
@@ -288,6 +289,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
           session(transport.incarnation()), journal(std::move(recovery)) {
         stable_worker_id = token();
         session_root = runtime_session.open(root, session);
+        next_session_cleanup = std::chrono::steady_clock::now() + temporary_cleanup_interval;
         const auto input_memory = shuffle_memory_limit();
         shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(input_memory,session);
         fs::create_directories(session_root / "tasks");
@@ -1703,6 +1705,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if(now>=next_mark_cleanup) {
                         attempts.reap_marks_locked(now);
                         next_mark_cleanup=now+std::chrono::seconds(10);
+                    }
+                    if (now >= next_session_cleanup) {
+                        next_session_cleanup = now + temporary_cleanup_interval;
                         lock.unlock();runtime_session.sweep();lock.lock();
                     }
                     maintain("registration_cleanup","registration",[&] {reap_registration(lock);});

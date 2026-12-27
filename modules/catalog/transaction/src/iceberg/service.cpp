@@ -1641,7 +1641,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     next_handoff_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             }
             if (std::chrono::steady_clock::now() >= next_cache_sweep) {
-                next_cache_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                next_cache_sweep = std::chrono::steady_clock::now() + temporary_cleanup_interval;
                 lemo::temporary_cleanup().retry();
                 try { warehouse->sweep_cache(); }
                 catch (const std::exception &error) {

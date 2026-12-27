@@ -438,18 +438,23 @@ class Console:
             self.cleanup_event.clear()
             errors=[]
             try:
-                now=time.monotonic()
-                errors.extend(self._retire_completed(now))
-                if now>=next_sweep:
-                    errors.extend(self.workspace.collect_stale());next_sweep=now+self.cleanup_interval
+                errors.extend(self._retire_completed(time.monotonic()))
+                # Retiring jobs can span the session sweep deadline.
+                now = time.monotonic()
+                if now >= next_sweep:
+                    next_sweep = now + self.cleanup_interval
+                    errors.extend(self.workspace.collect_stale())
                 with self.lock:
                     idle=not self.query_threads and not self.downloads
                 if self.closed.is_set() and idle:
                     self.workspace.remove()
                     return
-            except Exception as error:errors.append(str(error)[:256])
+                delay = max(0, next_sweep - time.monotonic())
+            except Exception as error:
+                errors.append(str(error)[:256])
+                delay = self.cleanup_interval
             with self.lock:self.cleanup_error='; '.join(errors)[:512]
-            self.cleanup_event.wait(self.cleanup_interval)
+            self.cleanup_event.wait(delay)
 
     def close(self):
         self.closed.set();self.cleanup_event.set()
@@ -587,7 +592,7 @@ def options(argv=None):
     parser.add_argument('--console-ready-file', dest='ready_file',type=Path)
     parser.add_argument('--console-workspace-directory', dest='workspace_root',type=Path,default=ROOT/'runs/console')
     parser.add_argument('--console-result-retention-ms', dest='result_retention_seconds', type=lambda value: positive_seconds(value)/1000, default=3600)
-    parser.add_argument('--console-cleanup-interval-ms', dest='cleanup_interval_seconds', type=lambda value: positive_seconds(value)/1000, default=30)
+    parser.add_argument('--console-cleanup-interval-ms', dest='cleanup_interval_seconds', type=lambda value: positive_seconds(value)/1000, default=300)
     try:
         validate_environment(os.environ)
         inputs=normalize_arguments('console', sys.argv[1:] if argv is None else argv)

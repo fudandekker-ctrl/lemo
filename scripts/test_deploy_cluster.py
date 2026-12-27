@@ -354,7 +354,7 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(console['console_result_retention_ms'],3600000)
         argv,_=launch_spec('console',console)
         self.assertEqual(float(argv[argv.index('--console-result-retention-ms')+1]),3600000)
-        self.assertEqual(float(argv[argv.index('--console-cleanup-interval-ms')+1]),30000)
+        self.assertEqual(float(argv[argv.index('--console-cleanup-interval-ms')+1]),300000)
         with self.assertRaisesRegex(ValueError, 'retired'):
             launch_spec('console', {**console, 'result_retention_seconds':3600})
 

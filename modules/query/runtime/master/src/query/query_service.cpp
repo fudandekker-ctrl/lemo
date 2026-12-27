@@ -324,6 +324,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS must be 100..604800000");
             }
             root = runtime_session.open(service_root, master_session);
+            next_session_cleanup = std::chrono::steady_clock::now() + temporary_cleanup_interval;
             try {fs::create_directories(log_root);}catch(...) {}
             // Query execution belongs to this boot; logs have separate retention.
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
@@ -779,7 +780,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(stopping)return;
             const auto now=std::chrono::steady_clock::now();
             if(now>=next_session_cleanup) {
-                next_session_cleanup=now+std::chrono::seconds(10);
+                next_session_cleanup = now + temporary_cleanup_interval;
                 guard.unlock();runtime_session.sweep();guard.lock();
                 if(stopping)return;
             }
