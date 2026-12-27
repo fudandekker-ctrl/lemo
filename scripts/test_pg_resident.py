@@ -328,6 +328,7 @@ def main():
         if require_match not in ('0', '1'):
             raise ValueError('LEMO_TPCDS_REQUIRE_MATCH must be 0 or 1')
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
+                        '--metadata-binary', str(args.metadata_binary.resolve()),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('LEMO_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
                         '--scale', scale, '--aqe', tpcds_aqe]
@@ -642,6 +643,10 @@ def main():
         from hdfs_fixture import HdfsFixture
         hdfs = HdfsFixture(root/'hdfs')
         warehouse=root/'warehouse';warehouse.mkdir()
+        if statistics_tables or optimizer_tables or args.case == 'uint64-boundary':
+            from hdfs_fixture import configure_hdfs_oracle
+            configure_hdfs_oracle(hdfs.path)
+        subprocess.run([args.metadata_binary.resolve(), 'init', warehouse], check=True, timeout=30, env=dict(os.environ, **hdfs.storage_environment()))
         metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
         if (args.worker_replacement_fixture
@@ -745,20 +750,18 @@ def main():
                     preserve=name in dict(statistics_tables))
                 if name in dict(statistics_tables) or name in dict(optimizer_tables):
                     from managed_table_fixture import owned_parquet_files,describe_table_head
-                    from urllib.parse import urlsplit,unquote
                     owned=owned_parquet_files(binary,metadata_endpoint,'local.resident.'+name)
                     assert len(owned)==1,owned
-                    owned_statistics[name]=Path(unquote(urlsplit(owned[0]).path))
+                    owned_statistics[name]=hdfs.path(owned[0])
                     fixture_sources[name]=[owned_statistics[name]]
                     statistics_table_ids[name]=describe_table_head(binary,metadata_endpoint,'local.resident.'+name)[0]
             statistics_tables=[(name,owned_statistics[name]) for name,_ in statistics_tables]
             optimizer_tables=[(name,owned_statistics[name]) for name,_ in optimizer_tables]
             if args.case=='uint64-boundary':
                 from managed_table_fixture import owned_parquet_files
-                from urllib.parse import urlsplit,unquote
                 owned=owned_parquet_files(binary,metadata_endpoint,'local.resident.uint64_rejection')
                 assert len(owned)==1,owned
-                unsigned_rejection_path=Path(unquote(urlsplit(owned[0]).path))
+                unsigned_rejection_path=hdfs.path(owned[0])
             return statistics_tables,statistics_table_ids
         timing_phase('coordinator_start')
         if recovery:

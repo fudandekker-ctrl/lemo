@@ -89,7 +89,11 @@ python3 scripts/prepare_dev.py
 
 ## 启动和使用
 
+初始化和启动前按[远端结果存储](../deployment/cluster.md#远端结果存储)设置仓库 URI 和访问环境。重启必须保留原仓库绑定和完整的 `data/`。
+
 ```sh
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+.deps/test-runner/metadata-build/lemo-metadata init /absolute/store
 .deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:0 /absolute/store
 ```
 
@@ -134,9 +138,9 @@ SHOW lemo.session_last_write_operation;
 
 派发写入任务前，Master 先将不可变请求交给 Catalog，再按同一 operation/query 调用 TM 的 BeginWrite。保存请求不能证明 TM 已登记写入。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
 
-Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，同步保存描述（cluster 交给 Catalog，local 写入 `metadata-selected.txt`），再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 和受限 S3 的普通数据文件按对象身份和 footer 验收，本地仓库还会重新计算完整文件的 SHA-256。各后端的[验收范围](../../design/managed-tables.md#写入封存与回执)不同。本地仓库要求各 Worker 可访问同一文件系统路径。
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，将描述同步保存到 Catalog，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 和受限 S3 的普通数据文件按对象身份和 footer 验收，本地仓库还会重新计算完整文件的 SHA-256。各后端的[验收范围](../../design/managed-tables.md#写入封存与回执)不同。本地仓库要求各 Worker 可访问同一文件系统路径。
 
-一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
+一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `data/sealed-writes/` 随 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
 断连或收到 `08007` 后保留原 operation 和恢复记录。使用过显式 PG 操作 ID 时，先[只读查询写入回执](#pg-断连后查询写入回执)。已有提交回执就按该结果处理。查不到登记时，先核实原请求是否仍在途中，避免重复执行 SQL。
 
@@ -192,7 +196,7 @@ lemo metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 `--master-auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--master-auto-rewrite-interval-ms` 默认 10000 毫秒。`--master-auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏，实际 HDFS 瞬时速率由任务与存储共同决定。
 
-每个 Master 最多跟踪一组。提交前持久化 `auto-rewrite.pending`，cluster 保存在 Catalog，local 保存在 Master 目录，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
+每个 Master 最多跟踪一组。提交前将 `auto-rewrite.pending` 持久保存在 Catalog，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
 
 ### PG 单表 COW UPDATE
 
@@ -231,6 +235,8 @@ export LEMO_METADATA_WAREHOUSE_URI=hdfs://warehouse/lemo-tables
 export LEMO_STORAGE_HDFS_RPC_ENDPOINT=192.0.2.10:8020
 export LEMO_STORAGE_HDFS_AUTHORITY=warehouse
 export LEMO_STORAGE_HDFS_USER=writer
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+.deps/test-runner/metadata-build/lemo-metadata init /absolute/metadata-state
 .deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:9100 /absolute/metadata-state
 ```
 

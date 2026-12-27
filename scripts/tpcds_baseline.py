@@ -22,6 +22,7 @@ import tempfile
 import time
 
 import duckdb
+from hdfs_fixture import HdfsFixture
 from nightly.order_keys import order_keys
 from nightly_compare import compare, normalize
 from test_pg_custom_scan import Client
@@ -299,6 +300,10 @@ def main():
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
     sockets = Path(tempfile.mkdtemp(prefix='lemo-tpcds-'))
+    hdfs = HdfsFixture(output / 'hdfs')
+    storage = dict(os.environ, **hdfs.storage_environment())
+    storage.pop('LEMO_STORAGE_RESULT_ROOT_URI', None)
+    report['storage'] = 'simulated_webhdfs'
 
 
     def save():
@@ -306,7 +311,7 @@ def main():
 
     def run(argv):
         result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
-                                env=dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1' if args.telemetry else '0',
+                                env=dict(storage, LEMO_QUERY_TRACE_ENABLED='1' if args.telemetry else '0',
                                          LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
@@ -316,7 +321,7 @@ def main():
         path = output / (label + '.log')
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
-                                   env=dict(os.environ, LEMO_WORKER_SLOTS='1',
+                                   env=dict(storage, LEMO_WORKER_SLOTS='1',
                                             LEMO_QUERY_TRACE_ENABLED='1' if args.telemetry else '0'))
         children.append(process)
         deadline = time.monotonic() + 20
@@ -369,6 +374,7 @@ def main():
     save()
     try:
         warehouse=output/'metastore';warehouse.mkdir()
+        subprocess.run([args.metadata_binary.resolve(), 'init', warehouse], check=True, timeout=30, env=storage)
         catalog=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         cluster_begin = len(children)
         endpoint, workers = start_cluster(warmup)
@@ -376,7 +382,7 @@ def main():
         run([binary,'metadata-namespace',catalog,'create','local','baseline','baseline-namespace'])
         for table in manifest['tables']:
             initialize_parquet_table(binary,catalog,endpoint,getpass.getuser(),'managed:business:'+table['name'],
-                'local.baseline.'+table['name'],'baseline-seed-'+table['name'],[dataset/table['file']],
+                'local.baseline.'+table['name'],'baseline-seed-'+table['name'],[hdfs.stage(dataset/table['file'])],
                 [(field['name'],field['type'],True) for field in table['fields']],output,partitions=16,timeout=1800)
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', args.deps,
@@ -504,13 +510,18 @@ def main():
                 client.close()
             except OSError:
                 pass
-        if started:
-            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
-        stop(children)
-        for log in logs:
-            log.close()
-        sockets.rmdir()
-        save()
+        try:
+            if started:
+                run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
+        finally:
+            try:
+                stop(children)
+            finally:
+                hdfs.close()
+                for log in logs:
+                    log.close()
+                sockets.rmdir()
+                save()
     print('report=' + str(output / 'report.json'))
 
 

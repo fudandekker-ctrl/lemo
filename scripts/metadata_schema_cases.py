@@ -348,7 +348,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     assert not errors and kind == b's' and len(first) == 1, (first, errors, kind)
     service.terminate(); service.wait(timeout=10)
     for boundary in ('before', 'after'):
-        fault, peer = start([metadata.parent / 'metadata_fault_worker', store, boundary], 'metadata', env)
+        fault, peer = start([metadata.parent / 'metadata_fault_worker', store.parent, boundary], 'metadata', env)
         result = subprocess.run(list(map(str, [*args[:2], peer, *args[3:]])), capture_output=True, timeout=40)
         assert result.returncode and fault.wait(timeout=10) == 74, ('Schema crash gate not reached', boundary, result.stderr)
         assert (head() == before) == (boundary == 'before'), ('non-atomic Schema publication', boundary)

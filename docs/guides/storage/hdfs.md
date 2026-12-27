@@ -205,7 +205,7 @@ LEMO_STORAGE_HDFS_AUTHORITY=lemo-hdfs3
 LEMO_STORAGE_HDFS_USER=bench
 ```
 
-RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port，以免把 SDK 同步 DNS 解析伪装成可取消 I/O；不支持此路径的 DNS、HA 自动切换、Kerberos 或安全集群。Table/FileIO 的元数据和数据读取也使用所选后端；WebHDFS 读取及兼容结果上传仍需原有 `LEMO_STORAGE_HDFS_WEB_ENDPOINT`，原生结果写入按独立配置选择。这个选择不改变 local/cluster 模式、Shuffle 和临时结果的归属。
+RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port，以免把 SDK 同步 DNS 解析伪装成可取消 I/O；不支持此路径的 DNS、HA 自动切换、Kerberos 或安全集群。Table/FileIO 的元数据和数据读取也使用所选后端；WebHDFS 读取及兼容结果上传仍需原有 `LEMO_STORAGE_HDFS_WEB_ENDPOINT`，原生结果写入按独立配置选择。这个选择不改变 Shuffle 和临时结果的归属。
 
 每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄。定点读取使用 SDK 的 PositionRead，顺序读取游标仍由句柄锁保护。原生和 WebHDFS 扫描后端都直接填充调用方缓冲区。WebHDFS 保留连接互斥，独立的字符串读取接口仍供需要自有字节的调用者使用。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 

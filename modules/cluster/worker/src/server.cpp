@@ -293,7 +293,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto input_memory = shuffle_memory_limit();
         shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(input_memory,session);
         fs::create_directories(session_root / "tasks");
-        capture_log([&]{fs::create_directories(root/"logs");});
+        role_directory(root, "logs");
         error_events=AsyncLogFile(root/"logs"/"worker.log",0,[](LogMessage message) {
             emit_log(std::cerr,message->record().relabel("ERROR","diagnostic_write_failed"));
         },8*1024*1024);

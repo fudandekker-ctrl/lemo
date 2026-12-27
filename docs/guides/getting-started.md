@@ -93,6 +93,8 @@ PYTHON
 先在独立终端 M 启动 metastore：
 
 ```sh
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+./.deps/test-runner/metadata-build/lemo-metadata init runs/first-sql/metastore
 ./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/first-sql/metastore
 ```
 

@@ -24,6 +24,8 @@ Lemo 采用活跃登记与终态保留分离的原则。[接纳容量](../guides
 
 ## 本地运行会话
 
+首次初始化和重启分离参考 PostgreSQL `REL_17_4` 的 `src/bin/initdb/initdb.c` 中 `create_data_directory`、`src/backend/utils/init/miscinit.c` 中 `ValidatePgVersion`，以及 `src/bin/initdb/t/001_initdb.pl`、`src/bin/pg_ctl/t/001_start_stop.pl` 的已有目录、重复启动和停机检查。采用新建时要求空目录、正常启动校验既有持久状态的原则。Lemo 使用 SQLite 核心表和仓库绑定校验 Catalog，PGDATA 仍为临时投影。部署按节点暂存并发布，Master 恢复完成后再启动 PG。未运行 PostgreSQL 上游测试。操作步骤见[新部署与换盘](../guides/deployment/script.md#新部署与换盘)。
+
 已核对 Spark 4.0.1 固定版本 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockManager.createLocalDirs/doStop`、`Worker.WorkDirCleanup`、`DiskBlockManagerSuite` 与 `WorkerSuite` 的临时目录构造、退出清理和过期目录回收场景。采用每次启动隔离临时目录、退出清理、后台排除活跃使用者的原则。Lemo 由持有独占根锁的角色管理会话，传输层只创建自身根，重启清理依赖生成身份而非最近修改时间。远端回执不在此清理范围。短期适配器通过进程级 `TMPDIR` 隔离。启动只尝试清理名称匹配、带归属标记并且能独占加锁的目录。按目录句柄删除内容，最后移除标记，跳过被替换的路径。上游测试未运行。
 
 本地清理沿用上述目录隔离和排除活跃使用者的原则。原调度夹具中 12 个成功查询均已记录释放事件，独立事件目录仍在。现由最终释放路径统一退役事件流，消费者断开时保留。临时文件适配器只登记已结束使用且删除失败的目录，复用维护线程核对身份并分批重试。具体周期、上限和进程退出后的处理见[本地目录与清理](../guides/deployment/script.md#cluster-的本地目录与清理)。

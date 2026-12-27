@@ -48,6 +48,7 @@ def prepare_facts(db, root):
 def start_metastore(metadata, root, children):
     warehouse = root / 'warehouse'
     warehouse.mkdir()
+    subprocess.run([metadata, 'init', warehouse], check=True, timeout=30)
     return start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
 
 

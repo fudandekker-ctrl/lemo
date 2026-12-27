@@ -221,6 +221,7 @@ def exercise(stack, binary, deps, module, metadata, mode, extensions):
     client = None
     started = succeeded = False
     try:
+        subprocess.run([metadata, 'init', root / 'store'], check=True, timeout=30)
         catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', root / 'store')
         attach = (binary, 'metadata-catalog', catalog, 'attach', 'lake', connector, mount, 'attach-orders')
         if mode == 'rest':

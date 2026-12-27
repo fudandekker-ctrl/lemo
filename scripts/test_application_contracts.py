@@ -112,6 +112,34 @@ class ApplicationParameters(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_fields('master', value)
 
+    def test_console_rebuilds_status_only_after_workspace_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / 'tmp'
+            status = runtime / 'console-deployment.json'
+            settings = dict(console_master_endpoint='master:1', console_metadata_endpoint='meta:2',
+                            console_frontend_directory='/frontend', console_port=18765,
+                            console_workspace_directory=str(runtime), console_deployment_info_file=str(status),
+                            console_result_retention_ms=3600000, console_cleanup_interval_ms=300000)
+            conf = root / 'conf'
+            conf.mkdir()
+            (conf / 'console.conf').write_text(json.dumps(settings))
+            seed = {'name':'cluster', 'release':'a', 'workers':['worker:3'], 'configuration':{}}
+            (conf / 'deployment.json').write_text(json.dumps(seed))
+            with patch.object(sys, 'argv', ['start_role.py', 'console', '--instance-dir', directory]), \
+                 patch.object(start_role.os, 'execve') as execute:
+                start_role.main()
+                self.assertEqual(json.loads(status.read_text())['phase'], 'restarted')
+                status.write_text(json.dumps(dict(seed, phase='verify')))
+                start_role.main()
+                self.assertEqual(json.loads(status.read_text())['phase'], 'verify')
+                runtime.rename(root / 'retired')
+                start_role.main()
+                recovered = json.loads(status.read_text())
+                self.assertEqual((recovered['phase'], recovered['workers']), ('restarted', seed['workers']))
+                self.assertEqual(execute.call_count, 3)
+                self.assertTrue((runtime / 'console.startup.json').is_file())
+
     def test_failed_exec_publishes_only_owned_startup_fields_and_cleans_temporary(self):
         config = {'worker_master_endpoint': 'master:1', 'worker_listen_endpoint': 'worker:2', 'worker_advertise_host': 'worker',
                   'worker_state_directory': '/state', 'worker_slots': 2, 'worker_engine_threads': 4, 'worker_engine_memory_bytes': 1024,

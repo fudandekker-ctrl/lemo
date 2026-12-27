@@ -760,12 +760,19 @@ class NightlyReport(unittest.TestCase):
                         deployment.start_compute(config, mounts, env, object_source)
                     deployment.launch.assert_not_called()
                     continue
+                deployment.owned = ['catalog-init']
+                deployment.docker = Mock(return_value='0')
+                deployment.cleanup = Mock(return_value=True)
                 names = deployment.start_compute(config, mounts, env, object_source)
+                self.assertEqual(deployment.launch.call_args_list[0].args[2][-1], '--initialize-catalog')
+                deployment.docker.assert_called_once_with('wait', 'catalog-init')
+                deployment.cleanup.assert_called_once_with(['catalog-init'])
+                self.assertFalse(deployment.owned)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
-                self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 4 + ['launch'] * 3)
+                self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 4 + ['launch'] * 4)
 
                 for index, (upload, launch) in enumerate(zip(deployment.remote.upload.call_args_list[:3],
-                                                             deployment.launch.call_args_list)):
+                                                             deployment.launch.call_args_list[1:])):
                     local, remote = upload.args
                     name, image, command, cpus, memory, role_mounts, runtime_env, uid = launch.args
                     role = 'master' if index == 0 else 'worker'

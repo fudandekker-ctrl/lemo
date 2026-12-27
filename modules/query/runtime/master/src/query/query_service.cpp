@@ -326,7 +326,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             root = runtime_session.open(service_root, master_session);
             next_session_cleanup = std::chrono::steady_clock::now() + temporary_cleanup_interval;
-            try {fs::create_directories(log_root);}catch(...) {}
+            role_directory(service_root, "logs");
             // Query execution belongs to this boot; logs have separate retention.
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
@@ -1798,6 +1798,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *Members(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::MembersResponse *response) override {
+        // Deployment probes membership before restoring the PG projection.
+        if (!restored.load()) {
+            auto *reactor = context->DefaultReactor();
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "restoring result journals"});
+            return reactor;
+        }
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");for(const auto &member:registry.members()) {
                 auto *m=response->add_members();m->set_worker_id(member.worker_id);m->set_incarnation(member.worker.incarnation);

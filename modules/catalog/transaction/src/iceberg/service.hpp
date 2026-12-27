@@ -11,6 +11,7 @@ class Service {
     explicit Service(std::filesystem::path root, std::function<void(bool)> publication_observer = {},
                      std::function<void(const std::string &)> description_observer = {},
                      std::string hudi_bridge = {});
+    static void initialize(const std::filesystem::path &root);
     ~Service();
     void install_rpc(NetworkServer &server);
 

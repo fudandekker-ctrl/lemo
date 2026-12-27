@@ -103,9 +103,9 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 | preflight | 核对镜像存在、目录归属、端口可绑定；不准备安装、不启动服务 |
 | stage | 新建独立部署目录和所有权标记；按包 SHA256 存入 `releases/`。传输、解包清单与逐文件摘要都核对；同一包已完整存在则复用，不重复传输 |
 | runtime | 在每个目标镜像中短暂运行只读、无网络的检查容器；以实际运行 UID 核对用户、架构、动态库及 PG 安装重定位。所有节点检查成功后，`deploy` 才开始启动 |
-| initialize | 写入角色配置，生成 PG 配置，cluster 在 start 时重建数据目录。已有状态目录时拒绝覆盖 |
-| start | 单独调用时先在所有节点运行 `runtime`。启动前检查 `state/.initialized-release` 与包摘要一致。控制节点依次启动已启用的控制台、内置元信息服务、Master、PG 和本机 Worker，再启动其余节点的 Worker。只有内置元信息服务在此阶段等待目录 RPC 就绪 |
-| bind | 初始化 PG 的 Lemo SQL 对象，经元信息接口和 PG 本地 socket [补齐缺失的映射](#每次部署的信息放在哪里) |
+| initialize | 在每个节点的临时目录生成配置和 PG 凭据，首次创建内置 Catalog 的 `data/`。检查通过后整目录改名为 `state/`。外置 Catalog 由其运维方单独初始化。PGDATA 留到 PG 启动时创建 |
+| start | 单独调用时先执行 `runtime`。所有节点检查版本标记、实例目录、配置文件、PG 凭据和内置 Catalog 必需文件，启动前在本机复查。控制节点依次启动已启用的控制台、内置 Catalog、Master、PG、本机 Worker，再启动其余 Worker。等待内置 Catalog RPC 就绪，随后等待 Master 恢复完成并响应 `cluster-members` 才启动 PG，此时允许尚无 Worker |
+| bind | 经元信息接口和 PG 本地 socket [补齐缺失的映射](#每次部署的信息放在哪里) |
 | verify | 在控制节点检查目录 RPC，等待成员数等于节点数且全部为 `alive`。通过 PG 本地 socket 和已启用的 TCP 连接执行 `SELECT 1`，再用 Spark SQL 执行 `SELECT count(*) FROM range(3)` 并要求返回 3。其余节点执行 `worker-stats`。这些检查不读取业务表 |
 | status | 查询该部署拥有的容器状态；核对所有权标签与版本挂载 |
 
@@ -115,23 +115,23 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 
 ### cluster 的本地目录与清理
 
-配置远端仓库并接入 Catalog 时，脚本将每个角色的实例根放在 `state/instances/<角色>/`。直接启动时使用传给该进程的实例根。四个目录按需创建，空目录可以不存在。每台 Worker 有自己的实例，外置 Catalog 在它所在的机器上管理自己的目录。
+配置远端仓库并接入 Catalog 时，脚本将每个角色的实例根放在 `state/instances/<角色>/`。直接启动时使用传给该进程的实例根。实例根采用以下四类目录，只有 Catalog 使用顶层 `data/`。每台 Worker 有自己的实例，外置 Catalog 在它所在的机器上管理自己的目录。
 
 | 目录 | 用途 | 生命周期 |
 |---|---|---|
-| `conf/` | 各角色自己的 `<角色>.conf`。PG 使用 `frontend.json` 和权限为 0600 的 `pg-password` | 持久保存，受控更新和备份 |
+| `conf/` | 各角色自己的 `<角色>.conf`。PG 使用 `frontend.json` 和权限为 0600 的 `pg-password`。脚本部署的 Web 另有不含凭据的 `deployment.json` | 持久保存，受控更新和备份 |
 | `logs/` | 运行日志与诊断历史 | 轮转或定期删除，恢复不依赖日志 |
 | `tmp/` | 进程锁、启动快照、端点、会话及临时计算 | 运行时由所有者回收，停止该实例的全部进程后可整体丢弃 |
 | `data/` | 仅 Catalog 使用，保存需要跨重启恢复的业务元信息 | 整体备份和恢复，禁止按目录年龄删除 |
 
 | 进程及实例名 | 本地内容 | 回收规则 |
 |---|---|---|
-| Catalog `metadata` | `data/catalog.db` 及 SQLite 配套文件、`warehouse.txt`、事务和上传恢复材料、`read-scopes/`、`write-handoffs/`、`result-journals/`、`frontend/`，以及同盘互斥的 `service.lock` | 读保护释放后撤销。归档结果默认保留 8 小时，过期后等读者排空和远端删除确认。终态写交接文件满 24 小时后分批压缩为回执。未决操作、权限和当前投影不按时间删除 |
+| Catalog `metadata` | `data/catalog.db` 及 SQLite 配套文件、`warehouse.txt`、事务和上传恢复材料、`read-scopes/`、`write-handoffs/`、`sealed-writes/`、`result-journals/`、`frontend/`，以及同盘互斥的 `service.lock` | 读保护释放后撤销。归档结果默认保留 8 小时，过期后等读者排空和远端删除确认。终态写交接文件满 24 小时后分批压缩为回执。未决操作、权限和当前投影不按时间删除 |
 | Catalog 缓存 | `tmp/warehouse-cache/`、`tmp/maintenance-cache/`、`tmp/endpoint` | 启动清理已知旧缓存，约每 5 分钟清理空闲满 10 分钟的条目，合计超过 256 MiB 时先淘汰最久未使用的可释放文件。跳过在用文件 |
 | Master `master` | `tmp/session-*/` 中的查询工作区、`tmp/coordinator.lock`，自动合并子进程共用实例根 | 结果保留期内断开消费者时保留查询工作区。最终释放时删除工作区并异步清理 `.query-logs/` 下对应的事件目录，重启清旧会话。调度和查询历史日志分别按 8、32 MiB 轮转 |
 | Worker `worker` | `tmp/session-*/` 中的 Task、Shuffle、spill、缓存、上传暂存、在线配置和恢复索引，另有 `tmp/worker.lock`、`tmp/endpoint` | [资源调整回执](worker.md)每次启动最多 4096 个请求 ID。上传确认后释放独立暂存，原输出随 Task 和读者退役。重启清旧会话，失败重试。`logs/worker.log` 按 8 MiB 轮转 |
 | PG `frontend` | `tmp/data/` 是临时 PGDATA，另有 `tmp/modules/`、`tmp/.lemo-pg-staging/`、`tmp/socket/`、管理锁和初始化标记 | 正常停机回收 PGDATA 和模块，异常退出后启动重建。启动日志保留当前和前一份。运行日志每小时或约 8 MiB 轮转，约每 10 秒清理满 24 小时或超出最近 23 份的已关闭日志，保护当前文件 |
-| Web `console` | `tmp/resident-*/` 会话工作区、`tmp/console-deployment.json` 部署状态 | 作业默认保留一小时，默认每 5 分钟巡检，跳过持锁会话。部署器更新状态文件 |
+| Web `console` | `tmp/resident-*/` 会话工作区、`tmp/console-deployment.json` 部署状态 | 作业默认保留一小时，默认每 5 分钟巡检，跳过持锁会话。部署器更新状态文件。直接重启时若状态文件丢失，启动器从 `conf/deployment.json` 重建并标为 `restarted`，须重新 `verify` 确认集群状态 |
 
 角色启动器覆盖 `tmp/<角色>.startup.json`。启动快照和控制台部署状态在各自实例的 `tmp/` 目录锁下写入同目录的 `.<目标文件名>.pending`，再原子替换目标。写入失败立即清理，进程被强杀后由同一目标的下次发布清理。
 
@@ -140,7 +140,12 @@ Master、Worker 和 Catalog 的短期文件适配器使用 `tmp/lemo-io-XXXXXX/`
 ### 新部署与换盘
 
 仅支持新布局，不读取或导入旧部署的本地状态。
-集群换盘时保留每个进程的 `conf/` 和 Catalog 的 `data/`，恢复匹配制品和部署标记。先启动 Catalog、Master，再启动 Worker、PG 和 Web。未确认的远端操作按[结果交接](../../reference/result-storage.md#期限与恢复交接)和[写入恢复](../tables/internal.md#持久化原子提交与恢复)对账。
+
+- 直接运行二进制时，配置远端存储后，仅对全新的 Catalog 执行一次 `lemo-metadata init ROOT`。允许 `data/` 不存在或为空，已有内容时拒绝初始化。命令成功后退出，随后用 `lemo-metadata HOST:PORT ROOT` 启动。脚本部署由 `initialize` 代办。
+- 重启只执行启动命令。Catalog 检查 `data/catalog.db` 和 `data/warehouse.txt` 及仓库绑定。持久数据丢失时停止启动，恢复同一套完整备份，切勿用 `init` 补空库。遗失配置或 PG 密码文件同样应恢复备份。
+- 停稳实例后可移走 `tmp/` 和 `logs/`。启动时各角色按需重建目录，工作空间按会话创建。不要用符号链接替代实例目录或在运行中删除锁。`status` 仅检查容器和归属，恢复后运行 `verify`。
+
+集群换盘时保留每个进程的 `conf/` 和 Catalog 的 `data/`，恢复匹配制品和部署标记。手工启动时先等 Catalog 就绪，再等 Master 恢复完成，之后启动 Worker 和 PG。Web 可先启动以观察部署进度。未确认的远端操作按[结果交接](../../reference/result-storage.md#期限与恢复交接)和[写入恢复](../tables/internal.md#持久化原子提交与恢复)对账。
 
 各角色的 `.conf` 使用 JSON。[角色启动器](../../../modules/application/runtime/start_role.py)将 Master 和 Worker 的 `options` 转成命令行参数，例如 Worker 的 `"--worker-heartbeat-interval-ms": 5000`。支持重复的选项可使用数组。不能重复设置角色字段已经生成的选项。
 
@@ -165,8 +170,8 @@ python3 modules/application/deployment/deploy_cluster.py status \
 
 ## 重复运行、更新与失败
 
-版本目录不可原地覆盖；同一包的 `stage` 可以重复运行并校验复用，`status`/`verify` 可重复执行。完整 `deploy` 不是原地升级命令：已有服务占用端口时 preflight 拒绝，已有 state 时 initialize 拒绝，已有角色容器时 start 拒绝。更新使用新的名称、目录和空闲端口，复用已准备的依赖和数据；旧部署继续保留。
+版本目录不可原地覆盖；同一包的 `stage` 可以重复运行并校验复用，`status`/`verify` 可重复执行。完整 `deploy` 不是原地升级命令：已有服务占用端口时 preflight 拒绝，同版本且必需文件检查通过的 state 在 initialize 时复用，不重发密码或改写配置，已有角色容器时 start 拒绝。更新使用新的名称、目录和空闲端口，复用已准备的依赖和数据；旧部署继续保留。
 
-脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动或验收失败时保留已启动的控制台和其他资源，并退出非零。控制台已启动且阶段进度写入成功时，可查看对应部署状态文件中的阶段和节点。`preflight`、`stage`、`runtime`、`initialize` 或 `bind` 的失败不保证出现在该文件中。结合命令输出，用 `status` 或 `docker logs lemo-<name>-console` 等检查对应容器。PG 初始化中途失败仍保留 state，应排查或改用新部署目录。
+脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动或验收失败时保留已启动的控制台和其他资源，并退出非零。控制台已启动且阶段进度写入成功时，可查看对应部署状态文件中的阶段和节点。`preflight`、`stage`、`runtime`、`initialize` 或 `bind` 的失败不保证出现在该文件中。结合命令输出，用 `status` 或 `docker logs lemo-<name>-console` 等检查对应容器。初始化按节点发布，部分节点失败时可在排除故障后重试 `initialize`。未通过检查的已有 `state/` 须先诊断或恢复。正常失败清理本次暂存，异常中断遗留的 `.initializing-*` 仅在确认初始化进程和容器已退出、目录未被引用后人工清理。
 
 这些检查是部署验收，不替代引擎回归、TPC-DS 正确性验证、负载测试或生产容量证明。首次真实目标机部署仍需独立验收；本脚本的本地契约测试不等于已在三机运行通过。

@@ -13,6 +13,7 @@ struct Runtime::Impl {
 };
 Runtime::Runtime(const Endpoint &listen, const std::filesystem::path &root)
     : impl_(std::make_unique<Impl>(listen, root)) {}
+void Runtime::initialize(const std::filesystem::path &root) { Service::initialize(root); }
 Runtime::~Runtime() = default;
 void Runtime::start() { impl_->server.start(); }
 void Runtime::stop() { impl_->server.stop(); }

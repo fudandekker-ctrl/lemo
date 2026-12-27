@@ -1,5 +1,6 @@
 """Real WebHDFS manifest rewrite, concurrent publication and crash recovery."""
 from collections import Counter
+import subprocess
 import hashlib
 from http.client import HTTPConnection
 import json
@@ -17,12 +18,13 @@ from pyiceberg.table import StaticTable
 def exercise(binary, metadata, root, schema, source, fixture, env, start, run, *, case=None):
     if case not in (None, 'manifest_rewrite_concurrent_publication', 'manifest_rewrite_planning_comparison', 'manifest_rewrite_crash_before_publication', 'manifest_rewrite_crash_after_publication'):
         raise ValueError(f'Unknown manifest rewrite case: {case}')
-    store = root / 'manifest-rewrite-store'
+    store = root / 'manifest-rewrite-store' / 'data'
     table = '"local" "default" "orders"'
     payload = 'LEMO_REWRITE_MANIFESTS'
     disabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='0')
     enabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='5')
     recovery = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='2')
+    subprocess.run([metadata, 'init', store.parent], check=True, timeout=30, env=disabled)
     service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', disabled)
 
     def rpc(action, args):
@@ -52,7 +54,7 @@ def exercise(binary, metadata, root, schema, source, fixture, env, start, run, *
         if service.poll() is None:
             service.terminate()
             service.wait(timeout=10)
-        args = [metadata.parent / 'metadata_fault_worker', store, mode] if mode else [metadata, '127.0.0.1:0', store]
+        args = [metadata.parent / 'metadata_fault_worker', store.parent, mode] if mode else [metadata, '127.0.0.1:0', store]
         service, endpoint = start(args, 'metadata', settings)
 
     def http(method, uri, data=None):

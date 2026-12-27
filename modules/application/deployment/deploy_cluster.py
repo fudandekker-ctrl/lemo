@@ -352,6 +352,21 @@ def socket_path(config):
     return frontend_path(config) + '/tmp/socket'
 
 
+def console_configuration(config, release, manifest):
+    return {'name': config['name'], 'commit': manifest.get('source_commit'), 'release': release,
+              'workers': [n['host'] + ':' + str(config['worker_port']) for n in config['nodes']],
+              'configuration': {
+                  'master': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']},
+                  'catalog': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']}
+                             if catalog_port(config) is not None and METADATA_BINARY in manifest['files'] else {},
+                  'workers': {f'{n["host"]}:{config["worker_port"]}':
+                              {'cpus': n['cpus'], 'container_memory_bytes': n['container_memory_bytes'],
+                               'config_file': '/state/instances/worker/conf/worker.conf',
+                               'master': f'{config["control"]}:{config["master_port"]}',
+                               'state_directory': '/state/instances/worker'} for n in config['nodes']},
+              }}
+
+
 def write_console_status(config, release, manifest, phase, host, failed=False, check_name=None):
     path = Path(config['root']) / 'state'
     path = path / 'instances/console/tmp'
@@ -367,19 +382,8 @@ def write_console_status(config, release, manifest, phase, host, failed=False, c
                 check_name = previous.get('check')
         except (OSError, ValueError, KeyError):
             pass
-    status = {'name': config['name'], 'commit': manifest.get('source_commit'), 'release': release,
-              'phase': phase, 'host': host, 'failed': failed, 'check': check_name, 'updated_at': time.time(),
-              'workers': [n['host'] + ':' + str(config['worker_port']) for n in config['nodes']],
-              'configuration': {
-                  'master': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']},
-                  'catalog': {'cpus': config['control_cpus'], 'container_memory_bytes': config['control_memory_bytes']}
-                             if catalog_port(config) is not None and METADATA_BINARY in manifest['files'] else {},
-                  'workers': {f'{n["host"]}:{config["worker_port"]}':
-                              {'cpus': n['cpus'], 'container_memory_bytes': n['container_memory_bytes'],
-                               'config_file': '/state/instances/worker/conf/worker.conf',
-                               'master': f'{config["control"]}:{config["master_port"]}',
-                               'state_directory': '/state/instances/worker'} for n in config['nodes']},
-              }}
+    status = dict(console_configuration(config, release, manifest), phase=phase, host=host,
+                  failed=failed, check=check_name, updated_at=time.time())
     guard = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(guard, fcntl.LOCK_EX)
@@ -520,6 +524,95 @@ def pg_sql(config, statement, tcp_host=None):
     return output(docker(config, 'control', *client))
 
 
+def wait_master(config):
+    # The PG projection is loaded through Master. Workers register later.
+    address = f'{config["control"]}:{config["master_port"]}'
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            output(docker(config, 'control', '/release/bin/lemo', 'cluster-members', address), timeout=4)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if time.monotonic() >= deadline:
+                raise ValueError('Master did not become ready at ' + address) from error
+            time.sleep(.25)
+
+
+def check_instances(state, roles, release):
+    def required(path):
+        check(not path.is_symlink() and path.is_file() and path.stat().st_size,
+              'missing or unsafe instance file: ' + str(path))
+        return path
+
+    initialized = state / '.initialized-release'
+    check(not state.is_symlink() and not initialized.is_symlink() and initialized.is_file()
+          and initialized.read_text().strip() == release,
+          'instance configuration is missing or belongs to another release; restore matching state')
+    instances = state / 'instances'
+    check(not instances.is_symlink(), 'unsafe instances directory')
+    names = [INSTANCE_ROLES[role] for role in roles]
+    if 'control' in roles:
+        names.append('frontend')
+    for name in names:
+        instance = instances / name
+        conf = instance / 'conf'
+        for path in (instance, conf, instance / 'tmp', instance / 'logs'):
+            check(not path.is_symlink() and (not path.exists() or path.is_dir()), 'unsafe directory: ' + str(path))
+        filename = 'frontend.json' if name == 'frontend' else name + '.conf'
+        settings = json.loads(required(conf / filename).read_text())
+        check(isinstance(settings, dict) and settings, 'invalid instance configuration: ' + str(conf / filename))
+        if name == 'frontend':
+            password = required(conf / 'pg-password')
+            check(password.stat().st_mode & 0o777 == 0o600 and password.read_bytes().strip(),
+                  'missing or unsafe frontend password (expected 0600)')
+        elif name == 'metadata':
+            data = instance / 'data'
+            check(not data.is_symlink() and data.is_dir(), 'restore the Catalog data directory')
+            required(data / 'catalog.db')
+            required(data / 'warehouse.txt')
+        elif name == 'console':
+            seed = json.loads(required(conf / 'deployment.json').read_text())
+            check(seed['release'] == release, 'console configuration belongs to another release')
+
+
+def initialize_instances(config, node, release_path, state, roles, metadata_endpoint, release, manifest):
+    # Publish only a complete node. A retry never rewrites an existing PG
+    # password or initializes a replacement Catalog on top of old state.
+    if state.exists() or state.is_symlink():
+        check_instances(state, roles, release)
+        return
+    with tempfile.TemporaryDirectory(prefix='.initializing-', dir=state.parent) as name:
+        staging = Path(name)
+        staging.chmod(0o750)
+        os.chown(staging, config['uid'], config['uid'])
+        instances = staging / 'instances'
+        instances.mkdir()
+        os.chown(instances, config['uid'], config['uid'])
+        for container in roles:
+            role = INSTANCE_ROLES[container]
+            directory = staging / 'instances' / role / 'conf'
+            directory.mkdir(parents=True)
+            os.chown(directory.parent, config['uid'], config['uid'])
+            (directory / (role + '.conf')).write_text(
+                json.dumps(role_configuration(config, node, role, metadata_endpoint), indent=2) + '\n')
+            if role == 'console':
+                (directory / 'deployment.json').write_text(
+                    json.dumps(console_configuration(config, release, manifest), indent=2) + '\n')
+            os.chown(directory, config['uid'], config['uid'])
+            for path in directory.iterdir():
+                os.chown(path, config['uid'], config['uid'])
+        if 'control' in roles:
+            if 'catalog' in roles:
+                command(['docker', 'run', '--rm', '--network', 'host',
+                         *runtime_mounts(release_path, staging, config['uid']), node['image'],
+                         'python3', '/release/modules/application/runtime/start_role.py', 'metadata',
+                         '--instance-dir', '/state/instances/metadata', '--initialize-catalog'])
+            initialize_frontend(config, node, release_path, staging)
+        (staging / '.initialized-release').write_text(release + '\n')
+        check_instances(staging, roles, release)
+        staging.rename(state)
+
+
 def node_action(config, node, action, release, progress=None):
     root = Path(config['root']); control = node['host'] == config['control']
     console_port = config.get('console_port', DEFAULT_CONSOLE_PORT) if control else None
@@ -545,7 +638,7 @@ def node_action(config, node, action, release, progress=None):
     bundled_metadata = METADATA_BINARY in manifest['files']
     managed_catalog = control and catalog_port(config) is not None and bundled_metadata
     metadata_endpoint = catalog_endpoint(config, bundled_metadata)
-    if control and action in ('runtime', 'initialize', 'start', 'bind', 'verify') and catalog_port(config) is not None:
+    if control and action in ('runtime', 'initialize', 'check-start', 'start', 'bind', 'verify') and catalog_port(config) is not None:
         check(bundled_metadata, 'managed Catalog requires a bundle with lemo-metadata; prepare and pack again')
     if action in ('status', 'verify', 'progress') and 'modules/application/console/server.py' not in manifest['files']:
         console_port = None
@@ -598,36 +691,20 @@ except Exception as error:
         command(['docker', 'run', '--rm', '--read-only', '--network', 'none', '--user', str(config['uid']) + ':' + str(config['uid']), '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib', *mounts, node['image'], 'python3', '-c', code, str(config['uid']), config['pg_user'], manifest['machine']]); return
 
     state = root / 'state'
-    if action in ('initialize', 'start'):
+    if action in ('initialize', 'check-start', 'start'):
         for role in roles:
             name = container_name(config, role)
             check(subprocess.run(['docker', 'container', 'inspect', name], capture_output=True).returncode != 0,
                   'container already exists; inspect status instead: ' + name)
     if action == 'initialize':
         check('modules/application/runtime/start_role.py' in manifest['files'], 'role configuration requires a newly packed release')
-        check(not state.exists(), 'state already exists; refusing to initialize over it')
-        state.mkdir(mode=0o750)
-        os.chown(state, config['uid'], config['uid'])
-        for container in roles:
-            role = INSTANCE_ROLES[container]
-            directory = state / 'instances' / role / 'conf'
-            directory.mkdir(parents=True)
-            os.chown(directory.parent, config['uid'], config['uid'])
-            (directory / (role + '.conf')).write_text(
-                json.dumps(role_configuration(config, node, role, metadata_endpoint), indent=2) + '\n')
-        if control:
-            os.chown(state / 'instances', config['uid'], config['uid'])
-            initialize_frontend(config, node, release_path, state)
-        (state / '.initialized-release').write_text(release + '\n')
+        initialize_instances(config, node, release_path, state, roles, metadata_endpoint, release, manifest)
+        return
+    if action in ('check-start', 'start'):
+        check_instances(state, roles, release)
+    if action == 'check-start':
         return
     if action == 'start':
-        initialized = state / '.initialized-release'
-        check(initialized.is_file() and initialized.read_text().strip() == release,
-              'instance configuration is missing or belongs to another release; run initialize')
-        for container in roles:
-            role = INSTANCE_ROLES[container]
-            check((state / 'instances' / role / 'conf' / (role + '.conf')).is_file(),
-                  'missing instance configuration for ' + role)
         for role in roles:
             instance_role = INSTANCE_ROLES[role]
             runtime = ['docker', 'run', '-d', '--name', container_name(config, role),
@@ -645,6 +722,7 @@ except Exception as error:
                 if role == 'catalog':
                     list_catalogs(config, metadata_endpoint, 'catalog', wait=True)
                 if role == 'control':
+                    wait_master(config)
                     command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
                                    'start', frontend_path(config)))
             except (ValueError, OSError, subprocess.CalledProcessError):
@@ -814,11 +892,13 @@ def main():
             start = 'start console, then ' + start.removeprefix('start ')
         print(json.dumps({'configuration_sha256': identity(config), 'configuration': config, 'console_port': console_port,
                           'catalog_endpoint': catalog_endpoint(config, True),
-                          'order': ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes', 'initialize instance configuration and PG data', start, 'bootstrap PG and bind tables',
+                          'order': ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes', 'initialize instance configuration and managed Catalog; rebuild PG at start', start, 'bootstrap PG and bind tables',
                                     'verify Catalog, membership and PG/distributed smoke']}, indent=2)); return
     release = digest(args.bundle) if hasattr(args, 'bundle') else ''
     actions = (['preflight', 'stage', 'runtime', 'initialize', 'start', 'bind', 'verify'] if args.command == 'deploy' else
                ['runtime', 'start'] if args.command == 'start' else [args.command])
+    if 'start' in actions:
+        actions.insert(actions.index('start'), 'check-start')
     nodes = sorted(config['nodes'], key=lambda n: n['host'] != config['control'])
     console_port = config.get('console_port', DEFAULT_CONSOLE_PORT)
     for action in actions:

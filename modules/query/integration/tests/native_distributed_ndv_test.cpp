@@ -366,7 +366,15 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
 struct ServiceProcess {
     pid_t pid = -1;
     Endpoint start(const fs::path &root) {
-        return launch(root / "metadata.log", "metadata=", {metadata_binary, "127.0.0.1:0", (root / "warehouse").string()});
+        auto warehouse = (root / "warehouse").string();
+        std::string init = "init";
+        char *args[] = {metadata_binary.data(), init.data(), warehouse.data(), nullptr};
+        pid_t child;
+        int status = 0;
+        if (posix_spawn(&child, args[0], nullptr, nullptr, args, environ) ||
+            waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
+            throw std::runtime_error("NDV Catalog initialization failed");
+        return launch(root / "metadata.log", "metadata=", {metadata_binary, "127.0.0.1:0", warehouse});
     }
     Endpoint launch(const fs::path &log, const std::string &prefix, std::vector<std::string> command,
                     const std::string &experiment = {}) {

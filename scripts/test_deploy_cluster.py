@@ -274,17 +274,46 @@ class DeploymentContracts(unittest.TestCase):
                               'modules/application/runtime/start_role.py': deploy.digest(launcher)},
                     'machine': platform.machine(), 'source_commit': 'test-commit'}))
                 events = []
+                def execute(argv, input=None):
+                    events.append(argv)
+                    if '--initialize-catalog' in argv or 'init' in argv:
+                        mount = next(arg for arg in argv if str(arg).endswith(',dst=/state'))
+                        staging = Path(mount.split('src=')[1].split(',')[0])
+                        if '--initialize-catalog' in argv:
+                            data = staging / 'instances/metadata/data'
+                            data.mkdir()
+                            (data / 'catalog.db').write_bytes(b'fixture')
+                            (data / 'warehouse.txt').write_text('hdfs://fixture/root')
+                        else:
+                            conf = staging / 'instances/frontend/conf'
+                            conf.mkdir(parents=True)
+                            (conf / 'frontend.json').write_text('{"version":1}')
+                            (conf / 'pg-password').write_bytes(input)
+                            (conf / 'pg-password').chmod(0o600)
                 with patch.object(deploy.os, 'chown'), patch.object(deploy.os, 'fchown'), \
                      patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
-                     patch.object(deploy, 'command', side_effect=lambda argv, input=None: events.append(argv)), \
+                     patch.object(deploy, 'command', side_effect=execute), \
+                     patch.object(deploy, 'wait_master', side_effect=lambda _: events.append('master-ready')), \
                      patch.object(deploy, 'list_catalogs', side_effect=lambda *args, **kwargs: events.append('catalog-ready')), \
                      patch.object(deploy, 'console_ready', side_effect=lambda port, name, release: events.append(port)):
                     deploy.node_action(config, config['nodes'][0], 'initialize', 'a')
-                    init, = events
+                    catalog_init, init = events
+                    self.assertIn('--initialize-catalog', catalog_init)
+                    deploy.node_action(config, config['nodes'][0], 'initialize', 'a')
+                    self.assertEqual(len(events), 2, 'retry must preserve the initialized Catalog and PG password')
                     self.assertIn('init', init)
                     self.assertEqual(init[init.index('--frontend-pg-listen-address')+1], config['control'])
                     self.assertEqual(init[-4:], ['--frontend-pg-allowed-host-network', 'samehost', '--frontend-pg-allowed-host-network', 'samenet'])
                     events.clear()
+                    instances = root / 'state/instances'
+                    for required in ('worker/conf/worker.conf', 'frontend/conf/pg-password',
+                                     'frontend/conf/frontend.json', 'metadata/data/catalog.db'):
+                        path = instances / required
+                        path.rename(root / 'missing')
+                        with self.assertRaisesRegex(ValueError, 'missing or unsafe instance file'):
+                            deploy.node_action(config, config['nodes'][0], 'start', 'a')
+                        self.assertFalse(events)
+                        (root / 'missing').rename(path)
                     deploy.node_action(config, config['nodes'][0], 'start', 'a')
                 endpoint = f'{config["control"]}:{deploy.catalog_port(config)}'
 
@@ -300,7 +329,8 @@ class DeploymentContracts(unittest.TestCase):
                     self.assertEqual((status['phase'], status['commit'], len(status['workers'])), ('start', 'test-commit', 3))
                 else:
                     self.assertFalse((root / 'state/instances/console/tmp/console-deployment.json').exists())
-                catalog, ready, master, pg, worker = events
+                catalog, ready, master, master_ready, pg, worker = events
+                self.assertEqual(master_ready, 'master-ready')
                 for role in (catalog,master,worker):
                     self.assertIn('max-size=20m',role)
                     self.assertIn('max-file=2',role)
@@ -317,6 +347,24 @@ class DeploymentContracts(unittest.TestCase):
                 if enabled:
                     self.assertEqual(read('console')['console_workspace_directory'], '/state/instances/console/tmp')
                 self.assertEqual(read('worker')['worker_slots'], config['nodes'][0]['slots'])
+
+    def test_failed_node_initialization_does_not_publish_partial_state(self):
+        config = self.config()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy.os, 'chown'), \
+             patch.object(deploy, 'command', side_effect=RuntimeError('initialization interrupted')):
+            state = Path(tmp) / 'state'
+            with self.assertRaisesRegex(RuntimeError, 'initialization interrupted'):
+                deploy.initialize_instances(config, config['nodes'][0], Path('/release'), state,
+                                            ['catalog', 'control', 'worker'], 'catalog:1', 'a', {})
+            self.assertFalse(state.exists())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_wait_for_master_retries_readiness_before_pg_restore(self):
+        with patch.object(deploy, 'output', side_effect=[subprocess.CalledProcessError(1, 'probe'), 'ready']) as probe, \
+             patch.object(deploy.time, 'sleep'):
+            deploy.wait_master(self.config())
+            self.assertEqual(probe.call_count, 2)
+            self.assertIn('cluster-members', probe.call_args.args[0])
 
     def test_remote_driver_has_no_checkout_import_dependency(self):
         config=self.config(); node=config['nodes'][0]
@@ -522,6 +570,20 @@ class DeploymentContracts(unittest.TestCase):
              patch.object(deploy, 'stage'), patch.object(deploy, 'remote', side_effect=remote), \
              patch.object(sys, 'argv', ['deploy_cluster.py', 'deploy', '--config', 'unused', '--bundle', bundle.name]):
             with self.assertRaisesRegex(ValueError, 'missing library'):
+                deploy.main()
+        self.assertFalse(any(action == 'start' for action, _ in seen))
+
+    def test_deploy_checks_all_instances_before_any_start(self):
+        config = self.config(); seen = []
+        def remote(config, node, action, release):
+            seen.append((action, node['host']))
+            if action == 'check-start' and node['host'] == config['nodes'][1]['host']:
+                raise ValueError('missing worker configuration')
+        with tempfile.NamedTemporaryFile() as bundle, \
+             patch.object(deploy, 'load_config', return_value=config), \
+             patch.object(deploy, 'stage'), patch.object(deploy, 'remote', side_effect=remote), \
+             patch.object(sys, 'argv', ['deploy_cluster.py', 'deploy', '--config', 'unused', '--bundle', bundle.name]):
+            with self.assertRaisesRegex(ValueError, 'missing worker configuration'):
                 deploy.main()
         self.assertFalse(any(action == 'start' for action, _ in seen))
 

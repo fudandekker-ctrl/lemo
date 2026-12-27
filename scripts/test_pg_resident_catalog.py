@@ -248,6 +248,7 @@ def main():
                 {'amount':20,'key':2,'label':'two'}, {'amount':60,'key':6,'label':'six'}],schema=arrow))
         first_uri=table.metadata_location
         timing_phase('catalog_start')
+        subprocess.run([args.metadata.resolve(), 'init', root / 'catalog'], check=True, timeout=30)
         catalog=start([args.metadata.resolve(),'127.0.0.1:0',root/'catalog'],'metadata')
         def commit(request, revision, uri, source=table, name='sales.orders'):
             from urllib.parse import unquote, urlsplit

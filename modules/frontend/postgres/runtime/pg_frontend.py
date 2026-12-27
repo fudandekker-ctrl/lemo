@@ -70,6 +70,8 @@ def password_environment(args):
     return environment
 def load(root):
     path = root/'conf/frontend.json'
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError('missing or unsafe frontend configuration: ' + str(path))
     config=json.loads(path.read_text())
     if config['version']!=1:raise ValueError('unsupported frontend deployment metadata')
     if config.get('portal_abi')!=2:raise ValueError('Old execution-path deployment; initialize a new Portal frontend directory')
@@ -182,7 +184,10 @@ def main():
         inputs=normalize_arguments('frontend', sys.argv[1:])
     except ValueError as error:
         parser.error(str(error))
-    args=parser.parse_args(inputs);root=args.root.resolve()
+    args=parser.parse_args(inputs)
+    if args.root.is_symlink():
+        raise ValueError('unsafe frontend instance directory')
+    root=args.root.resolve()
     if args.command=='init':
         default_socket = root/'tmp/socket'
         socket = (args.socket_dir or default_socket).resolve()
@@ -211,6 +216,11 @@ def main():
         print('Initialized resident frontend:',root)
         return
     config=load(root);ctl=Path(config['install'])/'bin/pg_ctl'
+    if args.command == 'start':
+        password = root/'conf/pg-password'
+        if (password.is_symlink() or not password.is_file() or password.stat().st_uid != os.getuid()
+                or password.stat().st_mode & 0o777 != 0o600 or not password.read_bytes().strip()):
+            raise ValueError('missing or unsafe frontend conf/pg-password (expected owner mode 0600)')
     if (root/'tmp').is_symlink() or (root/'logs').is_symlink():
         raise ValueError('unsafe frontend runtime directory')
     root = root/'tmp'

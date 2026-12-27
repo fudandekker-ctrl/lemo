@@ -33,7 +33,6 @@
 | 慢目录描述和同表等待对 RPC 容量的影响 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 受管内表 V1 的恢复、长期验证及扩展待办 | [内表后续项](../design/managed-tables.md#managed-iceberg-v1-followups) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
-| local/cluster 来源准入策略的剩余范围 | [master 结果存储](../design/master.md#result-storage-modes) |
 | 共享输入读取执行器的剩余成本与生产验证 | [Shuffle 输入准备](../design/worker.md#shuffle-prefetch-thread-creation) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |

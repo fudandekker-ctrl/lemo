@@ -149,6 +149,10 @@ class StageContracts(unittest.TestCase):
                 deployment.site, deployment.directory, deployment.base = site, root, '/work'
                 deployment.remote, deployment.launch = Mock(), Mock()
                 deployment.run_id = 'fixture'
+                deployment.owned = ['catalog-init']
+                deployment.launch.return_value = 'catalog-init'
+                deployment.docker = Mock(return_value='0')
+                deployment.cleanup = Mock(return_value=True)
                 deployment.start_compute(config, [], {}, site['hdfs_dataset'])
                 def environment(instance, role):
                     if instance == 'control':

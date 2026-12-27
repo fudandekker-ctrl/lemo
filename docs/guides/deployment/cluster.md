@@ -40,10 +40,12 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 
 默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，共享同一套元信息服务、表模型和初始化逻辑。standalone 将这两个角色组装在同一进程中，仅允许同一状态根运行一个实例；Worker 和 frontend 仍按原入口启动。
 
-先通过正式入口准备宿主，再使用独立状态目录：
+先按[远端结果存储](#远端结果存储)配置环境，通过正式入口准备宿主，再使用独立状态目录。
 
 ```bash
 python3 scripts/prepare_dev.py --standalone-host
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+./.deps/test-runner/metadata-build/lemo-metadata init runs/standalone/metastore
 build/standalone-host/lemo standalone 127.0.0.1:30300 runs/standalone \
   --master-metadata-endpoint 127.0.0.1:30301 \
   --master-frontend-role postgres \
@@ -81,6 +83,8 @@ S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+./.deps/test-runner/metadata-build/lemo-metadata init runs/metastore
 ./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/metastore
 # 另一个终端：
 ./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --master-metadata-endpoint 127.0.0.1:19093 --master-internal-table orders=local.default.orders --master-frontend-role "$USER"

@@ -59,6 +59,7 @@ class Fixture:
         from hdfs_fixture import HdfsFixture
         self.hdfs = HdfsFixture(self.root/'hdfs')
         self.environment.update(self.hdfs.storage_environment(), LEMO_STORAGE_RESULT_ROOT_URI='hdfs://warehouse/console-results')
+        self.run([self.args.metadata, 'init', self.root / 'catalog'])
         a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
         schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])

@@ -9,6 +9,28 @@ import threading
 import urllib.parse
 
 
+def fixture_path(root, uri):
+    parsed = urllib.parse.urlsplit(uri)
+    assert parsed.scheme == 'hdfs' and parsed.netloc == 'warehouse'
+    relative = Path(parsed.path.lstrip('/'))
+    assert '..' not in relative.parts
+    return root / relative
+
+
+def configure_hdfs_oracle(resolve):
+    from pyiceberg.io.pyarrow import PyArrowFileIO
+    original_parse = PyArrowFileIO.parse_location
+
+    def parse_location(uri, properties={}):
+        if uri.startswith('hdfs://'):
+            return 'file', '', str(resolve(uri))
+        return original_parse(uri, properties)
+
+    # Only the test transport mapping changes; PyIceberg parses the actual
+    # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
+    PyArrowFileIO.parse_location = staticmethod(parse_location)
+
+
 class HdfsFixture:
     def __init__(self, root):
         self.root = Path(root)
@@ -171,9 +193,7 @@ class HdfsFixture:
         return uri
 
     def path(self, uri):
-        parsed = urllib.parse.urlsplit(uri)
-        assert parsed.scheme == 'hdfs' and parsed.netloc == 'warehouse'
-        return self.root / parsed.path.lstrip('/')
+        return fixture_path(self.root, uri)
 
     def close(self):
         self.create_release.set()

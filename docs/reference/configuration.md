@@ -92,6 +92,7 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 lemo master HOST:PORT ROOT [选项]
 lemo worker MASTER HOST:PORT ROOT [选项]
 lemo frontend pg init|start|bootstrap|stop|status|bind ROOT [选项]
+lemo-metadata init ROOT
 lemo-metadata HOST:PORT ROOT
 ```
 
@@ -305,7 +306,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役）或无旧名的现行设置 | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_METADATA_WAREHOUSE` | `metadata_warehouse_uri` | local 默认服务 ROOT，cluster 重启仍须提供原 URI，与 data/warehouse.txt 一致 | warehouse 位置；已有目录与配置须一致 |
+| `LEMO_METADATA_WAREHOUSE` | `metadata_warehouse_uri` | 初始化和启动时均须设置相同的 `hdfs://` 或 `s3://` URI，与 `data/warehouse.txt` 一致 | warehouse 位置；已有目录与配置须一致 |
 | `LEMO_METADATA_ICEBERG_REST_ENDPOINT`（无旧名） | `metadata_iceberg_rest_endpoint` | 使用 `iceberg-rest` 时必填 | [REST 服务根地址](../guides/tables/external-catalog.md#rest-与固定发布)，由 metastore 追加 `/v1` |
 | `LEMO_METADATA_ICEBERG_REST_TOKEN_FILE`（无旧名） | `metadata_iceberg_rest_token_file` | 可选文件路径 | [REST 读取器](../../modules/catalog/metastore/src/iceberg/rest_reader.hpp)使用首行作为 Bearer token，要求非空且不超过 16384 字节 |
 | `LEMO_METADATA_HDFS_LEASE_CLIENT` | `metadata_hdfs_lease_client_path` | 未设置 | 维护用 Hadoop hdfs 可执行文件绝对路径；需 RPC 地址 |
@@ -362,7 +363,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--master` | `frontend_pg_master_endpoint` | init 必填 | PG 连接的 Master |
 | `--port` | `frontend_pg_port` | init 默认 55432；1..65535 | PG 端口 |
 | `--listen` | `frontend_pg_listen_address` | init 默认 127.0.0.1 | PG TCP 监听地址 |
-| `--socket-dir` | `frontend_pg_socket_directory` | init 默认 cluster 使用实例下的 `tmp/socket`，local 根据部署路径摘要生成 `/tmp/lemo-pg-*` | Unix socket 目录 |
+| `--socket-dir` | `frontend_pg_socket_directory` | 默认使用实例下的 `tmp/socket` | Unix socket 目录 |
 | `--allow-host` | `frontend_pg_allowed_host_network` | init 默认空，可重复；CIDR/samehost/samenet | 额外 SCRAM 客户端网络 |
 | `--user` | `frontend_pg_user` | init 默认 OS 用户名 | PG 数据库角色，不切换 OS 用户 |
 | `--password-file` | `frontend_pg_password_file` | init 必填；其他管理子命令可选 | 单行密码文件；凭据不写入参数清单 |
@@ -402,7 +403,9 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 
 Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS、仓库与结果字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
 
-`start_role.py --instance-dir` 默认使用当前目录。单角色启动读取 `conf/<role>.conf`，cluster 写入 `tmp/<role>.startup.json`，local 写入 `<role>.startup.json`。快照只包含角色字段，不含 `options` 和 `environment`。使用 `common` 时，可在父目录下分别提供 `master/conf/master.conf` 和 `metadata/conf/metadata.conf`，也兼容同一目录下的 `conf/master.conf` 和 `conf/metadata.conf`，两者的元信息端点必须一致。
+`start_role.py ROLE --instance-dir ROOT` 省略实例目录时使用当前目录。单角色读取 `conf/<role>.conf`，向 `tmp/<role>.startup.json` 发布启动快照，只包含角色字段，不含 `options` 和 `environment`。`common` 从父目录下的 `master/conf/master.conf` 和 `metadata/conf/metadata.conf` 分别读取配置，两者的元信息端点必须一致。
+
+首次创建 Catalog 使用 `lemo-metadata init ROOT`，或使用 `start_role.py metadata --instance-dir ROOT --initialize-catalog` 读取角色配置，在 `metadata_state_directory` 初始化后退出。普通启动不补建数据库，详见[新部署与换盘](../guides/deployment/script.md#新部署与换盘)。
 
 `master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 

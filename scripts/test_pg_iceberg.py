@@ -326,21 +326,8 @@ OVERWRITE_CASES = (
     'cow_update_publication_and_restart',
 )
 
-def configure_hdfs_oracle(fixture):
-    from pyiceberg.io.pyarrow import PyArrowFileIO
-    original_parse = PyArrowFileIO.parse_location
-
-    def parse_location(uri, properties={}):
-        if uri.startswith('hdfs://'):
-            return 'file', '', str(fixture.path(uri))
-        return original_parse(uri, properties)
-
-    # Only the test transport mapping changes; PyIceberg parses the actual
-    # unchanged standard metadata/Avro and Parquet with canonical HDFS URIs.
-    PyArrowFileIO.parse_location = staticmethod(parse_location)
-
-
 def main():
+    from hdfs_fixture import configure_hdfs_oracle
     shared_rejections = '--shared-ddl-admission' in sys.argv
     shared_reads = '--shared-read-cases' in sys.argv
     if shared_reads:
@@ -562,7 +549,7 @@ def main():
         return p.stdout
 
     def start(args, label, env=None):
-        if label == 'metadata':
+        if args[0] == metadata:
             assert args[2].name == 'data'
             args = [*args[:2], args[2].parent]
         log = (root / f'{label}-{len(children)}.log').open('w')
@@ -915,7 +902,7 @@ def main():
 
     try:
         if not overlap_startup:
-            configure_hdfs_oracle(fixture)
+            configure_hdfs_oracle(fixture.path)
         if tpcds_nightly:
             from tpcds_managed_nightly import execute_nightly, execute_pruning_suite, prepare_nightly, prepare_pruning_suite
             if pruning_suite:
@@ -935,12 +922,13 @@ def main():
             else:
                 experiment = prepare(root)
             faults['tpcds_reads'] = []
-        if fixture:
-            store = store / 'data'
-            wrong = dict(child_env, LEMO_STORAGE_HDFS_AUTHORITY='wrong-authority')
-            result = subprocess.run([str(metadata), '127.0.0.1:0', str(store.parent)], env=wrong, capture_output=True, timeout=20)
-            assert result.returncode != 0, 'invalid first-boot HDFS configuration accepted'
-            # Correcting an unsuccessful first boot must work in the same ROOT.
+        if store.parent == root:
+            if fixture:
+                wrong = dict(child_env, LEMO_STORAGE_HDFS_AUTHORITY='wrong-authority')
+                result = subprocess.run([metadata, 'init', store], env=wrong, capture_output=True, timeout=20)
+                assert result.returncode != 0 and not (store / 'data/catalog.db').exists()
+            subprocess.run([metadata, 'init', store], env=child_env, check=True, timeout=30)
+        store = store / 'data'
         timings.switch('metadata_start')
         service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', child_env)
         timings.switch('data_preparation')
@@ -1354,7 +1342,7 @@ def main():
                 initialized = executor.submit(initialize_frontend)
                 start_workers()
                 from pyiceberg.table import StaticTable
-                configure_hdfs_oracle(fixture)
+                configure_hdfs_oracle(fixture.path)
                 initialized.result()
         else:
             start_workers()
@@ -3389,6 +3377,15 @@ def main():
                 process.wait(timeout=10)
             for folder in ['master', *(f'worker-{n}' for n in range(len(workers)))]:
                 (root / folder).rename(root / ('retired-' + folder))
+            # Stop the last owner before discarding all disposable directories.
+            proxy.connection.close()
+            service.kill()
+            service.wait(timeout=10)
+            (store.parent / 'tmp').rename(root / 'retired-metadata-tmp')
+            service, recovered = start([metadata, endpoint, store], 'metadata', child_env)
+            assert recovered == endpoint and (store.parent / 'tmp/endpoint').is_file()
+            proxy.connection = channel(endpoint)
+            grpc.channel_ready_future(proxy.connection).result(timeout=5)
             coordinator_args[2] = master_ep
             from grpc_transport import message_class, method_descriptor
             faults['restore_pages'] = []
@@ -3406,8 +3403,10 @@ def main():
                 try:
                     assert entered.wait(12), 'Master never reached result recovery'
                     with channel(master_ep) as connection:
-                        for method in ('QueryStatus','WaitQuery','ReleaseQuery','FetchBatch'):
-                            request = message_class(method_descriptor('Cluster',method).input_type)(request_id=query_id)
+                        for method in ('Members','QueryStatus','WaitQuery','ReleaseQuery','FetchBatch'):
+                            request = message_class(method_descriptor('Cluster', method).input_type)()
+                            if method != 'Members':
+                                request.request_id = query_id
                             try:
                                 metadata_rpc(connection,'Cluster',method,request,timeout=2)
                             except grpc.RpcError as error:
@@ -3442,6 +3441,11 @@ def main():
             saved_revision = (store/'frontend/current').read_bytes()
             password = frontend/'conf/pg-password'
             original = password.read_bytes()
+            password.chmod(0o644)
+            insecure = subprocess.run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py',
+                                       'start', frontend], capture_output=True, text=True, timeout=10)
+            assert insecure.returncode and '0600' in insecure.stderr and not (frontend / 'tmp').exists()
+            password.chmod(0o600)
             password.write_bytes(b'wrong-cluster-key\n')
             failed_start = subprocess.run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py',
                                            'start', frontend], capture_output=True, text=True, timeout=45)

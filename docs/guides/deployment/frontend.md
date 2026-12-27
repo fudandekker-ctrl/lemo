@@ -11,9 +11,11 @@ PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06
 
 本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。本例用 Parquet 初始化内表，已有符合示例 Schema 的内表时可跳过导入。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录以非 root 用户执行。
 
-在不同终端依次启动 metastore 和 master。
+各终端先按[远端结果存储](cluster.md#远端结果存储)设置相同的仓库和存储环境，再依次启动 metastore 和 master。
 
 ```sh
+# 仅首次创建新 Catalog 时执行下一行，重启时跳过
+./.deps/test-runner/metadata-build/lemo-metadata init runs/metastore
 ./.deps/test-runner/metadata-build/lemo-metadata 127.0.0.1:19093 runs/metastore
 # 在另一终端启动 Master：
 ./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-metadata-endpoint 127.0.0.1:19093 --master-internal-table orders=local.default.orders --master-frontend-role "$(id -un)"

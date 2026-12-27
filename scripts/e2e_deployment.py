@@ -50,6 +50,7 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
                 expected = -signal.SIGTERM if process.args[0] == str(metadata) else 0
                 assert process.wait(timeout=30) == expected
     try:
+        subprocess.run([metadata, 'init', root / 'state/metastore'], check=True, timeout=30)
         master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', '--master-metadata-endpoint', fixed, *settings)
         standalone_pid = children[0].pid
         log = root / 'coordinator-0.log'
@@ -135,6 +136,8 @@ def test_common_control_supervisor(e2e_command, request, monkeypatch):
     hdfs = storage(root, request, monkeypatch)
     children = []
     try:
+        subprocess.run([sys.executable, runtime / 'start_role.py', 'metadata', '--instance-dir',
+                        instance / 'metadata', '--initialize-catalog'], check=True, timeout=30)
         master = start(sys.executable, root, children, 'coordinator', runtime / 'start_role.py', 'common',
                        '--instance-dir', instance)
         supervisor = children[0]
@@ -195,7 +198,38 @@ def test_common_empty_namespace(e2e_command, request, monkeypatch):
         return result.stdout.strip()
 
     try:
+        instance = root / 'metadata'
+        data = instance / 'data'
+        def rejected(action, message):
+            result = subprocess.run([metadata, action, instance], capture_output=True, text=True, timeout=10)
+            assert result.returncode != 0 and message in result.stderr, result
+
+        rejected('127.0.0.1:0', 'Catalog data directory')
+        assert not data.exists()
+        subprocess.run([metadata, 'init', instance], check=True, timeout=30)
+        db = data / 'catalog.db'
+        original = db.read_bytes()
+        rejected('init', 'empty data directory')
+        data.rename(root / 'saved-data')
+        rejected('127.0.0.1:0', 'Catalog data directory')
+        assert not data.exists()
+        data.symlink_to(root / 'saved-data')
+        rejected('127.0.0.1:0', 'Catalog data directory')
+        data.unlink()
+        (root / 'saved-data').rename(data)
+        for name in ('catalog.db', 'warehouse.txt'):
+            (data / name).rename(root / name)
+            rejected('127.0.0.1:0', 'Catalog data/' + name)
+            assert not (data / name).exists()
+            (root / name).rename(data / name)
+        assert db.read_bytes() == original
+        (instance / 'tmp').rename(root / 'old-tmp')
+        (instance / 'tmp').symlink_to(root / 'old-tmp')
+        rejected('127.0.0.1:0', 'writable role directory')
+        (instance / 'tmp').unlink()
         catalog = launch('metadata', 'metadata', '127.0.0.1:0')
+        for name in ('warehouse-cache', 'maintenance-cache'):
+            assert (instance / 'tmp' / name).is_dir()
         master = launch('master', 'coordinator', catalog)
         config['master_port'] = int(master.rsplit(':', 1)[1])
         worker = launch('worker', 'worker')
@@ -229,6 +263,7 @@ def test_common_file_import(e2e_command, request, monkeypatch):
     try:
         warehouse = root / 'warehouse'
         warehouse.mkdir()
+        subprocess.run([metadata, 'init', warehouse], check=True, timeout=30)
         catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
         command('metadata-namespace', catalog, 'create', 'local', 'default', 'create-default')
         master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'master',
@@ -290,13 +325,15 @@ pq.write_table(pa.Table.from_pydict({'k':[1,2,None,4],'s':['a',None,'bbbb','c']}
         _, native_metadata = describe_table_head(binary,catalog,'local.default.preserved')
         inspected = subprocess.run([str(data_python), '-c',
             "import json,sys,hashlib; from pyiceberg.table import StaticTable; import pyarrow.parquet as pq; "
-            "from urllib.parse import urlsplit,unquote; from pathlib import Path; "
+            "from pathlib import Path; sys.path.insert(0,sys.argv[2]); "
+            "from hdfs_fixture import fixture_path,configure_hdfs_oracle; "
+            "resolve=lambda uri:fixture_path(Path(sys.argv[3]),uri); configure_hdfs_oracle(resolve); "
             "f=list(StaticTable.from_metadata(sys.argv[1]).scan().plan_files()); assert len(f)==1; "
-            "p=Path(unquote(urlsplit(f[0].file.file_path).path)); m=pq.read_metadata(p); "
+            "p=resolve(f[0].file.file_path); m=pq.read_metadata(p); "
             "assert m.num_rows==4 and m.num_row_groups==2; "
             "assert all(m.row_group(i).column(0).statistics is None for i in range(2)); "
-            "print(json.dumps({'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'path':str(p)}))", native_metadata],
-            check=True,capture_output=True,text=True,timeout=30)
+            "print(json.dumps({'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'path':str(p)}))", native_metadata,
+            Path(__file__).parent, hdfs.root], check=True,capture_output=True,text=True,timeout=30)
         actual = json.loads(inspected.stdout)
         assert actual['sha256'] == original_hash and Path(actual['path']) != preserved, actual
         no_ids = root / 'preserved-no-ids.parquet'

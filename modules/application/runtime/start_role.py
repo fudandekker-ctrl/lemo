@@ -88,10 +88,29 @@ def launch_spec(role, config, release=RELEASE):
     return args, env
 
 
+def read_config(instance, role):
+    path = instance / 'conf' / (role + '.conf')
+    if instance.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError('missing or unsafe role configuration: ' + str(path))
+    return normalize_fields(role, json.loads(path.read_text()))
+
+
+def publish_snapshot(path, value):
+    pending = path.with_name('.' + path.name + '.pending')
+    pending.unlink(missing_ok=True)
+    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+        try:
+            json.dump(value, stream)
+            stream.flush()
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 def supervise_common(instance, release=RELEASE):
     """Run distinct metadata/Master processes within one control resource budget."""
-    metadata = normalize_fields('metadata', json.loads((instance / 'metadata' / 'conf/metadata.conf').read_text()))
-    master = normalize_fields('master', json.loads((instance / 'master' / 'conf/master.conf').read_text()))
+    metadata = read_config(instance / 'metadata', 'metadata')
+    master = read_config(instance / 'master', 'master')
     launch_spec('metadata', metadata, release)
     launch_spec('master', master, release)
     if master['master_metadata_endpoint'] != metadata['metadata_listen_endpoint']:
@@ -150,15 +169,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=('master', 'worker', 'metadata', 'console', 'common'))
     parser.add_argument('--instance-dir', type=Path, default=Path.cwd())
+    parser.add_argument('--initialize-catalog', action='store_true',
+                        help='Initialize an empty metadata instance and exit without listening')
     args = parser.parse_args()
+    if args.initialize_catalog and args.role != 'metadata':
+        parser.error('--initialize-catalog requires the metadata role')
     path = args.instance_dir / 'conf' / (args.role + '.conf')
     try:
         if args.role == 'common':
             supervise_common(args.instance_dir)
             return
-        config = json.loads(path.read_text())
+        config = read_config(args.instance_dir, args.role)
         argv, environment = launch_spec(args.role, config)
-        config = normalize_fields(args.role, config)
+        validate_environment(os.environ)
+        if args.initialize_catalog:
+            os.execve(argv[0], [argv[0], 'init', argv[2]], {**os.environ, **environment})
         # Publish only the role fields, never arbitrary environment settings.
         runtime = args.instance_dir / 'tmp'
         if runtime.is_symlink():
@@ -168,18 +193,20 @@ def main():
         guard = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(guard, fcntl.LOCK_EX)
-            temporary = runtime / ('.' + snapshot.name + '.pending')
-            temporary.unlink(missing_ok=True)  # Interrupted publication for this role.
-            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
-                try:
-                    json.dump({key: config[key] for key in ROLE_FIELDS[args.role] if key in config}, stream)
-                    stream.flush()
-                    temporary.replace(snapshot)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            publish_snapshot(snapshot, {key: config[key] for key in ROLE_FIELDS[args.role] if key in config})
+            if args.role == 'console':
+                status = runtime / 'console-deployment.json'
+                seed = path.parent / 'deployment.json'
+                if status.is_symlink() or seed.is_symlink():
+                    raise ValueError('unsafe console deployment path')
+                if not status.exists() and seed.is_file():
+                    # Preserve live deployment progress. Never claim that a
+                    # previous verify succeeded after losing the status file.
+                    info = json.loads(seed.read_text())
+                    publish_snapshot(status, dict(info, phase='restarted', host=None, failed=False,
+                                                  check=None, updated_at=time.time()))
         finally:
             os.close(guard)
-        validate_environment(os.environ)
         os.execve(argv[0], argv, {**os.environ, **environment})
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
         parser.exit(1, f'{path}: {error}\n')

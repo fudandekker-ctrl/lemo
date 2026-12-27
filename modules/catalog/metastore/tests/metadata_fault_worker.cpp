@@ -26,13 +26,27 @@ int main(int argc, char **argv) {
             throw std::runtime_error("fault worker ROOT before|after|conflict");
         const std::string mode = argv[2];
         const auto root = std::filesystem::absolute(argv[1]);
-        bool injected = false;
-        lemo::metadata::ServiceFixture service(root, [&](bool committed) {
-            if (mode != "conflict") {
+        auto serve = [](lemo::metadata::Service &service, const std::filesystem::path &scratch) {
+            lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", scratch);
+            service.install_rpc(server);
+            server.start();
+            std::cout << "metadata=" << server.endpoint().str() << std::endl;
+            server.wait();
+        };
+        if (mode == "before" || mode == "after") {
+            // Crash at the production publication boundary with the same
+            // warehouse binding and persistent state as the restarted service.
+            lemo::metadata::Service service(root, [&](bool committed) {
                 if (committed == (mode == "after"))
                     _exit(74);
-                return;
-            }
+            });
+            serve(service, root / "tmp");
+            return 0;
+        }
+        if (mode != "conflict")
+            throw std::runtime_error("invalid fault worker mode");
+        bool injected = false;
+        lemo::metadata::ServiceFixture service(root, [&](bool committed) {
             if (committed || injected)
                 return;
             injected = true;
@@ -61,11 +75,7 @@ int main(int argc, char **argv) {
             take(properties->Commit());
             std::cerr << "injected real concurrent SqlCatalog property commit\n";
         });
-        lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
-        service.install_rpc(server);
-        server.start();
-        std::cout << "metadata=" << server.endpoint().str() << std::endl;
-        server.wait();
+        serve(service, root);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

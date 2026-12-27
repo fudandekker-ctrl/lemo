@@ -101,13 +101,13 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="iceberg-read-fixtures"></a>
 本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。
 
-模拟 HDFS 的 `pg_hdfs_iceberg --case hdfs_result_disk_replacement` 更换 Master、两个 Worker 和 PG 的本地目录后按原 ID 导出。代理把恢复页长限制为一条，先向 Master 返回重复游标并要求启动失败，再重启并逐项核对 Master 和 Worker 的清单。同时检查实例目录、PG 日志回收和符号链接保护。PG 只复制 conf，先用错误密钥确认无法覆盖 Catalog，再验证角色继承、跨角色列授权、默认权限、函数撤权、视图依赖和自引用拒绝、初始化锁和中断清理、回滚、已提交数据、写入和 DDL 回执。另暂停结果清单恢复和 PG 投影发布，检查直接 RPC 门禁与 DDL 确认顺序。`publication_receipt_without_manifest` 覆盖终态交接压缩后原回执确认，Begin、Seal 和 Commit 中断场景覆盖未决记录保护。模拟 HDFS 的 create_published_restart_recovery 与 add_column_recover_after_frontend_restart 还会重建 PGDATA。 `pg_hdfs_iceberg_auto_rewrite_worker_proof` 核对保护端口占用、复制身份和注册前退出。 `deployment_common_s3_warehouse` 用 S3 夹具验证换盘重开与到期清理。
+模拟 HDFS 的 `pg_hdfs_iceberg --case hdfs_result_disk_replacement` 停掉 Catalog 并保留 `data/`、移除 `tmp/`，更换 Master、两个 Worker 和 PG 的本地目录后按原 ID 导出。代理把恢复页长限制为一条，先向 Master 返回重复游标并要求启动失败，再重启并逐项核对 Master 和 Worker 的清单。同时检查实例目录、PG 日志回收和符号链接保护。PG 只复制 conf，检查错误的密码文件权限被拒绝，再用错误密钥确认无法覆盖 Catalog，再验证角色继承、跨角色列授权、默认权限、函数撤权、视图依赖和自引用拒绝、初始化锁和中断清理、回滚、已提交数据、写入和 DDL 回执。另暂停结果清单恢复和 PG 投影发布，检查成员查询和结果 RPC 的恢复门禁与 DDL 确认顺序。`publication_receipt_without_manifest` 覆盖终态交接压缩后原回执确认，Begin、Seal 和 Commit 中断场景覆盖未决记录保护。模拟 HDFS 的 create_published_restart_recovery 与 add_column_recover_after_frontend_restart 还会重建 PGDATA。 `pg_hdfs_iceberg_auto_rewrite_worker_proof` 核对保护端口占用、复制身份和注册前退出。 `deployment_common_s3_warehouse` 用 S3 夹具验证换盘重开与到期清理。
 
 模拟 HDFS 的 `pg_hdfs_iceberg_auto_rewrite_unsealed` 在文件创建中暂停 Worker，移走 Master 目录，逆序排列预览。要求旧参与者退出前保留读取保护及原操作，退出后放弃未封存操作并只发布一次替代合并。
 
 模拟 HDFS 的 `pg_hdfs_iceberg_auto_rewrite_mode_recovery` 在封存后杀停 Master，移走原目录，用相同服务地址和新目录从 Catalog 恢复。重放响应丢失后再次重启，要求原操作只发布一次且追加数据保留。
 
-本地模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
+原 Master 实例目录下的模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
 
 本地和模拟 HDFS 的七个具名 identity 分区 DDL 用例各自独立启动，只绑定 `business.input`，保留空写入、分批追加和 `dates` 下的分区校验。它们不准备无关的 `orders`、`sql_created` 和 `sql_created_peer`。
 
@@ -563,7 +563,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 本地 TPC-DS 功能观测
 
-`python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（默认 SF 0.01、单机双 Worker、AQE 默认开启）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
+`python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（默认 SF 0.01、单机双 Worker、AQE 默认开启，输入、仓库和结果使用本次运行独占的模拟 WebHDFS）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
 
 本地 `LEMO_TPCDS_SCALE` 接受 `0.01`（默认）或 `10`。SF10 默认沿用大规模查询的 300 秒语句、任务执行及接纳预算和 360 秒前端 RPC 预算，记录为扩展超时诊断，不作为 60 秒基线。规模记录在观测报告和数据清单中。若 DuckDB 扩展的原版 SQL 摘要与仓库固定清单不一致，生成数据时通过 `LEMO_TPCDS_QUERIES` 指向已验证的全套 99 条原文。在同一规模下复用首轮数据目录以比较开关。本机每张源表使用一个输入 Parquet 文件，导入受管表时指定 16 个分区。单机双 Worker 的观测不代表远端 HDFS nightly。
 
@@ -763,7 +763,7 @@ nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `pr
 
 打包时用站点 JDK 的 `javac` 和已核验的 Spark JAR 中的 Hadoop API 编译 `scripts/nightly/HdfsVerify.java`，随 `full-runner.jar` 发布。安装阶段先核验包内文件和 JAR 摘要。HDFS 站点通过 `bin/hadoop jar` 启动一个 JVM，复用指向当前 active NameNode 的文件系统客户端，最多同时读取 4 个文件。原始 Parquet 和 Iceberg 发布清单中的每个文件均独立读到 EOF 并核对 SHA-256，保留 HDFS 自身校验。清单条数不符、读取或摘要失败、缺少完整回执、超过原有 600 秒时限均终止安装。安装日志记录批量核验的文件数和用时，计时包含客户端启动，不含仓库发布和后续导入。此步骤不启动 Spark 作业。
 
-自备站点可提前用同一发布工具准备。参数依次为固定 Parquet 根目录、尚不存在的本地输出目录和最终可见的仓库 URI。在非 HDFS 的本地模式下将输出挂到 `/work/dataset/iceberg`，发布 URI 用 `file:///work/dataset/iceberg`。对象存储 trace 使用 `object_source.prefix` 下的 `iceberg/`，S3 使用固定索引，须由站点预发布。该专项无默认 HDFS 的发布文件逐一摘要检查。
+自备站点可提前用同一发布工具准备。参数依次为固定 Parquet 根目录、尚不存在的本地输出目录和最终可见的仓库 URI。表和结果都使用远端存储，发布 URI 须对应最终可访问的仓库位置。对象存储 trace 使用 `object_source.prefix` 下的 `iceberg/`，S3 使用固定索引，须由站点预发布。该专项无默认 HDFS 的发布文件逐一摘要检查。
 
 `--nightly-site <站点文件>` 在编译和部署时选择环境，未指定时读取 `LEMO_NIGHTLY_SITE` 或默认站点。第三阶段使用部署记录中的站点配置。内置远端构建默认使用 Release、站点登记的并发及 14,400 秒准备超时。省略 `--optimization` 时使用工具链对应构建类型的默认优化。该选项只改变主工程编译选项，固定依赖仍用各自配方。切换优化等级会按正常缓存键重编译，保留既有缓存。
 

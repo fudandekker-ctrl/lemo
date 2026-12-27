@@ -96,6 +96,7 @@ def finish(endpoint,id,expected='succeeded'):
     assert terminal==expected,cli('cluster-status',endpoint,id)
 
 def fixture_catalog():
+    subprocess.run([metadata_binary, 'init', root / 'catalog'], check=True, timeout=30)
     _, catalog, _ = start([metadata_binary, '127.0.0.1:0', root/'catalog'], root/'metadata', 'metadata')
     os.environ['LEMO_TEST_CATALOG'] = catalog
 
@@ -510,6 +511,7 @@ def seed_sources(sources):
     """Initialize before starting the read-only subject (including no-Worker gates)."""
     from managed_table_fixture import initialize_parquet_table,parquet_columns
     warehouse=root/'metastore';warehouse.mkdir()
+    subprocess.run([metadata_binary, 'init', warehouse], check=True, timeout=30)
     _,catalog,_=start([metadata_binary,'127.0.0.1:0',warehouse],root/'metadata','metadata')
     aliases=[item for name in sources for item in
              ('--master-internal-table',name+'=local.fixture.'+name.replace('.','_'))]

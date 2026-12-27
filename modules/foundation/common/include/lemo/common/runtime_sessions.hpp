@@ -20,14 +20,20 @@ namespace lemo {
 // independent deadlines.
 inline constexpr auto temporary_cleanup_interval = std::chrono::minutes(5);
 
-inline std::filesystem::path role_tmp(const std::filesystem::path &root) {
+inline std::filesystem::path role_directory(const std::filesystem::path &root, const char *name) {
     namespace fs = std::filesystem;
     fs::create_directories(root);
-    const auto dir = root / "tmp";
+    if (!fs::is_directory(fs::symlink_status(root)))
+        throw std::runtime_error("unsafe role root: " + root.string());
+    const auto dir = root / name;
     fs::create_directory(dir);
-    if (!fs::is_directory(fs::symlink_status(dir)))
-        throw std::runtime_error("role tmp must be a real directory");
+    if (!fs::is_directory(fs::symlink_status(dir)) || ::access(dir.c_str(), R_OK | W_OK | X_OK))
+        throw std::runtime_error("expected a writable role directory: " + dir.string());
     return dir;
+}
+
+inline std::filesystem::path role_tmp(const std::filesystem::path &root) {
+    return role_directory(root, "tmp");
 }
 
 // Lock the instance before touching its disposable subdirectories.
@@ -41,7 +47,7 @@ public:
     void acquire(const std::filesystem::path &root) {
         std::filesystem::create_directories(root);
         if (fd_ >= 0) throw std::logic_error("role already locked");
-        int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0 || ::flock(fd, LOCK_EX | LOCK_NB)) {
             if (fd >= 0) ::close(fd);
             throw std::runtime_error("role root already in use or cannot be locked");

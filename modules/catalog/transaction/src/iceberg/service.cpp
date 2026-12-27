@@ -57,7 +57,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
     };
 
     fs::path root, database;
-    int lock = -1;
+    struct ServiceLock {
+        int fd = -1;
+        ~ServiceLock() { if (fd >= 0) ::close(fd); }
+    } service_lock;
     // The directory registry is stable while a table request uses its names.
     // Only catalog/namespace mutations require exclusive access.
     std::shared_timed_mutex catalog_changes;
@@ -136,33 +139,40 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto instance = root;
         if (!injected) {
             root = instance / "data";
-            fs::create_directory(root);
-            require(fs::is_directory(fs::symlink_status(root)), "invalid Catalog data directory");
+            require(fs::is_directory(fs::symlink_status(root)),
+                    "missing or unsafe Catalog data directory; restore data or initialize a new Catalog");
+            for (const auto &name : {"catalog.db", "warehouse.txt"}) {
+                const auto file = root / name;
+                require(fs::is_regular_file(fs::symlink_status(file)) && fs::file_size(file) > 0,
+                        "missing or unsafe Catalog data/" + std::string(name) + "; restore the complete data directory");
+            }
         }
         database = root / "catalog.db";
-        lock = open((root / "service.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
-        require(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "metadata service already active");
-        // Refuse legacy authority before any execution or cleanup.
-        // Opening an empty SQLite file during a failed first boot does not
-        // establish a local catalog authority. Permit correcting configuration.
-        const bool existing_catalog = fs::exists(database) && fs::file_size(database) != 0;
-        sqlite3 *db = nullptr;
-        require(sqlite3_open(database.c_str(), &db) == SQLITE_OK, "open metadata database");
-        sqlite3_stmt *s = nullptr;
-        sqlite3_prepare_v2(db,
-                           "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN "
-                           "('tables','snapshots','write_intents') LIMIT 1",
-                           -1, &s, nullptr);
-        bool legacy = sqlite3_step(s) == SQLITE_ROW;
-        sqlite3_finalize(s);
-        sqlite3_close(db);
-        require(!legacy,
-                "legacy Catalog database requires explicit migration; retained without execution or cleanup");
-        warehouse = injected ? std::move(injected) : std::make_shared<Warehouse>(root, existing_catalog, instance);
+        service_lock.fd = open((root / "service.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+        require(service_lock.fd >= 0 && flock(service_lock.fd, LOCK_EX | LOCK_NB) == 0, "metadata service already active");
+        // Only explicit initialization may create a Catalog. Validate before
+        // CatalogManager can seed an empty database or Warehouse can bind it.
+        if (!injected) {
+            sqlite3 *raw = nullptr;
+            const auto status = sqlite3_open_v2(database.c_str(), &raw,
+                                                SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nullptr);
+            std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+            require(status == SQLITE_OK, "cannot open existing Catalog database");
+            sqlite3_stmt *statement = nullptr;
+            const auto prepared = sqlite3_prepare_v2(raw,
+                "SELECT 1 FROM ice_catalogs WHERE EXISTS "
+                "(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ice_tables') LIMIT 1",
+                -1, &statement, nullptr);
+            std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> check(statement, sqlite3_finalize);
+            require(prepared == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW,
+                    "incomplete Catalog database; restore the complete data directory");
+        }
+        warehouse = injected ? injected : std::make_shared<Warehouse>(root, true, instance);
         maintenance_warehouse=warehouse->independent_reader(true);
         manager = std::make_unique<CatalogManager>(database);
         auto initialized = std::make_shared<SqliteStore>(database, manager->list().front().id);
-        take(initialized->InitializeSchema());
+        if (injected) take(initialized->InitializeSchema());
+        else take(initialized->Initialize());
         receipt_reader = std::move(initialized);
         take(receipt_reader->enable_query_only());
         sync_dir(root);
@@ -198,8 +208,6 @@ struct Service::Impl : wire::Metadata::CallbackService {
     ~Impl() {
         maintenance_stopping=true;maintenance_wake.notify_all();
         if(maintenance_thread.joinable())maintenance_thread.join();
-        if (lock >= 0)
-            close(lock);
     }
     std::shared_ptr<SqliteStore> store(const MetadataTable &t, std::optional<CommitContext> ctx = {}) {
         table_identifier(t);
@@ -3572,6 +3580,24 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
 
 };
+void Service::initialize(const fs::path &directory) {
+    (void)query_result_storage_root();
+    RoleRootLease lease;
+    lease.acquire(directory);
+    const auto instance = fs::canonical(directory);
+    const auto data = instance / "data";
+    fs::create_directory(data);
+    require(fs::is_directory(fs::symlink_status(data)) && fs::is_empty(data),
+            "Catalog initialization requires an empty data directory; never initialize over existing state");
+    Warehouse warehouse(data, false, instance);
+    const auto database = data / "catalog.db";
+    CatalogManager manager(database);
+    SqliteStore store(database, manager.list().front().id);
+    take(store.InitializeSchema());
+    sync_dir(data);
+    sync_dir(instance);
+}
+
 Service::Service(fs::path root, std::function<void(bool)> observer,
                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
     : Service(std::move(root), std::move(observer), std::move(read_observer), std::move(hudi_bridge), nullptr) {}

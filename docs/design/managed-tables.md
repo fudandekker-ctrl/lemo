@@ -89,11 +89,11 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 | 派发前 | 先绑定实际 execution query ID，再在统一 Worker 校验回调中持久登记精确 endpoint/incarnation，之后才允许发送远端请求；重试和 AQE 沿同一作用域。日志失败则拒绝派发。 |
 | 正常结束与取消 | Coordinator 停止派发并关闭本地执行器后报告本地退出。Registry 按精确身份通过现有 close-query 接口确认远端关闭；draining、RPC 失败、成员 lease 到期和 Worker 身份替换都不算确认。该观察独立于成员记录保留。 |
 | 结束读取 | 本地先退出时，在内存中记录退出，等 committed/aborted 意图到达后一起持久化；后台轮询不提前写入，再次开始执行会清除上次退出标记。结束意图先到时立即持久化，本地退出后再补记。只有已持久记录终态和本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
-| Master 重启 | cluster 绑定原固定服务地址后从 Catalog 接管日志，local 独占原 root 后加载日志。保留已有结束意图，尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
+| Master 重启 | 绑定原固定服务地址后从 Catalog 接管日志。保留已有结束意图，尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
 
 `CancelReadAcquisition(table, transaction_id)` 解决获取响应丢失及迟到 Begin 的顺序问题：对尚不存在的获取持久写入 aborted 身份围栏，对已登记获取原子结束；同取消幂等，表不匹配或与 committed 冲突则拒绝。原 `AbortReadTransaction` 对未知身份仍返回 NotFound。适配层仅在没有派发读取或所有读取退出后调用取消，迟到 Begin 由 TM 终态围栏拒绝。
 
-cluster 支持单 Master 独占固定服务地址。升级时先用原目录启动一次，旧日志在 Catalog 确认持久化后才移除，双方记录冲突则拒绝启动。换盘时保留配置中的 Master 和 Catalog 地址。不可通过更换 Master 地址、同时启动多个主节点或超时推断原进程已退出。内部协议要求配套升级。
+cluster 支持单 Master 独占固定服务地址。换盘时保留配置中的 Master 和 Catalog 地址。不可通过更换 Master 地址、同时启动多个主节点或超时推断原进程已退出。内部协议要求配套升级。
 
 参考 Spark 4.0.1 的 [Master.beginRecovery 和 completeRecovery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/deploy/master/Master.scala) 与 [PersistenceEngineSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/deploy/master/PersistenceEngineSuite.scala) 的登记恢复和身份往返。Lemo 在 Catalog 保存登记并重新核对参与者。Spark 可移除未响应成员，Lemo 仍需读取退出证据才能解除 pin。
 
@@ -135,7 +135,7 @@ cluster 支持单 Master 独占固定服务地址。升级时先用原目录启�
 
 TM 按仓库类型[验收普通 Parquet 数据文件](../../modules/catalog/transaction/src/iceberg/service_algorithms.hpp)。本地文件先核对全文件大小与 SHA-256，再读 footer。HDFS 和受限 S3 通过 [Warehouse](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 核对大小，分段读取文件头、尾标记及 footer 元信息，并在读取前后比对对象身份。S3 身份由大小和 ETag 组成，远端此步骤不重算全文件 SHA-256。各路径都核对实际 Schema、行数和适用的分区约束。位置删除文件另需核验内容和引用行，不套用普通数据文件的范围读取结论。
 
-TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `sealed-writes`。日志按完整操作请求定位，先同步文件及父目录，再在原有 SQLite 事务中登记集合的 SHA-256、输出总行数和落选 Attempt。提交前按原请求和 SQLite 摘要恢复集合，日志缺失或不匹配时拒绝发布。旧数据库中的内联封存清单仍可恢复。
+TM 在 SQLite 进入 Ready 前，将精确选中集合写入Catalog 的 `data/sealed-writes/`。日志按完整操作请求定位，先同步文件及父目录，再在原有 SQLite 事务中登记集合的 SHA-256、输出总行数和落选 Attempt。提交前按原请求和 SQLite 摘要恢复集合，日志缺失或不匹配时拒绝发布。旧数据库中的内联封存清单仍可恢复。
 
 表头 CAS 与原回执继续原子发布。重放 Seal 核对原集合摘要，PG 与数据文件合并回执使用已登记的总行数。COW DELETE/UPDATE 仍以原子保存的实际影响行数为准。到达 committed 或 aborted 后，先清理私有校验文件并同步其目录，即使重试时文件已经不可见也要完成同步。随后同步删除操作日志，再将 SQLite 标记为仅存摘要和行数。启动时继续未完成的清理并收缩旧终态清单。Attempt 关闭、晚到通知及 GC 的对象身份由原有持久记录保护。
 
@@ -159,7 +159,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 ### 远端仓库的本地缓存
 
-Catalog 在独占服务根后初始化 `tmp/warehouse-cache/`、`tmp/maintenance-cache/`。启动时清除上次进程在这两处及旧版同名根目录生成的 SHA-256 文件和对应的下载、发布暂存文件。仅处理命名匹配的普通文件，拒绝重定向的缓存根。数据库、仓库绑定、事务和上传恢复材料独立存放在实例 `data/`。
+仅[首次初始化](../guides/deployment/script.md#新部署与换盘)可以在空数据目录中创建仓库绑定和 SQLite 库。启动时独占实例根，要求 `data/` 是真实目录、绑定与配置一致、数据库可以打开且具有 Catalog 核心表。检查失败时拒绝提供服务。Catalog 在独占服务根后初始化 `tmp/warehouse-cache/`、`tmp/maintenance-cache/`。启动时清除上次进程在这两处及旧版同名根目录生成的 SHA-256 文件和对应的下载、发布暂存文件。仅处理命名匹配的普通文件，拒绝重定向的缓存根。数据库、仓库绑定、事务和上传恢复材料独立存放在实例 `data/`。
 
 [WarehouseCache](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 由读写和后台维护共享。文件引用覆盖延迟打开、输出流关闭、操作内复用和位置删除校验。维护循环约每 5 分钟检查一次，未引用的缓存合计超过 256 MiB 时按最近访问顺序淘汰，距上次获取已满 10 分钟的空闲文件也会清除。扫描中重新获取的文件受保护，删除失败保留索引重试。预算只覆盖两次清扫之间可释放的缓存，不限制在途操作。缓存失效后按远端对象重新读取，不能据缓存存在与否判定表提交。
 

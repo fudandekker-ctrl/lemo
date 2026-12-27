@@ -6,8 +6,12 @@
 int main(int argc, char **argv) {
     try {
         if (argc != 3)
-            throw std::invalid_argument("lemo-metadata HOST:PORT ROOT");
+            throw std::invalid_argument("lemo-metadata init ROOT | lemo-metadata HOST:PORT ROOT");
         std::string bind = argv[1];
+        if (bind == "init") {
+            lemo::metadata::Runtime::initialize(argv[2]);
+            return 0;
+        }
         bool ephemeral = bind.size() > 2 && bind.substr(bind.size() - 2) == ":0";
         if (ephemeral)
             bind.back() = '1';

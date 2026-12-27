@@ -9,6 +9,7 @@ namespace lemo::metadata {
 class Runtime final {
 public:
     Runtime(const Endpoint &listen, const std::filesystem::path &root);
+    static void initialize(const std::filesystem::path &root);
     ~Runtime();
     Runtime(const Runtime &) = delete;
     Runtime &operator=(const Runtime &) = delete;

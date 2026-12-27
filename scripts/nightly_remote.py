@@ -1131,6 +1131,19 @@ exit "$result"
             self.remote.run(['chmod', '755', remote])
             self.remote.upload(local, remote + '/conf/' + local.name)
             self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
+        # Initialize once during installation, never during trace updates or rollback.
+        _, _, _, cpus, memory, control_mounts = instances[0]
+        initializer = self.launch('catalog-init', self.site['images']['lemo'],
+                                  ['python3', '/work/release/modules/application/runtime/start_role.py', 'metadata',
+                                   '--instance-dir', '/work/instances/control/metadata', '--initialize-catalog'],
+                                  cpus, memory, control_mounts, container_env, 1001)
+        status = self.docker('wait', initializer).strip()
+        if not self.cleanup([initializer]):
+            raise RuntimeError('could not retire Catalog initializer')
+        self.owned.remove(initializer)
+        write(self.directory / 'owned.json', self.owned)
+        if status != '0':
+            raise RuntimeError('Catalog initialization failed: ' + status)
         return self.launch_compute(instances, container_env)
 
     def launch_compute(self, instances, container_env, prefix=''):

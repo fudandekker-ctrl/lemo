@@ -16,7 +16,7 @@ LEMO_RPC_PYTHON_MODULE_DIRECTORY="$PWD/build/test-runner/generated" python3 modu
   --console-metadata-endpoint 127.0.0.1:19093 --console-port 18765
 ```
 
-`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 使用其中的安装路径加载原生 libpq，通过部署的 Unix socket、端口和用户连接 PG。请在能访问该 socket 和安装目录的主机上启动控制台。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，前端初始化使用的单行密码文件不能直接作为 libpq 口令文件。凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `conf/frontend.json`。Web 使用其中的安装路径加载原生 libpq，通过部署的 Unix socket、端口和用户连接 PG。请在能访问该 socket 和安装目录的主机上启动控制台。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，前端初始化使用的单行密码文件不能直接作为 libpq 口令文件。凭据不传给浏览器。脚本部署的控制台从自身 `conf/deployment.json` 重建丢失的临时部署状态，详见[实例配置与启动入口](script.md#实例配置与启动入口)。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
 master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 

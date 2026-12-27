@@ -50,7 +50,7 @@
 
 ## 本地表交接清单
 
-计算侧选中清单属于进程内交接。Coordinator 不生成 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。标准受管路径另由[写入适配器](../../modules/query/integration/src/write/metadata_execution.cpp)在 Master 的操作目录持久保存 `metadata-write.txt` 和 `metadata-selected.txt`。它们记录请求和选中文件描述，不能用作提交成功凭证。提交结果由 [Catalog 原子回执](../design/managed-tables.md#managed-write-reconciliation)确定。恢复不扫描目录认领文件，历史数据目录不自动迁移或删除。
+计算侧选中清单属于进程内交接。Coordinator 不生成 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。标准受管路径另由[写入适配器](../../modules/query/integration/src/write/metadata_execution.cpp)调用 `SaveWriteHandoff`，在 Catalog 的 `data/write-handoffs/` 持久保存请求和选中文件描述，不能用作提交成功凭证。提交结果由 [Catalog 原子回执](../design/managed-tables.md#managed-write-reconciliation)确定。恢复不扫描目录认领文件，历史数据目录不自动迁移或删除。
 
 对照 Spark 4.0.1 的 `FileCommitProtocol.commitJob(taskCommits)` 与 `FileFormatWriter.writeAndCommit`，采用计算侧返回内存提交消息、提交器拥有最终提交的交接方式；本项目继续使用原生 transaction/Catalog，不引入 Hadoop committer，也不改变表提交及恢复语义。上游故障测试未运行；本项目验证范围覆盖内存清单、取消与交接裁决、内部 INSERT 和提交确认未知。
 

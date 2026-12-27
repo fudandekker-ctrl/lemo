@@ -72,7 +72,7 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 `LoadView` 返回视图元数据文档，`LoadCurrentView` 返回当前版本的类型化 Schema 和 SQL 表示，两者都按目录中当前视图头读取并拒绝挂接目录。`CommitViewDefinition` 仅向受管目录发布。替换需要预期的视图身份和旧元数据位置。提交结果未知时先重读确认，见[持久视图元数据发布](../design/metadata.md#持久视图元数据发布)。
 
-[命令入口](../../modules/application/src/metadata_cli.cpp)在本地解析 `metadata-rpc` 命令，再发起类型化调用。旧 `metadata-resume`、`metadata-abort` 和 `metadata-reclaim` 在读文件和发 RPC 前拒绝。受管 SQL 的 cluster 写入在 Begin 和 Seal 前分别通过 `SaveWriteHandoff` 保存请求和完整选中清单，`LoadWriteHandoff` 按原 operation 读取。自动合并的 `SavePendingRewrite`、`LoadPendingRewrite`、`ForgetPendingRewrite` 复用读取日志的 Master 代次。local 保留原 Master 目录。两种模式使用 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。前提与原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
+[命令入口](../../modules/application/src/metadata_cli.cpp)在本地解析 `metadata-rpc` 命令，再发起类型化调用。旧 `metadata-resume`、`metadata-abort` 和 `metadata-reclaim` 在读文件和发 RPC 前拒绝。受管 SQL 的 cluster 写入在 Begin 和 Seal 前分别通过 `SaveWriteHandoff` 保存请求和完整选中清单，`LoadWriteHandoff` 按原 operation 读取。自动合并的 `SavePendingRewrite`、`LoadPendingRewrite`、`ForgetPendingRewrite` 复用读取日志的 Master 代次。操作员使用 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。前提与原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 客户端按[传输状态映射](protocols/transport.md#服务与消息)还原领域错误。`PermissionDenied` 表示请求被拒绝，不能据此推断已实现认证。
 

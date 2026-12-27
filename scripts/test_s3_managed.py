@@ -90,6 +90,7 @@ def main():
                 return result.stdout.strip()
 
             warehouse = root / 'metastore/data'
+            subprocess.run([metadata, 'init', warehouse.parent], check=True, timeout=30)
             catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse.parent)
             assert (warehouse / 'catalog.db').is_file()
             assert (warehouse.parent / 'tmp/warehouse-cache').is_dir()

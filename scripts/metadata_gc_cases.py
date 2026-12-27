@@ -151,7 +151,7 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
             fixture.fail_status_path = urllib.parse.urlsplit(old_manifest).path
         # Crash the service immediately after durable CAS: candidates must already be recoverable.
         stop(service)
-        fault, peer = start([metadata.parent / 'metadata_fault_worker', store, 'after'], 'metadata', env)
+        fault, peer = start([metadata.parent / 'metadata_fault_worker', store.parent, 'after'], 'metadata', env)
         operation = f'expire {table} "gc-expire" {json.dumps(before)} {cutoff} 1 2'
         try:
             rpc(operation, peer)
@@ -317,7 +317,7 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     args = [binary, 'metadata-drop', endpoint, 'local.default.gc_orders', 'drop-orders', old_id, old_head, 'purge']
     stop(service)
     for boundary in ('before', 'after'):
-        fault, peer = start([metadata.parent / 'metadata_fault_worker', store, boundary], 'metadata', env)
+        fault, peer = start([metadata.parent / 'metadata_fault_worker', store.parent, boundary], 'metadata', env)
         lost = subprocess.run(list(map(str, [*args[:2], peer, *args[3:]])), capture_output=True, timeout=40)
         assert lost.returncode and fault.wait(timeout=10) == 74, ('drop commit crash not reached', boundary)
         with sqlite3.connect(store / 'catalog.db') as db:
