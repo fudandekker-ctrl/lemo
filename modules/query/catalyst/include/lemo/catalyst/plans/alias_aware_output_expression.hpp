@@ -80,14 +80,14 @@ protected:
     virtual std::vector<Named> output_expressions() const = 0;
     virtual Expr strip(const Expr &expression) const { return expression; }
     AliasProjectionOptions alias_projection_options() const { return {alias_fields_.template get<0>(), alias_fields_.template get<1>()}; }
-    bool has_alias() const { return !aliases().empty(); }
+    bool has_alias() const { return !stored_aliases().empty(); }
     PlanningSequence<Expr> project_expression(const Expr &expression) const {
-        auto map = aliases();
+        auto access = CurrentAccess::get();
+        auto map = FieldRead<StoredAliasProjectionMap>::read(access, stored_aliases());
         std::vector<Expr> output;
         for (const auto &e : output_expressions()) output.push_back(e->to_attribute());
         auto output_set = AttributeSet::from_expressions(output);
         using Captures = std::tuple<AliasMap, AttributeSet>;
-        auto access = CurrentAccess::get();
         auto callback = PlanningClosure<std::optional<PlanningSequence<Expr>>(const Expr &)>::make(access,
             Captures(std::move(map), std::move(output_set)),
             [](PlanningOwnerAccess &access, const Captures &captures, const Expr &e) -> std::optional<PlanningSequence<Expr>> {
@@ -107,7 +107,7 @@ protected:
     }
 
 private:
-    AliasMap aliases() const {
+    const StoredAliasProjectionMap &stored_aliases() const {
         auto access = CurrentAccess::get();
         auto &slot = alias_fields_.template get<2>();
         if (!slot) {
@@ -130,7 +130,7 @@ private:
             auto stored = FieldCodec<AliasMap>::store(access, map);
             if (!slot) slot.emplace(std::move(stored));
         }
-        return FieldRead<StoredAliasProjectionMap>::read(access, *slot);
+        return *slot;
     }
     mutable PlanningFields<int32_t, bool, std::optional<StoredAliasProjectionMap>> alias_fields_;
 
@@ -141,6 +141,7 @@ public:
         auto access = CurrentAccess::get();
         SortOrder::Ordering result;
         const auto orders = ordering_expressions();
+        if (orders.empty()) return result;
         if (this->has_alias()) {
             for (const auto &order : orders) {
                 std::unordered_set<Expression::Ptr,ExpressionHash,StructuralExpressionEquals> seen;

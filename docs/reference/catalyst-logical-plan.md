@@ -733,7 +733,7 @@ validConstraints 消费查询级 ConstraintOptions.null_safe_equality 服务，�
 
 AliasAwareOutputExpression 反序收集 Alias（后声明者优先），再在桶未满时加入直接输出 Attribute；每个桶按 SQLConf 固定 candidate limit（默认 100）截断。源码允许零/负数，仍保留空 alias 桶，不擅改成参数错误或无别名。projectExpression 经原 multiTransformDown 惰性枚举；映射非叶表达式时保留原表达式替代，遇到无法映射且非输出的 Attribute 剪枝。C++ lazy closure 拥有不可变 alias map/outputSet 快照，可在原计划对象销毁后继续消费，不保留悬空 this。
 
-AliasAwareQueryOutputOrdering 按每个 SortOrder 的 primary ++ sameOrderExpressions 枚举投影，canonical 去重后取候选上限，保留方向与显式 NULL 顺序；第一个无法保留的排序键截断整个后缀。无 Alias 时只过滤引用不属于当前输出的孩子，仍保留等价键、重复与同一前缀规则。OrderPreservingUnaryNode 默认使用孩子 output 与 outputOrdering，Project 覆盖 outputExpressions 为 projectList。这是排序保证投影，不迁入物理排序或分区执行。
+AliasAwareQueryOutputOrdering 在输入排序为空时直接返回空序列。有排序时，判断别名是否存在只检查已惰性构造的索引是否为空，实际投影表达式才读取整张别名表。按每个 SortOrder 的 primary ++ sameOrderExpressions 枚举投影，canonical 去重后取候选上限，保留方向与显式 NULL 顺序；第一个无法保留的排序键截断整个后缀。无 Alias 时只过滤引用不属于当前输出的孩子，仍保留等价键、重复与同一前缀规则。OrderPreservingUnaryNode 默认使用孩子 output 与 outputOrdering，Project 覆盖 outputExpressions 为 projectList。这是排序保证投影，不迁入物理排序或分区执行。
 
 **必要后端适配：** Spark 的 strip 钩子会剥 Empty2Null。固定 DuckDB 下，原值按 ASC NULLS LAST 排序后再把空串转 NULL，可得到 NULL 在非空值之前的序列，因此不能无条件发布原顺序保证。钩子和原算法保留，但 AliasProjectionOptions.empty_to_null_ordering_compatible 默认 false；只有调用方证明具体排序域兼容时才允许剥离；孩子引用或表达式改写后清除旧证明，不能将旧排序域证明复用到新计划。未知域保留原计算描述，最多减少优化机会，不退成单 task。测试保留真实原生反例及已兼容域的钩子路径；该布尔快照不是已完成的全类型排序证明或 PG 公开开关。
 

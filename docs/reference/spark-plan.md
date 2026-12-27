@@ -529,6 +529,8 @@ validate(plan, requiredDistribution) 先完整执行普通树校验，通过后�
 
 outputPartitioning 保持源分支：有别名时递归展平 child 的 PartitioningCollection，逐个 Expression 型分区进行惰性 projectExpression，按 canonicalized 表达式在该原始分区内去重，再按 aliasCandidateLimit 截断，所有分区合并后的总数另受同一上限约束；非 Expression 候选也计入总数并保持原序。去重集合对每个原始分区重新创建，不能把不同来源候选额外合并。没有别名时按 outputExpressions.toAttribute 构建 outputSet，只保留引用全部可见的表达式分区和所有非表达式分区，不施加候选上限。两条路径均先展平嵌套集合；没有候选时返回 UnknownPartitioning(child.numPartitions)，一个候选直接返回，多个候选返回 PartitioningCollection。失去保证不会改变原并行宽度或创建 Gather。
 
+C++ 的 PartitioningPreservingUnaryExecNode 只保留本节点最近一次成功投影的输入分区对象和输出分区对象，两者都由节点追踪。每次读取仍向子节点取当前分区，只有对象身份相同才复用。新输入重新投影，节点复制不携带缓存，失败不发布新结果。EnsureRequirements 与 ValidateRequirements 仍按本次请求检查分布和排序。投影的别名与排序处理见 [Catalyst 逻辑计划](catalyst-logical-plan.md)。
+
 C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservingUnaryExecNode<> 只保留分区；OrderPreservingUnaryExecNode 只提供已有别名感知排序；组合为 PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>，只有一份 AliasAwareOutputExpression 的配置、别名缓存与输出描述，避免多继承菱形导致两份状态。组合方式不让只需分区的 Aggregate 获得未证明排序，也不让只需排序的节点获得分区保证。具体类仍须提供 outputExpressions 与（需要排序时的）orderingExpressions，并按永久 TreeNode 规则复制源构造字段。投影候选若意外不再是 Partitioning 会明确抛错，不静默丢弃或回退 Single。
 
 固定 `ProjectedOrderingAndPartitioningSuite.scala` 已核读全文，采用 SPARK-42049 的多别名/复杂子表达式/裁列与 SPARK-46609 的展开上限合同；对应 [spark_projected_properties](../../modules/query/execution/tests/projected_properties_test.cpp)验证上限 0/1/2/5、反序别名候选、部分排序前缀、复合 Coalesce 引用展开、每原始分区的 canonical 去重与不做全局去重、嵌套集合/非表达式候选及全局截断、裁掉 Hash 键后保持原宽度 Unknown、未知 -1 保留、独立/组合 trait 和复制，以及理论 2^40 种别名组合在上限 2 时只请求所需候选。Coalesce 是非交换表达式，因此保留四种不同组合，不冒称迁入上游 Add 的三种交换等价结果；该去重规则继续使用永久表达式的实际 canonicalization 语义。真实 ValidateRequirements 直接消费输出的 Clustered 保证。

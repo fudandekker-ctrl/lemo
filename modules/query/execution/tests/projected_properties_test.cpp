@@ -30,6 +30,9 @@ public:
     Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Attributes output() const override { return {}; }
     c::PartitioningPtr output_partitioning() const override { ++fields_.get<2>(); return partitioning(); }
+    void replace_partitioning(c::PartitioningPtr value) const {
+        fields_.get<0>() = c::CurrentAccess::get().member(value);
+    }
     c::SortOrder::Ordering output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrder>::read(access, fields_.get<1>()); }
     std::string node_name() const override { return "Input"; }
     std::string arg_string(int32_t) const override { return {}; }
@@ -200,6 +203,39 @@ TEST(SparkProjectedProperties, ProjectEqualityPreservesOrderedExpressionsAndOpti
         check(make_node<e::ProjectExec>(NamedList{}, child)->fast_equals(*make_node<e::ProjectExec>(NamedList{}, child)), "empty physical Projects remain equal");
         check(make_node<c::Project>(NamedList{}, logical_child)->fast_equals(*make_node<c::Project>(NamedList{}, logical_child)), "empty logical Projects remain equal");
     });
+    host.close();
+}
+
+TEST(SparkProjectedProperties, ReusesProjectionOnlyForCurrentChildPartitioning) {
+    e::PlanningHeapHost host;
+    auto root = host.export_root([](e::PlanningOwnerAccess &) {
+        auto a = attr("a");
+        auto child = make_node<Input>(make_node<c::HashPartitioning>(Exprs{a}, 8));
+        auto project = make_node<e::ProjectExec>(NamedList{alias(a, "x"), alias(a, "y")}, child);
+        auto first = project->output_partitioning();
+        check(alternatives(first).size() == 2 && project->output_partitioning() == first,
+              "repeated projection retains both alternatives without rebuilding the collection");
+        check(project->output_ordering().empty(), "unordered input supplies no ordering");
+        return project;
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto project = access.borrow(root);
+        auto input = access.cast<const Input>(project->child());
+        auto projected = project->output_partitioning();
+        auto clustered = make_node<c::ClusteredDistribution>(Exprs{project->output().front()});
+        check(alternatives(projected).size() == 2 && e::exchange::ValidateRequirements::validate(*project, *clustered),
+              "projected partitionings survive collection and satisfy the projected key");
+        input->replace_partitioning(make_node<c::HashPartitioning>(Exprs{attr("a")}, 8));
+        auto cropped = project->output_partitioning();
+        check(access.cast<const c::UnknownPartitioning>(cropped) && cropped->num_partitions() == 8 &&
+                  !e::exchange::ValidateRequirements::validate(*project, *clustered),
+              "same name and width with a fresh ExprId invalidate the previous guarantee");
+        input->replace_partitioning(make_node<c::UnknownPartitioning>(17));
+        check(project->output_partitioning()->num_partitions() == 17,
+              "a new input width is visible on the same projection");
+    });
+    root.reset();
     host.close();
 }
 

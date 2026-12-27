@@ -45,10 +45,33 @@ class PartitioningPreservingUnaryExecNode : public PlanBase {
 public:
     using Ptr = typename PlanBase::Ptr;
     catalyst::PartitioningPtr output_partitioning() const final override {
+        auto access = catalyst::CurrentAccess::get();
+        const auto input = this->child()->output_partitioning();
+        // AQE can change the input property. Reuse only this node's last
+        // successful projection of the very same partitioning object.
+        if (projected_input_ && access.local(projected_input_) == input)
+            return access.local(projected_output_);
+        const auto output = project_partitioning(input);
+        auto key = access.member(input);
+        auto value = access.member(output);
+        projected_input_ = key;
+        projected_output_ = value;
+        return output;
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        PlanBase::Trace(visitor);
+        visitor->Trace(projected_input_);
+        visitor->Trace(projected_output_);
+    }
+private:
+    mutable cppgc::Member<const catalyst::Partitioning> projected_input_;
+    mutable cppgc::Member<const catalyst::Partitioning> projected_output_;
+
+    catalyst::PartitioningPtr project_partitioning(const catalyst::PartitioningPtr &input) const {
         using Expr = catalyst::Expression::Ptr;
         std::vector<catalyst::PartitioningPtr> result;
         if (this->has_alias()) {
-            const auto flattened = flatten(this->child()->output_partitioning());
+            const auto flattened = flatten(input);
             const auto limit = this->alias_projection_options().candidate_limit;
             for (const auto &partitioning : flattened) {
                 if (limit <= 0 || result.size() >= static_cast<size_t>(limit)) break;
@@ -72,13 +95,13 @@ public:
             std::vector<Expr> output;
             for (const auto &expression : this->output_expressions()) output.push_back(expression->to_attribute());
             const auto output_set = catalyst::AttributeSet::from_expressions(output);
-            for (const auto &partitioning : flatten(this->child()->output_partitioning())) {
+            for (const auto &partitioning : flatten(input)) {
                 auto expression = catalyst::CurrentAccess::get().template cast<const catalyst::Expression>(partitioning);
                 if (!expression || expression->references().subset_of(output_set)) result.push_back(partitioning);
             }
         }
         auto access = catalyst::CurrentAccess::get();
-        if (result.empty()) return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, this->child()->output_partitioning()->num_partitions());
+        if (result.empty()) return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, input->num_partitions());
         if (result.size() == 1) return result[0];
         return catalyst::NodeFactory<catalyst::PartitioningCollection>::make(access, std::move(result));
     }
