@@ -63,6 +63,15 @@ void policy_and_output() {
     auto p = cast<const Project>(make<InlineCTE>()->apply(with(target,{d})));
     check(p && p->output().at(0)->expr_id()==target->output().at(0)->expr_id(), "different outputSet projects target ExprId");
     check(p->child()->output().at(0)->expr_id()!=d->output().at(0)->expr_id(), "different outputSet uses real self-join deduplication");
+    auto shared = definition();
+    auto readers = with(make<Except>(cte_ref(shared),cte_ref(shared),true),{shared});
+    check(!contains_cte(make<InlineCTE>()->apply(readers)), "unmarked deterministic readers still inline");
+    shared->set_tag_value(InlineCTE::prefer_shared_aggregate, true);
+    check(make<InlineCTE>()->apply(readers)->fast_equals(*readers), "shared aggregate keeps both references");
+    check(!shared->materialized() && !contains_cte(make<InlineCTE>(true)->apply(readers)),
+        "a reuse preference never fences forced inlining");
+    check(!contains_cte(make<InlineCTE>()->apply(with(cte_ref(shared),{shared}))),
+        "a reuse preference cannot retain a lone reader");
     auto fenced=make<CTERelationDef>(d->child(),CTERelationDef::new_id(),
         std::optional<CTERelationDef::OriginalPlanWithPredicates>{},false,true);
     for(bool force:{false,true}) {

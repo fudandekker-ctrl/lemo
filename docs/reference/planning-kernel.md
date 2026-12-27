@@ -2412,7 +2412,7 @@ RANGE 无 ORDER 则全分区同 peer，沿既有 whole-partition 表达。
 
 PG frontend 在完整词法图的 Describe 和最终导出中保留 CTE 定义身份及 parent。
 NativeQuery 的块分类保留旧值 0（普通查询块）和 1（带围栏 CTE），新增 2（普通 CTE 定义）。新读取器接受旧值，旧读取器不能消费值 2。
-普通 CTE 的引用次数不产生围栏，由 Catalyst InlineCTE 决定是否内联。显式 MATERIALIZED
+普通 CTE 的引用次数不产生围栏，由 Catalyst InlineCTE 决定是否内联。[分组自连接共享偏好](spark-plan.md#merge-cte-aggregates)仅影响多引用时的普通优化决策，强制内联仍有效。显式 MATERIALIZED
 以及含 volatile 的 CTE（包括显式 NOT MATERIALIZED）继续保留共享约束。派生输入继续独立展开。
 纯 SELECT 范围不接写入型 CTE，递归另列。
 

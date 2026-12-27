@@ -24,6 +24,37 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
     assert hash_exchanges(repartitioned) > hash_exchanges(reused), (reused, repartitioned)
     print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
 
+    from plan_description import source_stages
+    grouped = (
+        'WITH g AS (SELECT a.id AS k,b.amount AS part,sum(a.n) AS total '
+        'FROM business.native_range_values a,business.native_values b WHERE a.g=b.user_id '
+        'GROUP BY a.id,b.amount) '
+        'SELECT l.k,l.total,r.total FROM g l,g r '
+        'WHERE l.k=r.k AND l.part=10 AND r.part=11')
+    # Both keys see amounts 0.125 and 1.500. Swapping readers or using
+    # the same slice twice must change the result even at equal row counts.
+    asymmetric = (
+        'WITH g AS (SELECT b.amount AS k,a.id AS part,sum(a.n) AS total '
+        'FROM business.native_range_values a,business.native_values b WHERE a.g=b.user_id '
+        'GROUP BY b.amount,a.id) '
+        'SELECT l.k,l.total,r.total FROM g l,g r '
+        'WHERE l.k=r.k AND l.part=1 AND r.part=2')
+    for name, sql, sources in (
+            ('decimal_slices', grouped, 2),
+            ('asymmetric_slices', asymmetric, 2),
+            ('empty_slices', grouped.replace('business.native_values b', 'business.orders b'), 2),
+            ('unfiltered_reader', grouped.replace(' AND r.part=11', ''), 3),
+            ('order_sensitive', grouped.replace('sum(a.n)', 'sum(a.r)'), 3)):
+        expected = native_expected(sql)
+        actual = query(sql)
+        assert bool(expected) == (name != 'empty_slices'), (name, expected)
+        if name == 'asymmetric_slices':
+            assert numeric_bag(actual) == numeric_bag([(10, '0.125', '1.500'), (11, '0.125', '1.500')]), actual
+        assert numeric_bag(actual) == numeric_bag(expected.elements()), (name, actual, expected)
+        plan = distributed_explain(sql)
+        assert len(source_stages(plan)) == sources, (name, source_stages(plan), plan)
+        print(f'PASS grouped self join {name}, {len(actual)} rows, {sources} source stages', flush=True)
+
     def check_branches(body):
         from plan_description import input_summaries, stage_sections
         expected = native_expected(body)

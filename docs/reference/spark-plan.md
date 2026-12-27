@@ -1333,7 +1333,14 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 列按定义中的位置对齐。各分支都有过滤条件时，将其析取下推至共同输入。Expand 为每个分支生成独立的标识、键、参数及原过滤结果，过滤后按分支标识和键聚合。重复分支和真实 NULL 键互不混淆。有无过滤条件的分支可以共存。复用现有的 Expand、Partial 和 Final，普通内联和 Exchange 复用仍按各自规则执行。关闭 `merge-cte-aggregates` 只排除本规则。
 
+同一规则还识别不含 UNION、子查询表达式或嵌套 CTE 依赖的分组自连接。去掉外层排序和投影后，过滤下的内连接树须直接读取 CTE。普通定义在固定内连接上按至少两个直接列分组，支持直接列的 COUNT、COUNT(*) 和通过原生顺序及溢出检查的定点 SUM（参数以 INT32 或 INT64 存储）。定义输出允许直接列和同类型转换。各引用须在同一分组列上有常量等值过滤，且至少两个常量表达式不同。列按输出位置和 ExprId 识别。输入表名、SQL 编号和具体常量均不参与规则选择。
+
+[DuckDB 2.0.0 的 CTE 内联规则](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/cte_inlining.cpp)保留多次引用的聚合定义。这里进一步限制为上述分组自连接，避免将任意大结果集中到一个分区。与 Spark 4.0.1 默认内联确定性定义的选择不同，本地只在 Exchange 复用开启时给新定义附加优化偏好。单引用、强制内联及显式物化的原语义保持不变。沿用 Spark 的引用谓词合并和裁列，再由现有 [CTE 物化路径](planning-kernel.md#bound-materialized-cte-lp)收集分组结果。各读者仍保留自己的过滤条件和输出身份。共享不保证降低耗时，高基数分组仍有 Gather 成本。[PG 分组自连接](../../scripts/pg_native_query_join_trees.py)核对结果、空输入切片和回退时的源阶段数，[复用开关用例](../../scripts/pg_spark_aqe.py)核对关闭 AQE 或关闭复用的计划与结果。
+
 参考 Spark 4.0.1 的 [ResolveGroupingAnalytics](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala#L630-L706) 和 [CTE 谓词合并](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushdownPredicatesAndPruneColumnsForCTEDef.scala)。识别 UNION ALL 分支是本地适配。对于 [DuckDB 2.0.0 AVG](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/aggregate/algebraic/avg.cpp#L262-L300)，仅允许由有符号 32 或 64 位整数存储的 INTEGER、BIGINT 和 DECIMAL。其 HUGEINT 和能覆盖 UINT64 计数范围内的所有部分和，最终才转为 DOUBLE。见[PG 作用域用例](../../scripts/pg_native_query_scopes.py)。
+
+<a id="grouped-inline-route"></a>
+**GROUPED-INLINE-ROUTE · Task · 待核实**　Query Execution / 聚合输入，工作线待分配，L2 专项分析，未验收，总览待同步。在 `e7181a60e` 上迭代时，本地 Release 的 PG 双 Worker 关闭自动广播。用 native_values a 和 orders b 按 user_id 内连接，按 a.user_id、b.amount 分组并求 sum(a.amount)，两次引用按 user_id 相等、amount 分别为 10 与 11 过滤。原内联路径在核对实际 Hash 分区键与聚合输入时返回 0A000。需在未修改基线上核对分区键 ExprId 和可空性。另一次将分组改为 native_range_values.id 和 orders.amount、连接键改为 g 与 user_id、求 sum(n) 时空结果曾出现 AQE 关闭早于 Shuffle 完成，需在关闭复用时另核生命周期。两者根因及关联均未确认。
 
 <a id="fixed-broadcast-reuse"></a>
 **固定输入广播复用试验**
@@ -1350,7 +1357,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 固定扫描的 Inner SortMergeJoin 输入还可在同一查询的普通单列标量准备作业与父计划之间匹配。沿用 Spark 4.0.1 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) 递归访问子查询的方式，原生路径要求标量收集上限为两行且子计划内无嵌套计划表达式。Final 聚合输入、半连接和对称自连接的匹配表仍各自局限于当前计划。每次规则调用独立匹配。跨作业沿用 [NativeJobStageIds](../../modules/query/integration/src/native_job_compilation.cpp) 的生产者和阶段定义校验，以及 [OutputTracker](../../modules/query/runtime/master/src/query/output_tracker.cpp) 保留的同一 SQL 执行域内已选输出。[PG 分支用例](../../scripts/pg_spark_aqe.py) 比较相同与不同过滤、关闭复用时的结果行袋和真实产生输出的阶段，排除零任务的再次完成事件。
 
-[普通 CTE 的内联规则](planning-kernel.md#bound-materialized-cte-lp)不变。多个读者独立下推过滤、裁列后，只有仍等价的输入能共用已有 Shuffle。关闭 Exchange 复用或资格检查不通过时保留独立输入。显式物化的定义仍按词法 ID 共享。嵌套物化的同 ID 引用仅在定义比较时忽略经过验证的逐列别名。
+对[已内联的普通 CTE](planning-kernel.md#bound-materialized-cte-lp)，多个读者独立下推过滤、裁列后，只有仍等价的输入能共用已有 Shuffle。关闭 Exchange 复用或资格检查不通过时保留独立输入。显式物化的定义仍按词法 ID 共享。嵌套物化的同 ID 引用仅在定义比较时忽略经过验证的逐列别名。
 
 [ProjectExec 规范化](../../modules/query/execution/src/basic_physical_operators.cpp)对带有原生 Shuffle 复用标记的投影核对实际输入。只有每个别名都直接引用相同位置的完整输入属性，且子计划规范化为 requirements Hash Shuffle 时，才用该 Shuffle 的规范化结果参与上层 Exchange 比较。普通投影、列重排、重复取列或额外计算仍参与比较。执行计划保留原投影及消费者的列身份。这样，AQE 用 QueryStage 替换输入前后都能识别同一个生产者，沿用原有缓存的准入与失效规则。对照 Spark 4.0.1 的 [ReusedExchangeExec.doCanonicalize](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala#L44-L49)。参考 Spark 4.0.1 的 [InlineCTE](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InlineCTE.scala) 和 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)。[PG 分支用例](../../scripts/pg_spark_aqe.py)检查相同与不同过滤、HAVING、结果行袋和选中源任务，[连接输入用例](../../scripts/pg_native_query_join_trees.py)检查 AQE 开启下的跨侧复用计划与结果。
 

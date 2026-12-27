@@ -43,6 +43,8 @@ private:
         return {std::move(rule_name), {always_inline, keep_dangling_relations}};
     }
 public:
+    // An optimizer preference on a fresh definition, never a PG materialization fence.
+    inline static const TreeNodeTag<bool> prefer_shared_aggregate{"prefer_shared_aggregate"};
     InlineCTE(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }

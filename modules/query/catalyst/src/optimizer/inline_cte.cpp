@@ -35,6 +35,8 @@ LogicalPlan::Ptr InlineCTE::apply(const Ptr &plan) const {
 }
 bool InlineCTE::should_inline(const CTERelationDef &definition, int64_t references) const {
     if (definition.materialized()) return false;
+    if (!always_inline_value() && references > 1 && definition.get_tag_value(prefer_shared_aggregate).value_or(false))
+        return false;
     return always_inline_value() || references == 1 ||
         (definition.deterministic() && !definition.has_self_reference_as_union_loop_ref()) ||
         definition.child()->exists([](const Ptr &p) {

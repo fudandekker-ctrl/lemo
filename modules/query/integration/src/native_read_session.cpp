@@ -570,14 +570,14 @@ private:
 };
 class ReadOptimizer final : public e::SparkOptimizer {
     friend struct c::NodeFactory<ReadOptimizer>;
-    using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>>;
+    using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>, bool>;
     struct GCArgs { GCBase base; Fields fields; };
     static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
             e::PlanningBorrow<const c::SessionCatalog> session_catalog,
             e::PlanningBorrow<const sql::ExperimentalMethods> experimental, c::OptimizerSettings settings,
-            NativeReadConnectionAttachment connection) {
+            NativeReadConnectionAttachment connection, bool exchange_reuse) {
         return {prepare_optimizer(access, catalog, session_catalog, experimental, std::move(settings)),
-            Fields(std::make_tuple(c::qualify_native(std::move(connection))))};
+            Fields(std::make_tuple(c::qualify_native(std::move(connection)), exchange_reuse))};
     }
 public:
     ReadOptimizer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -590,7 +590,7 @@ public:
             {"Native Round scales", once,
             {c::NodeFactory<PrepareRoundScales>::make(access, fields_.get<0>().get())}},
             {"Merge native count branches", once, {c::NodeFactory<MergeCountBranches>::make(access)}},
-            {"Merge native CTE aggregates", once, {c::NodeFactory<MergeCTEAggregates>::make(access)}}};
+            {"Merge native CTE aggregates", once, {c::NodeFactory<MergeCTEAggregates>::make(access, fields_.get<1>())}}};
     }
     std::vector<Batch> default_batches() const override {
         auto result = SparkOptimizer::default_batches();
@@ -719,7 +719,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     auto grouping = c::FieldCodec<c::ExprUtils::GroupingTypeCheck>::store(access, optimizer_settings.grouping_type_check);
     auto log = c::FieldCodec<decltype(c::OptimizerSettings::log_sink)>::store(access, optimizer_settings.log_sink);
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
-        std::move(optimizer_settings), connection);
+        std::move(optimizer_settings), connection, preparations.exchange_reuse);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);
     return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),

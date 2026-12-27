@@ -1,13 +1,17 @@
 #include "merge_cte_aggregates.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/catalyst/expressions/attribute_map.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/data_source_relation.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include <algorithm>
+#include <limits>
+#include <map>
 
 namespace lemo {
 namespace {
@@ -285,12 +289,132 @@ Plan merge(const c::Union &branches, const c::WithCTE::Definitions &definitions)
     const auto merged = c::NodeFactory<c::Aggregate>::make(access, std::move(grouping), std::move(results), input);
     return merged->resolved() ? Plan(merged) : Plan{};
 }
+
+// Keep a grouped join once when its readers slice the same grouping key.
+// The existing CTE pushdown rule owns the OR of the reader predicates and
+// column pruning. The original predicates must remain at each reader.
+bool grouped_join(const c::CTERelationDef &def, const std::vector<Ref> &refs, const Row &filters) {
+    auto access = c::CurrentAccess::get();
+    if (refs.size() < 2 || def.materialized() || def.under_subquery() ||
+            def.original_plan_with_predicates() || !def.deterministic()) return false;
+    const auto project = access.cast<const c::Project>(def.child());
+    if (!project) return false;
+    const auto aggregate = access.cast<const c::Aggregate>(project->child());
+    if (!aggregate || aggregate->hint() || !shareable(aggregate->child()) ||
+            !aggregate->child()->tree_pattern_bits().contains_pattern(c::TreePattern::JOIN)) return false;
+    const auto keys = aggregate->grouping_expressions();
+    if (keys.size() < 2) return false;
+    for (const auto &key : keys)
+        if (!access.cast<const c::AttributeReference>(key) || !plain_type(key->data_type())) return false;
+    bool reduction = false;
+    for (const auto &item : aggregate->aggregate_expressions()) {
+        const auto value = unalias(item);
+        if (access.cast<const c::AttributeReference>(value)) continue;
+        const auto call = access.cast<const c::AggregateExpression>(value);
+        if (!call || call->is_distinct() || call->filter() || call->mode() != c::AggregateMode::Complete) return false;
+        const auto fn = access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
+        // Require the native order/overflow proof even for the largest
+        // signed cardinality. INT32/64 sums also fit HUGEINT at UINT64_MAX
+        // contributions, including DECIMAL inputs up to precision 18.
+        if (!fn || !fn->sort_order_irrelevant(std::numeric_limits<int64_t>::max())) return false;
+        const auto name = fn->definition()->name();
+        if (name != "count" && name != "count_star" && name != "sum") return false;
+        for (const auto &arg : fn->children()) {
+            if (!access.cast<const c::AttributeReference>(arg) || !plain_type(arg->data_type())) return false;
+            if (name == "sum" && arg->data_type().InternalType() != duckdb::PhysicalType::INT32 &&
+                    arg->data_type().InternalType() != duckdb::PhysicalType::INT64) return false;
+        }
+        reduction = true;
+    }
+    if (!reduction) return false;
+    const auto columns = project->project_list();
+    for (const auto &item : columns) {
+        auto value = unalias(item);
+        // PG exposes DECIMAL sums with an explicit same-type cast.
+        if (const auto cast = access.cast<const c::Cast>(value)) {
+            if (!cast->binding_matches_input() || !cast->data_type().EqualsIncludingCollation(cast->child()->data_type()))
+                return false;
+            value = cast->child();
+        }
+        if (!access.cast<const c::AttributeReference>(value)) return false;
+    }
+    for (size_t i = 0; i < columns.size(); ++i) {
+        const auto column = unalias(columns[i]);
+        if (std::none_of(keys.begin(), keys.end(), [&](const Expr &k) { return k->semantic_equals(*column); })) continue;
+        Expr first;
+        bool all = true, different = false;
+        for (const auto &ref : refs) {
+            const auto output = ref->output();
+            if (output.size() != columns.size() || ref->recursive() || ref->is_streaming()) return false;
+            Expr slice;
+            for (const auto &term : filters) {
+                const auto eq = access.cast<const c::EqualTo>(term);
+                if (!eq) continue;
+                const auto other = eq->left()->semantic_equals(*output[i]) ? eq->right() :
+                    eq->right()->semantic_equals(*output[i]) ? eq->left() : Expr{};
+                if (!other) continue;
+                const auto cast = access.cast<const c::Cast>(other);
+                if (access.cast<const c::Literal>(cast ? cast->child() : other) && safe_expression(other)) {
+                    slice = other;
+                    break;
+                }
+            }
+            if (!slice) { all = false; break; }
+            if (!first) first = slice;
+            else if (!first->semantic_equals(*slice)) different = true;
+        }
+        if (all && different) return true;
+    }
+    return false;
+}
+
+Plan share_grouped_joins(const c::WithCTE &with) {
+    auto access = c::CurrentAccess::get();
+    if (with.tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION)) return {};
+    auto body = with.plan();
+    while (access.cast<const c::Sort>(body) || access.cast<const c::Project>(body)) body = body->children()[0];
+    const auto filter = access.cast<const c::Filter>(body);
+    if (!filter || !access.cast<const c::Join>(filter->child())) return {};
+    std::map<int64_t, std::vector<Ref>> readers;
+    const auto visit = [&](auto &self, const Plan &node) -> bool {
+        if (const auto join = access.cast<const c::Join>(node))
+            return access.cast<const c::Inner>(join->join_type()) && join->hint().is_empty() &&
+                self(self, join->left()) && self(self, join->right());
+        const auto alias = access.cast<const c::SubqueryAlias>(node);
+        const auto ref = access.cast<const c::CTERelationRef>(alias ? alias->child() : node);
+        if (!ref) return false;
+        readers[ref->cte_id()].push_back(ref);
+        return true;
+    };
+    if (!visit(visit, filter->child())) return {};
+    const auto terms = Predicates::split_conjunctive_predicates(filter->condition());
+    c::WithCTE::Definitions defs;
+    bool changed = false;
+    for (const auto &def : with.cte_defs()) {
+        if (def->child()->tree_pattern_bits().contains_pattern(c::TreePattern::CTE)) return {};
+        if (grouped_join(*def, readers[def->id()], terms)) {
+            auto copy = c::NodeFactory<c::CTERelationDef>::make(access, def->child(), def->id());
+            copy->copy_tags_from(*def);
+            copy->set_tag_value(c::InlineCTE::prefer_shared_aggregate, true);
+            defs.push_back(copy);
+            changed = true;
+        } else defs.push_back(def);
+    }
+    if (!changed) return {};
+    return c::NodeFactory<c::WithCTE>::make(access, with.plan(), std::move(defs));
+}
 } // namespace
 
 MergeCTEAggregates::Ptr MergeCTEAggregates::apply(const Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     const auto with = access.cast<const c::WithCTE>(plan);
-    if (!with || !with->resolved() || !with->tree_pattern_bits().contains_pattern(c::TreePattern::UNION)) return plan;
+    if (!with || !with->resolved()) return plan;
+    if (!with->tree_pattern_bits().contains_pattern(c::TreePattern::UNION)) {
+        if (exchange_reuse_) {
+            if (auto shared = share_grouped_joins(*with)) return shared;
+        }
+        return plan;
+    }
     auto body = with->plan()->transform_down([&](const Plan &node) -> std::optional<Plan> {
         if (const auto branches = access.cast<const c::Union>(node))
             if (auto merged = merge(*branches, with->cte_defs())) return merged;

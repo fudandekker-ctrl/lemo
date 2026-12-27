@@ -474,6 +474,22 @@ def _check_join_branches(client, db, scan, endpoint, root, reuse_enabled):
     check('WITH pairs AS ' + pairs, 'cte-both', share_left=True, share_right=True)
     check('WITH pairs AS MATERIALIZED ' + pairs, 'cte-materialized', materialized=True)
 
+    # Same physical table on both sides, different required columns and
+    # filters. With reuse disabled both readers must keep independent scans.
+    sql = ('WITH g AS (SELECT a.amount AS k,b.amount AS part,count(a.user_id) AS n '
+           'FROM business.orders a,business.orders b WHERE a.user_id=b.user_id AND a.amount IS NOT NULL '
+           'GROUP BY a.amount,b.amount) '
+           'SELECT l.k,l.part,r.part,l.n,r.n FROM g l,g r WHERE l.k=r.k AND l.part=10 AND r.part=11')
+    reference = Counter(tuple(str(v) for v in row) for row in db.execute(sql.replace('business.orders', scan)).fetchall())
+    previous = set(observe_queries(endpoint))
+    rows, errors, _, _ = client.query(sql)
+    assert reference and not errors and Counter(map(tuple, rows)) == reference, (sql, errors, rows, reference)
+    observed = observe_queries(endpoint)
+    query_id, = set(observed) - previous
+    plan = observed[query_id].execution_plan
+    assert len(source_stages(plan)) == (2 if reuse_enabled else 4), (source_stages(plan), plan)
+    print(f'PASS grouped self join, reuse={reuse_enabled}, {len(rows)} rows match DuckDB', flush=True)
+
     # The scalar runs as a preparation Job. Only identical fixed scan inputs
     # can use its selected Shuffle outputs again in the main Job.
     for different in (False, True):
