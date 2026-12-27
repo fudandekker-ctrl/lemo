@@ -1006,7 +1006,7 @@ const PlanStage &single_sort_result(const CompiledQuery &query, const PreparedJo
 }
 void prepared_source_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
     const std::string parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
-    std::ostringstream planning_log, timings, direct_log, direct_timings;
+    std::ostringstream planning_log, timings, direct_log, direct_timings, disabled_log, disabled_timings;
     struct DirectTrace {
         int previous = lemo_query_trace_exchange(1);
         ~DirectTrace() { lemo_query_trace_exchange(previous); }
@@ -1040,6 +1040,9 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         if (mode == 0) {
             capture.emplace(planning_log, timings);
             trace.emplace(parent);
+        } else if (mode == 2) {
+            capture.emplace(disabled_log, disabled_timings);
+            trace.emplace(std::string{});
         } else if (mode == 3) {
             // A direct caller can enable tracing without an inbound RPC.
             capture.emplace(direct_log, direct_timings);
@@ -1103,6 +1106,27 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
     };
     check(has_record(planning_log.str(), "\"event\":\"planning_heap_shutdown\""),
         "private planning heap lost the request parent at shutdown");
+    const std::string description = "\"event\":\"computation_description_timing\"";
+    check(disabled_log.str().find(description) == std::string::npos,
+        "disabled query trace emitted computation description timings");
+    check(has_record(planning_log.str(), description), "computation description lost the request parent");
+    std::istringstream records(planning_log.str());
+    for (std::string line; std::getline(records, line);) {
+        if (line.find(description) == std::string::npos) continue;
+        const auto number = [&](const std::string &name) {
+            const auto key = "\"" + name + "\":";
+            const auto pos = line.find(key);
+            check(pos != line.npos, "missing computation description timing field");
+            return std::stoull(line.substr(pos + key.size()));
+        };
+        uint64_t elapsed = 0;
+        for (const auto *field : {"column_facts_ns", "boundary_ns", "layout_ns", "input_columns_ns",
+                "provenance_ns", "output_columns_ns", "node_ns", "validation_ns", "partitions_ns",
+                "selection_ns", "encoding_ns", "special_ns"})
+            elapsed += number(field);
+        check(number("completed") == 1 && number("regions_started") > 0 && elapsed == number("duration_ns"),
+            "computation description trace must cover every interval exactly once");
+    }
     check(has_record(timings.str(), "\"phase\":\"result.advance_final_plan\""),
         "final AQE owner turn lost the request parent");
     check(direct_timings.str().find("\"phase\":\"result.advance_final_plan\"") != std::string::npos,

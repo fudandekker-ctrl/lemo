@@ -12,6 +12,7 @@
 #include "read_domains.hpp"
 #include "column_binding.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -46,6 +47,8 @@
 #include "lemo/plan/capacity.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <set>
 #include <typeinfo>
 #include <unordered_map>
@@ -54,6 +57,68 @@
 namespace lemo::native_rdd_execution_detail {
 namespace pc = p::compilation;
 namespace {
+// Keep a single clock cursor across all regions, including early continues.
+// Per-region log records would perturb the work being measured.
+class DescriptionTiming {
+public:
+    enum Phase {
+        ColumnFacts, Boundary, Layout, InputColumns, Provenance, OutputColumns,
+        Node, Validation, Partitions, Selection, Encoding, Special, Count
+    };
+
+    DescriptionTiming() noexcept = default;
+    DescriptionTiming(const DescriptionTiming &) = delete;
+    DescriptionTiming &operator=(const DescriptionTiming &) = delete;
+
+    void enter(Phase next) noexcept {
+        if (!enabled_) return;
+        finish_phase();
+        phase_ = next;
+        if (next == Boundary) ++regions_;
+    }
+
+    ~DescriptionTiming() noexcept {
+        if (!enabled_) return;
+        finish_phase();
+        log_planning_decision("native_read", "computation_description_timing", [&](LogRecord &record) {
+            record.field("begin_steady_ns", begin_).field("duration_ns", previous_ - begin_)
+                .field("completed", uint64_t(std::uncaught_exceptions() == exceptions_))
+                .field("regions_started", regions_)
+                .field("column_facts_ns", elapsed_[ColumnFacts])
+                .field("boundary_ns", elapsed_[Boundary])
+                .field("layout_ns", elapsed_[Layout])
+                .field("input_columns_ns", elapsed_[InputColumns])
+                .field("provenance_ns", elapsed_[Provenance])
+                .field("output_columns_ns", elapsed_[OutputColumns])
+                .field("node_ns", elapsed_[Node])
+                .field("validation_ns", elapsed_[Validation])
+                .field("partitions_ns", elapsed_[Partitions])
+                .field("selection_ns", elapsed_[Selection])
+                .field("encoding_ns", elapsed_[Encoding])
+                .field("special_ns", elapsed_[Special]);
+        });
+    }
+
+private:
+    void finish_phase() noexcept {
+        const auto now = ticks();
+        elapsed_[phase_] += now - previous_;
+        previous_ = now;
+    }
+
+    static uint64_t ticks() noexcept {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    }
+    const bool enabled_ = lemo_query_trace_enabled();
+    const int exceptions_ = std::uncaught_exceptions();
+    uint64_t elapsed_[Count]{};
+    uint64_t regions_ = 0;
+    Phase phase_ = ColumnFacts;
+    const uint64_t begin_ = enabled_ ? ticks() : 0;
+    uint64_t previous_ = begin_;
+};
+
 bool matches_default_output(const ComputationOutput &output, const NativeBatchPlanningRDD::Ptr &owner) {
     if (output.layout->owner() != owner) return false;
     // An explicit storage override may happen to equal the default. Compare it
@@ -82,6 +147,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
     graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
+    DescriptionTiming timing;
     collect_column_facts(root,lineage,descriptions.column_facts,private_wide_integer_result);
     const auto &order_columns = descriptions.column_facts.order_columns;
     const ColumnSemantics column_semantics(descriptions.column_facts);
@@ -131,6 +197,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         read_domains.shuffle_read(region,computation,task,port,binding,bucket);
     };
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
+        timing.enter(DescriptionTiming::Boundary);
         const auto &region=lineage[ordinal];
         const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(region.boundary);
         const auto &coalesced=region.coalesced;
@@ -238,6 +305,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
         const bool local_after_cutoff=range_value_body || (collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
+        timing.enter(DescriptionTiming::Layout);
         const auto layout=(
             prepare_native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<StorageSchema>{}));
         layout->validate(*region.root,layout->storage_schema());
@@ -246,6 +314,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             (actual_phase_layout || same_attributes(layout->business_attributes(),region.root->region()->output())),
             "native output layout belongs to another RDD or physical output");
         const auto output_schema=layout->storage_schema();
+        timing.enter(DescriptionTiming::InputColumns);
         ColumnScope input_columns;
         const auto inherit=[&](const c::ExprId &id,const p::PhysicalColumn &column) {
             const auto inserted=input_columns.emplace(id,column);
@@ -292,6 +361,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 return text;
             },[&] { return passthrough_references(attributes,scope); });
         };
+        timing.enter(DescriptionTiming::Provenance);
         InputReferences value_references;
         if(united_body || local_table || range || empty_branch || one_row) {
             value_references.resize(layout->business_attributes().size());
@@ -496,6 +566,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             // fresh ValueId when outer null extension changes a field contract.
             value_references=pass_through(layout->business_attributes(),input_columns);
         }
+        timing.enter(DescriptionTiming::OutputColumns);
         const p::NodeId node_id(next_node++);
         auto output_columns = layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
             aggregate->phase_binding()->request().aggregate_expressions.empty());
@@ -511,6 +582,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             // keeps the same value identity just like a business column.
             output_columns = parent.output.columns;
         }
+        timing.enter(DescriptionTiming::Node);
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),std::move(output_columns)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         request.hash_lineage=keyed_sort_inputs.count((region.root ? &*region.root : nullptr)) ||
@@ -526,6 +598,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             request.inputs.push_back(std::move(fragment));external_outputs.emplace(producer,external);
         };
         if (ntile_reader) {
+            timing.enter(DescriptionTiming::Special);
             require(region.parents.size()==1 && region.steps.empty(),"Global NTILE lost its Range producer cutoff");
             const auto maps=outputs.at(region.parents[0]);
             const auto apply=window->global_ntile_apply();
@@ -652,6 +725,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             continue;
         }
         if(grouped_body) {
+            timing.enter(DescriptionTiming::Special);
             grouped->validate();
             require(region.parents.size()==1 && region.steps.empty(),"native Coalesce lost actual parent computation");
             const auto &parent=outputs.at(region.parents[0]);
@@ -701,6 +775,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             graph.computations.push_back(std::move(computation));continue;
         }
         if(united_body && united->parents().empty()) {
+            timing.enter(DescriptionTiming::Special);
             const p::RegionRef expressions{session,p::RegionId(next_region++)};description.regions.push_back(expressions);
             request.kind=p::PhysicalNodeKind::Values;
             request.selected_node=std::make_shared<p::ValuesNode>(description,p::ValuesSpec{expressions,p::SeedMode::Independent,0});
@@ -713,6 +788,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             graph.computations.push_back(std::move(computation));continue;
         }
         if(united_body) {
+            timing.enter(DescriptionTiming::Special);
             united->validate();
             require(region.root==united && region.parents.size()==united->parents().size() && region.steps.empty(),
                 "native Union lost its actual root/branch occurrences");
@@ -1319,12 +1395,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.kind=p::PhysicalNodeKind::PartitionLocal;request.selected_node=std::make_shared<p::PartitionLocalNode>(description,spec);
             }
         }
+        timing.enter(DescriptionTiming::Validation);
         request.node=description;
         p::NodeValidationContext validation;validation.session=session;
         validation.resolve_output=[&](p::OutputRef ref)->const p::PhysicalOutput & {
             const auto found=external_outputs.find(ref);require(found!=external_outputs.end(),"native computation references undeclared input");return found->second;
         };
         request.selected_node->validate(validation);
+        timing.enter(DescriptionTiming::Partitions);
         pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
         if((local_table || range || empty_branch || one_row) && region.root->get_num_partitions()) {
             for(int32_t i=0;i<region.root->get_num_partitions();++i) {
@@ -1461,6 +1539,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         }
         require(computation.partitions.size()==size_t(region.root->get_num_partitions()),"native computation changed its real RDD partition domain");
         task_count+=computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native RDD task-domain capacity");
+        timing.enter(DescriptionTiming::Selection);
         std::optional<NativeRDDRegionSelection> selection;
         if(cartesian_body) {
             selection=NativeRDDRegionSelection{region.root,{}};
@@ -1558,6 +1637,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 }
             }
         }
+        timing.enter(DescriptionTiming::Encoding);
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout,{},{}});
         encodings.at(node_id).full_outer_stage=bool(full_stage);
         if (generated_body) encodings.at(node_id).expand = expand && expand->output().empty() ? ExpandEncoding::MarkerBody : ExpandEncoding::Body;

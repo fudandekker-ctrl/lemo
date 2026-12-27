@@ -179,6 +179,10 @@ Master 收尾沿用 `startup_timing`。按同一 `trace_parent` 和最后结果 
 
 C++ Spark 读规划路径另以 `spark_read.*` 阶段记录初始构造、准备遍历、执行计划、Range 结果安装、RDD 生成、输入分析、计算描述及执行区域组装。相同阶段可因准备 Job 和正式执行重复出现；按实际查询窗口、父上下文及时间区间区分，父子区间不重复求和。准备阶段包含真实采样 Job，不将整个 `query.compile` 当作纯优化器 CPU 时间。
 
+开启 trace 时，每次进入计算描述的列事实收集后，`computation_description_timing` 在退出时汇总一次。按同一 Master 的 `trace_parent` 和单调时钟区间匹配外层 `spark_read.describe_computations`。`begin_steady_ns` 起于列事实收集前，`duration_ns` 截止于汇总日志组装前。`regions_started` 计进入的血缘区域，异常展开时 `completed=0`，只反映已走过的部分。
+
+下列字段均带 `_ns` 后缀，互斥累计之和等于 `duration_ns`。`column_facts` 含列事实与遍历准备，`boundary` 识别区域边界，`layout` 准备并核验输出布局，`input_columns` 建立输入列映射，`provenance` 解析值来源，`output_columns` 构造输出列，`node` 构造节点及输入端口，`validation` 建立并校验节点请求，`partitions` 构造分区和读写依赖，`selection` 选择区域输入及关联布局，`encoding` 登记编码和后续输出。NTILE、Coalesce 和 Union 提前结束本次迭代的专用分支从进入起统一计入 `special`。每段包含进入下一段前的局部清理和嵌套日志开销，不与已有布局计时或外层计时相加。
+
 这些是本地只读诊断日志，不是 Task 协议、状态权威或恢复材料。`bind_ns` 与 `append_ns` 嵌套在 `query_ns` 内；有 native sinks 时输出回调可能与其他 DuckDB 工作并行，累计耗时不能直接从墙钟中扣除。无 native sinks 的正常逐批消费路径可核对 query 扣除 bind/append 后的残余，但残余仍含 Submit/Fetch、扫描和本地算子等，不能称纯扫描或纯 CPU 时间。`setup_ns + query_ns + finish_ns` 与片段区间核对；跨 Task、跨 Stage 不相加为 SQL 墙钟。trace 包含计时与日志开销，必须保留原始逐 Attempt 记录并核对成功结果；算子级或 CPU 归因仍需适用的独立 profiler 证据。
 
 ### Shuffle Writer 的细分诊断
