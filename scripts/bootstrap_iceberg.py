@@ -51,9 +51,11 @@ def extract_source(archive, staging, prefix):
                 shutil.copyfileobj(input_file, output)
 
 
+PATCHES = ('iceberg_gc_patch', 'iceberg_partition_patch', 'iceberg_toolchain_patch')
+PATCH_SOURCES = [f'modules/catalog/service/{name}.py' for name in PATCHES] + [
+    'modules/catalog/service/iceberg_ranges_internal.h']
 DEPENDENCY_SOURCES = ['scripts/bootstrap_iceberg.py', 'scripts/bootstrap_provenance.py',
-                      'modules/catalog/service/arrow-wheels.json', 'modules/catalog/service/iceberg_gc_patch.py',
-                      'modules/catalog/service/iceberg_partition_patch.py']
+                      'modules/catalog/service/arrow-wheels.json', *PATCH_SOURCES]
 DEPENDENCY_OUTPUTS = ['iceberg-cpp-source.tar.gz', 'avro-source.tar.gz',
                       'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
                       'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz',
@@ -220,7 +222,7 @@ def main(argv=None):
                 shutil.rmtree(staging)
     if not args.no_prepare:
         import importlib.util
-        for name in ('iceberg_gc_patch', 'iceberg_partition_patch'):
+        for name in PATCHES:
             spec = importlib.util.spec_from_file_location(name, ROOT / 'modules/catalog/service' / (name + '.py'))
             patch = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(patch)

@@ -7,4 +7,11 @@
 
 The [dependency preparation script](../../../scripts/bootstrap_iceberg.py) owns the source revisions and download checksum checks.
 
+The [toolchain patch](iceberg_toolchain_patch.py) includes `<stdint.h>` for
+the unqualified `uint8_t` in `string_util.h`. It keeps the pinned Iceberg
+views and uses the standard `std::ranges::to` when available. For C++23 builds
+whose standard library lacks that facility, a [private adapter](iceberg_ranges_internal.h)
+collects the vectors, strings and hash containers used by those views. Both
+files participate in the input receipt and dependency package identity.
+
 SQLite, zlib, Snappy and zstd are resolved from the target toolchain/system. Resolved versions and artifact hashes must be recorded with validation; Linux runtime and physical multi-host operation require separate verification. This build does not upgrade DuckDB or PostgreSQL.
