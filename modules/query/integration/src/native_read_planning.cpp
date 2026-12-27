@@ -4,6 +4,7 @@
 #include "lemo/catalyst/optimizer/join_reorder_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
+#include "lemo/execution/adaptive/adaptive_planning_trace.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "native_preparation_result_read.hpp"
@@ -186,8 +187,17 @@ void emit_join_reorder_trace(const catalyst::JoinReorderTrace &value) noexcept {
         if (value.search_ns) record.field("search_ns", *value.search_ns);
     });
 }
+void emit_adaptive_planning_trace(const execution::adaptive::AdaptivePlanningTrace::Record &value, void *) noexcept {
+    log_planning_decision("adaptive", "adaptive_planning_timing", [&](LogRecord &record) {
+        record.field("phase", value.phase).field("begin_steady_ns", value.begin_steady_ns)
+            .field("begin_unix_ns", value.begin_unix_ns).field("duration_ns", value.duration_ns)
+            .field("completed", uint64_t(value.completed));
+        if (value.rule) record.field("rule", value.rule);
+    });
+}
 struct NativeRuleTraceScope {
     const bool enabled=lemo_query_trace_enabled();
+    execution::adaptive::AdaptivePlanningTrace::Scope adaptive{enabled ? &emit_adaptive_planning_trace : nullptr};
     catalyst::JoinReorderTrace::Scope join_reorder{enabled ? &emit_join_reorder_trace : nullptr};
     catalyst::RuleExecutorTrace::Scope rules{enabled ? &emit_rule_executor_trace : nullptr};
     catalyst::OptimizerAssemblyTrace::Scope assembly{enabled ? &emit_optimizer_assembly_trace : nullptr};
@@ -1016,6 +1026,7 @@ public:
                 controller->enable_result_admission();
                 controller->begin_final_plan_update(services->result_handler());
             } else if (!access.local(controller_)->provisional_result_plan() && !access.local(controller_)->provisional_shuffle_plan()) {
+                StartupTrace advance("master", "spark_read.advance_adaptive");
                 access.local(controller_)->advance_final_plan_update();
             }
             exchanges = access.local(prepared_services_)->take_exchange_graph(access);
@@ -1032,6 +1043,7 @@ public:
                 plan = c::NodeFactory<e::SortExec>::make(access,range->ordering(),true,exchange);
             }
         }
+        StartupTrace remaining("master", "spark_read.prepare_dependencies");
         plan->bind_rdd_backend(backend());
         // A shared producer can have both finite and complete readers. Prove
         // demand over the prepared Plan DAG before inspecting any finite filter.

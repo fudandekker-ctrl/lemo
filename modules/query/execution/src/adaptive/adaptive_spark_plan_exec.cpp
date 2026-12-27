@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 
+#include "lemo/execution/adaptive/adaptive_planning_trace.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include <functional>
 #include <algorithm>
@@ -370,6 +371,7 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, 
     c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(configuration).plan_change_log);
     auto optimized = plan;
     for (const auto &rule : rules) {
+        AdaptivePlanningTrace timing("stage_rule", AdaptivePlanningTrace::enabled() ? rule->rule_name().c_str() : nullptr);
         const auto applied = rule->apply(optimized);
         if (!applied) throw std::logic_error("AQE query stage rule returned no physical plan");
         auto result = applied;
@@ -393,6 +395,7 @@ AdaptiveSparkPlanExec::BaseGCArgs AdaptiveSparkPlanExec::prepare_base(PlanningOw
 }
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_stages(
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan, bool first_run) const {
+    AdaptivePlanningTrace timing("create_stages");
     auto access = c::CurrentAccess::get();
     std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
     if (auto logical=current_logical_plan()) links.emplace(logical, access.local(installed_replan_logical_));
@@ -650,6 +653,7 @@ void AdaptiveSparkPlanExec::clean_up_temp_tags(SparkPlan::Ptr plan) {
 }
 AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stages_in_logical_plan(
         LogicalPtr plan, const StageList &stages) const {
+    AdaptivePlanningTrace timing("replace_logical_stages");
     auto access = c::CurrentAccess::get();
     auto logical_plan = plan;
     const auto current = executed_plan();
@@ -743,33 +747,43 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
     auto active = context()->session()->activate_query();
     try {
         if (!logical) throw std::invalid_argument("AQE reOptimize requires a logical plan");
-        logical->invalidate_stats_cache();
-        auto optimizer = replanning_optimizer();
-        if (!optimizer) throw std::logic_error("AQE reOptimize requires its actual optimizer");
-        auto optimized = optimizer->execute(logical);
+        auto optimized = [&] {
+            AdaptivePlanningTrace timing("logical_optimization");
+            logical->invalidate_stats_cache();
+            auto optimizer = replanning_optimizer();
+            if (!optimizer) throw std::logic_error("AQE reOptimize requires its actual optimizer");
+            return optimizer->execute(logical);
+        }();
         // Only this optimized graph's actual LogicalQueryStage nodes are
         // admitted to back-links during planner/preparation on this frame.
         SparkPlan::AdaptiveLogicalLinkScope links(optimized);
-        auto planner = replanning_planner();
-        if (!planner) throw std::logic_error("AQE reOptimize requires its actual planner");
-        auto physical = QueryExecution::create_spark_plan(*planner,optimized);
+        auto physical = [&] {
+            AdaptivePlanningTrace timing("physical_plan");
+            auto planner = replanning_planner();
+            if (!planner) throw std::logic_error("AQE reOptimize requires its actual planner");
+            return QueryExecution::create_spark_plan(*planner,optimized);
+        }();
         const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
         c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
         const auto apply = [&](SparkPlan::Ptr current, const PhysicalRules &rules, const std::string &batch) {
             auto initial = current;
             for (auto rule : rules) {
                 if (!rule) throw std::logic_error("null AQE physical rule");
+                AdaptivePlanningTrace timing("physical_rule", AdaptivePlanningTrace::enabled() ? rule->rule_name().c_str() : nullptr);
                 auto next = rule->apply(current);
                 if (!next) throw std::logic_error("AQE physical rule returned no plan");
                 logger.log_rule(rule->rule_name(),current,next); current = next;
             }
             logger.log_batch(batch,initial,current); return current;
         };
-        physical = apply(physical,query_post_planner_strategy_rules(),"AQE Query Post Planner Strategy Rules");
-        physical = prepare_native_expression_keys(physical);
-        auto rules = preprocessing_rules(); auto preparations = query_stage_preparation_rules();
-        rules.insert(rules.end(),preparations.begin(),preparations.end());
-        physical = prepare_native_shuffle_join_keys(apply(physical,rules,"AQE Replanning"));
+        {
+            AdaptivePlanningTrace timing("physical_preparation");
+            physical = apply(physical,query_post_planner_strategy_rules(),"AQE Query Post Planner Strategy Rules");
+            physical = prepare_native_expression_keys(physical);
+            auto rules = preprocessing_rules(); auto preparations = query_stage_preparation_rules();
+            rules.insert(rules.end(),preparations.begin(),preparations.end());
+            physical = prepare_native_shuffle_join_keys(apply(physical,rules,"AQE Replanning"));
+        }
         auto access = c::CurrentAccess::get();
         // Replanning can reconstruct separate Partial state identities even
         // when the initial native plan shared a grouped join. Rebind above
@@ -777,6 +791,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         if (!initial_input_is_lowered() && conf->exchange_reuse_enabled()) {
             const auto native = context()->session()->native_batch_preparation_options();
             if (native && native->exchange_reuse) {
+                AdaptivePlanningTrace timing("reuse_join_subplans");
                 auto rule = c::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, true, false, true);
                 const auto shared = rule->reuse_native_join_subplans(physical, true);
                 if (shared != physical && exchange::ValidateRequirements::validate(*shared)) physical = shared;
@@ -785,7 +800,10 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
                 !access.cast<const exchange::BroadcastExchangeLike>(physical))
             physical = broadcast->with_new_children({physical});
-        validate_reoptimized_plan(physical);
+        {
+            AdaptivePlanningTrace timing("validate_candidate");
+            validate_reoptimized_plan(physical);
+        }
         return ReoptimizedPlan{physical,optimized};
     } catch (const InvalidAQEPlanException &error) {
         log_replanning_rejection(error.what(),error.plan()); return {};
@@ -800,6 +818,7 @@ bool AdaptiveSparkPlanExec::replan_and_adopt() const {
     auto logical = replace_with_query_stages_in_logical_plan(old_logical,stages_to_replace());
     auto candidate = re_optimize(logical);
     if (!candidate) return false;
+    AdaptivePlanningTrace timing("compare_and_adopt");
     auto evaluator = replanning_cost_evaluator();
     if (!evaluator) throw std::logic_error("AQE replanning cost evaluator unavailable");
     auto original_cost = evaluator->evaluate_cost(old_physical);
@@ -843,6 +862,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_reoptimized_
 }
 std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::materialize_new_stages(
         const CreateStageResult &result) const {
+    AdaptivePlanningTrace timing("submit_stages");
     auto access=c::CurrentAccess::get();
     if (!fields_.get<7>() || !current_logical_plan()) throw std::logic_error("AQE event action not initialized");
     auto active=context()->session()->activate_query();

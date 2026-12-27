@@ -30,6 +30,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_planning_trace.hpp"
+#include <string_view>
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -1491,7 +1493,29 @@ void adaptive_replanning_core() {
     auto replaced=cast<aq::LogicalQueryStage>(controller->replace(lp,{stage}));
     check(replaced && replaced->physical_spark_plan()==stage,"replacement wraps exact current Stage");
     (void)replaced->stats({});stage->publish(native(TestValue{1}));
+    using Timing = aq::AdaptivePlanningTrace;
+    struct Observations {
+        int plans = 0, failed_plans = 0, rules = 0, comparisons = 0;
+        bool named = true;
+    } observed;
+    const auto collect = [](const Timing::Record &record, void *context) noexcept {
+        auto &counts = *static_cast<Observations *>(context);
+        const std::string_view phase(record.phase);
+        if (phase == "physical_plan") {
+            if (record.completed) ++counts.plans;
+            else ++counts.failed_plans;
+        } else if (phase == "physical_rule") {
+            ++counts.rules;
+            counts.named &= record.completed && record.rule &&
+                std::string_view(record.rule) == "aqe.fixture.replanPreparation";
+        } else if (phase == "compare_and_adopt") {
+            ++counts.comparisons;
+        }
+    };
+    Timing::Scope observer(collect, &observed);
     auto candidate=controller->optimize(replaced);
+    check(observed.plans == 1 && observed.rules == 3 && observed.named && observed.comparisons == 0,
+        "reoptimization observes each physical rule once before any cost decision");
     check(candidate && candidate->physical==stage && replaced->stats({}).is_runtime && replaced->stats({}).row_count==c::BigInt(10),
         "stats invalidation sees real publication and actual LogicalQueryStageStrategy returns same Stage");
     check(trace->events()==std::vector<int>({1,2,3}),"source post-planner then preprocessing then stage-preparation order");
@@ -1502,8 +1526,14 @@ void adaptive_replanning_core() {
         "equal cost structurally changed plan installs paired logical and physical plans and clears gap");
     check(!stage->get_tag_value(aq::AdaptiveSparkPlanExec::TEMP_LOGICAL_PLAN_TAG),"accepted plan cleans Stage temp tags");
     auto logical_before=controller->logical();auto physical_before=controller->executed_plan();
-    check(!controller->adopt() && controller->logical()==logical_before && controller->executed_plan()==physical_before,
-        "equal cost same structure does not install again");
+    check(observed.plans == 2 && observed.comparisons == 1, "accepted candidate has one cost decision");
+    {
+        Timing::Scope disabled(nullptr);
+        check(!controller->adopt() && controller->logical()==logical_before && controller->executed_plan()==physical_before,
+            "equal cost same structure does not install again");
+        check(observed.plans == 2 && observed.rules == 6 && observed.comparisons == 1,
+            "disabled nested scope must not report to the outer observer");
+    }
     auto expensive=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),wrapped);
     strategy->candidate(expensive);
     check(!controller->adopt() && controller->logical()==logical_before && controller->executed_plan()==physical_before,
@@ -1517,6 +1547,8 @@ void adaptive_replanning_core() {
     check(input->logical_link() == lp, "failed reoptimization leaves the original physical back-link");
     strategy->candidate({},2);bool real=false;try{controller->adopt();}catch(const Error &error){real=std::string(error.what())=="fixture real planner error";}
     check(real && controller->pending().size()==1,"real planner errors propagate instead of safe fallback");
+    check(observed.plans == 4 && observed.failed_plans == 2 && observed.comparisons == 3,
+        "restored observer distinguishes both planner errors from valid candidates without changing fallback");
     // A containing physical node is chosen first for a partial logical subtree.
     auto partial_stage=make_stage(992,input,c::Statistics(80,c::BigInt(10)));partial_stage->set_logical_link(lp);
     strategy->candidate();auto top=make<Input>(Attributes{k},Children{partial_stage});top->set_logical_link(lp);

@@ -794,7 +794,10 @@ std::optional<NativePreparedExchangeJob> NativeReadPreparedServices::take_exchan
         data->query_.reset();
     }
     if (pending.empty()) return {};
-    auto graph = compile_exchange_graph(std::move(branches));
+    auto graph = [&] {
+        StartupTrace timing("master", "spark_read.compile_exchange_graph");
+        return compile_exchange_graph(std::move(branches));
+    }();
     auto targets = graph.native_job->preparation_stages;
     NativePreparedExchangeJob job{std::move(graph), std::move(targets), {}};
     job.owners.reserve(pending.size());

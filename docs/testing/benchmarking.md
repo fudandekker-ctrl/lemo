@@ -148,6 +148,15 @@ macOS 原生调用来源的正常记录与显式 trace 展示策略见 [RDD 来�
 
 各 `*_failed` 只计对应被测调用抛出异常的次数；校验正常返回拒绝理由、随后由执行器抛出的错误表现为 `completed=0`，不计作校验调用抛出。失败汇总保留已完成的部分计量，不能混入成功运行。现有 QueryPlanningTracker/QueryExecutionMetering 的规则耗时仍保持原先仅包住 apply 的口径，不被这份诊断统计替代。嵌套执行器可包含于外层 apply，按窗口区分外层和子执行器，不将全部汇总相加；trace 有计时及日志开销，诊断墙钟不用于宣称无观测性能收益。关闭 trace 时不采集新增时钟、不输出汇总，也不改变规则、固定点、验证、失败与重试顺序。
 
+### AQE 后续规划的分段计时
+
+原生读取规划在已有查询 trace 作用域内记录 Master 的本地墙钟区间。按同一进程、trace 和 `begin_steady_ns` 匹配，先分开首轮与后续各次 `spark_read.prepare_next`，排除另行运行的 EXPLAIN。关闭采样时不安装观测回调，不读取新增计时时钟。
+
+- `startup_timing` 的 `spark_read.advance_adaptive` 覆盖主查询已有控制器的一次推进。`spark_read.compile_exchange_graph` 仅覆盖把已编译分支合并成请求图，`spark_read.prepare_dependencies` 从绑定 RDD 后端开始，覆盖消费需求分析、子查询和 Range 等依赖遍历，遇到需要执行的准备动作即返回。收尾 `spark_read.finalize` 单独计算。
+- `adaptive_planning_timing` 的 `phase` 分别记录逻辑阶段替换 `replace_logical_stages`、含统计失效的 `logical_optimization`、生成物理计划 `physical_plan`、物理准备 `physical_preparation`、原生连接子计划复用及要求检查 `reuse_join_subplans`、候选校验 `validate_candidate` 和成本比较及采纳决定 `compare_and_adopt`。后者包含拒绝或延后采纳，正常返回不证明已安装。
+- `create_stages` 覆盖一次阶段创建遍历，`submit_stages` 覆盖同步启动物化，不含随后异步等待。`physical_rule` 在物理准备内，`stage_rule` 在阶段优化时记录，`rule` 给出规则名。两项都包括对应循环内的检查与变更日志。`rule_executor_timing` 的 AQEOptimizer 计时位于逻辑优化内。阶段创建也可能包含广播编译。计算覆盖量应取区间并集，不能叠加内外层。
+- `completed` 仅表示区间退出时是否正在传播新异常。候选拒绝可能被上层处理，不能据单条记录判断 SQL 失败。只在执行了对应分支时才有计时，采样与日志本身也有成本。
+
 ### Worker 片段与候选发布的附加诊断
 
 同一查询采样上下文下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
