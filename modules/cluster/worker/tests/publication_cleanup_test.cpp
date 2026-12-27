@@ -262,8 +262,11 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
 
 class WorkerPublicationCleanup : public ::testing::Test {
 protected:
-    enum class Fault { None, WrongDigest, ZeroLength };
-    void shared_remote(const std::string &query, unsigned memory_blocks, Fault fault = Fault::None) {
+    enum class Fault { None, WrongDigest, ZeroLength, CancelHolder };
+    enum class Peer { None, Shared, Ordinary };
+    void shared_remote(const std::string &query, unsigned memory_blocks, Fault fault = Fault::None,
+                       Peer competing = Peer::None) {
+        const bool compete = competing != Peer::None;
         // A fixed map selection over the real metadata RPC. Distinct payloads
         // make an omitted or duplicated map visible in the output bag.
         struct Tracker final : wire::Cluster::CallbackService {
@@ -284,9 +287,11 @@ protected:
         const auto first_proof = fingerprint_local_file(input);
         const auto second_proof = fingerprint_local_file(second);
         const auto total = first_proof.bytes + second_proof.bytes;
-        // In the mixed case either block fits alone, but the pair does not.
+        // The mixed case admits either block alone. In the competing case
+        // the first reservation must fill the entire Worker allowance.
         ASSERT_NE(first_proof.bytes, second_proof.bytes);
-        const auto budget = memory_blocks == 2 ? total : memory_blocks * std::max(first_proof.bytes, second_proof.bytes);
+        const auto budget = compete ? first_proof.bytes : memory_blocks == 2 ? total :
+                            memory_blocks * std::max(first_proof.bytes, second_proof.bytes);
         const auto directory = root / query;
         const auto snapshot = std::string(64, 'b');
         NetworkServer producer({"127.0.0.1", 0}, "127.0.0.1", root / (query + "-source"));
@@ -305,21 +310,81 @@ protected:
         task.shuffle_reads = {{0, producer.endpoint(), snapshot, 0, 0, 1, 0, 2, 0, 1}};
         FaultScope scope;
         scope.value.key = remote_task_key(task.spec.identity);
+        auto peer = task;
+        peer.spec.identity.task_id = 1;
+        if (competing == Peer::Ordinary) {
+            peer.shuffle_reads.clear();
+            peer.spec.inputs = {{"/network/input.parquet", first_proof.bytes}};
+            peer.files = {{producer.endpoint(), "selected-0", first_proof.bytes, {}, {}, InputOrigin::ExchangeOutput}};
+            peer.input_sha256 = {{0, first_proof.sha256}};
+        }
+        auto next = task;
+        next.spec.identity.task_id = 2;
         struct RestoreBudget {
-            ~RestoreBudget() { setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES", "0", 1); }
+            ~RestoreBudget() {
+                setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES", "0", 1);
+                setenv("LEMO_WORKER_SLOTS", "1", 1);
+            }
         } restore;
+        if (compete) {
+            ASSERT_EQ(memory_blocks, 1u);
+            ASSERT_EQ(setenv("LEMO_WORKER_SLOTS", "2", 1), 0);
+            scope.value.peer_key = remote_task_key(peer.spec.identity);
+            scope.value.retry_key = remote_task_key(next.spec.identity);
+            scope.value.reserved.enabled = true;
+        }
         ASSERT_EQ(setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES",
                          std::to_string(budget).c_str(), 1), 0);
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", directory);
         worker.set_cluster_registration(task.registration);
         worker.start();
+        ReleaseGate release{scope.value};
         NetworkClient client(worker.endpoint(), 1000);
+        auto verify_bag = [&](const RemoteTask &current, const RemoteStatus &result) {
+            ASSERT_EQ(result.state, "succeeded") << result.detail();
+            ASSERT_TRUE(result.result);
+            ASSERT_EQ(result.result->outputs.size(), 1u);
+            const auto output = root / (remote_task_key(current.spec.identity) + ".parquet");
+            client.download(object(current), result.result->outputs.front().bytes, output);
+            const auto actual = "SELECT k FROM read_parquet(" + sql_string(output.string()) + ")";
+            const std::string expected = current.shuffle_reads.empty() ? "(SELECT 42::BIGINT k)" :
+                                          "(SELECT 42::BIGINT k UNION ALL SELECT i FROM range(100) t(i))";
+            EXPECT_EQ(check.query("(" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
+                                  expected + " EXCEPT ALL " + actual + ")").rows, 0u);
+        };
         client.submit(worker.incarnation(), task);
+        if (compete) {
+            scope.value.reserved.wait();
+            EXPECT_EQ(scope.value.held_memory.load(), first_proof.bytes);
+            client.submit(worker.incarnation(), peer);
+            RemoteStatus other;
+            until([&] {
+                other = client.status(worker.incarnation(), peer.spec.identity);
+                return terminal_task_status(other.state) && client.capacity(worker.incarnation()).running == 1;
+            }, "second Task could not finish while the first held memory");
+            EXPECT_EQ(scope.value.peer_staging.load(), competing == Peer::Ordinary ? first_proof.bytes : total);
+            EXPECT_EQ(scope.value.peer_memory.load(), first_proof.bytes);
+            EXPECT_EQ(scope.value.current_memory(), first_proof.bytes);
+            if (fault == Fault::WrongDigest) {
+                EXPECT_EQ(other.state, "fetch_failed");
+                EXPECT_FALSE(other.result);
+                absent(worker, object(peer));
+            } else {
+                verify_bag(peer, other);
+            }
+            if (fault == Fault::CancelHolder)
+                ASSERT_TRUE(client.cancel(worker.incarnation(), task.spec.identity));
+            scope.value.reserved.release();
+        }
         const auto status = finished(client, worker, task);
         const auto expected_staging = memory_blocks == 1 ? second_proof.bytes : total - budget;
         EXPECT_EQ(scope.value.staging_bytes.load(), expected_staging);
         EXPECT_TRUE(scope.value.staging.expired());
-        if (fault == Fault::ZeroLength) {
+        if (fault == Fault::CancelHolder) {
+            ASSERT_EQ(status.state, "cancelled") << status.detail();
+            EXPECT_FALSE(status.result);
+            absent(worker, object(task));
+        } else if (fault == Fault::ZeroLength) {
             ASSERT_EQ(status.state, "failed") << status.detail();
             EXPECT_NE(status.detail().find("Shuffle block exceeds disk window capacity"), std::string::npos);
             EXPECT_FALSE(status.failed_input());
@@ -336,15 +401,17 @@ protected:
             EXPECT_EQ(failed.incarnation, producer.incarnation());
             absent(worker, object(task));
         } else {
-            ASSERT_EQ(status.state, "succeeded") << status.detail();
-            ASSERT_TRUE(status.result);
-            ASSERT_EQ(status.result->outputs.size(), 1u);
-            const auto output = root / (query + ".parquet");
-            client.download(object(task), status.result->outputs.front().bytes, output);
-            const auto actual = "SELECT k FROM read_parquet(" + sql_string(output.string()) + ")";
-            const std::string expected = "(SELECT 42::BIGINT k UNION ALL SELECT i FROM range(100) t(i))";
-            EXPECT_EQ(check.query("(" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
-                                  expected + " EXCEPT ALL " + actual + ")").rows, 0u);
+            verify_bag(task, status);
+        }
+        if (compete) {
+            EXPECT_FALSE(scope.value.reserved.timed_out);
+            EXPECT_EQ(scope.value.current_memory(), 0u);
+            if (fault != Fault::WrongDigest) {
+                client.submit(worker.incarnation(), next);
+                verify_bag(next, finished(client, worker, next));
+                EXPECT_EQ(scope.value.retry_staging.load(), second_proof.bytes);
+                EXPECT_EQ(scope.value.current_memory(), 0u);
+            }
         }
         closed(client, worker, query);
         EXPECT_FALSE(fs::exists(directory / "tmp" / ("session-" + worker.incarnation()) / "tasks" / scope.value.key));
@@ -367,6 +434,18 @@ protected:
 };
 TEST_F(WorkerPublicationCleanup, SharedRemoteFitsMemory) { shared_remote("shared-memory", 2); }
 TEST_F(WorkerPublicationCleanup, SharedRemoteMixedMedia) { shared_remote("shared-mixed", 1); }
+TEST_F(WorkerPublicationCleanup, CompetingRemoteReadersFallBackAndReuseMemory) {
+    shared_remote("shared-compete", 1, Fault::None, Peer::Shared);
+}
+TEST_F(WorkerPublicationCleanup, OrdinaryReaderStagesWhileSharedTaskOwnsMemory) {
+    shared_remote("ordinary-compete", 1, Fault::None, Peer::Ordinary);
+}
+TEST_F(WorkerPublicationCleanup, CancelledRemoteReaderReturnsMemoryToNextTask) {
+    shared_remote("shared-cancel", 1, Fault::CancelHolder, Peer::Shared);
+}
+TEST_F(WorkerPublicationCleanup, FailedCompetingRemoteReadersReturnMemory) {
+    shared_remote("shared-bad", 1, Fault::WrongDigest, Peer::Shared);
+}
 TEST_F(WorkerPublicationCleanup, SharedRemoteMemoryDisabled) { shared_remote("shared-disk", 0); }
 TEST_F(WorkerPublicationCleanup, SharedRemoteCorruptSecondMap) { shared_remote("shared-corrupt", 2, Fault::WrongDigest); }
 TEST_F(WorkerPublicationCleanup, SharedRemoteRejectsZeroLength) { shared_remote("shared-zero", 2, Fault::ZeroLength); }

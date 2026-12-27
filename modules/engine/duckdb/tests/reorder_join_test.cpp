@@ -3,6 +3,7 @@
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "../../../../tests/planning_fixture.hpp"
@@ -193,12 +194,12 @@ void star_consumer(Fixture &f) {
     check_predicates(position,{c1,c2,c3,local});
 }
 
+auto source(c::LogicalPlan::Attributes fields, int rows) {
+    return planning_node<Source>(std::move(fields), rows, c::AttributeMap<c::ColumnStat>{});
+}
 void selective_input_before_range_join(Fixture &f) {
     auto a = attr("a"), b = attr("b"), x = attr("x"), k = attr("k");
     auto y = planning_node<c::AttributeReference>("y", d::LogicalType::BIGINT);
-    auto source = [](c::LogicalPlan::Attributes fields, int rows) {
-        return planning_node<Source>(std::move(fields), rows, c::AttributeMap<c::ColumnStat>{});
-    };
     auto left = source({a, x}, 100), right = source({b, y}, 1000), lookup = source({k}, 10);
     auto widened = f.compiler.bind_cast(planning_node<c::Cast>(x, d::LogicalType::BIGINT));
     Expr eq = f.eq(a,b), range = f.compiler.bind_comparison(planning_node<c::LessThan>(widened,y));
@@ -240,6 +241,55 @@ void selective_input_before_range_join(Fixture &f) {
     check(planning_node<c::ReorderJoin>()->apply(original)->fast_equals(*original),
         "without statistics the original order is retained");
 }
+
+void selective_input_before_composite_join(Fixture &f) {
+    auto a = attr("a"), b = attr("b"), x = attr("x"), y = attr("y"), z = attr("z");
+    auto k = attr("k"), v = attr("v"), g = attr("g");
+    auto left = source({a,x,z},1000), right = source({b,y},100), small = source({k,v},10);
+    auto inner = planning_node<c::Inner>();
+    auto ab = f.eq(a,b), xy = f.eq(y,x), edge = f.eq(k,a), ag = f.eq(a,g);
+    auto keys = both(ab,xy);
+    auto predicate = f.eq(v,planning_node<c::Literal>(d::Value::INTEGER(7)));
+    auto filtered = planning_node<c::Filter>(predicate,small);
+    auto grouped = planning_node<c::Aggregate>(c::LogicalPlan::Expressions{g},
+        c::Aggregate::AggregateList{g},source({g},20));
+    auto pair = join(left,right,inner,keys);
+    auto cut = planning_node<c::Project>(c::Project::ProjectList{a,z},pair);
+    auto original = join(join(cut,grouped,inner,ag),filtered,inner,edge);
+    auto expected = preserve_output(original,
+        join(join(join(left,filtered,inner,edge),right,inner,keys),grouped,inner,ag));
+    c::ReorderJoinOptions options;
+    options.star_schema.statistics.cbo_enabled = true;
+    auto rule = planning_node<c::ReorderJoin>(options);
+    auto result = rule->apply(original);
+    check(result->fast_equals(*expected) && result->same_output(*original),
+        "advance the filtered input across an opaque aggregate while restoring pruned output");
+    check_predicates(result,{ab,xy,ag,edge,predicate});
+    check(rule->apply(result)->fast_equals(*result), "composite join ordering must be stable");
+    auto unchanged = [&](Plan plan, const char *message) {
+        check(rule->apply(plan)->fast_equals(*plan),message);
+    };
+    unchanged(join(join(left,right,inner,both(ab,ab)),filtered,inner,edge), "duplicate equality is one key");
+    unchanged(join(pair,filtered,inner,f.eq(z,k)), "unrelated key must not change ordering");
+    unchanged(join(pair,filtered,inner,both(edge,f.eq(b,v))), "dependent lookup stays after both inputs");
+    unchanged(join(pair,small,inner,edge), "do not advance an unfiltered input");
+    unchanged(join(pair,planning_node<c::Filter>(planning_node<c::IsNotNull>(k),small),inner,edge),
+        "null rejection alone is not selective");
+    unchanged(join(pair,planning_node<c::Filter>(predicate,source({k,v},100)),inner,edge),
+        "the lookup must be smaller than both sides");
+    auto empty = relation({b,y});
+    check(empty->stats(options.star_schema.statistics).row_count == 0, "empty input has a known size");
+    unchanged(join(join(left,empty,inner,keys),filtered,inner,edge), "zero rows retain order");
+    auto unknown = relation({b,y});
+    options.star_schema.statistics.testing = true;
+    options.star_schema.statistics.local_relation_row_count_in_tests = false;
+    check(!unknown->stats(options.star_schema.statistics).row_count, "fixture must omit the row count");
+    auto missing = join(join(left,unknown,inner,keys),filtered,inner,edge);
+    check(planning_node<c::ReorderJoin>(options)->apply(missing)->fast_equals(*missing),
+        "missing row count retains order");
+    auto plain = join(pair,filtered,inner,edge);
+    check(planning_node<c::ReorderJoin>()->apply(plain)->fast_equals(*plain), "CBO off retains order");
+}
 }
 
 TEST(CatalystReorderJoin, SourcePlans) {
@@ -256,6 +306,15 @@ TEST(CatalystReorderJoin, PredicateAndIdentityBoundaries) {
     host.invoke([](c::PlanningOwnerAccess &) {
         Fixture f;
         predicate_and_identity_boundaries(f);
+    });
+    host.close();
+}
+
+TEST(CatalystReorderJoin, SelectiveInputBeforeCompositeJoin) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](c::PlanningOwnerAccess &) {
+        Fixture f;
+        selective_input_before_composite_join(f);
     });
     host.close();
 }

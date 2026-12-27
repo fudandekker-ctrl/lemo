@@ -30,6 +30,7 @@
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
 #include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
@@ -667,9 +668,15 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
                 shuffle && access.cast<const exchange::ReusedExchangeExec>(shuffle->plan())) {
             occurrence = current->collect_first<SparkPlan::Ptr>([&](const auto &node) -> std::optional<SparkPlan::Ptr> {
                 auto project = access.cast<const ProjectExec>(node);
-                if (!project || project->child() != stage || !project->logical_link() ||
+                if (!project || !project->logical_link()) return {};
+                if (project->get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_GROUPED_JOIN_OCCURRENCE).value_or(false)) {
+                    // A shared Partial is only a state carrier. The occurrence
+                    // represents its own logical aggregate through Final.
+                    const auto final = access.cast<const aggregate::HashAggregateExec>(project->child());
+                    if (!final || final->child() != stage) return {};
+                } else if (project->child() != stage ||
                         !project->get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) return {};
-                const auto input = stage->output();
+                const auto input = project->child()->output();
                 const auto expressions = project->project_list();
                 if (input.size() != expressions.size()) return {};
                 for (size_t i = 0; i < input.size(); ++i) {
@@ -678,7 +685,11 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
                 }
                 return node;
             });
-            if (occurrence) logical = (*occurrence)->logical_link();
+            if (occurrence) {
+                // A discarded candidate may already have relinked the view
+                // to a new LogicalQueryStage. Retry against the installed LP.
+                logical = (*occurrence)->get_tag_value(TEMP_LOGICAL_PLAN_TAG).value_or((*occurrence)->logical_link());
+            }
         }
         auto physical = occurrence ? occurrence : current->collect_first<SparkPlan::Ptr>([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
             if (node == stage) return node;
@@ -760,6 +771,17 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         rules.insert(rules.end(),preparations.begin(),preparations.end());
         physical = prepare_native_shuffle_join_keys(apply(physical,rules,"AQE Replanning"));
         auto access = c::CurrentAccess::get();
+        // Replanning can reconstruct separate Partial state identities even
+        // when the initial native plan shared a grouped join. Rebind above
+        // Final before admission. Never rewrite an already lowered graph.
+        if (!initial_input_is_lowered() && conf->exchange_reuse_enabled()) {
+            const auto native = context()->session()->native_batch_preparation_options();
+            if (native && native->exchange_reuse) {
+                auto rule = c::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, true, false, true);
+                const auto shared = rule->reuse_native_join_subplans(physical, true);
+                if (shared != physical && exchange::ValidateRequirements::validate(*shared)) physical = shared;
+            }
+        }
         if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
                 !access.cast<const exchange::BroadcastExchangeLike>(physical))
             physical = broadcast->with_new_children({physical});

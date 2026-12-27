@@ -3,17 +3,62 @@
 #include "lemo/common/query_trace.h"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/async_log.hpp"
+#include <algorithm>
 #include <chrono>
 #include <iostream>
-#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 
 namespace lemo::worker_detail {
+bool LocalInputSnapshot::read(void *out, uint64_t offset, uint64_t count) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!data_ || offset > size_ || count > size_ - offset) return false;
+    if (count) std::memcpy(out, data_.get() + offset, count);
+    return true;
+}
+bool LocalInputSnapshot::write(const char *data, uint64_t offset, uint64_t count) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!data_ || offset > size_ || count > size_ - offset) return false;
+    if (count) std::memcpy(data_.get() + offset, data, count);
+    return true;
+}
 ShuffleInputStore::ShuffleInputStore(uint64_t capacity,std::string identity):budget_(std::make_shared<Budget>()),
     prefix_("lemo-shuffle://"+identity+"/") {budget_->capacity=capacity;}
 std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate(uint64_t bytes) {
+    if (bytes > budget_->capacity) return {};
+    std::lock_guard<std::mutex> admission(admission_);
+    // Never force a remote download onto disk for an optional local copy.
+    // No I/O or callback runs under admission_ or a snapshot lock.
+    while (!snapshots_.empty() && bytes > budget_->capacity - used()) {
+        auto snapshot = snapshots_.front().lock();
+        snapshots_.pop_front();
+        if (snapshot) {
+            std::lock_guard<std::mutex> lock(snapshot->mutex_);
+            snapshot->data_.reset();
+        }
+    }
+    return allocate_bytes(bytes);
+}
+std::shared_ptr<LocalInputSnapshot> ShuffleInputStore::try_snapshot(uint64_t bytes) {
+    if (!bytes || bytes > budget_->capacity) return {};
+    std::lock_guard<std::mutex> admission(admission_);
+    if (snapshots_.size() >= 4096) {
+        snapshots_.erase(std::remove_if(snapshots_.begin(), snapshots_.end(),
+            [](const auto &item) { return item.expired(); }), snapshots_.end());
+        if (snapshots_.size() >= 4096) return {};
+    }
+    try {
+        auto block = allocate_bytes(bytes);
+        if (!block) return {};
+        auto snapshot = std::make_shared<LocalInputSnapshot>();
+        snapshot->data_ = std::move(block->memory);
+        snapshot->size_ = bytes;
+        snapshots_.push_back(snapshot);
+        return snapshot;
+    } catch (const std::bad_alloc &) { return {}; }
+}
+std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate_bytes(uint64_t bytes) {
     if(bytes>std::numeric_limits<size_t>::max() || bytes>INT64_MAX)return {};
     struct Reservation {
         std::shared_ptr<Budget> budget;uint64_t bytes=0;bool admitted=false;
@@ -131,6 +176,8 @@ public:
         const auto await_begin=handle->stamp();
         if(handle->block->await_ready)handle->block->await_ready();
         if(handle->trace)handle->await_ns=handle->stamp()-await_begin;
+        // Pin the original file even on a snapshot hit. Eviction must not
+        // redirect an open reader to a new file at the same path.
         if(!handle->block->memory && !handle->block->read_at)try {
             handle->file=local_->OpenFile(handle->block->local.file.string(),duckdb::FileFlags::FILE_FLAGS_READ,opener);
         } catch(const std::bad_alloc &) {throw;}
@@ -147,11 +194,13 @@ public:
             offset+=block.payload_offset;
             if(block.memory) {if(bytes)std::memcpy(buffer,block.memory.get()+offset,static_cast<size_t>(bytes));}
             else if(block.read_at)block.read_at(buffer,bytes,offset);
-            else if(block.local.segments)visit_file_segments(*block.local.segments,offset,static_cast<uint64_t>(bytes),
-                [&](uint64_t physical,uint64_t count,uint64_t copied) {
-                    local_->Read(*handle.file,static_cast<char *>(buffer)+copied,static_cast<int64_t>(count),physical);
-                });
-            else local_->Read(*handle.file,buffer,bytes,block.local.offset+offset);
+            else if (!block.snapshot || !block.snapshot->read(buffer, offset, bytes)) {
+                if(block.local.segments)visit_file_segments(*block.local.segments,offset,static_cast<uint64_t>(bytes),
+                    [&](uint64_t physical,uint64_t count,uint64_t copied) {
+                        local_->Read(*handle.file,static_cast<char *>(buffer)+copied,static_cast<int64_t>(count),physical);
+                    });
+                else local_->Read(*handle.file,buffer,bytes,block.local.offset+offset);
+            }
         } catch(const Cancelled &) {throw;}
         catch(const std::bad_alloc &) {throw;}
         catch(const ShuffleStagingError &) {throw;}

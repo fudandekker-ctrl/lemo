@@ -171,7 +171,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                     .field("failed_requests", stats.failed_requests).field("status_ns", stats.status_ns)
                     .field("range_ns", stats.range_ns).field("range_bytes", stats.range_bytes)
                     .field("range_connect_ns", stats.range_connect_ns).field("range_open_ns", stats.range_open_ns)
-                    .field("range_lock_ns", stats.range_lock_ns).field("range_read_ns", stats.range_read_ns);
+                    .field("range_lock_ns", stats.range_lock_ns).field("range_read_ns", stats.range_read_ns)
+                    .field("range_wait_ns", stats.range_wait_ns).field("range_waits", stats.range_waits)
+                    .field("range_limit", stats.range_limit).field("range_peak", stats.range_peak);
                 log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
             });
         }

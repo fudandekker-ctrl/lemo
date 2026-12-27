@@ -53,6 +53,7 @@
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
@@ -1524,6 +1525,34 @@ void adaptive_replanning_core() {
     check(partial && partial->physical_spark_plan()==top,"partial logical-subtree mapping wraps top matching physical node");
     auto absent=make_stage(991,input,c::Statistics(1));absent->set_logical_link(lp);
     check(controller->replace(lp,{absent})==lp,"stages no longer present in current tree are skipped by identity");
+    {
+        auto exchange = make<e::exchange::ShuffleExchangeExec>(
+            make<c::HashPartitioning>(c::Expression::Children{k}, 2), input);
+        ShuffleSource source(995, exchange, exchange->canonicalized());
+        auto reader = cast<aq::ShuffleQueryStageExec>(source.stage->new_reuse_instance(996, {k}));
+        reader->set_logical_link(lp);
+        e::aggregate::HashAggregateSupport metadata{{}, {}, "stage replacement fixture", 0, true};
+        metadata.grouping_types.emplace_back(k->data_type(), k->type_annotations());
+        using Hash = e::aggregate::HashAggregateExec;
+        auto grouped = make<Hash>(std::nullopt, false, std::nullopt, Hash::NamedList{k},
+            Hash::AggregateList{}, Attributes{}, 0, Hash::NamedList{k}, reader, metadata);
+        auto alias = make<c::Alias>(k, "other_group");
+        auto view = make<e::ProjectExec>(e::ProjectExec::NamedList{alias}, grouped);
+        auto other = make<c::LocalRelation>(view->output());
+        view->set_logical_link(other);
+        view->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_GROUPED_JOIN_OCCURRENCE, true);
+        auto retry = make<ReplanController>(view, context, optimizer, planner, cost, make<ReplanTrace>());
+        retry->start(view);
+        retry->created(view, {reader});
+        auto first = cast<aq::LogicalQueryStage>(retry->replace(other, {reader}));
+        check(first && first->physical_spark_plan() == view, "reuse wraps the reader's grouped output");
+        auto discarded = retry->optimize(first);
+        check(discarded && discarded->physical == view && view->logical_link() == first,
+            "the planner relinks the occurrence even before its candidate is adopted");
+        auto second = cast<aq::LogicalQueryStage>(retry->replace(other, {reader}));
+        check(second && second->physical_spark_plan() == view && reader->logical_link() == lp,
+            "a discarded candidate cannot redirect the next occurrence replacement or its producer");
+    }
     // Source cost counts ordinary physical children; a QueryStage is a leaf.
     // A strictly lower-cost candidate is adopted as well as the equal case.
     auto lower_stage=make_stage(993,input,c::Statistics(80,c::BigInt(10)));lower_stage->set_logical_link(lp);lower_stage->publish(native(TestValue{2}));
@@ -2634,6 +2663,23 @@ void aqe_shuffle_coalescing() {
     check(hash && hash->num_partitions() == 1 && hash->partitions() == std::vector<c::CoalescedBoundary>{{0,5}} &&
         read->output() == source->output(), "coalesced hash retains keys and source boundaries");
     check(read->partition_data_sizes() == std::optional<std::vector<int64_t>>(std::vector<int64_t>{30}), "original attached dataSize is consumed");
+    const auto occurrence = [&](e::SparkPlan::Ptr child) {
+        auto alias = make<c::Alias>(child->output().front(), "reader_key");
+        auto view = make<e::ProjectExec>(e::ProjectExec::NamedList{alias}, child);
+        view->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE, true);
+        return view;
+    };
+    const auto view = occurrence(read);
+    check(view->canonicalized()->fast_equals(*read->canonicalized()) &&
+        view->canonicalized()->hash_code() == read->canonicalized()->hash_code() &&
+        view->output().front()->expr_id() != read->output().front()->expr_id(),
+        "a positional alias preserves the coalesced read key and its own output identity");
+    const auto split = make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
+        std::make_shared<const e::CoalescedPartitionSpec>(0,2,10),
+        std::make_shared<const e::CoalescedPartitionSpec>(2,5,20)});
+    check(!view->canonicalized()->fast_equals(*occurrence(split)->canonicalized()) &&
+        !view->canonicalized()->fast_equals(*source->canonicalized()),
+        "different partition specs and a bare stage retain distinct keys");
     rejects([&] { make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{}); });
     rejects([&] { make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
         std::make_shared<const e::PartialMapperPartitionSpec>(0,0,1), std::make_shared<const e::CoalescedPartitionSpec>(0,1,10)}); });
@@ -2642,6 +2688,8 @@ void aqe_shuffle_coalescing() {
     check(local->is_local_read() && !local->is_coalesced_read() &&
         (*local->output_partitioning() == *input->output_partitioning()) && !local->partition_data_sizes(),
         "one task per mapper preserves pre-shuffle partitioning and has no size metrics");
+    check(!occurrence(local)->canonicalized()->fast_equals(*local->canonicalized()),
+        "a local mapper read stays outside coalesced occurrence normalization");
     auto nested_shuffle = make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k}, 5),
         source->shuffle(), e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
     ShuffleSource nested(id++, nested_shuffle, nested_shuffle->canonicalized());

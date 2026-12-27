@@ -97,14 +97,7 @@ std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::sh
     return value;
 }
 }
-std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
-        const std::shared_ptr<execution::SQLExecutionRDD> &result,const CompiledQuery &query,
-        const std::vector<NativeJobShuffleCapture> &captures, const std::vector<NativeJobBroadcastCapture> &broadcasts) {
-    require(result && query.validation,"native Job capture requires actual result RDD and validated definition");
-    require(captures.size()+broadcasts.size()<size_t(std::numeric_limits<int32_t>::max()),"native Job source Stage capacity exceeded");
-    const auto context=result->context();const auto profile=actual_default_profile(context);
-    require(bool(profile),"native Job Context has no real default ResourceProfile");
-    auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
+static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery &query) {
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
     std::map<int64_t, execution::metric::SQLMetric::Ptr> original_row_counts;
     const auto retain_metrics = [&](const std::vector<TaskMetricsBinding> &bindings) {
@@ -130,13 +123,108 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     for (auto &entry : original_metrics) metrics_originals.push_back(std::move(entry.second));
     std::vector<execution::metric::SQLMetric::Ptr> row_count_originals;
     for (auto &entry : original_row_counts) row_count_originals.push_back(std::move(entry.second));
-    compiled->make_metrics_completion = [metrics_originals, row_count_originals] {
+    compiled.make_metrics_completion = [metrics_originals, row_count_originals] {
         auto metrics = std::make_shared<execution::MetricsCompletion>(metrics_originals, row_count_originals);
         return [metrics](const TaskSpec &spec, const ResultManifest &result, bool result_task) {
             return metrics->prepare(spec, result, result_task);
         };
     };
+}
 
+CompiledQuery compile_exchange_graph(std::vector<CompiledQuery> branches) {
+    require(!branches.empty(), "missing native Exchange graph");
+    for (const auto &branch : branches)
+        require(bool(branch.native_job), "Exchange graph lost native Job compilation");
+    if (branches.size() == 1) return std::move(branches.front());
+
+    using plan_comparison_detail::Comparison;
+    CompiledQuery graph(copy_plan_header(branches.front()));
+    graph.snapshots.clear();
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->action = NativeJobCompilation::Action::ExchangePreparation;
+    job->properties = branches.front().native_job->properties;
+    std::map<uint32_t, size_t> stage_positions;
+    std::map<uint32_t, int32_t> sources;
+    for (auto &branch : branches) {
+        const auto &part = *branch.native_job;
+        require(part.action == job->action && part.definition == branch.validation &&
+            part.preparation_stages.size() == 1 && !part.make_result_observer &&
+            !part.make_listener && !part.registered && !part.action_failed &&
+            !branch.lifecycle && !branch.adaptive && !branch.preparation &&
+            branch.historical_stages.empty() && execution_plan_matches_validation(branch, branch.validation),
+            "invalid Exchange graph branch");
+        require(bool(job->properties) == bool(part.properties) &&
+            (!job->properties || job->properties->snapshot() == part.properties->snapshot()),
+            "Exchange branches have different execution properties");
+        job->preparation_stages.push_back(part.preparation_stages.front());
+        for (const auto &snapshot : branch.snapshots)
+            if (std::none_of(graph.snapshots.begin(), graph.snapshots.end(),
+                    [&](const auto &prior) { return Comparison::same(prior, snapshot); }))
+                graph.snapshots.push_back(snapshot);
+        for (const auto &generation : branch.cache_generations)
+            if (std::find(graph.cache_generations.begin(), graph.cache_generations.end(), generation) ==
+                    graph.cache_generations.end()) graph.cache_generations.push_back(generation);
+
+        // Keep a single Result description for the plan header. Other unused
+        // Shuffle reader projections are not execution dependencies. A build
+        // Result, in contrast, is the actual Broadcast writer and must survive.
+        const bool first = &branch == &branches.front();
+        for (auto &stage : branch.stages) {
+            if (!first && stage.id == branch.result_stage && stage.exchanges.empty()) continue;
+            auto [pos, inserted] = stage_positions.emplace(stage.id, graph.stages.size());
+            if (inserted) graph.stages.push_back(std::move(stage));
+            else require(Comparison::same(graph.stages.at(pos->second), stage),
+                "shared Exchange producer changed its execution definition");
+        }
+
+        // All source indices are local to the branch. Build the entire mapping
+        // before translating any parent, even when a parent follows its child.
+        std::map<int32_t, int32_t> remap;
+        const auto start = job->stages.size();
+        for (const auto &stage : part.stages) {
+            if (!first && stage.id == part.result_stage && !stage.exchange) continue;
+            require(stage.provenance && job->stages.size() < size_t(INT32_MAX),
+                "native Exchange graph requires source Stage provenance and bounded identities");
+            auto id = int32_t(job->stages.size());
+            if (stage.exchange) id = sources.emplace(*stage.exchange, id).first->second;
+            require(remap.emplace(stage.id, id).second, "repeated source Stage");
+            if (size_t(id) == job->stages.size()) job->stages.push_back(stage);
+        }
+        if (first) job->result_stage = remap.at(part.result_stage);
+        for (const auto &stage : part.stages) {
+            if (!remap.count(stage.id)) continue;
+            const auto id = remap.at(stage.id);
+            auto &merged = job->stages.at(id);
+            auto parents = stage.parents;
+            for (auto &parent : parents) parent = remap.at(parent);
+            std::sort(parents.begin(), parents.end());
+            if (size_t(id) >= start) {
+                merged.id = id;
+                merged.parents = std::move(parents);
+            } else {
+                require(merged.execution_stage == stage.execution_stage && merged.output_port == stage.output_port &&
+                    merged.broadcast == stage.broadcast && merged.shuffle_id == stage.shuffle_id &&
+                    merged.parents == parents && merged.provenance->rdd_id == stage.provenance->rdd_id,
+                    "shared Exchange producer changed its source lineage");
+            }
+        }
+    }
+    graph.validation = validate_exchange_preparation_graph(graph, job->preparation_stages);
+    job->definition = graph.validation;
+    capture_metrics(*job, graph);
+    graph.native_job = std::move(job);
+    return graph;
+}
+
+std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
+        const std::shared_ptr<execution::SQLExecutionRDD> &result,const CompiledQuery &query,
+        const std::vector<NativeJobShuffleCapture> &captures, const std::vector<NativeJobBroadcastCapture> &broadcasts) {
+    require(result && query.validation,"native Job capture requires actual result RDD and validated definition");
+    require(captures.size()+broadcasts.size()<size_t(std::numeric_limits<int32_t>::max()),"native Job source Stage capacity exceeded");
+    const auto context=result->context();const auto profile=actual_default_profile(context);
+    require(bool(profile),"native Job Context has no real default ResourceProfile");
+    auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
+    capture_metrics(*compiled,query);
     const auto properties=result->captured_local_properties();
     compiled->properties=properties?properties->clone():nullptr;
     // IDs belong to this compilation's source Stage domain, never EP stage IDs

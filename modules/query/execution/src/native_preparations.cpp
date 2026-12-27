@@ -949,7 +949,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
         // Exchange when it removes an identity-only occurrence view.
         reused = catalyst::NodeFactory<RemoveRedundantProjects>::make(access,
             options.remove_redundant_projects)->apply(reused);
-        reused = rule->reuse_native_broadcasts(reused);
+        reused = rule->reuse_native_join_subplans(reused);
         if (!exchange::ValidateRequirements::validate(*reused))
             throw UnsupportedNativePreparation("native CTE/exchange sharing changed required properties");
         result = std::move(reused);

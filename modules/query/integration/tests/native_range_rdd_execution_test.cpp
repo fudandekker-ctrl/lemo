@@ -1656,7 +1656,21 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, GroupedBuild 
         ASSERT_EQ(jobs.batch_outputs.size(), 2U);
         EXPECT_NE(jobs.batch_outputs.front()->statistics.stage_id, jobs.batch_outputs.back()->statistics.stage_id);
         for (const auto &output : jobs.batch_outputs) EXPECT_EQ(output->blocks.producers.size(), 3U);
-    } else EXPECT_TRUE(jobs.batch_outputs.empty());
+    } else {
+        // The independent stream Shuffle and build Broadcast enter the same
+        // scheduler. Match the selected producer domains in either receipt order.
+        ASSERT_EQ(jobs.batch_outputs.size(), 2U);
+        std::set<size_t> widths;
+        for (const auto &output : jobs.batch_outputs) {
+            widths.insert(output->blocks.producers.size());
+            for (const auto &producer : output->blocks.producers)
+                EXPECT_EQ(jobs.prefix_tasks.count({output->statistics.stage_id, producer->identity.task_id}), 1U);
+        }
+        EXPECT_EQ(widths, (std::set<size_t>{1, 3}));
+        // With the final optimization off, the shared scheduler also records
+        // the Range sample and its subsequent writer in the prefix history.
+        EXPECT_EQ(jobs.prefix_tasks.size(), final_shuffle ? 4U : 6U);
+    }
     if (mode == GroupedBuild::Loss) {
         const auto &stages = compiled.query.stages;
         const auto result = std::find_if(stages.begin(), stages.end(),
@@ -1693,7 +1707,7 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, GroupedBuild 
     EXPECT_EQ(jobs.hash_map_widths, widths);
     if (final_shuffle) {
         single_sort_result(compiled.query, jobs);
-        EXPECT_EQ(jobs.prefix_calls, 2U);
+        EXPECT_EQ(jobs.prefix_calls, group_build ? 2U : 1U);
         if (lost) {
             size_t failures = 0, retries = 0, repairs = 0;
             for (const auto &attempt : jobs.result_attempts()) {

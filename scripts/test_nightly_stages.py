@@ -122,6 +122,144 @@ class StageContracts(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(main(selection), 2)
 
+    def test_diagnostic_hdfs_window_is_bound_to_worker_installation(self):
+        from run_tests import main
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(['--tpcds-trace', '64', '--trace-hdfs-scan-ranges', '2']), 2)
+            self.assertIn('HDFS range experiments', errors.getvalue())
+        for diagnostic, trace, limit in ((False, True, None), (True, False, None), (True, True, None), (True, True, 2)):
+            with self.subTest(diagnostic=diagnostic, trace=trace, limit=limit), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(root/'run.json', {'manifest': {'tables': []}})
+                write(root/'nightly-config.json', {'source_sha256':'fixed', 'build_type':'Release',
+                                                   'duckdb_parquet_diagnostics': diagnostic})
+                write(root/'build-workspace.json', {'image':'build'})
+                site = {'host':'fixture', 'images':{'lemo':'image'}, 'hdfs_dataset':{'prefix':'hdfs://fixture/'},
+                        '_allocation':{}, 'ports':{'worker0':1,'master':2,'metadata':3},
+                        'resources':{'worker_cpus':['1'], 'worker_memory':'1g', 'control_cpus':'0',
+                                     'control_memory':'1g', 'slots':1, 'threads':1, 'worker_execution_bytes':1024}}
+                options = ['--tpcds-trace','64'] if trace else ['--nightly']
+                if limit is not None:
+                    options += ['--duckdb-parquet-diagnostics','--trace-hdfs-scan-ranges',str(limit)]
+                args = parser().parse_args(options)
+                with patch.object(stages, 'make_config', return_value={'nightly': {
+                        'resources':{}, 'environment':{}, 'series':'fixture'}}):
+                    config = stages.workload_config(root, site, root, 'fixture', root, args, {})
+                deployment = object.__new__(stages.Deployment)
+                deployment.site, deployment.directory, deployment.base = site, root, '/work'
+                deployment.remote, deployment.launch = Mock(), Mock()
+                deployment.run_id = 'fixture'
+                deployment.start_compute(config, [], {}, site['hdfs_dataset'])
+                def environment(instance, role):
+                    if instance == 'control':
+                        instance += '/' + role
+                    return read(root/'instances'/instance/'conf'/(role+'.conf'))['environment']
+                worker = environment('worker0', 'worker')
+                for key, expected in [('LEMO_QUERY_TRACE_ENABLED', '1'), ('LEMO_WORKER_TRACE_HDFS_SCAN_RANGES', str(limit or 1))]:
+                    self.assertEqual(worker.get(key), expected if trace and diagnostic else None)
+                    self.assertNotIn(key, environment('control','master'))
+                    self.assertNotIn(key, environment('control','metadata'))
+
+    def test_hdfs_scan_window_cannot_change_at_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode':'lemo-trace', 'queries':[64], 'rounds':[0],
+                                                       'hdfs_scan_ranges':1, 'duckdb_parquet_diagnostics':True})
+            args = parser().parse_args(['--tpcds-trace', '64', '--nightly-deployment', str(directory),
+                                        '--trace-hdfs-scan-ranges', '4', '--duckdb-parquet-diagnostics'])
+            with patch.object(stages, 'Deployment') as deployment, self.assertRaisesRegex(ValueError, 'HDFS scan ranges'):
+                stages.test_deployment(root, args)
+            deployment.return_value.execute.assert_not_called()
+            deployment.return_value.cleanup.assert_not_called()
+
+    def test_hdfs_trace_retains_installed_defaults_and_rejects_backend_change(self):
+        from run_tests import main
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(['--tpcds-trace', '64', '--trace-native-hdfs-results']), 2)
+            self.assertIn('HDFS result experiments', errors.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode':'lemo-trace', 'queries':[64], 'rounds':[0],
+                'hdfs_scan_ranges':1, 'duckdb_parquet_diagnostics':True})
+            options = ['--tpcds-trace', '64', '--nightly-deployment', str(directory), '--trace-hdfs-scan-ranges',
+                       '1', '--duckdb-parquet-diagnostics', '--trace-native-hdfs-results']
+            with patch.object(stages, 'Deployment') as deployment, patch.object(stages, 'ResourceLease'), \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}), \
+                 patch('nightly.resource_sampling.ResourceSampling'), patch('tpcds_trace.render_trace'):
+                with self.assertRaisesRegex(ValueError, 'HDFS result backend'):
+                    stages.test_deployment(root, parser().parse_args(options))
+                deployment.return_value.execute.assert_not_called()
+                deployment.return_value.cleanup.return_value = True
+                stages.test_deployment(root, parser().parse_args(options[:-1]))
+                deployment.return_value.execute.assert_called_once()
+
+    def test_hdfs_result_trace_is_private_and_waits_for_worker_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root/'nightly-config.json', {'source_sha256':'fixture','build_type':'Release',
+                                               'duckdb_parquet_diagnostics':True})
+            write(root/'run.json', {})
+            write(root/'build-workspace.json', {'image':'build'})
+            site = {'host':'fixture', 'images':{'lemo':'image'}, 'dataset':'/dataset', '_allocation':{},
+                    'ports':{'metadata':1}, 'resources':{'worker_cpus':['1','2']}}
+            args = parser().parse_args(['--tpcds-trace','64','--duckdb-parquet-diagnostics',
+                                        '--trace-native-hdfs-results'])
+            with patch.object(stages, 'make_config', side_effect=lambda *a, **kw: {'nightly': {
+                    'resources':{}, 'environment':{'hdfs_web_endpoint':'http://fixture:9870',
+                    'hdfs_rpc_endpoint':'192.0.2.2:8020'}, 'series':'fixture'}}):
+                with self.assertRaisesRegex(ValueError, 'native HDFS dataset'):
+                    stages.workload_config(root, site, root, 'fixture', root, args, {})
+                site['hdfs_dataset'] = {'prefix':'hdfs://authority/benchmarks/'}
+                config = stages.workload_config(root, site, root, 'fixture', root, args, {})
+            deployment = object.__new__(stages.Deployment)
+            deployment.site, deployment.directory, deployment.base = site, root, '/work'
+            deployment.run_id = 'fixture'
+            deployment.remote, deployment.docker, deployment.wait = Mock(), Mock(), Mock()
+            deployment.start_compute = Mock(return_value=['control'])
+            deployment.install(config)
+            env = deployment.start_compute.call_args.args[2]
+            self.assertEqual(env['LEMO_STORAGE_RESULT_ROOT_URI'], 'hdfs://authority/lemo/nightly/fixture/results')
+            self.assertNotIn('LEMO_STORAGE_RESULT_MODE', env)
+            self.assertEqual(env['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'], 'native')
+            self.assertEqual(env['LEMO_STORAGE_HDFS_READ_BACKEND'], 'libhdfspp')
+            self.assertEqual(env['LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS'], '5000')
+            deployment.remote.run.side_effect = ['pending.pb', '']
+            with patch('nightly_remote.time.sleep') as sleep:
+                deployment.wait_result_cleanup()
+                sleep.assert_called_once()
+            self.assertEqual(read(root/'result-cleanup.json')['checked_directories'], 1)
+            deployment.remote.run.side_effect = ['pending.pb']
+            with patch('nightly_remote.time.monotonic', side_effect=[0, 61]), self.assertRaisesRegex(
+                    RuntimeError, 'did not drain'):
+                deployment.wait_result_cleanup()
+            self.assertEqual(read(root/'result-cleanup.json')['status'], 'pending')
+
+    def test_native_result_cleanup_preserves_workload_failure_and_checks_client_exit(self):
+        for marker, expected in (('/work/lemo-client-exited', 'drained'), ('', 'unknown')):
+            with self.subTest(status=expected), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                deployment = object.__new__(stages.Deployment)
+                deployment.runtime = {'workload':['owned'], 'mounts':[]}
+                deployment.directory, deployment.base, deployment.run_id = root, '/work', 'fixture'
+                deployment.site = {'hdfs_dataset':{'prefix':'hdfs://authority/data/'},
+                                   'resources':{'worker_cpus':['1']}}
+                deployment.remote, deployment.wait = Mock(), Mock(side_effect=RuntimeError('client failed'))
+                deployment.remote.run.side_effect = ['', marker, '']
+                config = {'mode':'lemo-trace', 'rounds':[0], 'native_hdfs_results':True}
+                with patch('nightly_remote.time.monotonic', side_effect=[0, 61]), self.assertRaisesRegex(
+                        RuntimeError, 'client failed'):
+                    deployment.execute(config)
+                evidence = read(root/'result-cleanup.json')
+                self.assertEqual(evidence['status'], expected)
+                self.assertEqual(evidence['root_uri'], 'hdfs://authority/lemo/nightly/fixture/results')
+                self.assertIn('lemo-client-exited', deployment.remote.run.call_args_list[1].args[0])
+                if not marker:
+                    self.assertIn('recovery', evidence)
+                    self.assertNotIn('pending_records', evidence)
+                    self.assertEqual(deployment.remote.run.call_count, 2)
+
     def test_base_cbo_requires_trace_installation(self):
         from run_tests import main
         for selection in (['--nightly', '--deploy-only'], ['--tpcds-lemo-once', '--deploy-only'],
@@ -506,6 +644,270 @@ class StageContracts(unittest.TestCase):
               'owned': ['lemo-nightly-fixture-control']})
         write(directory / 'nightly-config.json', {'mode': 'lemo-single-round'})
         return directory
+
+    def test_package_update_requires_explicit_package_and_existing_trace(self):
+        from run_tests import main
+        for extra in ([], ['--nightly', '--deploy-only'], ['--nightly', '--nightly-prepared', 'pkg'],
+                      ['--nightly', '--deploy-only', '--nightly-prepared', 'pkg', '--worker-count', '1']):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main(['--update-deployment', 'fixture', *extra]), 2)
+                self.assertIn('--update-deployment', errors.getvalue())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-prepared', 'pkg',
+                                        '--update-deployment', str(directory)])
+            with self.assertRaisesRegex(ValueError, 'reusable trace'):
+                stages.install_deploy(root, args)
+
+    def test_package_update_reuses_tables_and_rolls_back_snapshot_change(self):
+        from nightly import trace_update
+        for changed in (False, True):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                directory = self.installed(root)
+                old = ['lemo-nightly-fixture-control']
+                previous = root / 'old'
+                write(directory / 'package-update.json', {'package': 'prior'})
+                saved = read(directory / 'deployment.json')
+                saved.update(package=str(previous), runtime={'workload': old})
+                write(directory / 'deployment.json', saved)
+                config = {'mode': 'lemo-trace', 'reusable_trace': True, 'source_sha256': 'old'}
+                write(directory / 'nightly-config.json', config)
+                write(directory / 'run.json', {'manifest': {'tables': [{'name': 'items'}]}})
+                args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-prepared', 'new',
+                                            '--update-deployment', str(directory)])
+                deployment = Mock(directory=directory, run_id='fixture', base='/fixture', owned=[])
+                def launch(instances, env, prefix):
+                    deployment.owned.append('lemo-nightly-fixture-' + prefix + 'control')
+                    return deployment.owned.copy()
+                deployment.launch_compute.side_effect = launch
+                info = {'State': {'Running': True}, 'Mounts': [
+                    {'Destination': '/work' + suffix, 'Source': '/remote/package' + suffix if suffix else '/fixture'}
+                    for suffix in ('', '/release', '/source')]}
+                inputs = ([('control',)], {}, [], dict(config, source_sha256='new'), {'new': 'hash'}, {'old': 'hash'})
+                before = {'items': 'unchanged'}
+                after = {'items': 'other'} if changed else before
+                with patch.object(stages, 'prepared_input', return_value=(root / 'new', {'remote': '/new'})), \
+                     patch.object(stages, 'Deployment', return_value=deployment), \
+                     patch.object(stages, 'ResourceLease') as lease, patch.object(stages, 'verify_package'), \
+                     patch.object(stages, 'read_container', return_value=info), \
+                     patch.object(trace_update, 'check_inputs', return_value=inputs), \
+                     patch.object(trace_update, 'service', side_effect=[before, None, after, None, before]):
+                    if changed:
+                        with self.assertRaisesRegex(RuntimeError, 'snapshot changed'):
+                            stages.install_deploy(root, args)
+                        self.assertEqual(read(directory / 'deployment.json'), saved)
+                        self.assertEqual(read(directory / 'nightly-config.json'), config)
+                        self.assertEqual(read(directory / 'source-manifest.json'), {'old': 'hash'})
+                        self.assertEqual(read(directory / 'package-update.json'), {'package': 'prior'})
+                        deployment.cleanup.assert_called_once_with()
+                    else:
+                        self.assertEqual(stages.install_deploy(root, args), directory)
+                        result = read(directory / 'deployment.json')
+                        self.assertEqual(result['runtime']['workload'], deployment.owned)
+                        self.assertEqual(result['prepared_base'], '/new')
+                        self.assertEqual(read(directory / 'source-manifest.json'), {'new': 'hash'})
+                        self.assertEqual(read(directory / 'package-update.json')['after'], before)
+                        deployment.cleanup.assert_called_once_with(old)
+                    deployment.install.assert_not_called()
+                    lease.return_value.close.assert_called_once_with(handoff=True)
+                    self.assertTrue(lease.return_value.request['resume'])
+
+    def test_trace_restart_preserves_pg_rpc_timeout_and_storage_backend(self):
+        from nightly.trace_update import service
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            path = directory / 'instances/control/master/conf/master.conf'
+            path.parent.mkdir(parents=True)
+            write(path, {'environment': {'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000',
+                                         'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND': 'native'}})
+            with patch('nightly_remote.Remote'):
+                deployment = Deployment({'remote_parent': '/fixture'}, directory, 'fixture')
+                deployment.remote.run.return_value = '{}'
+                for control in ('updated-control', 'rollback-control'):
+                    service(deployment, control, 'restart')
+                    args = deployment.remote.run.call_args.args[0]
+                    self.assertEqual(args[3:-4], ['-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
+                                                 '-e', 'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native'])
+                    self.assertEqual(args[-4:], [control, 'python3', '-', 'restart'])
+
+    def test_package_update_refreshes_module_receipt_before_rebuild(self):
+        from nightly.trace_services import refresh_module
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            module = root / 'tmp/modules/lemo_pg.so'
+            (root / 'conf').mkdir()
+            (root / 'lib').mkdir()
+            source = root / 'lib/lemo_pg.so'
+            source.write_bytes(b'new')
+            write(root / 'conf/frontend.json', {'portal_abi': 2, 'module': str(module), 'source': str(source)})
+            refresh_module(root, root)
+            self.assertFalse(module.exists())
+            self.assertEqual(read(root / 'conf/frontend.json')['module_sha256'], hashlib.sha256(b'new').hexdigest())
+
+    def test_pipeline_passes_exact_stage_outputs_and_can_skip_build(self):
+        root = Path('/fixture')
+        for prepared in (None, Path('/existing')):
+            args = parser().parse_args(['--deploy-only', '--nightly-pipeline', '--tpcds-trace', '64'])
+            args.nightly_prepared = prepared
+            with patch.object(stages, 'build_package', return_value=Path('/built')) as build, \
+                 patch.object(stages, 'install_deploy', return_value=Path('/installed')) as install, \
+                 patch.object(stages, 'test_deployment') as execute:
+                stages.run_pipeline(root, args)
+                self.assertEqual(build.call_count, int(prepared is None))
+                self.assertEqual(install.call_args.args[1].nightly_prepared, prepared or Path('/built'))
+                submitted = execute.call_args.args[1]
+                self.assertEqual(submitted.nightly_deployment, Path('/installed'))
+                self.assertEqual(submitted.tpcds_trace, [64])
+                self.assertFalse(submitted.submit_only)
+
+    def test_pipeline_rejects_ignored_options_before_installation(self):
+        from run_tests import main
+        for flags in (['--build-type', 'Debug'], ['--optimization', 'O0'], ['--spark-baseline', 'unused']):
+            with self.subTest(flags=flags), patch.object(stages, 'install_deploy') as install, \
+                 contextlib.redirect_stderr(io.StringIO()), patch.dict(os.environ, LEMO_TPCDS_REMOTE_CONFIG=''):
+                self.assertEqual(main(['--nightly', '--deploy-only', '--nightly-pipeline',
+                                       '--nightly-prepared', '/fixture', *flags]), 2)
+                install.assert_not_called()
+
+    def test_pipeline_releases_unconsumed_installation_on_submission_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-pipeline',
+                                        '--nightly-prepared', '/fixture'])
+            with patch.object(stages, 'install_deploy', return_value=directory), \
+                 patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease'):
+                create.return_value.cleanup.return_value = True
+                with self.assertRaisesRegex(ValueError, 'test mode differs'):
+                    stages.run_pipeline(root, args)
+                create.return_value.cleanup.assert_called_once()
+                create.return_value.execute.assert_not_called()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
+
+    def test_script_entrypoints_select_only_the_requested_stages(self):
+        import runpy
+        for script, flags, stage in (
+            ('run_nightly', ['--tpcds-trace', '64'], 'run_pipeline'),
+            ('submit_tests', ['--tpcds-trace', '64', '--nightly-deployment', '/fixture'], 'test_deployment'),
+            ('cleanup_deployment', ['--nightly-deployment', '/fixture'], 'test_deployment'),
+        ):
+            path = Path(__file__).with_name(script + '.py')
+            with self.subTest(script=script), patch.object(sys, 'argv', [str(path), *flags]), \
+                 patch.object(stages, stage) as call, patch.dict(os.environ, LEMO_TPCDS_REMOTE_CONFIG=''), \
+                 self.assertRaises(SystemExit) as result:
+                runpy.run_path(str(path), run_name='__main__')
+            self.assertEqual(result.exception.code, 0)
+            call.assert_called_once()
+            args = call.call_args.args[1]
+            self.assertEqual(args.cleanup_deployment, script == 'cleanup_deployment')
+            self.assertEqual(args.submit_only, script == 'submit_tests')
+            self.assertEqual(args.tpcds_trace, None if script == 'cleanup_deployment' else [64])
+
+    def test_retained_hdfs_failure_checks_submission_exit_and_original_worker_journals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deployment = object.__new__(stages.Deployment)
+            deployment.directory = Path(tmp) / 'submission'
+            deployment.directory.mkdir()
+            deployment.base, deployment.run_id = '/work', 'fixture'
+            deployment.site = {'hdfs_dataset': {'prefix': 'hdfs://authority/data/'},
+                               'resources': {'worker_cpus': ['1']}}
+            deployment.runtime = {'workload': ['control'], 'mounts': []}
+            deployment.docker = Mock(side_effect=RuntimeError('submission failed'))
+            deployment.remote = Mock()
+            deployment.remote.run.return_value = ''
+            def run(command, **kwargs):
+                if command[0] == 'find' and 'lemo-client-exited' in command:
+                    self.assertEqual(command[1], '/work/submissions/submission/results')
+                    return 'lemo-client-exited'
+                return ''
+            deployment.remote.run.side_effect = run
+            with self.assertRaisesRegex(RuntimeError, 'submission failed'):
+                deployment.submit_trace({'mode': 'lemo-trace', 'rounds': [0], 'native_hdfs_results': True})
+            self.assertEqual(deployment.base, '/work')
+            self.assertEqual(deployment.remote.run.call_args.args[0][1],
+                             '/work/instances/control/metadata/data/result-journals')
+            self.assertEqual(read(deployment.directory / 'result-cleanup.json')['status'], 'drained')
+
+    def test_trace_submission_runs_client_and_releases_only_oracle(self):
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = Deployment.__new__(Deployment)
+            deployment.directory = Path(temp) / 'submission'
+            deployment.directory.mkdir()
+            deployment.base = '/remote/session'
+            deployment.runtime = {'workload': ['control', 'worker'], 'mounts': [[deployment.base, '/work', False]]}
+            deployment.site = {'resources': {'spark_worker_cpus': '1-2'}, 'images': {'lemo': 'runtime'},
+                               'oracle_python': '/oracle'}
+            deployment.remote = Mock()
+            deployment.remote.run.side_effect = lambda cmd, **kw: b'archive' if cmd[0] == 'tar' else '123.00'
+            deployment.docker = Mock(return_value='trace')
+            deployment.wait = Mock()
+            deployment.cleanup = Mock(return_value=True)
+            deployment.owned = ['control', 'worker']
+            def launch(*args):
+                self.assertIn(('/remote/session/submissions/submission', '/work', False), args[5])
+                deployment.owned.append('oracle')
+                return 'oracle'
+            deployment.launch = launch
+            with patch('nightly_remote.extract_evidence'), patch('nightly_compare.assemble_lemo_once'):
+                deployment.submit_trace({'mode': 'lemo-trace', 'rounds': [0]})
+            self.assertEqual(deployment.base, '/remote/session')
+            self.assertEqual(deployment.owned, ['control', 'worker'])
+            self.assertEqual([call.args[0] for call in deployment.docker.call_args_list], ['exec', 'logs', 'logs'])
+            deployment.cleanup.assert_called_once_with(['oracle'])
+            self.assertEqual(deployment.wait.call_args.args[0], 'oracle.done')
+
+    def test_submit_and_release_are_independent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            submit = parser().parse_args(['--tpcds-lemo-once', '--submit-only', '--nightly-deployment', str(directory)])
+            cleanup = parser().parse_args(['--nightly', '--cleanup-deployment', '--nightly-deployment', str(directory)])
+            with patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease') as lease, \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}):
+                deployment = create.return_value
+                deployment.cleanup.return_value = True
+                stages.test_deployment(root, submit)
+                deployment.cleanup.assert_not_called()
+                lease.return_value.close.assert_called_once_with(handoff=True)
+                with self.assertRaisesRegex(ValueError, 'already been consumed'):
+                    stages.test_deployment(root, submit)
+                stages.test_deployment(root, cleanup)
+                deployment.execute.assert_called_once()
+                deployment.cleanup.assert_called_once()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
+
+    def test_repeated_trace_submissions_keep_services_and_separate_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode': 'lemo-trace', 'queries': [64], 'reusable_trace': True})
+            for name in ('source-manifest.json', 'resource-allocation.json', 'run.json'):
+                write(directory / name, {})
+            with patch.object(stages, 'Deployment') as create, patch.object(stages, 'ResourceLease') as lease, \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}), \
+                 patch('nightly.resource_sampling.ResourceSampling'), patch('tpcds_trace.render_trace'):
+                deployment = create.return_value
+                outputs = []
+                for q in (64, 39, 64):
+                    args = parser().parse_args(['--submit-only', '--tpcds-trace', str(q), '--nightly-deployment', str(directory)])
+                    outputs.append(stages.test_deployment(root, args))
+                    self.assertEqual(read(directory / 'deployment.json')['status'], 'installed')
+                self.assertEqual(len(set(outputs)), 3)
+                self.assertEqual([read(d / 'run.json')['queries'] for d in outputs], [[64], [39], [64]])
+                self.assertEqual(deployment.submit_trace.call_count, 3)
+                deployment.install.assert_not_called()
+                deployment.cleanup.assert_not_called()
+                self.assertEqual(lease.return_value.close.call_count, 3)
+                deployment.submit_trace.side_effect = RuntimeError('client failed')
+                deployment.cleanup.return_value = True
+                with self.assertRaisesRegex(RuntimeError, 'client failed'):
+                    stages.test_deployment(root, args)
+                deployment.cleanup.assert_called_once()
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'failed')
 
     def test_execution_consumes_installation_and_cleans_even_on_failure(self):
         for failed in (False, True):

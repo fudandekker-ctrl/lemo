@@ -1939,11 +1939,11 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 
 | 入口 | 层次与唯一责任 | 夹具与原入口关系 |
 |---|---|---|
-| `worker_input_budget` | IT：输入预算、按 owner 接纳、取消等待、清理失败保留配额及真实 Shuffle 读取交接 | 默认入口包含生产 ShuffleReader、NetworkServer 与文件/内存交接；`worker_multi_fetch_cost`、`worker_shuffle_busy`、`worker_shuffle_io_retry` 同属 IT。直接状态机与资源配置 UT 由 `worker_task_runtime`、`worker_resource_configuration` 单独负责 |
+| `worker_input_budget` | IT：输入预算、按 owner 接纳、取消等待、清理失败保留配额及真实 Shuffle 读取交接 | `LocalBorrowReusesVerifiedLogicalBytesWithinBudget` 覆盖连续段、离散段、校验失败、取消、额度与读者释放。`LocalSpillReusesOneVerifiedPagePerBorrow` 对照重叠读取的 `pread` 字节数，检查跨页、并发、损坏及回退。`RemoteAdmissionReclaimsLocalSnapshotsBeforeStaging` 检查远端块超过磁盘暂存上限时回收本地快照，路径被等长文件替换后仍从已打开的原文件跨段读取。默认入口包含生产 ShuffleReader、NetworkServer 与文件/内存交接；`worker_multi_fetch_cost`、`worker_shuffle_busy`、`worker_shuffle_io_retry` 同属 IT。直接状态机与资源配置 UT 由 `worker_task_runtime`、`worker_resource_configuration` 单独负责 |
 | `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
-| `worker_publication_cleanup` | IT，GoogleTest 逐例报告。共享远端块用例核对全内存、混合介质、关闭内存时的暂存额度和结果，以及错误摘要和非法零长度的失败归属。测试宿主编译真实 Worker 源码，固定发布、执行退出和删除的交错顺序，通过 RPC 核对槽位、回执、通知、文件和暂存租约。 | 故障仅在测试翻译单元注入。覆盖端口完成失败、改名后取消、批量发布冲突、慢删除、删除重试和后续任务推进。`RetiresBroadcastDuringRegistration` 在广播读取任务发布前切换注册，核对旧任务退出、磁盘缓存清理及缺失源的重试。真实读者和文件系统错误由 `worker_shuffle_contract` 补充。 |
+| `worker_publication_cleanup` | IT，GoogleTest 逐例报告。共享远端块用例核对全内存、混合介质、关闭内存时的暂存额度和结果，以及错误摘要和非法零长度的失败归属。双槽用例固定一个任务占满内存，核对普通或共享输入任务完整暂存及结果行袋，并检查成功、取消和摘要失败后的额度归还。测试宿主编译真实 Worker 源码，固定发布、执行退出和删除的交错顺序，通过 RPC 核对槽位、回执、通知、文件和暂存租约。 | 故障仅在测试翻译单元注入。覆盖端口完成失败、改名后取消、批量发布冲突、慢删除、删除重试和后续任务推进。`RetiresBroadcastDuringRegistration` 在广播读取任务发布前切换注册，核对旧任务退出、磁盘缓存清理及缺失源的重试。真实读者和文件系统错误由 `worker_shuffle_contract` 补充。 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
 | `native_physical_contract` | UT：原生类型/宽度与统计估计、闭合求值/完整输入、seed、公开结果合同 | 默认 core，仅使用 plan/准备/lowering 模块及受控 fragment 回调，不启动 Worker |
 | `union_partition_traversal` | IT：生产ProjectSet生成器的NativeQuery→PP→RDD汇合形态及搜索访问界限 | 测试宿主计数；独立最短路径参考、128/129深度、长短路径顺序与Exchange截断，不代表SQL性能提升 |
@@ -2014,5 +2014,9 @@ cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 
 旧 DuckDB 分布式规划入口退役时，`hdfs_transport`、`hdfs_scan`、`hdfs_result_contract`、`hdfs_native`、`iceberg_scan`、`s3_scan`、`s3_write` 的驱动及注册已删除。残留启动脚本和未引用的 `catalog_fault_proxy.py` 随后清理。历史章节中的这些名称只标识当时制品，当前选择必须核对正式 runner 注册。
 
 当前存储合同入口包括 `storage_hdfs_contract`、`storage_native_hdfs_contract`、`storage_hdfs_writer_contract`、`storage_s3_contract`、`storage_s3_engine_contract` 和 `storage_s3_metadata_contract`。它们不能直接替代旧测试的全部覆盖声明。旧 HDFS TCP 跨块读取、Worker RPC 取消/槽位围栏及 S3 完整扫描故障场景的迁移尚未逐项核对。
+
+`native_exchange_preparation` 的 `ExchangePreparationNeverRequestsResultStorage` 区分 Exchange、表写与 SELECT 的结果端口。`cluster_hdfs_candidates` 的 `OnlySelectedLiveCandidateAllowsDirectRead` 和 `RecoveredArchiveRequiresDigestEvenWhenPinnedAndPromoted` 区分当前保留的原生候选与恢复的归档。`storage_native_hdfs_contract` 的 `DirectReadReusesOnlyFetchedFooterAndChecksIdentity` 核对长度、短读、身份变化、取消及跨句柄重复读取。`DirectSmallParquetReadsOnceWithoutDigestPass` 关闭 DuckDB 外部文件缓存，检查小文件一次读取及逐行结果。大文件用下述同一份 Parquet 对照直读和兼容路径的实际读取字节。
+
+`storage_native_hdfs_contract` 的 `ConcurrentReadersFallBackAndReclaimVerifiedBytes` 用独立的 libhdfspp 夹具会话和真实 DuckDB Parquet 游标核对兼容路径的共享 8 MiB 校验缓存。大结果占满额度时，两个小结果各自校验后回源读取；停止持有会话后再验证一次读取即可交付。报告记录各小结果从开始校验到首行及读完的耗时和读取字节，排除预先注册文件和逐行比对的时间。夹具不代表远端网络耗时。
 
 未注册的 `sql_group_capture_cases.py` 与 `sql_join_predicate_cases.py` 已清理。前者的单/多计算分组键捕获、ROLLUP/重复 GROUPING SETS、PG 字段类型断言，后者的 Join 匹配后标量多行错误与未匹配行求值需求，尚未确认现行入口具有等价覆盖。恢复这些场景应扩展现有常驻 PG 测试并独立注册，不能将旧辅助文件存在视为已运行覆盖。

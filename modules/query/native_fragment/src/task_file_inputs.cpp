@@ -222,6 +222,13 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
     if (!bind.interface->ParseOption(*connection.context, d::Identifier("int96_as"), d::Value("struct"),
                                      file_options, *options))
         throw std::logic_error("Parquet reader lacks lossless INT96 binding");
+    // DuckDB can reuse a complete, ordered set of Parquet footers. Keep it
+    // local to this scan: physical aliases have independent routes and may
+    // have verified schema facts but no reader of their own.
+    decltype(bind.union_readers) readers;
+    const bool retain_collection = !storage && input.parquet_read_schema.empty() &&
+        input.locations.size() > 1 && !input.physical_files.empty() && bind.union_readers.empty() &&
+        bind.initial_reader && bind.initial_reader->GetFileName() == input.locations.front();
     for(size_t file=0;file<input.locations.size();++file) {
         connection.context->InterruptCheck();
         auto *cached=prepared_file(input,file);
@@ -274,7 +281,19 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
             if(facts.names[i]!=d::Identifier(definition.names[i]) || !facts.types[i].EqualsIncludingCollation(expected))
                 throw std::invalid_argument("native file physical schema mismatch");
         }
+        if (retain_collection && readers.size() == file && cached && reader &&
+                (!file || reader != bind.initial_reader)) {
+            readers.push_back(reader->GetUnionData(file));
+        }
         if(cached && cached->types.empty()){cached->names=std::move(fresh.names);cached->types=std::move(fresh.types);}
+    }
+    if (retain_collection && readers.size() == input.locations.size()) {
+        const auto files = bind.file_list->GetAllFiles();
+        if (files.size() != readers.size()) return;
+        for (size_t i = 0; i < files.size(); ++i) {
+            if (files[i].path != readers[i]->GetFileName()) return;
+        }
+        bind.union_readers = std::move(readers);
     }
 }
 void prepare_file_functions(d::Connection &connection, const NativeFragmentSource &definition,

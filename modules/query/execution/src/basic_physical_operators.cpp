@@ -17,6 +17,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -50,7 +51,12 @@ SparkPlan::Ptr ProjectExec::do_canonicalize() const {
     if (!get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false))
         return Base::do_canonicalize();
     auto access = c::CurrentAccess::get();
-    const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(child()->canonicalized());
+    // AQE can insert a coalesced read between this occurrence and its
+    // stage. Keep every partition spec in the comparison key.
+    const auto canonical = child()->canonicalized();
+    const auto read = access.cast<const adaptive::AQEShuffleReadExec>(canonical);
+    if (read && !read->is_coalesced_read()) return Base::do_canonicalize();
+    const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(read ? read->child() : canonical);
     if (!shuffle || shuffle->shuffle_origin() != exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
             !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()))
         return Base::do_canonicalize();
@@ -61,7 +67,7 @@ SparkPlan::Ptr ProjectExec::do_canonicalize() const {
         const auto alias = access.cast<const c::Alias>(projects[i]);
         if (!alias || !alias->child()->fast_equals(*input[i])) return Base::do_canonicalize();
     }
-    return shuffle;
+    return canonical;
 }
 std::string ProjectExec::verbose_string_with_operator_id(int32_t) const {
     // EXPLAIN retains the actual projection expressions, including aliases;

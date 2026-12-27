@@ -474,6 +474,26 @@ def _check_join_branches(client, db, scan, endpoint, root, reuse_enabled):
     check('WITH pairs AS ' + pairs, 'cte-both', share_left=True, share_right=True)
     check('WITH pairs AS MATERIALIZED ' + pairs, 'cte-materialized', materialized=True)
 
+    # Regroup by a different key. Both branches need the very same scan
+    # columns even if the aggregate argument changes.
+    def grouped_join(value):
+        return (f'SELECT a.amount AS k,count({value}) AS n,max(b.amount) AS m FROM business.orders a '
+                'JOIN business.orders b ON a.user_id=b.user_id GROUP BY a.amount')
+
+    for different in (False, True):
+        sql = grouped_join('b.amount') + ' UNION ALL ' + grouped_join('a.amount' if different else 'b.amount')
+        expected = Counter(tuple(None if v is None else str(v) for v in row)
+                           for row in db.execute(sql.replace('business.orders', scan)).fetchall())
+        previous = set(observe_queries(endpoint))
+        rows, errors, _, _ = client.query(sql)
+        assert expected and not errors and Counter(map(tuple, rows)) == expected, (sql, errors, rows, expected)
+        observed = observe_queries(endpoint)
+        query_id, = set(observed) - previous
+        plan = observed[query_id].execution_plan
+        joins = [stage for stage in stage_sections(plan) if _has_fragment(stage, 65)]
+        assert len(joins) == (1 if reuse_enabled and not different else 2), (different, len(joins), plan)
+        print(f'PASS regrouped join, reuse={reuse_enabled}, different={different}, {len(joins)} producers', flush=True)
+
     # Same physical table on both sides, different required columns and
     # filters. With reuse disabled both readers must keep independent scans.
     sql = ('WITH g AS (SELECT a.amount AS k,b.amount AS part,count(a.user_id) AS n '

@@ -1383,6 +1383,29 @@ class NightlyReport(unittest.TestCase):
             self.assertNotIn('执行失败 SQL：',page)
 
 
+    def test_trace_rebuild_waits_for_master_and_reads_only_new_pg_events(self):
+        import runpy
+        from unittest.mock import Mock, patch
+        with patch.object(Path, 'read_text', return_value=json.dumps({'master_endpoint': 'fixture'})):
+            client = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
+        start = client['start_frontend']
+        command = Mock(side_effect=[RuntimeError('starting'), 'header', 'header\n' + 'a b c d alive 0 0\n' * 2, ''])
+        with tempfile.TemporaryDirectory() as directory, patch('time.sleep'), \
+             patch.dict(start.__globals__, command=command, FRONT=Path(directory)):
+            front = Path(directory)
+            start(['pg'], front)
+            self.assertEqual([call.args[0][1] for call in command.call_args_list], ['cluster-members'] * 3 + ['start'])
+            (front / 'logs').mkdir()
+            first = front / 'logs/pg-1.log'
+            first.write_text('{"event":"startup_cost","old":true}\n')
+            offsets = client['trace_offsets']()
+            with first.open('a') as stream:
+                stream.write('log\n{"event":"startup_timing"}\n')
+            (front / 'logs/pg-2.log').write_text('{"event":"other"}\n{"event":"startup_cost"}\n')
+            client['collect_startup'](front, offsets)
+            self.assertEqual(json.loads((front / 'frontend-startup.json').read_text()),
+                             [{'event': 'startup_timing'}, {'event': 'startup_cost'}])
+
     def test_extended_idle_wait_requires_all_workers_to_drain(self):
         import runpy
         from unittest.mock import Mock, patch
@@ -1481,6 +1504,11 @@ class SelectedTrace(unittest.TestCase):
                               'execution72'.encode().hex() + '-stage-1-task-0-attempt-0/output.tmp/port-0.parquet',
                               hash_ns=100, sink_ns=1000, write_ns=50))
             output_path = spans[-1]['output_path']
+            hdfs = dict(event='hdfs_request_summary', query_id='execution72', stage_id=1,
+                        task_id=0, attempt_id=0, range_wait_ns=410, range_waits=3, range_limit=2, range_peak=2)
+            spans.extend([hdfs, hdfs, dict(hdfs, query_id='foreign', range_waits=999)])
+            hold = dict(event='native_hdfs_result_sealed', query_id='execution72', close_ns=13, bytes=100)
+            spans.extend([hold, dict(hold, query_id='foreign', close_ns=42)])
             spans.extend([dict(event='parquet_internal_timing', output_path=output_path, buffer_ns=200, prepare_ns=600, compress_ns=150),
                           dict(event='shuffle_store_timing', output_path=output_path, copy_ns=20, disk_write_ns=30)])
             spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='lemo-shuffle://fixture/1.parquet'),
@@ -1505,6 +1533,10 @@ class SelectedTrace(unittest.TestCase):
             self.assertEqual(len(report['queries'][0]['reader_breakdown']), 1)
             self.assertEqual(report['queries'][0]['reader_breakdown'][0]['stats_checks'], 4)
             self.assertEqual(report['queries'][0]['input_io'][0]['read_bytes'], 256)
+            self.assertEqual(report['queries'][0]['hdfs_reads'], [hdfs])
+            self.assertEqual(report['queries'][1]['hdfs_reads'], [])
+            self.assertEqual(report['queries'][0]['hdfs_result_writes'], [hold])
+            self.assertEqual(report['queries'][1]['hdfs_result_writes'], [])
             self.assertFalse(report['queries'][1]['reader_breakdown'])
             self.assertFalse(report['queries'][1]['store_breakdown'])
             self.assertFalse(report['queries'][1]['writer_breakdown'])

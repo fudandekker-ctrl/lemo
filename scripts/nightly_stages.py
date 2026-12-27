@@ -4,6 +4,7 @@ Installation hands off the existing resource reservation with the live container
 Testing consumes that reservation; it never builds, installs or admits a new run.
 """
 from contextlib import contextmanager
+from copy import copy
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -94,6 +95,33 @@ def initialize_downloads(root, site, remote, directory):
                   dict(receipt, directory=target, manifest_sha256=checksums['manifest.json']))
         finally:
             remote.run(['rm', '-r', '--', staging], timeout=300)
+
+
+def run_pipeline(root, args):
+    """Convenience entry. Keep all stage checks and the usual finally cleanup."""
+    stages = copy(args)
+    if not args.nightly_prepared:
+        build = copy(args)
+        build.nightly, build.prepare_only, build.deploy_only = True, True, False
+        build.tpcds_trace, build.tpcds_lemo_once = None, False
+        stages.nightly_prepared = build_package(root, build)
+    stages.nightly_deployment = install_deploy(root, stages)
+    stages.deploy_only = False
+    try:
+        return test_deployment(root, stages)
+    except BaseException:
+        # Validation can fail before test_deployment takes over the lease.
+        # Only the combined entry owns the otherwise unconsumed installation.
+        directory = stages.nightly_deployment
+        try:
+            if read(directory / 'deployment.json')['status'] == 'installed':
+                from run_tests import parser
+                cleanup = parser().parse_args(['--nightly', '--cleanup-deployment',
+                                               '--nightly-deployment', str(directory)])
+                test_deployment(root, cleanup)
+        except Exception as error:
+            print(f'Cleanup failed for {directory}: {error}', flush=True)
+        raise
 
 
 def build_package(root, args):
@@ -189,6 +217,14 @@ def workload_config(root, site, directory, run_id, package, args, facts):
         config['nightly']['series'] += '-' + str(build_config['build_type']) + '-' + str(build_config['optimization'] or 'default')
     if args.duckdb_parquet_diagnostics and not config['duckdb_parquet_diagnostics']:
         raise ValueError('diagnostic trace requires a diagnostic package')
+    if args.tpcds_trace and config['duckdb_parquet_diagnostics'] and site.get('hdfs_dataset') and not site.get('object_source'):
+        config['hdfs_scan_ranges'] = args.trace_hdfs_scan_ranges or 1
+        if args.trace_native_hdfs_results:
+            config['native_hdfs_results'] = True
+    elif args.trace_native_hdfs_results:
+        raise ValueError('HDFS result experiments require a diagnostic trace on the native HDFS dataset')
+    elif args.trace_hdfs_scan_ranges is not None:
+        raise ValueError('HDFS range experiments require a diagnostic trace on the native HDFS dataset')
     config['nightly']['environment']['topology'] = 'single host, %d Workers%s' % (
         len(site['resources']['worker_cpus']), '' if config.get('mode') else ', two Spark Executors')
     return config
@@ -208,7 +244,43 @@ def verify_package(remote, package, base):
                input=''.join(checksum + '  ' + name + '\n' for name, checksum in expected.items()), timeout=600)
 
 
+def update_deployment(root, args):
+    from nightly.trace_update import replace_package
+    directory = args.update_deployment.resolve()
+    if directory.parent != root / 'runs/nightly':
+        raise ValueError('deployment must belong to this checkout runs/nightly')
+    with deployment_lock(directory):
+        saved = read(directory / 'deployment.json')
+        config = read(directory / 'nightly-config.json')
+        if (saved.get('status') != 'installed' or saved['root'] != str(root)
+                or directory.name != saved['run_id'] or not re.fullmatch(r'[a-zA-Z0-9_-]+', directory.name)
+                or config.get('mode') != 'lemo-trace' or config.get('reusable_trace') is not True):
+            raise ValueError('update requires an installed reusable trace in this checkout')
+        package, state = prepared_input(root, args.nightly_prepared)
+        site = saved['site']
+        deployment = Deployment(site, directory, directory.name)
+        lease = ResourceLease(deployment.remote, site, root, directory.name, False, True, saved['request']['exclusive'])
+        lease.request = dict(saved['request'], resume=True)
+        acquired = False
+        with Progress(directory) as progress:
+            try:
+                progress.update('原地换包：核验新包、原部署配置与托管表')
+                deployment.site = lease.acquire(progress)
+                acquired = True
+                count = replace_package(root, deployment, saved, config, package.resolve(), state, progress)
+            except BaseException as error:
+                progress.update('原地换包失败：' + str(error), terminal=True)
+                raise
+            finally:
+                lease.close(handoff=acquired)
+            progress.update(f'换包完成，{count} 张托管表元数据与快照一致，未重新导入', terminal=True)
+    print('Deployment: ' + str(directory), flush=True)
+    return directory
+
+
 def install_deploy(root, args):
+    if getattr(args, 'update_deployment', None):
+        return update_deployment(root, args)
     site = options(args)
     package, state = prepared_input(root, args.nightly_prepared)
     if state['host'] != site['host']:
@@ -217,6 +289,9 @@ def install_deploy(root, args):
     deployment = Deployment(site, directory, run_id)
     lease = ResourceLease(deployment.remote, site, root, run_id, False,
                           bool(args.tpcds_lemo_once or args.tpcds_trace), args.nightly_exclusive)
+    if args.reuse_deployment and not args.trace_skip_oracle:
+        # The timed workload is idle, but its memory is still reserved.
+        lease.request['memory'] += 48 * 1024**3
     installed = False
     with Progress(directory) as progress:
         deployment.progress = progress
@@ -242,6 +317,9 @@ def install_deploy(root, args):
             remote.run(['chmod', '777', base, *[base + '/' + name for name in ('results', 'results/telemetry', 'logs', 'worker')]])
             shutil.copyfile(package / 'source-manifest.json', directory / 'source-manifest.json')
             config = workload_config(root, site, directory, run_id, package, args, facts)
+            if args.reuse_deployment:
+                config['reusable_trace'] = True
+                config['nightly']['procedure'].append('persistent trace session; explicit cleanup')
             write(directory / 'nightly-config.json', config)
             run = {'run_id': run_id, 'master_endpoint': site['host'] + ':' + str(site['ports']['master']),
                    'manifest': read(root / 'scripts/nightly/dataset.json'),
@@ -250,6 +328,8 @@ def install_deploy(root, args):
                    'queries': config['queries'], 'trace': bool(args.tpcds_trace),
                    'cpu_profile': bool(args.trace_cpu_profile),
                    'worker_count': len(site['resources']['worker_cpus'])}
+            if args.reuse_deployment:
+                run['reusable_trace'] = True
             if site.get('hdfs_dataset'):
                 from urllib.parse import urlsplit
                 run['spark_parquet_prefix'] = 'hdfs://' + facts['hdfs_rpc_endpoint'] + urlsplit(site['hdfs_dataset']['prefix']).path
@@ -350,6 +430,18 @@ def cleanup_build(root, args, directory):
     return directory
 
 
+def trace_output(root, directory, config, queries):
+    token, output = new_directory(root)
+    config.update(output=str(output.relative_to(root)), queries=queries, submission=token)
+    run = read(directory / 'run.json')
+    run['queries'] = queries
+    write(output / 'run.json', run)
+    write(output / 'nightly-config.json', config)
+    for filename in ('source-manifest.json', 'resource-allocation.json'):
+        shutil.copyfile(directory / filename, output / filename)
+    return output
+
+
 def test_deployment(root, args):
     if not args.nightly_deployment:
         raise ValueError('No installed environment; run scripts/install_deploy.py first, then pass --nightly-deployment')
@@ -360,7 +452,7 @@ def test_deployment(root, args):
         if args.cleanup_deployment and not (directory / 'deployment.json').exists():
             return cleanup_build(root, args, directory)
         saved = read(directory / 'deployment.json')
-        cleanup_retry = args.cleanup_deployment and saved.get('status') == 'cleanup-failed'
+        cleanup_retry = args.cleanup_deployment and saved.get('status') in ('cleanup-failed', 'submitted', 'updating')
         if saved.get('root') != str(root) or (saved.get('status') != 'installed' and not cleanup_retry):
             raise ValueError('deployment belongs to another checkout or has already been consumed')
         site, run_id = saved['site'], saved['run_id']
@@ -371,6 +463,7 @@ def test_deployment(root, args):
         deployment.owned, deployment.runtime = saved['owned'], saved['runtime']
         config = read(directory / 'nightly-config.json')
         deployment.trace = config.get('mode') == 'lemo-trace'
+        reusable = deployment.trace and config.get('reusable_trace') is True
         if not args.cleanup_deployment:
             expected_mode = ('lemo-trace' if args.tpcds_trace else
                              'lemo-single-round' if args.tpcds_lemo_once else None)
@@ -384,14 +477,20 @@ def test_deployment(root, args):
             raise ValueError('Spark baseline differs from the installed workload')
         if args.trace_rounds is not None and list(range(args.trace_rounds)) != config.get('rounds'):
             raise ValueError('trace rounds are fixed by installation')
-        if args.tpcds_trace and args.tpcds_trace != config.get('queries'):
+        if args.tpcds_trace and not reusable and args.tpcds_trace != config.get('queries'):
             raise ValueError('trace selection differs from the installed workload')
+        if config.get('cpu_profile') and args.tpcds_trace and len(args.tpcds_trace) != 1:
+            raise ValueError('installed CPU profile requires one trace query')
         if args.tpcds_lemo_once and config.get('mode') != 'lemo-single-round':
             raise ValueError('installed workload is not single-round')
         if args.trace_runtime_filter and args.trace_runtime_filter != config.get('runtime_filter'):
             raise ValueError('runtime-filter is fixed by installation')
         if args.trace_shuffle_parquet and args.trace_shuffle_parquet != config.get('parquet_experiment'):
             raise ValueError('Parquet experiment is fixed by installation')
+        if args.trace_hdfs_scan_ranges is not None and args.trace_hdfs_scan_ranges != config.get('hdfs_scan_ranges'):
+            raise ValueError('HDFS scan ranges are fixed by installation')
+        if args.trace_native_hdfs_results and not config.get('native_hdfs_results'):
+            raise ValueError('HDFS result backend is fixed by installation')
         for key, value in (('memory', args.trace_shuffle_memory_bytes), ('disk', args.trace_shuffle_disk_bytes)):
             if value is not None and value != config.get('shuffle_output_budgets', {}).get(key):
                 raise ValueError('Shuffle budgets are fixed by installation')
@@ -405,8 +504,11 @@ def test_deployment(root, args):
                               config.get('mode') in ('lemo-single-round', 'lemo-trace'),
                               saved['request']['exclusive'])
         lease.request = dict(saved['request'], resume=True)
-        acquired = False
-        with Progress(directory) as progress:
+        submit = reusable and not args.cleanup_deployment
+        output = trace_output(root, directory, config, args.tpcds_trace) if submit else directory
+        deployment.directory = output
+        acquired = retained = False
+        with Progress(output) as progress:
             deployment.progress = progress
             try:
                 deployment.site = lease.acquire(progress)
@@ -424,34 +526,53 @@ def test_deployment(root, args):
                     saved['status'] = 'released'
                 elif config.get('mode') == 'lemo-trace':
                     from nightly.resource_sampling import ResourceSampling
-                    with ResourceSampling(site, directory):
-                        deployment.execute(config)
+                    with ResourceSampling(site, output):
+                        if submit:
+                            deployment.submit_trace(config)
+                        else:
+                            deployment.execute(config)
                 else:
                     deployment.execute(config)
-                if not args.cleanup_deployment:
+                if (submit or args.submit_only) and not args.cleanup_deployment:
+                    saved['status'] = 'installed' if submit else 'submitted'
+                    if submit:
+                        saved['last_submission'] = output.name
+                    elif deployment.trace:
+                        for name in deployment.owned:
+                            (output / (name + '.log')).write_text(deployment.docker('logs', name))
+                    retained = True
+                elif not args.cleanup_deployment:
                     saved['status'] = 'complete'
                 progress.update('部署已释放；未执行 SQL' if args.cleanup_deployment else
+                                '测试完成，部署已保留，可继续提交' if submit else
+                                '测试完成，等待显式清理' if retained else
                                 '测试完成；请查看逐 SQL 结果，未归档', terminal=True)
             except BaseException as error:
                 if acquired:
+                    retained = False
                     saved['status'] = 'failed'
                 progress.update('测试失败：' + str(error), terminal=True)
                 raise
             finally:
-                if acquired:
-                    saved['cleanup_ok'] = deployment.cleanup()
-                    if not saved['cleanup_ok']:
-                        saved['status'] = 'cleanup-failed'
-                        progress.update('测试已结束，但容器清理失败；详见 cleanup.json', terminal=True)
-                    write(directory / 'deployment.json', saved)
-                if acquired and not saved.get('cleanup_ok'):
-                    lease.close(handoff=True)
-                else:
-                    lease.close()
+                try:
+                    if acquired:
+                        if not retained:
+                            saved['cleanup_ok'] = deployment.cleanup()
+                            if not saved['cleanup_ok']:
+                                saved['status'] = 'cleanup-failed'
+                                progress.update('测试已结束，但容器清理失败；详见 cleanup.json', terminal=True)
+                        write(directory / 'deployment.json', saved)
+                finally:
+                    if acquired and (retained or not saved.get('cleanup_ok')):
+                        lease.close(handoff=True)
+                    else:
+                        lease.close()
         if config.get('mode') == 'lemo-trace' and not args.cleanup_deployment:
             from tpcds_trace import render_trace
-            render_trace(directory)
-        print('Report: ' + str(directory / 'nightly.html'), flush=True)
-        if not saved.get('cleanup_ok'):
+            render_trace(output)
+        if retained:
+            print('Deployment: ' + str(directory), flush=True)
+        print('Report: ' + str(output / 'nightly.html'), flush=True)
+        if not retained and not saved.get('cleanup_ok'):
             raise RuntimeError('test containers could not be cleaned; see cleanup.json')
-    return directory
+    return output

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -72,10 +73,13 @@ public:
     void publish_buffer(const std::string &key, std::shared_ptr<const ManagedBuffer> buffer,
                         std::string sha256 = {}, std::shared_ptr<const LogContext> log_context = {});
     void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
+    // Observe only file bytes already being revalidated, outside the server
+    // lock. Discard staged bytes on any failure, including a digest mismatch.
+    std::optional<LocalArtifact> acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
+        const std::function<void()> &check_cancelled = {},
+        const std::function<void(std::string_view)> &observe = {});
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
-    std::optional<LocalArtifact> acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
-        const std::function<void()> &check_cancelled = {});
     bool erase_artifacts(const std::string &prefix);
     // Installed before start(). Called outside the transport lock when the last
     // sender of a revoked key exits (success or failure). Cleanup may retry here.

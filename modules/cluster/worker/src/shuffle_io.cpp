@@ -184,16 +184,29 @@ BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t by
 BroadcastInputCache::~BroadcastInputCache() = default;
 
 std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
-        const ShuffleReadRequest &request,const CancellationContext &check) {
+        const ShuffleReadRequest &request,const CancellationContext &check,
+        const std::shared_ptr<worker_detail::ShuffleInputStore> &memory) {
     check();
     if(request.source.owner.str()!=server.endpoint().str() || request.source.origin!=InputOrigin::ExchangeOutput)return {};
     try {
-        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes,check);
+        // File-backed artifacts already pass through the digest reader. Only
+        // reserve on its first chunk, never for resident or spilled buffers.
+        std::shared_ptr<worker_detail::LocalInputSnapshot> snapshot;
+        uint64_t seen = 0;
+        std::function<void(std::string_view)> stage;
+        if (memory) stage = [&](std::string_view chunk) {
+            if (chunk.size() > request.source.bytes - seen)
+                throw std::runtime_error("local Shuffle verification exceeded selected size");
+            if (!seen) snapshot = memory->try_snapshot(request.source.bytes);
+            if (snapshot && !snapshot->write(chunk.data(), seen, chunk.size())) snapshot.reset();
+            seen += chunk.size();
+        };
+        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes,check,stage);
         if(!local)return {};
         const auto actual=[&]() -> FileFingerprint {
             if(!local->sha256.empty())return {local->bytes,local->sha256};
-            if(!local->buffer)return local->segments ? fingerprint_local_segments(local->file,*local->segments,check) :
-                fingerprint_local_segment(local->file,local->offset,local->bytes,check);
+            if(!local->buffer)return local->segments ? fingerprint_local_segments(local->file,*local->segments,check,stage) :
+                fingerprint_local_segment(local->file,local->offset,local->bytes,check,stage);
             FingerprintStream hash;std::vector<char> scratch(65536);
             for(uint64_t offset=0;offset<local->bytes;) {
                 check();const auto bytes=std::min<uint64_t>(scratch.size(),local->bytes-offset);
@@ -203,14 +216,11 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
         }();
         if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
             throw ShuffleFetchFailure(request.input,"local Shuffle input digest differs from selected output");
-        auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;block->local=std::move(*local);
-        if(block->local.buffer) {
-            const auto buffer=block->local.buffer;
-            block->read_at=[buffer](void *destination,int64_t bytes,uint64_t offset) {
-                if(bytes<0)throw std::invalid_argument("negative managed Shuffle read");
-                buffer->read(offset,destination,static_cast<uint64_t>(bytes));
-            };
-        }
+        if (snapshot && seen != actual.bytes) throw std::runtime_error("incomplete local Shuffle snapshot");
+        auto block = std::make_shared<worker_detail::ShuffleInputBlock>();
+        block->snapshot = std::move(snapshot);
+        block->bytes=local->bytes;block->local=std::move(*local);
+        if (block->local.buffer) worker_detail::bind_local_buffer_reader(*block, memory);
         return block;
     } catch(const Cancelled &) {throw;}
     catch(const std::bad_alloc &) {throw;}

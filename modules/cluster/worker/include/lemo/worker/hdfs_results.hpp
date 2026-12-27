@@ -34,6 +34,7 @@ public:
     void restore_result_journal(std::shared_ptr<ResultJournal>);
     void reap();
     void request_stop();
+    bool is_live_result(const std::string &uri, uint64_t bytes) const;
     uint64_t charged_bytes() const;
     size_t pending_candidates(bool include_promoted = true) const;
     bool query_drained(const std::string &) const;

@@ -28,7 +28,7 @@ Release 聚焦验证 `runs/release-repair-20261215-validation/report.html` 中�
 
 HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。S3/WebHDFS 确认上传后立即解除独立暂存文件，原 Task 名称按原规则回收。远端结果只通过 ReadResult 消费。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
 
-远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
+远端消费先核对发布长度。原生 HDFS 当前进程保留的已封存候选按[直读规则](../guides/storage/hdfs.md#select-结果读取与校验)交给 ParquetResultStream，消费时不重新计算内容摘要。旧结果、重启恢复的归档、兼容上传的 HDFS 结果和 S3 结果仍在首行前校验全文摘要。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
 发布适配记录是否已进入可能派发写入的边界：false 才证明本次调用尚未产生远端创建责任；true 不代表已确认发包或成功。S3 查询结果由 DuckDB/httpfs 原样上传已选文件，首个 Write/完成边界后即保守保留责任；SDK 缓冲或失败中止不能误判为无副作用。完整应答记录 confirmed；可能派发但未确认继续保留远端责任。未知 HDFS CREATE 同样不能凭 404 归还额度，必须先观察到固定内容后再删独占路径。RetainResult 通过取消 token 直接中断在途 gRPC，并排空客户端完成回调；ReadResult 接收游标关闭 token，直接取消单次 RPC 并等调用退出后回收上下文。
 

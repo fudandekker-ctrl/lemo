@@ -481,6 +481,10 @@ def parser():
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-cbo', choices=['on', 'off'], help='Set base CBO at selected SQL trace installation')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
+    result.add_argument('--trace-hdfs-scan-ranges', type=int, choices=(1, 2, 4),
+                        help='Diagnostic trace only: in-flight native HDFS reads per scan session')
+    result.add_argument('--trace-native-hdfs-results', action='store_true',
+                        help='Diagnostic HDFS trace only: store SELECT results under this run-specific HDFS root')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-lemo-once', dest='tpcds_lemo_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
@@ -493,6 +497,11 @@ def parser():
     result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
     result.add_argument('--worker-count', type=positive, help='Number of Workers to install; defaults to the site configuration')
     result.add_argument('--cleanup-deployment', action='store_true', help='Release the selected installed environment without executing SQL')
+    result.add_argument('--update-deployment', type=Path, help='Replace the package of an idle reusable trace without importing tables')
+    result.add_argument('--reuse-deployment', action='store_true',
+                        help='Keep the installed trace services and tables for repeated submissions')
+    result.add_argument('--submit-only', action='store_true', help='Submit to an existing deployment and leave cleanup to cleanup_deployment.py')
+    result.add_argument('--nightly-pipeline', action='store_true', help='Run the built-in nightly stages in sequence')
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
@@ -1242,13 +1251,17 @@ class Runner:
             from nightly_native_tests import workflow
             return workflow(self.root, self.args, selection, features)
         if self.args.tpcds_trace or self.args.tpcds_lemo_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
-            from nightly_stages import build_package, install_deploy, test_deployment
+            from nightly_stages import build_package, install_deploy, test_deployment, run_pipeline
             if self.args.check_only:
                 raise EnvironmentError('No separate nightly precheck: build_package.py, install_deploy.py, then run_tests.py --nightly-deployment')
-            if not self.args.prepare_only and (self.args.optimization or self.args.build_type_explicit
+            builds = self.args.prepare_only or (self.args.nightly_pipeline and not self.args.nightly_prepared)
+            if not builds and (self.args.optimization or self.args.build_type_explicit
                     or self.args.build_jobs_explicit or self.args.build_keep_going
                     or self.args.compiler_cache != 'auto' or self.args.dependency_reuse != 'auto'):
                 raise EnvironmentError('Build/optimization/cache options belong to build_package.py; installation and testing never compile')
+            if self.args.nightly_pipeline:
+                run_pipeline(self.root, self.args)
+                return 0
             stage = build_package if self.args.prepare_only else install_deploy if self.args.deploy_only else test_deployment
             stage(self.root, self.args)
             return 0
@@ -1405,6 +1418,31 @@ def _main(args):
     if args.standalone_host and (args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('--standalone-host is a local host build mode; packaged SQL workflows use common',file=sys.stderr)
         return 2
+    if args.update_deployment and (not args.deploy_only or not args.nightly_prepared or not args.nightly
+            or args.nightly_pipeline or args.nightly_site or args.worker_count or args.nightly_exclusive
+            or args.nightly_check_tests or args.nightly_cbo_join_reorder or args.duckdb_parquet_diagnostics
+            or args.tpcds_trace or args.tpcds_lemo_once or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('--update-deployment requires install_deploy.py --nightly-prepared and the original deployment settings', file=sys.stderr)
+        return 2
+    if args.reuse_deployment and not (args.deploy_only and args.tpcds_trace):
+        print('--reuse-deployment requires install_deploy.py --tpcds-trace', file=sys.stderr)
+        return 2
+    if args.deploy_only and args.nightly_deployment:
+        print('Installation creates a deployment. Use submit_tests.py for an existing deployment', file=sys.stderr)
+        return 2
+    if (args.submit_only or args.cleanup_deployment) and (args.nightly_check_tests or
+            os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('Submission and cleanup require the built-in SQL runner', file=sys.stderr)
+        return 2
+    if args.submit_only and (not args.nightly_deployment or args.prepare_only or args.deploy_only or args.cleanup_deployment):
+        print('--submit-only requires an installed deployment', file=sys.stderr)
+        return 2
+    if args.nightly_pipeline and (not args.deploy_only or args.reuse_deployment or args.nightly_deployment or args.prepare_only):
+        print('run_nightly.py owns the deployment and cleanup', file=sys.stderr)
+        return 2
+    if args.deploy_only and args.spark_baseline and not args.tpcds_lemo_once:
+        print('--spark-baseline is only for --tpcds-lemo-once installation', file=sys.stderr)
+        return 2
     if args.cleanup_deployment and (not args.nightly_deployment or args.prepare_only or args.deploy_only):
         print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)
         return 2
@@ -1489,6 +1527,10 @@ def _main(args):
         print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
     if args.skip_oracle and not args.tpcds_lemo_once:
         print('--skip-oracle requires --tpcds-lemo-once', file=sys.stderr); return 2
+    if args.trace_native_hdfs_results and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
+        print('HDFS result experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
+    if args.trace_hdfs_scan_ranges is not None and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
+        print('HDFS range experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:

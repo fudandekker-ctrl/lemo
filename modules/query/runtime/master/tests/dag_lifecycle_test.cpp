@@ -22,6 +22,7 @@ enum class DagScript { Success, FirstConsumerFetchFailure, EveryConsumerFetchFai
 class DagBackend final : public test::SchedulerBackendFixture {
 public:
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 9001}, "worker-a", true, 2, "registration-a"}};
+    std::atomic<bool> hold_independent{false};
     std::atomic<DagScript> script{DagScript::Success};
     void initialize() override {
         const WorkerInventory inventory;
@@ -37,6 +38,7 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
     RemoteStatus status(size_t, const TaskIdentity &identity) override {
+        if (identity.stage_id == 2 && hold_independent) return {"running", 1, {}, {}, {}};
         if (identity.stage_id == 1 && (script == DagScript::EveryConsumerFetchFailure ||
             (script == DagScript::FirstConsumerFetchFailure && identity.attempt_id == 0)))
             return {"fetch_failed", 1, TaskFailure{TaskFailureCategory::Fetch, "fixture input unavailable", 0, {}}, {}, {}};
@@ -156,11 +158,11 @@ protected:
         }
         return request;
     }
-    void execute(bool exchanges_only = false) {
+    void execute(bool exchanges_only = false, std::set<uint32_t> targets = {0}) {
         // Exercise the production event pump. On a fixture deadline, wake the
         // actual cancellation subscription before the future joins.
-        auto running = std::async(std::launch::async, [this, exchanges_only] {
-            if (exchanges_only) dag->run_exchanges(*query, callbacks, {0});
+        auto running = std::async(std::launch::async, [this, exchanges_only, targets] {
+            if (exchanges_only) dag->run_exchanges(*query, callbacks, targets);
             else dag->run(*query, callbacks);
         });
         struct CancelOnTimeout {
@@ -251,6 +253,43 @@ TEST_F(DagEventContracts, ExchangeOnlyExecutionRejectsInvalidRootsAndKeepsResult
     EXPECT_THROW(dag->run_exchanges(*query, callbacks, {0}), std::runtime_error);
     ASSERT_NO_THROW(execute()); // The restricted root set survives later pumping.
     EXPECT_EQ(backend->sent().size(), 2u); EXPECT_EQ(query->last_stage_round(1), 0u);
+}
+
+TEST_F(DagEventContracts, MixedRootsReleaseChildBeforeUnrelatedProducerCompletes) {
+    // 0 -> 1 (broadcast), alongside independent Hash writer 2. Hold 2 until
+    // the consumer of 0 finishes: a submission barrier would hit the deadline.
+    plan.stages.back().exchanges.emplace_back(2, 0, ExchangeKind::Broadcast, 1, 0);
+    auto other = test::native_partitioned_scan({root / "c.parquet"}, 1).stages.front();
+    other.id = 2;
+    other.exchanges.front().id = 3;
+    plan.stages.push_back(std::move(other));
+    EXPECT_THROW(validate_plan(plan), std::invalid_argument);
+    EXPECT_THROW(validate_exchange_preparation_graph(plan, {1}), std::invalid_argument);
+    EXPECT_THROW(validate_exchange_preparation_graph(plan, {1, 2, 2}), std::invalid_argument);
+    EXPECT_THROW(validate_exchange_preparation_graph(plan, {1, 3}), std::invalid_argument);
+    auto proof = validate_exchange_preparation_graph(plan, {1, 2});
+    auto changed = plan;
+    changed.stages.back().tasks.front().inputs.front().uri += ".other";
+    EXPECT_THROW(make_plan_snapshot_from_validation(changed, "dag-lifecycle", proof), std::invalid_argument);
+    snapshot = make_plan_snapshot_from_validation(plan, "dag-lifecycle", proof);
+    EXPECT_THROW(snapshot->wire(), std::logic_error);
+    EXPECT_FALSE(snapshot->sha256().empty());
+    dag.reset();
+    outputs = std::make_unique<StageOutputTracker>(snapshot, "dag-lifecycle", snapshot->sha256(), root);
+    dag = std::make_unique<DAGScheduler>(snapshot, *outputs);
+    EXPECT_THROW(dag->run_exchanges(*query, callbacks, {1}), std::runtime_error);
+    EXPECT_THROW(dag->submit_ready(*query, callbacks), std::runtime_error);
+    EXPECT_TRUE(backend->sent().empty());
+    backend->hold_independent = true;
+    callbacks.completed = [this](auto id) {
+        completed.push_back(id);
+        if (id == 1) backend->hold_independent = false;
+    };
+    ASSERT_NO_THROW(execute(true, {1, 2}));
+    EXPECT_EQ(begun, (std::vector<Begin>{{0, 1, {0, 1}}, {2, 1, {0}}, {1, 1, {0}}}));
+    EXPECT_EQ(completed, (std::vector<uint32_t>{0, 1, 2}));
+    expect_finished();
+    EXPECT_TRUE(outputs->ready(2));
 }
 
 TEST_F(DagEventContracts, PreparationFailurePreservesExceptionAndFencesBothDagAndScheduler) {

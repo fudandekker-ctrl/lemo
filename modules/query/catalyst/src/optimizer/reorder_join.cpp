@@ -29,9 +29,8 @@ std::optional<Expression::Ptr> and_conditions(const Expression::Children &condit
     return result;
 }
 
-// An equality plus a range predicate on a larger relation can expand the
-// first input before its independent filters have taken effect. Use Spark's
-// selective-dimension criterion to order candidates, not to assert uniqueness.
+// Prefer selective inputs before a range join or a large composite join.
+// This orders candidates only. It never assumes a lookup has unique keys.
 void prefer_filtered_inputs(ExtractFiltersAndInnerJoins::Result &original,
         const StarSchemaDetectionOptions &options, bool (*eligible)(const Expression::Ptr &)) {
     // After predicate pushdown, ColumnPruning can separate consecutive joins.
@@ -74,18 +73,28 @@ void prefer_filtered_inputs(ExtractFiltersAndInnerJoins::Result &original,
                           (left.contains(*b) && right.contains(*a)));
     };
     const auto right = inputs[1].first->output_set();
-    bool equality = false, range = false;
+    AttributeSet left_keys, right_keys;
+    bool range = false;
     for (const auto &condition : conditions) {
-        if (access.cast<const EqualTo>(condition) && connects(condition, right, false)) equality = true;
+        if (access.cast<const EqualTo>(condition) && connects(condition, right, false)) {
+            const auto refs = condition->references();
+            left_keys = left_keys.united(refs.intersect(left));
+            right_keys = right_keys.united(refs.intersect(right));
+        }
         if ((access.cast<const LessThan>(condition) || access.cast<const GreaterThan>(condition) ||
              access.cast<const LessThanOrEqual>(condition) || access.cast<const GreaterThanOrEqual>(condition)) &&
             connects(condition, right, true)) range = true;
     }
-    if (!equality || !range) return;
+    if (left_keys.empty() || (!range && (left_keys.size() < 2 || right_keys.size() < 2))) return;
     AttributeSet seen;
-    for (const auto &item : inputs) {
-        if (!access.cast<const Inner>(item.second) ||
-            !access.cast<const LeafNode>(NodeWithOnlyDeterministicProjectAndFilter::unapply(item.first))) return;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto &item = inputs[i];
+        if (!access.cast<const Inner>(item.second)) return;
+        const auto base = NodeWithOnlyDeterministicProjectAndFilter::unapply(item.first);
+        // An intervening grouped input stays opaque. Its source rows
+        // are not a cardinality estimate for the groups.
+        if (!access.cast<const LeafNode>(base) &&
+            (range || i < 2 || !access.cast<const Aggregate>(base) || !item.first->deterministic())) return;
         const auto output = item.first->output_set();
         if (!seen.intersect(output).empty()) return;
         seen = seen.united(output);
@@ -95,25 +104,43 @@ void prefer_filtered_inputs(ExtractFiltersAndInnerJoins::Result &original,
         return NodeWithOnlyDeterministicProjectAndFilter::unapply(plan)->stats(options.statistics).row_count;
     };
     const auto first = rows(inputs[0].first), second = rows(inputs[1].first);
-    if (!first || !second || *first <= 0 || *second <= *first) return;
+    if (!first || !second || *first <= 0 || *second <= 0) return;
+    if (range ? *second <= *first : *first <= *second) return;
     const auto physical = NodeFactory<PhysicalOperation>::make(access, options.collapse_project);
     const auto selective = [&](const Expression::Ptr &predicate) {
         return !access.cast<const IsNotNull>(predicate) && !predicate->references().empty();
     };
-    const auto pivot = std::stable_partition(inputs.begin() + 1, inputs.end(), [&](const ReorderJoin::Input &item) {
+    const auto preferred = [&](const ReorderJoin::Input &item) {
         const auto output = item.first->output_set();
         bool connected = false, filtered = false;
         for (const auto &condition : conditions) {
-            if (access.cast<const EqualTo>(condition) && connects(condition, output, false)) connected = true;
-            if (selective(condition) && condition->references().subset_of(output)) filtered = true;
+            const auto refs = condition->references();
+            if (refs.subset_of(output)) {
+                if (selective(condition)) filtered = true;
+            } else if (!refs.intersect(output).empty()) {
+                const bool edge = access.cast<const EqualTo>(condition) && connects(condition, output, false);
+                // Move only an independent lookup with a single shared edge.
+                if (!range && (connected || !edge || refs.intersect(left_keys).empty())) return false;
+                connected |= edge;
+            }
         }
-        if (!connected) return false;
+        if (!connected || !access.cast<const LeafNode>(NodeWithOnlyDeterministicProjectAndFilter::unapply(item.first)))
+            return false;
         const auto count = rows(item.first);
-        if (!count || *count >= *first) return false;
+        if (!count || *count >= *first || (!range && (*count <= 0 || *count >= *second))) return false;
         const auto operation = physical->unapply(item.first);
         return filtered || (operation && std::any_of(operation->filters.begin(), operation->filters.end(), selective));
-    });
-    if (pivot != inputs.begin() + 1) original = std::move(candidate);
+    };
+    if (range) {
+        if (std::stable_partition(inputs.begin() + 1, inputs.end(), preferred) == inputs.begin() + 1) return;
+    } else {
+        // Filter the leading side on a shared key before repartitioning
+        // the pair. Keep the relative order of all remaining inputs.
+        const auto lookup = std::find_if(inputs.begin() + 2, inputs.end(), preferred);
+        if (lookup == inputs.end()) return;
+        std::rotate(inputs.begin() + 1, lookup, lookup + 1);
+    }
+    original = std::move(candidate);
 }
 }
 LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expression::Children conditions) {

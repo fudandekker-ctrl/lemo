@@ -1256,6 +1256,9 @@ class MetadataPackages(unittest.TestCase):
                 (root / 'modules/catalog/service/src').mkdir(parents=True, exist_ok=True)
                 (root / 'modules/catalog/service/src/main.cpp').write_text('changed service')
                 self.assertEqual(before, metadata_package.identity(env))
+                (root / 'modules/catalog/service/iceberg_ranges_internal.h').write_text('changed collector')
+                self.assertNotEqual(before['iceberg'], metadata_package.identity(env)['iceberg'])
+                before = metadata_package.identity(env)
                 (root / 'cmake/MetadataDependencies.cmake').write_text('changed dependency recipe')
                 self.assertNotEqual(before, metadata_package.identity(env))
 

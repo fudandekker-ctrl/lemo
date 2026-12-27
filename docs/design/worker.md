@@ -68,7 +68,7 @@ Worker 通过 DuckDB v2.0.0 的 `TableFunctionRelation::GetTableRef` 和 `Binder
 
 Worker 在片段恢复事务内用 DuckDB v2.0.0 的 `LogicalPlanStatement` 初始化表索引分配器，再用同一分配器绑定本次独占的普通文件输入。最后一次引用直接接收计划，先前各次引用仍用 `LogicalOperatorDeepCopy` 独立复制并重映射索引。一般跨连接输入仍独立复制。保留来源校验、列映射和计划验证，遵循 Spark 4.0.1 的 `FileSourceScanExec` / `FileScanRDD` 各次读取独立的语义，读取和绑定仍由 DuckDB 完成。
 
-Worker 对单输出、无共享和拼接、每个节点恰好被消费一次的普通执行区域，在片段内再核对每个输入代理只出现一次。各本地连接独立恢复并绑定文件，仅共用 DuckDB 的表索引分配器。参照 DuckDB v2.0.0 的 `CTEInlining::Inline` 和 `LogicalOperatorDeepCopy`，按后序收集新片段和新扫描的表索引，先排除歧义，再由 `TableBindingReplacer` 更新列引用。接入的上游子树已有独立索引，直接转移给消费方或唯一 Shuffle 输出，保留投影、绑定环境检查及各连接到查询结束的生命周期。无法证明安全的算子、索引冲突、私有输入或重复代理从当前片段起沿用原复制路径。恢复或输出失败仍终止本次尝试，重试从不可变片段重新恢复。
+Worker 对单输出、无共享和拼接、每个节点恰好被消费一次的普通执行区域，在片段内再核对每个输入代理只出现一次。各本地连接独立恢复并绑定文件，仅共用 DuckDB 的表索引分配器。参照 DuckDB v2.0.0 的 `CTEInlining::Inline` 和 `LogicalOperatorDeepCopy`，按后序收集新片段和新扫描的表索引，先排除歧义，再由 `TableBindingReplacer` 更新列引用。接入的上游子树已有独立索引，直接转移给消费方或唯一 Shuffle 输出，保留投影、绑定环境检查及各连接到查询结束的生命周期。无法证明安全的算子、索引冲突、私有输入或重复代理使当前片段沿用原复制路径。单次消费树中，每生成一个节点就加入一棵待消费子树，每条内部输入边消耗一棵。回退后若还有其他分支待消费，继续复制。只剩一棵中间子树且通过验证时，保留刚完成绑定的本地 Binder 作为后续索引分配器。DuckDB 的 `Binder::Bind(LogicalPlanStatement &)` 从原树最大表索引之后开始分配，子 Binder 共用该计数器，复制接入的各输入与新投影都在这一索引空间内。下一节点仍须独立通过所有权与索引检查，才直接接收上游。恢复或输出失败仍终止本次尝试，重试从不可变片段重新恢复。
 
 私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
 
@@ -237,7 +237,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 输入guard在读取资源退出后尝试删除输入；删除失败保留真实暂存lease，执行槽位仍可归还。后台清理在状态锁外删除文件，慢删除不阻止其他查询执行；失败保留文件、额度和关闭责任，重试确认删除后才释放。查询关闭先撤销新读取，元信息和transport读者全部退出后才能删除普通产物。独立持有的已交付结果仍归ResultStore，不随普通查询清理撤销。
 
-`worker_publication_cleanup` 编译真实Worker服务、artifact及fragment源码作为测试宿主，仅在测试翻译单元对候选manifest读取、输入guard退出、后台删除和Writer finish设置屏障/失败，生产库没有注入开关。共享远端块用例在单槽、磁盘输出下切换输入内存额度，核对暂存量、结果和失败身份。原有发布和清理故障组固定单槽、磁盘输出和磁盘 Shuffle 输入，通过真实 RPC 观察以下行为。合法共享输入的双端口完整结果；成功但未退出时重放一次、拒绝新任务、退出后发出有序终态通知并接纳后续查询；第一端口已完成而第二端口finish失败；rename后关闭查询；第二个key冲突时整批发布失败且已有对象不变；输入删除失败保留额度，后台慢删除/重复失败期间其他查询仍完成；未关闭查询保留成功输出和重放回执，关闭查询继续排空，恢复删除后回收文件与额度。失败输出在执行仍被屏障持有、后台尚不能撤销时检查NOT_FOUND，避免清理掩盖部分发布。
+`worker_publication_cleanup` 编译真实Worker服务、artifact及fragment源码作为测试宿主，仅在测试翻译单元对输入暂存预留、候选manifest读取、输入guard退出、后台删除和Writer finish设置屏障/失败，生产库没有注入开关。共享远端块的单槽用例在磁盘输出下切换输入内存额度，核对暂存量、结果和失败身份。双槽用例在首个任务占满共享输入内存后，验证同一 Worker 的另一个任务落盘和额度归还，见[测试规范](../testing/README.md#test-layer-standards)。原有发布和清理故障组固定单槽、磁盘输出和磁盘 Shuffle 输入，通过真实 RPC 观察以下行为。合法共享输入的双端口完整结果；成功但未退出时重放一次、拒绝新任务、退出后发出有序终态通知并接纳后续查询；第一端口已完成而第二端口finish失败；rename后关闭查询；第二个key冲突时整批发布失败且已有对象不变；输入删除失败保留额度，后台慢删除/重复失败期间其他查询仍完成；未关闭查询保留成功输出和重放回执，关闭查询继续排空，恢复删除后回收文件与额度。失败输出在执行仍被屏障持有、后台尚不能撤销时检查NOT_FOUND，避免清理掩盖部分发布。
 
 `worker_shuffle_contract` 补充真实文件系统删除错误、并发CloseQuery及活动transport读者跨查询关闭完成下载；`worker_node` 保留元信息读者、独立结果持有和暂存所有权的组件反例。上述受控同机验证补齐原跨层故障交错证据缺口；不承诺任意文件系统/网络下的固定清理时延，也不代替下项资源链的整体活性证明。固定上游读锁/删除约束及差异见[源码依据](#worker-内部职责与依赖边界)，上游套件未运行。
 
@@ -522,7 +522,7 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，lemo 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
 
-普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 默认256MiB，0禁用；所有任务及共享广播合计；普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。
+普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。本地校验快照、Spill 读页和远端输入共享 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES`，默认256MiB，0禁用；所有任务及共享广播合计；远端申请优先，本地复用超额或被回收时继续读取原块，远端普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](execution/shuffle.md)维护。
 
 ### Shuffle 等待的取消交接
 
@@ -585,6 +585,8 @@ Worker 的 `execute_task` 按端口组装一次 `TaskInputBinding`：首个输�
 本项对照固定 DuckDB v2.0.0 原始源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `MultiFileBindData::Copy`、`test/sql/multi_file/multi_file_file_row_number.test` 、`test/parquet/parquet_bound_schema_validation.test` 和 `test/sql/copy/parquet/writer/parquet_write_field_id.test`：只转移调用方自有元数据，保留原生绑定/扫描状态复制、逐文件范围及完整类型校验。`worker_input_binding` 原多文件场景补充真实 `execute_task` 的 Immediate 普通读取 / Buffered 显式字段 ID 读取交接、独立 SQL 行袋对照、混合读取契约拒绝及清理后重试断言。源码已修改，未编译、未运行本项目或上游测试；不宣称总体性能收益。
 
 Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
+
+[普通 Shuffle 多文件扫描](../../modules/query/native_fragment/src/task_file_inputs.cpp)在逐文件校验时保留本次扫描已读取的 Parquet 页脚。仅当每个输入都有已验证的物理块身份、独立读取器且文件顺序与 DuckDB 展开结果完全一致时，才把整组交给当前扫描的 `union_readers`。首个文件保留读取器，其余文件由 DuckDB 使用已读元数据打开。沿用 DuckDB v2.0.0 的 `MultiFileReader::BindSampledReader`、`ParquetReader::GetUnionData` 和 `MultiFileInitGlobal`，不启用按名合并 Schema。别名仅命中已有校验信息、带范围、按字段 ID 映射或使用边界解码器时，仍走各自原有路径。页脚的生命周期延长至该扫描使用或释放，原生绑定副本不继承这些读取器。
 
 `NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
 

@@ -1349,11 +1349,23 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 普通固定扫描构建端的 FilterExec 还可接受单独或由 AND 连接的 `直接列 = 非 NULL 字符串字面量`。列、字面量和原生比较绑定的输入类型均须为无类型别名、无排序规则的 VARCHAR，且绑定须与操作数匹配。完整规范化计划比较沿用 DuckDB 2.0.0 的 BoundConstantExpression::Equals 中的 SameRepresentation 检查，要求字节和长度一致，包括内嵌零字节之后的内容。投影、半连接输入和标量子查询不适用这项放宽。边界见 [BroadcastFilterRequiresIdenticalPlainStringBytes](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
+**同一固定输入供给两个广播连接**
+
+原生物理准备在 Exchange 复用开启时，尝试让两个 requirements Hash Shuffle 写入端的 Inner BroadcastHashJoin 共享同一探测端。连接与写入之间允许一层投影。要求探测键为单个直接列，无额外连接条件，两侧均来自固定扫描及安全投影、过滤，探测计划规范化相等，逐列类型、排序规则、类型注解与可空性一致。保留各自的广播输入，按列位置重绑探测键，并在连接之上恢复各自输出属性。含 Range Shuffle 的计划仍跳过本轮规则。聚合与下游 Shuffle 的分区要求保持原样。
+
+匹配沿用 [Spark 4.0.1 的规范化键与原生产者](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)。探测端共享是 Lemo 的扩展，参考 [DuckDB 2.0.0 的公共子计划列重绑](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/common_subplan_optimizer.cpp)。只有同一求值域内的实际 RDD 满足[多输出区域的分区、依赖约束](../design/planning/compilation.md)时，两个写入端才能合成一个 Task。各输出仍有独立端口，失败后整个 Task 一起重试。跨作业不缓存扫描结果。
+
 首个实际 BroadcastExchange 保留在树上。后续 ReusedExchangeExec 按位置保留消费者的输出身份，并核对类型、排序规则、可空性和类型注解。关闭复用或资格不符时独立构建。准备校验逐边检查视图仅作为允许的构建端，拒绝未标记或丢失生产者的广播视图。与 Spark 通用包装的差异在于原生 RDD 快照还须分离隐藏的物理生产者。[区域发现](../../modules/query/integration/src/native_rdd_execution_regions.cpp) 只为指向同一实际构建 RDD 的复用视图使用已访问的构建范围。[计算图](../../modules/query/integration/src/rdd_graph/computations.cpp) 沿用原广播输出和读取端口，独立空输入包装不合并。物化、失败及重试仍归已有 Stage 和 Task，未引入跨请求缓存。具名用例见 [BroadcastReuseKeepsOneFixedBatchAndLocalOutputs](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
 
 非 skew 的 `Inner SortMergeJoin` 优先沿用对称自连接的成对复用规则。未命中时，在同一物理计划内按每个输入独立匹配已有的 requirements Hash Shuffle。匹配不依赖输入在连接左侧还是右侧，生产者集合与成对复用、半连接分开。允许完成 Final 的 HashAggregate 输出，或按直接属性分区的固定扫描。其上可有 Project 和 Filter。固定扫描要求同一 Batch、无运行时过滤，该路径的投影和过滤须确定、无异常且可安全规范化。排除子计划、顺序敏感聚合及无法安全规范化的表达式。消费者保留各自的局部排序和列身份，Partial 状态及其与 Final 的绑定留在生产者内部。
+
+两个分支在固定扫描的非倾斜 Inner SortMergeJoin 后按相同键重新分组时，[原生复用规则](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)在物化 CTE 校验和冗余投影清理后匹配整个 `Final → Hash Shuffle → Partial → 可选 Project → Join`。两侧须为局部排序的固定扫描 Hash Shuffle 或其复用投影，连接无剩余条件。只接受规范化计划相同、确定、无子计划且与输入顺序无关的普通分组 Hash 聚合，排除 DISTINCT 和流式聚合。复用已有的 Partial 输出 Shuffle，保留原 Final 与状态槽的绑定，在 Final 之上按位置恢复各分支的输出身份。匹配限于本次物理计划，关闭 Exchange 复用时各分支独立执行。[PG 分支用例](../../scripts/pg_spark_aqe.py)比较相同与不同聚合参数下的结果行袋和连接生产阶段数。
+
+[AQE 重规划](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)可能重新生成不同的 Partial 状态标识。原生准备作业在候选计划校验前重新匹配上述分组连接，允许局部排序下已有的物化扫描阶段，仍检查实际扫描及完整规范化计划。分布或排序要求不满足时保留原候选。已绑定执行图的重规划不应用此改写。不同连接算法保持独立，现有阶段缓存对状态身份的校验不变。阶段物化后，复用分支用 Final 上方的逐列别名投影关联自己的逻辑聚合，让后续重规划能使用该分支的阶段统计。[非空分组连接用例](../../scripts/pg_native_query_join_trees.py)在 AQE 和复用同时开启时核对结果。
+
+AQE 合并分区后，读取端的位置别名投影可能位于 `AQEShuffleReadExec` 上方。[ProjectExec](../../modules/query/execution/src/basic_physical_operators.cpp) 只在带有复用标记、逐列直接转发且底层为 requirements Hash Shuffle 时，使用完整的合并读取计划作为规范化键。分区规格仍参与比较，本地 Mapper 读取、倾斜分区读取和普通投影不适用。执行时保留别名。参见 [AQE 分区合并测试](../../modules/query/execution/tests/query_stage_test.cpp)。
 
 固定扫描的 Inner SortMergeJoin 输入还可在同一查询的普通单列标量准备作业与父计划之间匹配。沿用 Spark 4.0.1 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala) 递归访问子查询的方式，原生路径要求标量收集上限为两行且子计划内无嵌套计划表达式。Final 聚合输入、半连接和对称自连接的匹配表仍各自局限于当前计划。每次规则调用独立匹配。跨作业沿用 [NativeJobStageIds](../../modules/query/integration/src/native_job_compilation.cpp) 的生产者和阶段定义校验，以及 [OutputTracker](../../modules/query/runtime/master/src/query/output_tracker.cpp) 保留的同一 SQL 执行域内已选输出。[PG 分支用例](../../scripts/pg_spark_aqe.py) 比较相同与不同过滤、关闭复用时的结果行袋和真实产生输出的阶段，排除零任务的再次完成事件。
 

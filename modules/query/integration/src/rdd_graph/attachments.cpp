@@ -323,7 +323,14 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             return record.request.kind==p::PhysicalNodeKind::GlobalRank && record.exchanges.empty() &&
                 record.id!=graph.execution.result_stage;
         });
-    const auto expected_materializations=job_shuffles.size()+job_broadcasts.size()+1+global_rank_materializations;
+    // Each actual Shuffle still has one writer, but multiple writers can
+    // be ports of the same execution region. Count the independent result
+    // and rank cuts separately; never trade a missing Exchange for a cut.
+    std::set<uint32_t> expected_exchanges;
+    for (const auto &capture : job_shuffles) expected_exchanges.insert(capture.exchange);
+    for (const auto &capture : job_broadcasts) expected_exchanges.insert(capture.exchange);
+    require(expected_exchanges.size() == job_shuffles.size() + job_broadcasts.size(),
+        "duplicate native DAG Exchange identity");
     std::map<p::NodeId,uint32_t> computation_ids;
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
@@ -374,7 +381,14 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             record.field("reused_computations", uint64_t(range_reuse->hits() - reuse_hits));
         });
     }
-    require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
+    size_t cuts = 0;
+    for (const auto &stage : lowered.execution.stages) {
+        if (stage.exchanges.empty()) ++cuts;
+        for (const auto &exchange : stage.exchanges)
+            require(expected_exchanges.erase(exchange.id) == 1, "native DAG acquired an unexpected Shuffle boundary");
+    }
+    require(expected_exchanges.empty() && cuts == 1 + size_t(global_rank_materializations),
+        "native DAG lost a Shuffle or changed a non-Exchange boundary");
     c::PlanSchema public_schema; std::vector<c::ExprId> expr_ids;
     if (result_metadata) for (const auto &attribute : root->region()->output()) {
         public_schema.fields.push_back({attribute->name(),attribute->data_type(),attribute->nullable(),attribute->metadata(),attribute->type_annotations()});

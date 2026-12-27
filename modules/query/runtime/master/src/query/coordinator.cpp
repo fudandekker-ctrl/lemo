@@ -19,6 +19,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
+#include "task_result_port.hpp"
 #include "broadcast_description.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/adaptive/stage_statistics.hpp"
@@ -417,6 +418,12 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one Job only");
         check(!definition || definition->query() == query,"execution definition belongs to another query");
         auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
+        const auto &roots = active_plan->preparation_roots();
+        check(roots.empty() || (native_job_compilation &&
+                native_job_compilation->action == NativeJobCompilation::Action::ExchangePreparation &&
+                roots == native_job_compilation->preparation_stages &&
+                exchange_preparation_roots == std::set<uint32_t>(roots.begin(), roots.end())),
+            "multi-root graph requires its original Exchange preparation action");
         check(active_plan->plan().historical_stages.empty(),"initial execution cannot claim an AQE historical Stage domain");
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
         const auto policy_plan = physical_plan;
@@ -588,6 +595,7 @@ struct NetworkCoordinator::Impl {
             // Deferred dispatch must resolve both the binding and its computation
             // from the same revision, even after a later graph installation.
             return [snapshot = active_plan, stage_id = planned.id, shared_views = std::move(shared_views), read_hold,
+                    result_port = master_detail::task_result_port(active_plan->plan(), planned.id, native_job_compilation.get()),
                     tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
                     cache_generations = cache_read_generations,
                     partition_files = std::move(partition_files), master_session = scheduling.master_session,
@@ -607,8 +615,7 @@ struct NetworkCoordinator::Impl {
                     task, identity, "/network/output");
                 request.shuffle_snapshot_hold = read_hold;
                 request.scan_keys=scan_keys;
-                if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
-                    request.spec.result_port=snapshot->plan().result_port;
+                if (!request.spec.table_output) request.spec.result_port = result_port;
                 // Standalone Range and collection recipes use the existing dense output protocol.
                 request.spec.sparse_shuffle=!request.spec.range_partition && !request.spec.collection_partition &&
                     identity.stage_id!=snapshot->plan().result_stage &&

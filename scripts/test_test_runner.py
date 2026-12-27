@@ -487,7 +487,13 @@ class Contracts(unittest.TestCase):
             deployment.base = '/fixture/run'
             deployment.directory = Path(tmp)
             (deployment.directory / 'source-transfer.json').write_text(json.dumps({'delta': False, 'bundle': True}))
-            deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
+            def remote_run(command, **kwargs):
+                if command == ['cat', deployment.site['spark'] + '/RELEASE']:
+                    return 'Spark 3.5.2 (git revision bb7846dd487)'
+                if command[:2] == ['bash', '-c'] and command[-2] == 'spark-jars':
+                    return deployment.site['spark_jars_sha256']
+                return ''
+            deployment.remote = SimpleNamespace(run=remote_run, upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
             deployment.docker = lambda *args, **kwargs: ''
             commands = []
@@ -647,6 +653,64 @@ class Contracts(unittest.TestCase):
                 else:
                     self.assertEqual(prepare.call_args.kwargs['prepare'], build)
                 self.assertEqual(run.called, execute)
+
+    def test_iceberg_collectors_without_cxx23_ranges_to(self):
+        # Exercise the older standard-library path in an isolated compiler fixture.
+        # Production metadata still builds with -std=c++23.
+        import bootstrap_iceberg as iceberg
+        import importlib.util
+        patch_path = iceberg.ROOT / 'modules/catalog/service/iceberg_toolchain_patch.py'
+        spec = importlib.util.spec_from_file_location('iceberg_toolchain_patch', patch_path)
+        ranges = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ranges)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'src/iceberg'
+            for name, count in ranges.SITES.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#include <ranges>\n' + 'values | std::ranges::to<std::vector>();\n' * count)
+            strings = source / 'util/string_util.h'
+            strings.write_text('#include <charconv>\n#include <vector>\n'
+                               'template <class T> using Result = T;\n'
+                               'struct Probe { static Result<std::vector<uint8_t>> HexStringToBytes(); };\n')
+            probe = source / 'incremental_changelog_scan.cc'
+            probe.write_text("""#include <ranges>
+#include "iceberg/util/string_util.h"
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+int main() {
+    auto values = std::views::iota(1, 4) |
+        std::views::transform([](int n) { return std::make_unique<int>(n); });
+    auto owned = values | std::ranges::to<std::vector>();
+    if (owned.size() != 3 || *owned[0] != 1 || *owned[2] != 3) return 1;
+    std::vector<std::string_view> words{"b", "a", "b"};
+    using iceberg::lemo_ranges::to;
+    if ((words | to<std::vector<std::string>>()) != std::vector<std::string>{"b","a","b"}) return 2;
+    if ((words | to<std::unordered_set<std::string_view>>()).size() != 2) return 3;
+    std::vector<std::pair<int, int>> pairs{{1, 11}, {2, 22}};
+    if ((pairs | to<std::unordered_map<int, int>>()).at(2) != 22) return 4;
+    std::vector<std::vector<char>> chunks{{'A'}, {}, {'B', 'C'}};
+    if ((chunks | std::views::join | to<std::string>()) != "ABC") return 5;
+}
+""")
+            ranges.apply(root)
+            first = probe.read_bytes()
+            ranges.apply(root)
+            self.assertEqual(first, probe.read_bytes())
+            self.assertEqual(strings.read_text().count('#include <stdint.h>'), 1)
+            binary = root / 'probe'
+            result = subprocess.run(['c++', '-std=c++20', '-I', str(root / 'src'), str(probe),
+                                     '-o', str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(binary)]).returncode, 0)
+            probe.write_text('#include <ranges>\n')
+            with self.assertRaisesRegex(RuntimeError, 'incremental_changelog_scan.cc'):
+                ranges.apply(root)
 
     def test_metadata_input_checks_are_read_only_and_reject_tampering(self):
         import bootstrap_iceberg as iceberg
@@ -1299,7 +1363,9 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.select_tests(commands, tiers, 'e2e', ['deployment_standalone'])['main'], ['deployment_standalone'])
         for name in sorted(explicit_it):
             self.assertEqual(runner.select_tests(commands, tiers, 'it', [name])['main'], [name])
-        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'deployment_standalone', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_dpp_cost', 'pg_aggregate_stages', 'pg_scan_runtime_filter', 'pg_adaptive_broadcast', 'pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_shuffle_coalescing', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(set(selected['main']), set(commands)-explicit_it-{'deployment_standalone', 'pg_external_iceberg_hdfs_real', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real', 'pg_hdfs_iceberg_master_scan_real', 'pg_hdfs_iceberg_master_scan_typed_partitions_real', 'pg_hdfs_iceberg_master_scan_join_pruning_real', 'pg_hdfs_iceberg_sql_ddl_partition_identity_real', 'pg_hdfs_iceberg_sql_ddl_partition_typed_real', 'pg_hdfs_iceberg_sql_ddl_partition_recovery_real', 'pg_iceberg_dpp_cost', 'pg_aggregate_stages', 'pg_scan_runtime_filter', 'pg_adaptive_broadcast', 'pg_initial_broadcast', 'pg_small_file_packing', 'pg_row_group_targets', 'pg_shuffle_coalescing', 'pg_initial_shuffle_partitions', 'pg_resident_tpcds_local', 'pg_iceberg_tpcds_partition', 'pg_iceberg_tpcds_nightly_partition', 'transport_channel_reuse_scale', 'cluster_membership_gc'})
+        self.assertEqual(runner.select_tests(commands, tiers, 'all', ['pg_external_iceberg_hdfs_real'])['main'],
+                         ['pg_external_iceberg_hdfs_real'])
         real_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_real'])
         self.assertEqual(real_hdfs['main'], ['pg_hdfs_iceberg_real'])
         sql_hdfs = runner.select_tests(commands, tiers, 'all', ['pg_hdfs_iceberg_sql_ddl_real'])

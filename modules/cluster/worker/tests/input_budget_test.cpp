@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "lemo/worker/shuffle_io.hpp"
+#include "lemo/worker/block_store.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "../src/staging_cleanup.hpp"
 #include "../src/shuffle_input_filesystem.hpp"
@@ -152,6 +153,171 @@ protected:
 };
 } // namespace
 
+
+TEST_F(WorkerInputBudget, LocalBorrowReusesVerifiedLogicalBytesWithinBudget) {
+    using namespace lemo;
+    NetworkServer server({"127.0.0.1",0}, "127.0.0.1", directory / "local");
+    const auto file = directory / "container";
+    const std::string payload = std::string(65539, 'a') + "BC";
+    auto store = std::make_shared<worker_detail::ShuffleInputStore>(payload.size(), "snapshot");
+    const auto digest = fingerprint_bytes(payload).sha256;
+    ShuffleReadRequest request{0, {server.endpoint(), "local", payload.size(), {}, {}, InputOrigin::ExchangeOutput, {}}, {}, digest};
+    for (bool segmented : {false, true}) {
+        FileSegmentList parts;
+        if (segmented) parts = std::make_shared<const std::vector<FileSegment>>(
+            std::vector<FileSegment>{{0, 4, 65539}, {65539, 1, 2}});
+        { std::ofstream out(file); out << (segmented ? "xBCy" + payload.substr(0, 65539) : "x" + payload + "y"); }
+        server.publish_segments({{"local", file, segmented ? 0u : 1u, payload.size(), {}, digest, parts, {}}});
+        auto wrong = request;
+        wrong.expected_sha256 = empty_sha256();
+        EXPECT_THROW(borrow_local_shuffle_input(server, wrong, [] {}, store), ShuffleFetchFailure);
+        EXPECT_EQ(store->used(), 0u);
+        EXPECT_THROW(borrow_local_shuffle_input(server, request, [&] {
+            if (store->used()) throw Cancelled();
+        }, store), Cancelled);
+        EXPECT_EQ(store->used(), 0u);
+        auto block = borrow_local_shuffle_input(server, request, [] {}, store);
+        ASSERT_TRUE(block && block->snapshot);
+        EXPECT_EQ(store->used(), payload.size());
+        auto fallback = borrow_local_shuffle_input(server, request, [] {}, store);
+        ASSERT_TRUE(fallback && !fallback->snapshot);
+        auto adapter = worker_detail::shuffle_input_file_system(store);
+        auto inputs = std::make_shared<worker_detail::ShuffleTaskInputs>(store);
+        inputs->add(0, block);
+        inputs->add(1, fallback);
+        auto disk = adapter->OpenFile(inputs->location(1), duckdb::FileFlags::FILE_FLAGS_READ);
+        std::string data(payload.size(), '?');
+        disk->Read(data.data(), data.size(), 0);
+        EXPECT_EQ(data, payload);
+        disk.reset();
+        auto reader = adapter->OpenFile(inputs->location(0), duckdb::FileFlags::FILE_FLAGS_READ);
+        // A snapshot hit must not read payload bytes from the open file.
+        std::filesystem::resize_file(file, 0);
+        data.assign(payload.size(), '?');
+        reader->Read(data.data(), data.size(), 0);
+        EXPECT_EQ(data, payload);
+        inputs.reset();
+        block.reset();
+        fallback.reset();
+        EXPECT_FALSE(server.erase_artifacts("local"));
+        reader.reset();
+        EXPECT_TRUE(server.erase_artifacts("local"));
+        EXPECT_EQ(store->used(), 0u);
+    }
+}
+
+TEST_F(WorkerInputBudget, RemoteAdmissionReclaimsLocalSnapshotsBeforeStaging) {
+    using namespace lemo;
+    constexpr uint64_t kib = 1024;
+    auto store = std::make_shared<worker_detail::ShuffleInputStore>(64 * kib, "mixed");
+    ShuffleReadBudget staging(16 * kib, 1);
+    const std::string payload(48 * kib, 'x');
+    const auto file = directory / "mixed.bin";
+    { std::ofstream out(file); out << "BC" << payload; }
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "local");
+    auto parts = std::make_shared<const std::vector<FileSegment>>(
+        std::vector<FileSegment>{{0, 2, payload.size()}, {payload.size(), 0, 2}});
+    const auto expected = payload + "BC";
+    const auto hash = fingerprint_bytes(expected).sha256;
+    server.publish_segments({{"mixed", file, 0, expected.size(), {}, hash, parts, {}}});
+    ShuffleReadRequest request{0, {server.endpoint(), "mixed", expected.size(), {}, {}, InputOrigin::ExchangeOutput, {}}, {}, hash};
+    auto local = borrow_local_shuffle_input(server, request, [] {}, store);
+    ASSERT_TRUE(local && local->snapshot);
+    auto adapter = worker_detail::shuffle_input_file_system(store);
+    worker_detail::ShuffleTaskInputs inputs(store);
+    inputs.add(0, local);
+    auto reader = adapter->OpenFile(inputs.location(0), duckdb::FileFlags::FILE_FLAGS_READ);
+    char bytes[4]{};
+    reader->Read(bytes, 4, 0);
+    EXPECT_EQ(std::string(bytes, 4), "xxxx");
+    // Replacing the path must not redirect an already-open reader on eviction.
+    const auto replacement = directory / "replacement.bin";
+    { std::ofstream out(replacement); out << "DE" << payload; }
+    std::filesystem::rename(replacement, file);
+    // This remote block cannot fall back to the disk window.
+    EXPECT_THROW(staging.reserve_task_staging(32 * kib, 32 * kib, 64 * kib, [] {}), worker_detail::ShuffleStagingError);
+    auto remote = store->allocate(32 * kib);
+    ASSERT_TRUE(remote);
+    EXPECT_EQ(store->used(), 32 * kib);
+    reader->Read(bytes, 4, payload.size() - 2);
+    EXPECT_EQ(std::string(bytes, 4), "xxBC");
+    remote.reset();
+    EXPECT_EQ(store->used(), 0u);
+}
+
+TEST_F(WorkerInputBudget, LocalSpillReusesOneVerifiedPagePerBorrow) {
+    using namespace lemo;
+    constexpr uint64_t page = 65536;
+    const std::string data = std::string(page, 'a') + std::string(page, 'b') + "end";
+    NetworkServer server({"127.0.0.1",0}, "127.0.0.1", directory / "local");
+    ShuffleBlockStore output(directory / "spill", 1024 * 1024, 1024 * 1024);
+    auto writer = output.create("payload");
+    writer->append(data.data(), data.size());
+    const auto digest = fingerprint_bytes(data).sha256;
+    server.publish_buffer("block", writer->seal(), digest);
+    ShuffleReadRequest request{0, {server.endpoint(), "block", data.size(), {}, {}, InputOrigin::ExchangeOutput, {}}, {}, digest};
+    auto store = std::make_shared<worker_detail::ShuffleInputStore>(page, "page");
+    auto block = borrow_local_shuffle_input(server, request, [] {}, store);
+    ASSERT_TRUE(block && block->read_at);
+    char bytes[4]{};
+    block->read_at(bytes, 4, 0);
+    EXPECT_EQ(store->used(), 0u);
+    output.request_spill();
+    output.wait_idle();
+    ASSERT_EQ(output.disk_used(), data.size());
+    for (unsigned i = 0; i < 16; ++i) {
+        block->read_at(bytes, 4, i);
+        EXPECT_EQ(std::string(bytes, 4), "aaaa");
+    }
+    RecordProperty("reused_pread_bytes", std::to_string(output.disk_read_bytes()));
+    EXPECT_EQ(output.disk_read_bytes(), page);
+    EXPECT_EQ(store->used(), page);
+    const auto before = output.disk_read_bytes();
+    auto other = borrow_local_shuffle_input(server, request, [] {}, store);
+    ASSERT_TRUE(other && other->read_at);
+    for (unsigned i = 0; i < 16; ++i) other->read_at(bytes, 4, i);
+    RecordProperty("uncached_pread_bytes", std::to_string(output.disk_read_bytes() - before));
+    EXPECT_EQ(output.disk_read_bytes() - before, 16 * page);
+    other.reset();
+    auto remote = store->allocate(page);
+    ASSERT_TRUE(remote);
+    const auto evicted = output.disk_read_bytes();
+    block->read_at(bytes, 4, 0);
+    EXPECT_EQ(output.disk_read_bytes(), evicted + page);
+    EXPECT_EQ(std::string(bytes, 4), "aaaa");
+    remote.reset();
+    EXPECT_EQ(store->used(), 0u);
+    block->read_at(bytes, 4, page - 2);
+    EXPECT_EQ(std::string(bytes, 4), "aabb");
+    block->read_at(bytes, 2, 2 * page + 1);
+    EXPECT_EQ(std::string(bytes, 2), "nd");
+    EXPECT_EQ(store->used(), page);
+    auto read = [&](uint64_t base) {
+        char buf[4];
+        for (unsigned i = 0; i < 24; ++i) {
+            block->read_at(buf, 4, base + i);
+            if (std::string(buf, 4) != data.substr(base + i, 4)) return false;
+        }
+        return true;
+    };
+    auto concurrent = std::async(std::launch::async, read, page);
+    EXPECT_TRUE(read(0));
+    EXPECT_TRUE(concurrent.get());
+    block->read_at(bytes, 4, 0);
+    const auto path = std::filesystem::directory_iterator(directory / "spill")->path();
+    const auto modified = std::filesystem::last_write_time(path);
+    { std::fstream changed(path, std::ios::in | std::ios::out | std::ios::binary); changed.seekp(42); changed.put('x'); }
+    std::filesystem::last_write_time(path, modified - std::chrono::seconds(5));
+    EXPECT_THROW(block->read_at(bytes, 4, 0), std::runtime_error);
+    std::filesystem::last_write_time(path, modified);
+    auto fresh = borrow_local_shuffle_input(server, request, [] {}, store);
+    ASSERT_TRUE(fresh && fresh->read_at);
+    EXPECT_THROW(fresh->read_at(bytes, 4, 0), std::runtime_error);
+    fresh.reset();
+    block.reset();
+    EXPECT_EQ(store->used(), 0u);
+    EXPECT_TRUE(server.erase_artifacts("block"));
+}
 
 TEST_F(WorkerInputBudget, CancellationEvents) {
     using namespace lemo;

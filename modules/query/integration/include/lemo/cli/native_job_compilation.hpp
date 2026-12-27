@@ -25,6 +25,9 @@ private:
 };
 struct CompiledQuery;
 struct NativeJobCompilation;
+// Inputs share a NativeJobStageIds namespace. Only the action-local source
+// indices are renumbered; physical Stage, Exchange and Task identities stay put.
+CompiledQuery compile_exchange_graph(std::vector<CompiledQuery>);
 class NativeShuffledRDD;
 class NativeCartesianMapRDD;
 class NativeBatchRDD;

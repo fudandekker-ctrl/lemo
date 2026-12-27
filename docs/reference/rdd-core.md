@@ -1392,11 +1392,13 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 [物理契约测试](../../modules/query/lowering/physical/tests/region_selection_test.cpp)核对不同图编号、不同计算内容、来源追踪和输入连接。[双 Worker 分组连接](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)核对准备和结果 Job 的任务身份与完整有序结果。参考下文 Spark 的依赖复用与丢块处理。区域编号属于 Lemo 的编译适配，未引入新的运行时身份或恢复状态。
 
-**同轮 Hash 准备。** [准备服务](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)将自动分布要求产生的普通 Hash Shuffle 延迟到本轮提交集合确定后编译。同一服务内所有待提交 Exchange 都为此类 Hash、依赖互异、子节点数不超过 128 且累计分区数符合[执行计划头上限](../../modules/query/plan/include/lemo/plan/capacity.hpp)时，尝试把各自的常量投影组成一个 UnionRDD。它只描述实际 RDD 来源和安全的结果列。只有原 Hash 生产者可以成为动作目标，不执行 Union 或新增结果阶段。目标必须分别对应单个 Hash 输出且直接组成结果的全部父阶段。每项上游依赖均须对应同一次 SQL 已按完整定义识别且已物化的生产阶段。混合 Exchange、显式重分区、组合形状不受支持、组合编译报告容量超限或依赖证明不足时逐项准备。
+**同轮 Exchange 执行图。** [准备服务](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)收集本轮已提交且尚未接管的生产目标。[编译入口](../../modules/query/integration/src/native_job_compilation.cpp)把各分支的实际生产 Stage 和上游依赖放入同一张图，按 SQL 内的 Stage 和 Exchange 身份合并相同定义，重映射分支内的来源编号及父引用。广播构建端本身就是生产者。Shuffle 的常量投影仅用于结果描述，不派发，也不需要用 Union 连接各分支。Exchange 类型约束写出和消费方式，不决定就绪顺序。
+
+[计划校验](../../modules/query/plan/src/typed_execution.cpp)同时从结果描述和明确指定的生产目标检查可达性。额外目标只随本次准备动作的不可变校验证据进入执行快照。普通 Result 和持久计划仍要求单个结果可达，不能将多目标准备图剥离为结果查询。计划容量、目标身份或共享生产者定义校验失败时不派发该图。
 
 [读取规划](../../modules/query/integration/src/native_read_planning.cpp)通过原有多目标入口一次提交这组生产者，仍由[同一个 DAG 调度器](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)按真实依赖和可用资源推进。[协调器](../../modules/query/runtime/master/src/query/coordinator.cpp)收齐当前有效选择后返回一份回执。准备服务核对完整定义、查询、摘要、世代和目标集合，再按阶段编号分别发布各自的分区统计并通知订阅者。取消或失败时逐一结算尚未完成的目标，不在提交后回退重发。绑定执行快照时的条目数和字节数限制沿用原错误处理。[分组测试](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)覆盖两个目标、乱序与重复回执、交付前取消以及消费时丢块补算。
 
-参考固定 Spark 4.0.1 的 AdaptiveSparkPlanExec 同轮启动物化及失败清理、DAGScheduler 依赖检查、UnionRDD 分区映射，以及 DAGSchedulerSuite 的共享阶段失败和 RDDSuite 的 union 测试。Spark 可以逐个接收完成事件。Lemo 在原同步准备入口内等待整组目标完成，各目标保留自己的物化结果和失败处理，未引入并行规划线程。
+参考固定 Spark 4.0.1 的 AdaptiveSparkPlanExec 同轮启动物化、DAGScheduler.submitStage 和 submitWaitingChildStages 的依赖检查、DAGSchedulerSuite 的共享阶段失败恢复，以及 AdaptiveQueryExecSuite 的 SPARK-33933 广播优先启动。Lemo 的[调度用例](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp)让一个独立目标保持运行，检查另一个目标在自己的父阶段完成后即可启动。图内没有按层等待。与 Spark 逐个接收完成事件的方式有别，Lemo 仍在本轮结束时将整组回执交回规划侧。需要运行时统计才能生成的后续计划、Range 采样、缓存填充和独立子查询保留原动作边界。
 
 成功的准备Job在detach排空、关闭自己的native listener之后暂停；不关闭整个Worker query，不retire共享Shuffle。下一Job在排空状态下重接原scheduler的回调，保留backend成员、Worker清理集合、Attempt与轮次计数，清空已完成Job的工作和失败预算。`OutputTracker::begin_job`保留仍受拥有的Shuffle生产选择及原不可变定义，包括中间Job没有消费的依赖；当前Job的Materialization统计由这些原选择重新派生并获得新generation/当前定义摘要，旧快照不授权新Job。缓存命中只省略已有map任务，Shuffle之后未物化的Join/聚合/窄链仍可能执行。
 
