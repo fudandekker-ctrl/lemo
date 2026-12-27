@@ -27,7 +27,10 @@ struct Gate {
 };
 struct Faults {
     std::string key;
-    Gate candidate, inputs, maintenance;
+    Gate candidate, inputs, maintenance, reserved;
+    std::string peer_key, retry_key;
+    std::atomic<uint64_t> held_memory{0}, peer_memory{0}, peer_staging{0}, retry_staging{0};
+    std::function<uint64_t()> current_memory;
     std::atomic<bool> initial_input_removal{true}, fail_inputs{false}, fail_removal{false};
     std::atomic<unsigned> removals{0}, finishes{0}, successful_finishes{0};
     unsigned fail_finish=0;
@@ -45,10 +48,9 @@ struct FaultScope {
 };
 struct ReleaseGate {
     Faults &value;
-    ~ReleaseGate(){value.candidate.release();value.inputs.release();value.maintenance.release();}
+    ~ReleaseGate(){value.candidate.release();value.inputs.release();value.maintenance.release();value.reserved.release();}
 };
 ResultManifest read_manifest(const std::filesystem::path &);
-ShuffleStagingReservation observe_staging(const std::string &, ShuffleStagingReservation);
 std::error_code remove_files(const std::filesystem::path &);
 void writer_finish();
 }

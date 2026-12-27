@@ -122,6 +122,141 @@ class StageContracts(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(main(selection), 2)
 
+    def test_diagnostic_hdfs_window_is_bound_to_worker_installation(self):
+        from run_tests import main
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(['--tpcds-trace', '64', '--trace-hdfs-scan-ranges', '2']), 2)
+            self.assertIn('HDFS range experiments', errors.getvalue())
+        for diagnostic, trace, limit in ((False, True, None), (True, False, None), (True, True, None), (True, True, 2)):
+            with self.subTest(diagnostic=diagnostic, trace=trace, limit=limit), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(root/'run.json', {'manifest': {'tables': []}})
+                write(root/'nightly-config.json', {'source_sha256':'fixed', 'build_type':'Release',
+                                                   'duckdb_parquet_diagnostics': diagnostic})
+                write(root/'build-workspace.json', {'image':'build'})
+                site = {'host':'fixture', 'images':{'lemo':'image'}, 'hdfs_dataset':{'prefix':'hdfs://fixture/'},
+                        '_allocation':{}, 'ports':{'worker0':1,'master':2,'metadata':3},
+                        'resources':{'worker_cpus':['1'], 'worker_memory':'1g', 'control_cpus':'0',
+                                     'control_memory':'1g', 'slots':1, 'threads':1, 'worker_execution_bytes':1024}}
+                options = ['--tpcds-trace','64'] if trace else ['--nightly']
+                if limit is not None:
+                    options += ['--duckdb-parquet-diagnostics','--trace-hdfs-scan-ranges',str(limit)]
+                args = parser().parse_args(options)
+                with patch.object(stages, 'make_config', return_value={'nightly': {
+                        'resources':{}, 'environment':{}, 'series':'fixture'}}):
+                    config = stages.workload_config(root, site, root, 'fixture', root, args, {})
+                deployment = object.__new__(stages.Deployment)
+                deployment.site, deployment.directory, deployment.base = site, root, '/work'
+                deployment.remote, deployment.launch = Mock(), Mock()
+                deployment.start_compute(config, [], {}, None)
+                def environment(instance, role):
+                    return read(root/'instances'/instance/'conf'/(role+'.conf'))['environment']
+                worker = environment('worker0', 'worker')
+                for key, expected in [('LEMO_QUERY_TRACE_ENABLED', '1'), ('LEMO_WORKER_TRACE_HDFS_SCAN_RANGES', str(limit or 1))]:
+                    self.assertEqual(worker.get(key), expected if trace and diagnostic else None)
+                    self.assertNotIn(key, environment('control','master'))
+                    self.assertNotIn(key, environment('control','metadata'))
+
+    def test_hdfs_scan_window_cannot_change_at_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode':'lemo-trace', 'queries':[64], 'rounds':[0],
+                                                       'hdfs_scan_ranges':1, 'duckdb_parquet_diagnostics':True})
+            args = parser().parse_args(['--tpcds-trace', '64', '--nightly-deployment', str(directory),
+                                        '--trace-hdfs-scan-ranges', '4', '--duckdb-parquet-diagnostics'])
+            with patch.object(stages, 'Deployment') as deployment, self.assertRaisesRegex(ValueError, 'HDFS scan ranges'):
+                stages.test_deployment(root, args)
+            deployment.return_value.execute.assert_not_called()
+            deployment.return_value.cleanup.assert_not_called()
+
+    def test_hdfs_trace_retains_installed_defaults_and_rejects_backend_change(self):
+        from run_tests import main
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(['--tpcds-trace', '64', '--trace-native-hdfs-results']), 2)
+            self.assertIn('HDFS result experiments', errors.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            directory = self.installed(root)
+            write(directory / 'nightly-config.json', {'mode':'lemo-trace', 'queries':[64], 'rounds':[0],
+                'hdfs_scan_ranges':1, 'duckdb_parquet_diagnostics':True})
+            options = ['--tpcds-trace', '64', '--nightly-deployment', str(directory), '--trace-hdfs-scan-ranges',
+                       '1', '--duckdb-parquet-diagnostics', '--trace-native-hdfs-results']
+            with patch.object(stages, 'Deployment') as deployment, patch.object(stages, 'ResourceLease'), \
+                 patch.object(stages, 'read_container', return_value={'State': {'Running': True}}), \
+                 patch('nightly.resource_sampling.ResourceSampling'), patch('tpcds_trace.render_trace'):
+                with self.assertRaisesRegex(ValueError, 'HDFS result backend'):
+                    stages.test_deployment(root, parser().parse_args(options))
+                deployment.return_value.execute.assert_not_called()
+                deployment.return_value.cleanup.return_value = True
+                stages.test_deployment(root, parser().parse_args(options[:-1]))
+                deployment.return_value.execute.assert_called_once()
+
+    def test_hdfs_result_trace_is_private_and_waits_for_worker_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root/'nightly-config.json', {'source_sha256':'fixture','build_type':'Release',
+                                               'duckdb_parquet_diagnostics':True})
+            write(root/'run.json', {})
+            write(root/'build-workspace.json', {'image':'build'})
+            site = {'host':'fixture', 'images':{'lemo':'image'}, 'dataset':'/dataset', '_allocation':{},
+                    'ports':{'metadata':1}, 'resources':{'worker_cpus':['1','2']}}
+            args = parser().parse_args(['--tpcds-trace','64','--duckdb-parquet-diagnostics',
+                                        '--trace-native-hdfs-results'])
+            with patch.object(stages, 'make_config', side_effect=lambda *a, **kw: {'nightly': {
+                    'resources':{}, 'environment':{'hdfs_web_endpoint':'http://fixture:9870',
+                    'hdfs_rpc_endpoint':'192.0.2.2:8020'}, 'series':'fixture'}}):
+                with self.assertRaisesRegex(ValueError, 'native HDFS dataset'):
+                    stages.workload_config(root, site, root, 'fixture', root, args, {})
+                site['hdfs_dataset'] = {'prefix':'hdfs://authority/benchmarks/'}
+                config = stages.workload_config(root, site, root, 'fixture', root, args, {})
+            deployment = object.__new__(stages.Deployment)
+            deployment.site, deployment.directory, deployment.base = site, root, '/work'
+            deployment.run_id = 'fixture'
+            deployment.remote, deployment.docker, deployment.wait = Mock(), Mock(), Mock()
+            deployment.start_compute = Mock(return_value=['control'])
+            deployment.install(config)
+            env = deployment.start_compute.call_args.args[2]
+            self.assertEqual(env['LEMO_STORAGE_RESULT_ROOT_URI'], 'hdfs://authority/lemo/nightly/fixture/results')
+            self.assertEqual(env['LEMO_STORAGE_RESULT_MODE'], 'cluster')
+            self.assertEqual(env['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'], 'native')
+            self.assertEqual(env['LEMO_STORAGE_HDFS_READ_BACKEND'], 'libhdfspp')
+            self.assertEqual(env['LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS'], '5000')
+            deployment.remote.run.side_effect = ['pending.pb', '']
+            with patch('nightly_remote.time.sleep') as sleep:
+                deployment.wait_result_cleanup()
+                sleep.assert_called_once()
+            self.assertEqual(read(root/'result-cleanup.json')['checked_directories'], 4)
+            deployment.remote.run.side_effect = ['pending.pb']
+            with patch('nightly_remote.time.monotonic', side_effect=[0, 61]), self.assertRaisesRegex(
+                    RuntimeError, 'did not drain'):
+                deployment.wait_result_cleanup()
+            self.assertEqual(read(root/'result-cleanup.json')['status'], 'pending')
+
+    def test_native_result_cleanup_preserves_workload_failure_and_checks_client_exit(self):
+        for marker, expected in (('/work/lemo-client-exited', 'drained'), ('', 'unknown')):
+            with self.subTest(status=expected), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                deployment = object.__new__(stages.Deployment)
+                deployment.runtime = {'workload':['owned'], 'mounts':[]}
+                deployment.directory, deployment.base, deployment.run_id = root, '/work', 'fixture'
+                deployment.site = {'hdfs_dataset':{'prefix':'hdfs://authority/data/'},
+                                   'resources':{'worker_cpus':['1']}}
+                deployment.remote, deployment.wait = Mock(), Mock(side_effect=RuntimeError('client failed'))
+                deployment.remote.run.side_effect = ['', marker, '']
+                config = {'mode':'lemo-trace', 'rounds':[0], 'native_hdfs_results':True}
+                with patch('nightly_remote.time.monotonic', side_effect=[0, 61]), self.assertRaisesRegex(
+                        RuntimeError, 'client failed'):
+                    deployment.execute(config)
+                evidence = read(root/'result-cleanup.json')
+                self.assertEqual(evidence['status'], expected)
+                self.assertEqual(evidence['root_uri'], 'hdfs://authority/lemo/nightly/fixture/results')
+                self.assertIn('lemo-client-exited', deployment.remote.run.call_args_list[1].args[0])
+                if not marker:
+                    self.assertIn('recovery', evidence)
+                    self.assertNotIn('pending_records', evidence)
+                    self.assertEqual(deployment.remote.run.call_count, 2)
+
     def test_base_cbo_requires_trace_installation(self):
         from run_tests import main
         for selection in (['--nightly', '--deploy-only'], ['--tpcds-lemo-once', '--deploy-only'],
@@ -668,6 +803,31 @@ class StageContracts(unittest.TestCase):
             self.assertEqual(args.cleanup_deployment, script == 'cleanup_deployment')
             self.assertEqual(args.submit_only, script == 'submit_tests')
             self.assertEqual(args.tpcds_trace, None if script == 'cleanup_deployment' else [64])
+
+    def test_retained_hdfs_failure_checks_submission_exit_and_original_worker_journals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deployment = object.__new__(stages.Deployment)
+            deployment.directory = Path(tmp) / 'submission'
+            deployment.directory.mkdir()
+            deployment.base, deployment.run_id = '/work', 'fixture'
+            deployment.site = {'hdfs_dataset': {'prefix': 'hdfs://authority/data/'},
+                               'resources': {'worker_cpus': ['1']}}
+            deployment.runtime = {'workload': ['control'], 'mounts': []}
+            deployment.docker = Mock(side_effect=RuntimeError('submission failed'))
+            deployment.remote = Mock()
+            deployment.remote.run.return_value = ''
+            def run(command, **kwargs):
+                if command[0] == 'find' and 'lemo-client-exited' in command:
+                    self.assertEqual(command[1], '/work/submissions/submission/results')
+                    return 'lemo-client-exited'
+                return ''
+            deployment.remote.run.side_effect = run
+            with self.assertRaisesRegex(RuntimeError, 'submission failed'):
+                deployment.submit_trace({'mode': 'lemo-trace', 'rounds': [0], 'native_hdfs_results': True})
+            self.assertEqual(deployment.base, '/work')
+            self.assertEqual(deployment.remote.run.call_args.args[0][1:3],
+                             ['/work/worker/state0/retained-results', '/work/worker/state0/hdfs-candidates'])
+            self.assertEqual(read(deployment.directory / 'result-cleanup.json')['status'], 'drained')
 
     def test_trace_submission_runs_client_and_releases_only_oracle(self):
         from nightly_remote import Deployment

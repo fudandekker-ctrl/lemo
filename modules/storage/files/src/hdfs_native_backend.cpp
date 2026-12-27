@@ -57,20 +57,39 @@ class NativeBackend final : public HdfsNativeBackend {
     std::mutex dispatch_, connection_, files_mutex_;
     std::condition_variable range_available_;
     unsigned active_ranges_ = 0;
-    // Each PositionRead opens a DataNode connection. Serialize ranges within
-    // a scan session while independent Tasks continue to read in parallel.
-    static constexpr unsigned max_scan_ranges = 1;
+    // Each PositionRead opens a DataNode connection. Only diagnostic Workers
+    // may try a wider window, still bounded per session across all files.
+    static unsigned scan_limit(HdfsNativeScope scope) {
+        if (scope != HdfsNativeScope::Scan) return 0;
+        const auto value = lemo::get_environment("LEMO_WORKER_TRACE_HDFS_SCAN_RANGES");
+        if (!value) return 1;
+        const auto trace = lemo::get_environment("LEMO_QUERY_TRACE_ENABLED");
+        if (!trace || std::string(trace) != "1")
+            throw std::invalid_argument("HDFS scan range experiment requires Worker tracing");
+        const std::string limit(value);
+        if (limit == "1" || limit == "2" || limit == "4") return limit.front() - '0';
+        throw std::invalid_argument("HDFS scan range experiment requires 1, 2 or 4");
+    }
+    const unsigned range_limit_;
+    std::atomic<unsigned> range_peak_{0};
+    std::atomic<uint64_t> range_wait_ns_{0}, range_waits_{0};
     class ScanRange {
         NativeBackend &owner_;
     public:
         explicit ScanRange(NativeBackend &owner) : owner_(owner) {
             if (owner_.scope_ != HdfsNativeScope::Scan) return;
             std::unique_lock<std::mutex> lock(owner_.dispatch_);
-            owner_.range_available_.wait(lock, [&] {
-                return owner_.stopped_ || owner_.active_ranges_ < max_scan_ranges;
-            });
+            if (!owner_.stopped_ && owner_.active_ranges_ == owner_.range_limit_) {
+                Interval timing{owner_.range_wait_ns_};
+                owner_.range_waits_.fetch_add(1, std::memory_order_relaxed);
+                owner_.range_available_.wait(lock, [&] {
+                    return owner_.stopped_ || owner_.active_ranges_ < owner_.range_limit_;
+                });
+            }
             owner_.check();
             ++owner_.active_ranges_;
+            if (owner_.active_ranges_ > owner_.range_peak_.load(std::memory_order_relaxed))
+                owner_.range_peak_.store(owner_.active_ranges_, std::memory_order_relaxed);
         }
         ScanRange(const ScanRange &) = delete;
         ScanRange &operator=(const ScanRange &) = delete;
@@ -175,7 +194,7 @@ class NativeBackend final : public HdfsNativeBackend {
     }
 public:
     NativeBackend(std::string endpoint, std::string authority, const std::string &user, HdfsNativeScope scope)
-        : authority_(std::move(authority)), user_(user), scope_(scope) {
+        : authority_(std::move(authority)), user_(user), range_limit_(scan_limit(scope)), scope_(scope) {
         const auto colon = endpoint.find(':');
         if (colon == std::string::npos || endpoint.find(':', colon+1) != std::string::npos)
             throw std::invalid_argument("native HDFS endpoint requires numeric IPv4:port");
@@ -271,7 +290,8 @@ public:
     }
     HdfsReadStats stats() const noexcept override {
         return {status_count_.load(), range_count_.load(), failures_.load(), status_ns_.load(), range_ns_.load(), bytes_.load(),
-            range_connect_ns_.load(), range_open_ns_.load(), 0, range_read_ns_.load()};
+            range_connect_ns_.load(), range_open_ns_.load(), 0, range_read_ns_.load(),
+            range_wait_ns_.load(), range_waits_.load(), range_limit_, range_peak_.load()};
     }
 };
 }

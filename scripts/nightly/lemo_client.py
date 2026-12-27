@@ -102,9 +102,12 @@ def main():
     if len(sys.argv) == 2:
         # Each submission gets a new connection to the installed PG frontend.
         base = P / 'submissions' / sys.argv[1]
-        client, query = connect()
-        query('SET search_path TO business,pg_catalog,public; SET trace = on')
-        run_queries(client, query, base, json.loads((base / 'run.json').read_text())['queries'])
+        try:
+            client, query = connect()
+            query('SET search_path TO business,pg_catalog,public; SET trace = on')
+            run_queries(client, query, base, json.loads((base / 'run.json').read_text())['queries'])
+        finally:
+            (base / 'results/lemo-client-exited').touch()
         return
     front, sock = OUT / 'frontend', OUT / 'socket'
     password = OUT / 'password'

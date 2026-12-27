@@ -9,7 +9,8 @@
 #include <vector>
 #include <atomic>
 #include <condition_variable>
-#include <deque>
+#include <list>
+#include <optional>
 #include <fstream>
 #include <functional>
 #include <chrono>
@@ -237,9 +238,10 @@ struct ShuffleBlockStore::Impl {
     std::shared_ptr<Budget> memory=std::make_shared<Budget>(),disk=std::make_shared<Budget>();
     std::mutex mutex;
     std::condition_variable changed;
-    std::deque<std::weak_ptr<StoredBuffer>> candidates;
+    std::list<std::weak_ptr<StoredBuffer>> candidates, pending;
+    std::optional<uint64_t> spill_target;
     uint64_t sequence=0;
-    bool stopping=false,requested=false,working=false;
+    bool stopping=false,working=false;
     std::mutex stop_mutex;
     std::thread maintenance;
     Impl(fs::path path,uint64_t mem,uint64_t storage) : root(std::move(path)) {
@@ -251,14 +253,14 @@ struct ShuffleBlockStore::Impl {
                 // A maintenance failure fences new writes; already published
                 // immutable handles remain readable from their last residency.
                 std::lock_guard<std::mutex> lock(mutex);
-                stopping=true;requested=false;working=false;changed.notify_all();
+                stopping=true;spill_target.reset();working=false;changed.notify_all();
             }
         });
     }
     ~Impl(){stop();}
     void stop() {
         std::lock_guard<std::mutex> stopping_lock(stop_mutex);
-        {std::lock_guard<std::mutex> lock(mutex);stopping=true;requested=false;changed.notify_all();}
+        {std::lock_guard<std::mutex> lock(mutex);stopping=true;spill_target.reset();changed.notify_all();}
         if(maintenance.joinable())maintenance.join();
     }
     fs::path next_path(const fs::path &directory) {
@@ -266,32 +268,59 @@ struct ShuffleBlockStore::Impl {
         if(sequence==UINT64_MAX)throw std::runtime_error("Shuffle storage identity exhausted");
         return directory/("block-"+std::to_string(++sequence)+".data");
     }
-    void ready(const std::shared_ptr<StoredBuffer> &buffer) {
+    uint64_t high_watermark() const { return memory->capacity - memory->capacity / 4; }
+    // Caller holds mutex. Automatic pressure must never weaken a pending explicit spill.
+    void request_locked(uint64_t target) {
+        if (stopping) return;
+        if (!spill_target || target < *spill_target) spill_target = target;
+        changed.notify_all();
+    }
+    void ready(const std::shared_ptr<StoredBuffer> &buffer, bool resident) {
         std::lock_guard<std::mutex> lock(mutex);
         if(stopping)throw std::runtime_error("Shuffle store stopping");
-        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[](const auto &p){return p.expired();}),candidates.end());
-        if(candidates.size()>=65536)throw std::runtime_error("Shuffle resident block limit");
-        candidates.push_back(buffer);
-        if(memory->size()>memory->capacity-memory->capacity/4){requested=true;changed.notify_all();}
+        if (resident) {
+            if (candidates.size() + pending.size() >= 65536) {
+                const auto expired = [](const auto &p) { return p.expired(); };
+                candidates.remove_if(expired);
+                pending.remove_if(expired);
+                if (candidates.size() + pending.size() >= 65536)
+                    throw std::runtime_error("Shuffle resident block limit");
+            }
+            candidates.push_back(buffer);
+        }
+        if (memory->size() > high_watermark()) request_locked(high_watermark());
     }
     void run() {
         std::unique_lock<std::mutex> lock(mutex);
         while(true) {
-            changed.wait_for(lock,std::chrono::milliseconds(100),[&]{return stopping || requested;});
+            changed.wait_for(lock,std::chrono::milliseconds(100),[&]{return stopping || spill_target;});
             if(stopping)break;
-            if(!requested){lock.unlock();disk->reap();lock.lock();continue;}
-            requested=false;working=true;
-            auto pending=std::move(candidates);candidates.clear();lock.unlock();
-            std::deque<std::weak_ptr<StoredBuffer>> retry;
-            for(const auto &weak:pending)if(auto buffer=weak.lock()) {
+            if(!spill_target){lock.unlock();disk->reap();lock.lock();continue;}
+            const auto target = *spill_target;
+            spill_target.reset();
+            working = true;
+            pending.swap(candidates);
+            while (!stopping && !pending.empty() && memory->size() > target) {
+                const auto weak = pending.front();
+                auto buffer = weak.lock();
+                if (!buffer) { pending.pop_front(); continue; }
+                // The strong reference keeps the front entry alive during concurrent pruning.
+                lock.unlock();
+                bool retry = false;
                 try{buffer->spill(next_path(buffer->directory()),disk,[&] {
                     std::lock_guard<std::mutex> guard(mutex);
                     return !stopping && weak.use_count()>1;
                 });}
-                catch(const std::exception &e){retry.push_back(weak);std::cerr<<"Shuffle background spill retained memory: "<<e.what()<<'\n';}
+                catch(const std::exception &e){retry=true;std::cerr<<"Shuffle background spill retained memory: "<<e.what()<<'\n';}
+                lock.lock();
+                if (retry) candidates.splice(candidates.end(), pending, pending.begin());
+                else pending.pop_front();
+                lock.unlock();
+                buffer.reset();
+                lock.lock();
             }
-            lock.lock();
-            for(auto &entry:retry)candidates.push_back(std::move(entry));
+            // Preserve unprocessed blocks ahead of newly sealed blocks for the next request.
+            candidates.splice(candidates.begin(), pending);
             working=false;changed.notify_all();
         }
     }
@@ -334,7 +363,11 @@ struct ShuffleBlockStore::Impl {
                     const auto page_begin=trace_.now();available=page();trace_.add(trace_.page_ns,page_begin);
                 }
                 if(!disk_ && !available) {
-                    {std::lock_guard<std::mutex> lock(owner_->mutex);owner_->requested=true;owner_->changed.notify_all();}
+                    {
+                        std::lock_guard<std::mutex> lock(owner_->mutex);
+                        const auto capacity = owner_->memory->capacity;
+                        owner_->request_locked(std::min(owner_->high_watermark(), capacity - std::min(capacity, page_bytes)));
+                    }
                     const auto open_begin=trace_.now();
                     disk_=std::make_shared<Disk>(owner_->next_path(directory_),owner_->disk);
                     trace_.add(trace_.disk_open_ns,open_begin);
@@ -357,7 +390,7 @@ struct ShuffleBlockStore::Impl {
             if(sealed_ || failed_)throw std::logic_error("Shuffle sink sealed or failed");
             if(disk_)disk_->seal();
             auto buffer=std::make_shared<StoredBuffer>(memory_,disk_,bytes_,directory_);
-            owner_->ready(buffer);sealed_=true;memory_.reset();disk_.reset();
+            owner_->ready(buffer, memory_ && bytes_);sealed_=true;memory_.reset();disk_.reset();
             if(trace_.enabled)capture_log([&] {
                 LogRecord record("worker","shuffle_store","DEBUG","shuffle_store_timing");
                 record.field("message","").field("output_path",hint_).field("bytes",bytes_)
@@ -387,6 +420,6 @@ std::shared_ptr<BlockSinkFactory> ShuffleBlockStore::scoped(const fs::path &dire
 }
 uint64_t ShuffleBlockStore::memory_used() const{return impl_->memory->size();}
 uint64_t ShuffleBlockStore::disk_used() const{return impl_->disk->size();}
-void ShuffleBlockStore::request_spill(){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->requested=true;impl_->changed.notify_all();}
-void ShuffleBlockStore::wait_idle(){std::unique_lock<std::mutex> lock(impl_->mutex);impl_->changed.wait(lock,[&]{return !impl_->requested && !impl_->working;});}
+void ShuffleBlockStore::request_spill(){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->request_locked(0);}
+void ShuffleBlockStore::wait_idle(){std::unique_lock<std::mutex> lock(impl_->mutex);impl_->changed.wait(lock,[&]{return !impl_->spill_target && !impl_->working;});}
 } // namespace lemo

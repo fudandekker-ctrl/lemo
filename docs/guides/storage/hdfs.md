@@ -205,15 +205,15 @@ RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port�
 
 每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄。定点读取使用 SDK 的 PositionRead，顺序读取游标仍由句柄锁保护。原生和 WebHDFS 扫描后端都直接填充调用方缓冲区。WebHDFS 保留连接互斥，独立的字符串读取接口仍供需要自有字节的调用者使用。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 
-原生 HDFS 每个扫描会话固定只允许 1 个 Range 进入 DataNode 读取，同一会话内的所有文件共享这个名额，跨块续读沿用同一名额。不同 Task 仍可并行读取。两个 I/O 线程负责处理 SDK 回调，不决定在途读取数。DuckDB 负责 Parquet 列裁剪、行组选择和预取范围合并，Lemo 不动态调整扫描会话的读取上限。仓库元数据操作和 WebHDFS 不受此限制。
+原生 HDFS 每个扫描会话默认只允许 1 个 Range 进入 DataNode 读取。仅[选定 SQL 诊断部署](../../testing/runner.md#选定-sql-的-rpc-trace-诊断)可以固定为 1、2 或 4。同一会话内的所有文件共享名额，跨块续读沿用同一名额。不同 Task 仍可并行读取。两个 I/O 线程负责处理 SDK 回调，不决定在途读取数。DuckDB 负责 Parquet 列裁剪、行组选择和预取范围合并，Lemo 不动态调整扫描会话的读取上限。仓库元数据操作和 WebHDFS 不受此限制。
 
-读取请求在本地等待名额，成功和异常退出均释放，停止时唤醒所有等待者并排空已提交回调。等待时间计入 `range_ns`，不计入 `range_read_ns`。该机制参考 DuckDB 2.0.0 的 `HTTPClientPool::WaitForAdmission/Close`，不复用 HTTP 连接，不保证等待顺序。
+读取请求在本地等待名额，成功和异常退出均释放，停止时唤醒所有等待者并排空已提交回调。名额已满时，每个需要等待的 Range 只累加一次 `range_waits`。`range_wait_ns` 从发现满额到获得名额或停止唤醒（含重新获得锁）累计，包含在 `range_ns` 内，不包括取得初始调度锁的时间，也不计入 `range_read_ns`。原生扫描的 `range_limit` 和 `range_peak` 分别记录该会话的上限和实际在途峰值，跨任务不求和。该机制参考 DuckDB 2.0.0 的 `HTTPClientPool::WaitForAdmission/Close`，不复用 HTTP 连接，不保证等待顺序。
 
 Worker 的 `hdfs_request_summary` 另提供原生 Range 的累计子段：`range_connect_ns`（含连接锁）、`range_open_ns`（句柄查找/打开）、`range_read_ns`（PositionRead 请求发起至完成，包括提交短锁、SDK等待及跨块循环）。原 `range_lock_ns` 保留为兼容字段，整段读锁移除后为零；历史报告中的锁等待数值不改写。失败/取消退出也累计已进入的子段；WebHDFS 的这些原生字段为零。它们与 `range_ns` 嵌套，并发调用可能重叠，不能相加推算 SQL 墙钟或视为纯网络计时；缓冲分配等仍留在总计中。
 
 Hadoop 3.4.2 的 `lib/fs/filehandle.h` 允许在同一句柄上并发调用 `PositionRead`。`filehandle.cc::AsyncPreadSome` 为每次读取创建独立 DataNodeConnection/BlockReader，文件块元信息只读、读取字节计数为 atomic；`readergroup.cc` 用互斥锁登记/取得活跃读取器，`BadDataNodeTracker` 的共享状态也加锁。适配层每个请求拥有独立缓冲、offset/计数和完成 promise，不在等待数据时持有同文件锁；保留 `dispatch_` 短锁，把请求安装与终态取消围栏串行化，保证取消枚举所有已发起的读取器。SDK 的共享游标 `Read/Seek` 不属于这项并发保证，文件系统的顺序游标锁仍保留。未新增线程池、句柄池或放大资源上限。
 
-[原生 HDFS 合同测试](../../../modules/storage/files/tests/native_hdfs_contract_test.cpp)用模拟 SDK 挂起首个请求，验证只有一个范围读取在途、失败后下一次读取可以进入、停止时在途和等待中的调用均可退出。旧版要求同一会话的两个读取同时进入 DataNode 的 TCP 夹具已[退役](../../testing/runner.md#可选原生-hdfs-客户端)。上游取消行为参见 `RemoteBlockReaderTest.TestCancelWhileReceiving/TestReadCancelBetweenPackets`。
+[原生 HDFS 合同测试](../../../modules/storage/files/tests/native_hdfs_contract_test.cpp)用模拟 SDK 挂起并发请求，验证默认及各诊断上限、等待计量、失败后下一次读取可以进入、停止时在途和等待中的调用均可退出。旧版要求同一会话的两个读取同时进入 DataNode 的 TCP 夹具已[退役](../../testing/runner.md#可选原生-hdfs-客户端)。上游取消行为参见 `RemoteBlockReaderTest.TestCancelWhileReceiving/TestReadCancelBetweenPackets`。
 
 永久停止先围栏新 dispatch，再取消本 Task 的 NameNode 请求与已打开句柄；等待 SDK 完成回调交付结果后才释放读取缓冲；沿用上游同步封装的共享 promise 所有权，完成状态在回调返回前不会被等待者销毁。采用 `patches/hdfspp/0001-terminal-rpc-cancellation.patch` 修补上游 CancelPendingConnect 仅设置标志、在途元数据仍等待正常超时的缺口：在 engine 锁下设置终态，捕获连接后通过已有 CommsError 路径关闭 socket、清空排队/在途请求并完成回调，不缩短正常 RPC 超时，不改变 Worker 槽位或 closed/draining 权威。
 

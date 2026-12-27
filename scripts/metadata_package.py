@@ -13,7 +13,7 @@ import time
 
 import build_cache
 import native_package
-from bootstrap_iceberg import REVISION, SHA256, pinned_wheel
+from bootstrap_iceberg import PATCH_SOURCES, REVISION, SHA256, pinned_wheel
 from bootstrap_provenance import fingerprint
 from dependency_reuse import checkouts
 
@@ -21,14 +21,15 @@ RECIPES = ['scripts/bootstrap_iceberg.py',
            'scripts/bootstrap_provenance.py', 'cmake/metadata-dependencies',
            'cmake/MetadataDependencies.cmake', 'cmake/MetadataToolchain.cmake',
            'modules/catalog/service/arrow-package', 'modules/catalog/service/arrow-wheels.json',
-           'modules/catalog/service/iceberg_gc_patch.py', 'modules/catalog/service/iceberg_partition_patch.py']
+           *PATCH_SOURCES]
 
 
 def identity(environment):
     compiler = environment.metadata_configuration()['compiler']
     base = build_cache.identity(environment.root, environment.args.build_type, compiler=compiler, standard=23)
     return {'format': 1, 'toolchain': base, 'cxx_standard': 23,
-            'iceberg': [REVISION, SHA256, fingerprint(environment.root, ['modules/catalog/service/iceberg_gc_patch.py', 'modules/catalog/service/iceberg_partition_patch.py'])], 'arrow': pinned_wheel(environment.root),
+            'iceberg': [REVISION, SHA256, fingerprint(environment.root, PATCH_SOURCES)],
+            'arrow': pinned_wheel(environment.root),
             'recipe_sha256': fingerprint(environment.root, RECIPES),
             'build_recipe_sha256': hashlib.sha256(inspect.getsource(make_kit).encode()).hexdigest()}
 

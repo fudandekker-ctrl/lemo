@@ -373,6 +373,48 @@ void block_store_contract(const std::filesystem::path &directory) {
         require(store.memory_used()==0,"aborted output leaked memory pages");
     }
     {
+        constexpr uint64_t page = 65536;
+        ShuffleBlockStore store(directory/"pressure", 4 * page, 8 * page);
+        std::vector<std::shared_ptr<const ManagedBuffer>> blocks;
+        for (size_t i = 0; i < 5; ++i) {
+            const std::string bytes(page, static_cast<char>('a' + i));
+            auto sink = store.create("pressure");
+            sink->append(bytes.data(), bytes.size());
+            blocks.push_back(sink->seal());
+            store.wait_idle();
+            const auto spilled = blocks.size() > 3 ? blocks.size() - 3 : 0;
+            require(store.memory_used() == (blocks.size() - spilled) * page &&
+                    store.disk_used() == spilled * page,
+                "automatic Shuffle spill did not stop at the memory threshold");
+        }
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            require(contents(blocks[i]) == std::string(page, static_cast<char>('a' + i)),
+                "partial automatic spill changed Shuffle bytes");
+        }
+        store.request_spill();
+        store.wait_idle();
+        require(store.memory_used() == 0 && store.disk_used() == blocks.size() * page,
+            "explicit pressure could not spill the remaining resident blocks");
+        blocks.clear();
+        require(store.disk_used() == 0, "partial spill leaked disk reservations");
+    }
+    {
+        // A partial free page is not enough for a new append, even below 75%.
+        constexpr uint64_t page = 65536;
+        ShuffleBlockStore store(directory/"partial-page", page + page / 2, 2 * page);
+        auto first = store.create("resident");
+        first->append("a", 1);
+        auto a = first->seal();
+        store.wait_idle();
+        require(store.memory_used() == page && store.disk_used() == 0, "premature Shuffle spill");
+        auto second = store.create("fallback");
+        second->append("b", 1);
+        auto b = second->seal();
+        store.wait_idle();
+        require(store.memory_used() == 0 && store.disk_used() == 2 && contents(a) == "a" && contents(b) == "b",
+            "failed page reservation did not make room for another page");
+    }
+    {
         ShuffleBlockStore store(directory/"fallback",0,1024*1024);
         auto sink=store.create("disk");sink->append(payload.data(),payload.size());auto block=sink->seal();
         require(contents(block)==payload && store.memory_used()==0 && store.disk_used()==payload.size(),

@@ -654,6 +654,64 @@ class Contracts(unittest.TestCase):
                     self.assertEqual(prepare.call_args.kwargs['prepare'], build)
                 self.assertEqual(run.called, execute)
 
+    def test_iceberg_collectors_without_cxx23_ranges_to(self):
+        # Exercise the older standard-library path in an isolated compiler fixture.
+        # Production metadata still builds with -std=c++23.
+        import bootstrap_iceberg as iceberg
+        import importlib.util
+        patch_path = iceberg.ROOT / 'modules/catalog/service/iceberg_toolchain_patch.py'
+        spec = importlib.util.spec_from_file_location('iceberg_toolchain_patch', patch_path)
+        ranges = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ranges)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'src/iceberg'
+            for name, count in ranges.SITES.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#include <ranges>\n' + 'values | std::ranges::to<std::vector>();\n' * count)
+            strings = source / 'util/string_util.h'
+            strings.write_text('#include <charconv>\n#include <vector>\n'
+                               'template <class T> using Result = T;\n'
+                               'struct Probe { static Result<std::vector<uint8_t>> HexStringToBytes(); };\n')
+            probe = source / 'incremental_changelog_scan.cc'
+            probe.write_text("""#include <ranges>
+#include "iceberg/util/string_util.h"
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+int main() {
+    auto values = std::views::iota(1, 4) |
+        std::views::transform([](int n) { return std::make_unique<int>(n); });
+    auto owned = values | std::ranges::to<std::vector>();
+    if (owned.size() != 3 || *owned[0] != 1 || *owned[2] != 3) return 1;
+    std::vector<std::string_view> words{"b", "a", "b"};
+    using iceberg::lemo_ranges::to;
+    if ((words | to<std::vector<std::string>>()) != std::vector<std::string>{"b","a","b"}) return 2;
+    if ((words | to<std::unordered_set<std::string_view>>()).size() != 2) return 3;
+    std::vector<std::pair<int, int>> pairs{{1, 11}, {2, 22}};
+    if ((pairs | to<std::unordered_map<int, int>>()).at(2) != 22) return 4;
+    std::vector<std::vector<char>> chunks{{'A'}, {}, {'B', 'C'}};
+    if ((chunks | std::views::join | to<std::string>()) != "ABC") return 5;
+}
+""")
+            ranges.apply(root)
+            first = probe.read_bytes()
+            ranges.apply(root)
+            self.assertEqual(first, probe.read_bytes())
+            self.assertEqual(strings.read_text().count('#include <stdint.h>'), 1)
+            binary = root / 'probe'
+            result = subprocess.run(['c++', '-std=c++20', '-I', str(root / 'src'), str(probe),
+                                     '-o', str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(binary)]).returncode, 0)
+            probe.write_text('#include <ranges>\n')
+            with self.assertRaisesRegex(RuntimeError, 'incremental_changelog_scan.cc'):
+                ranges.apply(root)
+
     def test_metadata_input_checks_are_read_only_and_reject_tampering(self):
         import bootstrap_iceberg as iceberg
         with tempfile.TemporaryDirectory() as tmp:

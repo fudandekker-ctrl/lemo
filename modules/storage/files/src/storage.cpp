@@ -50,7 +50,8 @@ std::optional<ScanReadStats> StorageScanSession::read_stats() const {
     const auto value = impl_->hdfs->stats();
     return ScanReadStats{value.status_requests, value.range_requests, value.failed_requests,
         value.status_ns, value.range_ns, value.range_bytes,
-        value.range_connect_ns, value.range_open_ns, value.range_lock_ns, value.range_read_ns};
+        value.range_connect_ns, value.range_open_ns, value.range_lock_ns, value.range_read_ns,
+        value.range_wait_ns, value.range_waits, value.range_limit, value.range_peak};
 }
 void configure_httpfs(DuckDBExecutor &executor) {
     // httpfs is linked into the pinned cancellation-aware DuckDB dependency.
