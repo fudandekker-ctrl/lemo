@@ -1332,17 +1332,11 @@ V2ExpressionBuilder 新增 Complete/无 FILTER 的 AggregateExpression 分派入
 
 <a id="expressions-evaluator-definition"></a>
 
-### ExpressionsEvaluator：准备接口与显式运行 mock
+### 有状态表达式的复制
 
-固定源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `ExpressionsEvaluator.scala` 全文。[ExpressionsEvaluator](../../modules/query/catalyst/include/lemo/catalyst/expressions/expressions_evaluator.hpp)保留 protected lazy runtime、prepareExpressions(exprs, subExprEliminationEnabled)、initializeExprs(exprs, partitionIndex) 和 public initialize(partitionIndex) 的接口域；源没有 SparkPlan self-type，native helper 不强制把所有消费者改为物理节点或增加 GC 根。
+[Expression::fresh_copy_if_contains_stateful_expression](../../modules/query/catalyst/src/expressions/expression.cpp) 每次复制有状态节点及其祖先，复用无状态子树。即使两个副本结构相等，它们也各自持有独立的有状态节点。[表达式测试](../../modules/query/catalyst/tests/expressions_test.cpp)直接检查重复复制时的对象身份、结构、来源和标签。
 
-prepareExpressions 先按原列表顺序为**每次出现**的表达式调用已有 freshCopyIfContainsStatefulExpression，stateful 节点及含它的祖先得到新对象，静态子树可复用；不因结构相等而跨输入项共享新的 stateful 实例。关闭 SE 时直接返回该准备结果，保留独立可用的保守路径，空列表也无需 runtime。启用 SE 时才请求 runtime，即使输入为空亦如此；当前该 lazy 初始化点明确抛出 definition-only 错误，不偷偷关闭开关或使用空代理。
-
-SubExprEvaluationRuntime **仅为该 getter 返回域的前向声明**，没有运行对象或成功缓存；其 SQLConf-derived capacity、ExpressionProxy、当前 InternalRow/值缓存、输入切换失效、异常解包、逐值计算和淘汰均未翻译。源码已读其构造、getEval/proxyExpressions 和相应用例，但不能据此宣称机制已迁移；不把 Java Any 缓存换成新 C++ SQL 值层。失败不形成成功 lazy cache，后续访问仍明确拒绝。
-
-initialize 默认按源为空操作。initializeExprs 沿源按列表/表达式树逐项遍历，识别实际 Nondeterministic 角色，而非把所有 stateful 或 deterministic=false 节点混为一类。确定性/无该角色的输入不额外初始化；一旦遇到该角色，在 native partition 初始化依赖处明确抛出未实现错误，不声称 RNG 或其他表达式状态已初始化。既有 Nondeterministic 仍是规划分类，真实分区状态和计算归 DuckDB；本包未扩其运行 API。无 generic evaluator、row serde、数值计算器或生产 Task 路径被新增。
-
-C++ 定义断言只验证准备图、懒依赖触发、空默认方法及拒绝边界，尚未编译/运行；源 SubExprEvaluationRuntimeSuite 的缓存/容量/非确定性排除用例只供剩余合同取证，不把这些运行行为列为已支持。
+常量折叠和关联标量子查询重写直接调用该方法。未接入生产路径的 `ExpressionsEvaluator` 已移除，局部求值仍由 [DuckDB](../design/README.md#single-engine-execution-boundary) 承担。
 
 <a id="variable-reference-definition"></a>
 

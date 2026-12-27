@@ -1,7 +1,5 @@
 #include "gtest_runner.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
-#include "lemo/catalyst/expressions/expressions_evaluator.hpp"
-#include "lemo/catalyst/expressions/random_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -206,34 +204,20 @@ void attribute_containers() {
     auto other_process = planning_node<AttributeReference>("A", duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(1, process));
     check(!a.contains(*other_process) && !map.contains(*other_process), "container must not drop UUID from identity");
 }
-class EvaluatorDefinitionProbe final : public ExpressionsEvaluator {
-public:
-    using ExpressionsEvaluator::prepare_expressions;
-    using ExpressionsEvaluator::initialize_exprs;
-    EvaluatorDefinitionProbe() = default;
-    mutable int runtime_calls = 0;
-protected:
-    RuntimePtr runtime() const override { ++runtime_calls; return ExpressionsEvaluator::runtime(); }
-};
-void evaluator_definition() {
-    EvaluatorDefinitionProbe evaluator;
+void stateful_copies_are_independent() {
     auto pure = planning_node<PropertyLeaf>();
     auto stateful = planning_node<PropertyLeaf>(true, true, false);
     auto input = planning_node<Pair>(pure, stateful);
-    auto cleaned = evaluator.prepare_expressions({pure, input, input}, false);
-    check(cleaned.size() == 3 && cleaned[0] == pure && cleaned[1] != input && cleaned[2] != input && cleaned[1] != cleaned[2] &&
-        cleaned[1]->fast_equals(*input) && cleaned[1]->children()[0] == pure && cleaned[1]->children()[1] != stateful &&
-        cleaned[1]->children()[1] != cleaned[2]->children()[1] && evaluator.runtime_calls == 0,
-        "prepareExpressions freshens each stateful occurrence independently before optional runtime use");
-    check(evaluator.prepare_expressions({}, false).empty(), "empty disabled expression preparation needs no runtime");
-    evaluator.initialize(-1); evaluator.initialize_exprs({pure, input}, 7);
-    check(evaluator.runtime_calls == 0, "default initialize is a no-op; initializeExprs uses the Nondeterministic role rather than stateful flag alone");
-    auto random = planning_node<Rand>(planning_node<Literal>(duckdb::Value::BIGINT(1)));
-    auto random_parent = planning_node<Pair>(pure, random);
-    rejects([&] { evaluator.initialize_exprs({random_parent}, 0); }, "native partition initialization is not implemented");
-    rejects([&] { evaluator.prepare_expressions({input}, true); }, "SubExprEvaluationRuntime is not implemented");
-    rejects([&] { evaluator.prepare_expressions({}, true); }, "SubExprEvaluationRuntime is not implemented");
-    check(evaluator.runtime_calls == 2, "enabled preparation forces the lazy runtime even for empty input; unavailable runtime failures are not a successful cache");
+    auto first = input->fresh_copy_if_contains_stateful_expression();
+    auto second = input->fresh_copy_if_contains_stateful_expression();
+    check(first != input && second != input && first != second &&
+        first->fast_equals(*input) && second->fast_equals(*input),
+        "each copy rebuilds the parent and preserves its structure");
+    check(first->children()[0] == pure && second->children()[0] == pure,
+        "copies share the stateless child");
+    check(first->children()[1] != stateful && second->children()[1] != stateful &&
+        first->children()[1] != second->children()[1],
+        "each copy owns a distinct stateful child");
 }
 void properties_and_fresh_copy() {
     static_assert(std::is_base_of_v<Unevaluable, PrettyFunctionExpression>);
@@ -535,7 +519,7 @@ static void run_contract(int scenario) {
     host.invoke([&](PlanningOwnerAccess &) {
         switch(scenario) {
         case 0: dynamic_pruning_contracts();break;
-        case 1: evaluator_definition();break;
+        case 1: stateful_copies_are_independent();break;
         case 2: identity_and_names();break;
         case 3: attribute_containers();break;
         case 4: properties_and_fresh_copy();break;
@@ -552,7 +536,7 @@ TEST(CatalystExpressions, ExpressionDescriptorsAndManagedValueLifetimes) {
     EXPECT_NO_THROW(run_contract(0));
 }
 
-TEST(CatalystExpressions, EvaluatorDefinition) {
+TEST(CatalystExpressions, StatefulCopiesAreIndependent) {
     EXPECT_NO_THROW(run_contract(1));
 }
 
