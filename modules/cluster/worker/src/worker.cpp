@@ -59,10 +59,14 @@ std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,co
                 // Result paths are private and immutable. The native session
                 // pins FileStatus across reads and verifies the published bytes.
                 const auto location=hdfs->location(file,bytes);
-                if(hdfs->fingerprint(file,bytes,check).sha256!=sha256)
+                if(hdfs->fingerprint(file,bytes,check,sha256).sha256!=sha256)
                     throw ResultFetchError("08006","remote result fingerprint differs");
                 check();return location;
-            },ResultCursor::ReleaseFile{},[stop,hdfs] {
+            },[hdfs](size_t) {
+                // This cursor owns exactly one result file. Release its verified
+                // bytes at EOF even when the last batch remains replayable.
+                if(hdfs)hdfs->request_stop();
+            },[stop,hdfs] {
                 stop->store(true);if(hdfs)hdfs->request_stop();
             });
     }

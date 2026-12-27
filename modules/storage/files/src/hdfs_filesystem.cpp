@@ -5,6 +5,7 @@
 #include <duckdb/common/file_system.hpp>
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <random>
@@ -13,13 +14,48 @@
 namespace lemo {
 namespace {
 constexpr const char *prefix = "hdfs://lemo-scan-";
+constexpr uint64_t range_bytes = 8 * 1024 * 1024;
 struct Entry { std::string uri; hdfs_detail::Status status; };
+// Only the byte allowance is shared across cursors. Each session keeps its own
+// immutable result, charged until the last in-flight read drops its reference.
+struct VerifiedResult {
+    VerifiedResult() = default;
+    VerifiedResult(const VerifiedResult &) = delete;
+    VerifiedResult &operator=(const VerifiedResult &) = delete;
+    inline static std::atomic<uint64_t> retained{0};
+    std::string uri;
+    std::vector<char> data;
+
+    static std::shared_ptr<const VerifiedResult> take(const std::string &uri, std::vector<char> &buffer) {
+        auto result = std::make_shared<VerifiedResult>();
+        result->uri = uri;
+        const auto bytes = buffer.capacity();
+        auto used = retained.load();
+        do {
+            if (bytes > range_bytes - used) return {};
+        } while (!retained.compare_exchange_weak(used, used + bytes));
+        result->data.swap(buffer);
+        return result;
+    }
+    ~VerifiedResult() {
+        const auto bytes = data.capacity();
+        std::vector<char>().swap(data);
+        retained.fetch_sub(bytes);
+    }
+};
 struct State {
     explicit State(std::unique_ptr<HdfsReadBackend> source) : reader(std::move(source)) {}
     std::unique_ptr<HdfsReadBackend> reader;
     std::atomic<bool> stopped{false};
     void check() const { if (stopped.load()) throw Cancelled(); }
-    void stop() { stopped = true; reader->request_stop(); }
+    std::mutex result_mutex;
+    std::shared_ptr<const VerifiedResult> result;
+    void stop() {
+        stopped = true;
+        reader->request_stop();
+        std::lock_guard<std::mutex> lock(result_mutex);
+        result.reset();
+    }
 };
 struct Route { std::weak_ptr<State> state; Entry entry; };
 // Routes are process-local capabilities, not file metadata or shared data cache.
@@ -43,7 +79,11 @@ void verify(State &state, const Entry &entry) {
 struct Handle : duckdb::FileHandle {
     Handle(duckdb::FileSystem &fs, const std::string &path, duckdb::FileOpenFlags flags,
         std::shared_ptr<State> source, Entry file)
-        : FileHandle(fs, path, flags), state(std::move(source)), entry(std::move(file)) {}
+        : FileHandle(fs, path, flags), state(std::move(source)), entry(std::move(file)) {
+        std::lock_guard<std::mutex> lock(state->result_mutex);
+        if (state->result && state->result->uri == entry.uri) result = state->result;
+    }
+    std::weak_ptr<const VerifiedResult> result;
     std::shared_ptr<State> state;
     Entry entry;
     std::atomic<bool> closed{false};
@@ -87,8 +127,11 @@ public:
         auto *out = static_cast<char *>(buffer);
         while (bytes) {
             handle.check();
-            const auto count = std::min<int64_t>(bytes, 8 * 1024 * 1024);
-            handle.state->reader->read_range(handle.entry.uri, offset, out, count);
+            const auto count = std::min<int64_t>(bytes, range_bytes);
+            if (auto result = handle.result.lock())
+                std::memcpy(out, result->data.data() + offset, count);
+            else
+                handle.state->reader->read_range(handle.entry.uri, offset, out, count);
             verify(*handle.state, handle.entry);
             handle.check();
             out += count; offset += count; bytes -= count;
@@ -208,12 +251,12 @@ std::string HdfsReadSession::read_metadata(const std::string &uri) {
     return data;
 }
 FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t expected_bytes,
-                                             const std::function<void()> &check) {
+                                             const std::function<void()> &check, const std::string &reuse_if_sha256) {
     const auto path = location(uri, expected_bytes);
     Entry entry;
     { std::lock_guard<std::mutex> lock(impl_->mutex); entry = impl_->entries.at(path); }
     detail::Sha256 digest;
-    std::vector<char> buffer(std::min<uint64_t>(8 * 1024 * 1024, expected_bytes));
+    std::vector<char> buffer(std::min(range_bytes, expected_bytes));
     // A boundary check covers the preceding range and the next one. The digest
     // stays private until the final check, including for an empty file.
     for (uint64_t offset = 0;;) {
@@ -224,6 +267,16 @@ FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t ex
         impl_->state->reader->read_range(entry.uri, offset, buffer.data(), count);
         digest.update(buffer.data(), count); offset += count;
     }
-    return {expected_bytes, detail::finish_hex(digest)};
+    FileFingerprint receipt{expected_bytes, detail::finish_hex(digest)};
+    if (expected_bytes && expected_bytes == buffer.size() && receipt.sha256 == reuse_if_sha256) {
+        std::lock_guard<std::mutex> lock(impl_->state->result_mutex);
+        impl_->state->check();
+        try {
+            impl_->state->result = VerifiedResult::take(uri, buffer);
+        } catch (const std::bad_alloc &) {
+            // Reuse is optional. The verified source remains readable over HDFS.
+        }
+    }
+    return receipt;
 }
 }

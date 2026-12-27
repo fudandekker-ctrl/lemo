@@ -60,6 +60,14 @@ DuckDB 扫描仍在注册、打开和每次非空读取前后校验长度、mtim
 
 机制依据：实际读取 DuckDB v2.0.0 的 `extension/json/include/json_common.hpp::ReadDocument/READ_FLAG`、内置 `third_party/yyjson/include/yyjson.hpp` 对象迭代/类型接口及 `test/sql/json/test_json_cast.test`；读取同版 `src/main/http/http_client_pool.cpp` 的独占借用、关闭及等待取消边界和 `test/sql/settings/http_client_pool_capacity.test`，以及固定 httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 的 `src/http/httpfs.cpp`。采用直接元数据解析、会话内连接复用和取消隔离，未迁移内核完整池策略，未运行上游测试。libcurl 的 [reset 语义](https://curl.se/libcurl/c/curl_easy_reset.html)保留连接缓存，[线程约束](https://curl.se/libcurl/c/threadsafe.html)要求 handle 不被并发使用；本实现用会话互斥保证，不共享全局连接缓存。依赖准备从同一校验过的 DuckDB 源归档安装 parser 头文件，不升级内核或 httpfs。
 
+### SELECT 结果读取时复用已校验字节
+
+Worker 在创建结果流之前，仍须核对已发布文件的长度和完整 SHA256。非空文件若能放入一个 8 MiB 分段，且摘要匹配，当前读取会话可接管计算摘要用的原始 Parquet 缓冲区。DuckDB 通过原只读文件系统按偏移读取，仍在打开、读取前后核对 HDFS 身份。不同会话或不同 URI 不共享数据，普通表扫描、Iceberg 元数据和写入路径不参与复用。
+
+进程内所有结果游标合计最多保留 8 MiB 缓冲区容量。这个上限不包含原有的在途摘要计算和 DuckDB 自身内存。文件过大、额度不足或复用分配失败时，DuckDB 按原路径从 HDFS 读取。摘要不符仍拒绝交付。游标读到文件末尾、关闭或会话停止时释放会话持有的字节，在途读取结束后归还额度。跨操作仍须校验身份，不能将复用视为文件快照。
+
+参考 DuckDB 2.0.0 的 `CachingFileHandle::Read`、`ReconcileCacheAfterRead` 和 `test/common/test_external_file_cache.cpp` 的小文件整块读取与在途引用语义。这里复用的是结果交付前已经读取的文件，只在同一结果会话内有效。不会启用数据库级共享缓存或改变 DuckDB 的缓存设置。
+
 ## Task 扫描的原生文件系统适配
 
 `StorageScanSession` 的 HDFS 输入通过 `modules/storage/files/src/hdfs_filesystem.cpp` 注册固定 DuckDB 2.0.0 `FileSystem`，提供只读 `OpenFile`、定点/顺序读取、Seek 和文件元信息。DuckDB 继续拥有 Parquet 解码、列裁剪、RowGroup 选择及预取；不引入第二套页缓存或预取线程。单个 DuckDB 实例仅注册一个适配器，实例内路由表由适配器持有；不同 Task 的 reader、取消标志和统计独立。
