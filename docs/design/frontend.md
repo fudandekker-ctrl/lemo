@@ -180,6 +180,27 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 机制核对：Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 JobWaiter、SparkContext.submitJob、RDD.toLocalIterator，以及JobCancellationSuite的job group隔离与部分缓存拒绝；采用完成Promise、按需求推进和异步取消，保留lemo有界批次而非整分区收集。PostgreSQL 17.4的latch.h、latch.c、pqcomm.c规定先清通知再查状态、FD/latch阻塞及可中断输出；test_shm_mq的worker与SQL场景提供消息/停止交接参照。gRPC v1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的server_callback.h生命周期、ClientContext.TryCancel与ClientCallbackEnd2endTest.CancelRpcBeforeStart支持单RPC取消及完成回调后回收。未运行上游测试；本地测试结果以交付报告解释，不声称已证明集群性能提升。
 
+<a id="result-fetch-followup"></a>
+### 查询结果获取待办
+
+以下两项由前端设计维护，工作线待分配，总览待同步。基于 `1b0f3370` 静态核对，均为 Task，待讨论、未实施、未验收。现有[结果游标合同](../reference/protocols/frontend-master.md#分区结果与结果游标)继续有效，尚无性能对照数据。
+
+<a id="pg-result-prefetch"></a>
+**PG-RESULT-PREFETCH · 评估 PG 单批预取（frontend，证据缺口，L2）**
+
+[Portal](../../modules/frontend/postgres/src/pg/runtime.c) 消费完当前批次才通知 [Session](../../modules/frontend/postgres/src/pg_session.hpp) 请求下一批。多批查询的取数与 PG 转换、发送串行，单批查询没有这段批间等待。先在相同批次限制下对照快慢客户端，分别测量查询成功到首行、完整消费耗时、RPC 次数和峰值内存。
+
+参考 Doris 4.1.3 [ResultReceiverConsumer](https://github.com/apache/doris/blob/4.1.3/fe/fe-core/src/main/java/org/apache/doris/qe/ResultReceiverConsumer.java#L93-L126)，评估当前批接收校验后最多提前请求一批。以明确收益与额外内存、无效读取代价，给出是否调整按需取数合同的结论为完成条件。须覆盖限行挂起、超大行分片、丢回复重放、预取错误交付时点、取消和 EOF，保持单个在途序号。跨分区并行准备可另参考 Spark 4.0.1 [按序发送分区结果](https://github.com/apache/spark/blob/v4.0.1/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/SparkConnectPlanExecution.scala#L164-L230)，不纳入单批预取。
+
+<a id="web-result-preview"></a>
+**WEB-RESULT-PREVIEW · 评估 Web 按需预览（application/console、frontend、query，静态风险，L3）**
+
+[控制台](../../modules/application/console/server.py) 只保留最多 100 行、1 MiB 的预览，但通过 PG 读完全部行并计数。[CSV 下载](../../modules/application/console/resident.py) 按同一查询 ID 从头再读，未重跑 SQL。大结果即使只看预览也要等待全部消费。当前 PG 在末批转换完成后才交接保留租约，提前停止读取可能遗漏后续转换错误或释放下载所需的结果。
+
+由控制台与结果生命周期维护者先明确精确总行数来源、预览成功与后续行错误的关系、游标关闭和租约交接条件。以形成可验收的按需预览方案或明确保留全量消费的理由为完成条件。核验空结果、超预览预算、尾部转换失败、重复下载、断连与过期，按[现有下载用例](../../scripts/test_console_resident.py)对照预览读取量和完整 CSV。
+
+两项均不改变[结果发布与保留](../reference/result-storage.md#result-publication-handoff)。若考虑交互查询在发布前流式返回，须另行讨论已交付行与 Attempt 重试、慢客户端反压和结果重开的取舍。
+
 ## 5. 旁路与范围
 
 普通业务 EXPLAIN 转换/展示但不提交；EXPLAIN ANALYZE 经专属路径远端执行，不调用本地 Executor。SQL PREPARE/EXECUTE 与前向 DECLARE/FETCH/CLOSE 接入 Portal 分派；SCROLL/WITH HOLD、SPI/函数包装、COPY/CTAS 等未支持路径明确拒绝，不退回本地业务扫描或写入。
