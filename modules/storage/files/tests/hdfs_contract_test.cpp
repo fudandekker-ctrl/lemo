@@ -124,14 +124,16 @@ INSTANTIATE_TEST_SUITE_P(StatusValidation,HdfsStatus,testing::Values(
     [](const testing::TestParamInfo<StatusCase> &value){return value.param.name;});
 TEST_F(HdfsContract, MetadataReadVerifiesIdentityBeforeAndAfterExactRange) {
     HdfsReadSession session("http://namenode:9870","warehouse");
-    status_response();status_response();http::responses.push_back({200,"abc"});status_response();
+    status_response();http::responses.push_back({200,"abc"});status_response();
     EXPECT_EQ(session.read_metadata(uri),"abc");
-    EXPECT_EQ(session.stats().status_requests,3u);
+    EXPECT_EQ(session.stats().status_requests,2u);
+    ASSERT_EQ(http::requests.size(), 3u);
+    EXPECT_NE(http::requests[1].url.find("op=OPEN&offset=0&length=3"), std::string::npos);
     EXPECT_EQ(session.stats().range_bytes,3u);
 }
 TEST_F(HdfsContract, MetadataMutationAfterReadRejectsBorrowedBytes) {
     HdfsReadSession session("http://namenode:9870","warehouse");
-    status_response();status_response();http::responses.push_back({200,"abc"});
+    status_response();http::responses.push_back({200,"abc"});
     http::responses.push_back({200,"{\"FileStatus\":{\"type\":\"FILE\",\"length\":3,\"modificationTime\":8,\"fileId\":9}}"});
     EXPECT_THROW(session.read_metadata(uri),std::runtime_error);
 }
@@ -174,13 +176,72 @@ TEST_F(HdfsContract, NativeFilesystemBoundsAndCloseAreCheckedBeforeBackendAccess
 }
 TEST_F(HdfsContract, FingerprintUsesKnownDigestAndCancellationDoesNotEraseCapability) {
     HdfsReadSession session("http://namenode:9870","warehouse");
-    status_response();status_response();http::responses.push_back({200,"abc"});status_response();status_response();
+    status_response();status_response();http::responses.push_back({200,"abc"});status_response();
     unsigned checks=0;const auto receipt=session.fingerprint(uri,3,[&]{++checks;});
     EXPECT_EQ(receipt.sha256,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     EXPECT_EQ(checks,2u);
+    EXPECT_EQ(session.stats().status_requests, 3u); // Registration plus two boundaries.
     struct Stop{};
     EXPECT_THROW(session.fingerprint(uri,3,[]{throw Stop{};}),Stop);
     EXPECT_NO_THROW(session.location(uri,3));
+}
+TEST_F(HdfsContract, EmptyFingerprintVerifiesIdentityWithoutReadingData) {
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    const std::string empty = R"({"FileStatus":{"type":"FILE","length":0,"modificationTime":7,"fileId":9}})";
+    http::responses.push_back({200, empty});
+    http::responses.push_back({200, empty});
+    const auto receipt = session.fingerprint(uri, 0, [] {});
+    EXPECT_EQ(receipt.bytes, 0u);
+    EXPECT_EQ(receipt.sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    EXPECT_EQ(session.stats().status_requests, 2u);
+    EXPECT_EQ(session.stats().range_requests, 0u);
+}
+TEST_F(HdfsContract, FingerprintChecksEachBoundaryOnceAcrossTwoRanges) {
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    constexpr uint64_t chunk = 8 * 1024 * 1024;
+    const std::string identity = R"({"FileStatus":{"type":"FILE","length":8388609,"modificationTime":7,"fileId":9}})";
+    http::responses.push_back({200, identity});
+    session.location(uri, chunk + 1);
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, std::string(chunk, 'a')});
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, "z"});
+    http::responses.push_back({200, identity});
+    unsigned checks = 0;
+    const auto receipt = session.fingerprint(uri, chunk + 1, [&] { ++checks; });
+    EXPECT_EQ(receipt.bytes, chunk + 1);
+    EXPECT_EQ(receipt.sha256, "803f58c4aa79cfc809b39ebba55550f29b50f7e461e8cc5b61882941f834b65e");
+    EXPECT_EQ(checks, 3u);
+    EXPECT_EQ(session.stats().status_requests, 4u);
+    EXPECT_EQ(session.stats().range_requests, 2u);
+    ASSERT_EQ(http::requests.size(), 6u);
+    EXPECT_NE(http::requests[2].url.find("op=OPEN&offset=0&length=8388608"), std::string::npos);
+    EXPECT_NE(http::requests[4].url.find("op=OPEN&offset=8388608&length=1"), std::string::npos);
+}
+TEST_F(HdfsContract, FingerprintRejectsReplacedFileBeforeSecondRange) {
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    const std::string identity = R"({"FileStatus":{"type":"FILE","length":8388609,"modificationTime":7,"fileId":9}})";
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, identity});
+    http::responses.push_back({200, std::string(8 * 1024 * 1024, 'a')});
+    http::responses.push_back({200, R"({"FileStatus":{"type":"FILE","length":8388609,"modificationTime":7,"fileId":10}})"});
+    EXPECT_THROW(session.fingerprint(uri, 8388609, [] {}), std::runtime_error);
+    EXPECT_EQ(session.stats().range_requests, 1u);
+    EXPECT_EQ(session.stats().status_requests, 3u);
+}
+TEST_F(HdfsContract, FingerprintRechecksRegisteredIdentityBeforeReadingAndReturning) {
+    HdfsReadSession session("http://namenode:9870", "warehouse");
+    const std::string changed = R"({"FileStatus":{"type":"FILE","length":3,"modificationTime":8,"fileId":9}})";
+    status_response();
+    session.location(uri, 3);
+    status_response();
+    http::responses.push_back({200, "abc"});
+    http::responses.push_back({200, changed});
+    EXPECT_THROW(session.fingerprint(uri, 3, [] {}), std::runtime_error);
+    http::responses.push_back({200, changed});
+    EXPECT_THROW(session.fingerprint(uri, 3, [] {}), std::runtime_error);
+    EXPECT_EQ(session.stats().range_requests, 1u);
+    EXPECT_EQ(session.stats().status_requests, 4u);
 }
 TEST_F(HdfsContract, SessionDestructionRevokesCapabilitiesInConfiguredEngine) {
     DuckDBExecutor executor((root_/"spill").string());std::string location;

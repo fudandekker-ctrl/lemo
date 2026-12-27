@@ -195,20 +195,16 @@ std::string HdfsReadSession::location(const std::string &uri, std::optional<uint
     }
     return path;
 }
-namespace {
-void read_checked(State &state, const Entry &entry, uint64_t offset, void *buffer, uint64_t bytes) {
-    verify(state, entry);
-    state.reader->read_range(entry.uri, offset, buffer, bytes);
-    verify(state, entry);
-}
-}
 std::string HdfsReadSession::read_metadata(const std::string &uri) {
     validate_hdfs_uri(uri); impl_->state->check();
     Entry entry{uri, impl_->state->reader->stat(uri)};
     if (!entry.status.bytes || entry.status.bytes > 8 * 1024 * 1024)
         throw std::runtime_error("metadata size outside 1..8 MiB");
     std::string data(entry.status.bytes, '\0');
-    read_checked(*impl_->state, entry, 0, data.data(), data.size());
+    // The size lookup above already established the identity for this single range.
+    impl_->state->check();
+    impl_->state->reader->read_range(entry.uri, 0, data.data(), data.size());
+    verify(*impl_->state, entry);
     return data;
 }
 FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t expected_bytes,
@@ -218,13 +214,16 @@ FileFingerprint HdfsReadSession::fingerprint(const std::string &uri, uint64_t ex
     { std::lock_guard<std::mutex> lock(impl_->mutex); entry = impl_->entries.at(path); }
     detail::Sha256 digest;
     std::vector<char> buffer(std::min<uint64_t>(8 * 1024 * 1024, expected_bytes));
-    for (uint64_t offset = 0; offset < expected_bytes;) {
+    // A boundary check covers the preceding range and the next one. The digest
+    // stays private until the final check, including for an empty file.
+    for (uint64_t offset = 0;;) {
         check();
+        verify(*impl_->state, entry);
+        if (offset == expected_bytes) break;
         const auto count = std::min<uint64_t>(buffer.size(), expected_bytes - offset);
-        read_checked(*impl_->state, entry, offset, buffer.data(), count);
+        impl_->state->reader->read_range(entry.uri, offset, buffer.data(), count);
         digest.update(buffer.data(), count); offset += count;
     }
-    check(); verify(*impl_->state, entry);
     return {expected_bytes, detail::finish_hex(digest)};
 }
 }

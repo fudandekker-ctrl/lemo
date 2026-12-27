@@ -52,7 +52,9 @@ Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调
 
 Worker 使用 `StorageScanSession` 准备本地、S3、HDFS 输入并取得进程内读取地址；业务计划仍只保存逻辑 URI。协议判断、httpfs/S3 配置、HDFS 原生文件系统读取能力及其取消处理由 storage 实现负责。片段执行只持有会话生命周期；Task 的输入、Shuffle、输出身份、槽位和 closed/draining 权威不迁移到存储层。此接口是 DuckDB 扫描适配，不是新的 Parquet reader 或通用行编解码层；TableFormat/FileIO 的目录和快照职责保持原有归属。
 
-HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器，不再为每次 FileStatus 编译/执行 SQL，也不新增 JSON 运行时依赖。按固定 DuckDB JSON reader flags 解析；根对象和 FileStatus 对象的重复键（含转义后相同的键）、必需字段、FILE 类型、非负有界整数和可选 fileId 继续严格检查。注册时及 Range 读取前后仍检查长度、mtime 和可用的 fileId；不缓存状态、不减少检查次数。该身份检查不提供内容快照或事务版本锁。
+WebHDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器，不再为每次 FileStatus 编译/执行 SQL，也不新增 JSON 运行时依赖。按固定 DuckDB JSON reader flags 解析；根对象和 FileStatus 对象的重复键（含转义后相同的键）、必需字段、FILE 类型、非负有界整数和可选 fileId 继续严格检查。
+
+DuckDB 扫描仍在注册、打开和每次非空读取前后校验长度、mtime 和可用的 fileId。Iceberg 元数据单次读取用查询长度时取得的身份作为读前基准，读取后再次核对，共 2 次状态查询。Worker 取回 HDFS 查询结果时，`HdfsReadSession::fingerprint` 按最多 8 MiB 分段，同一次摘要计算中，相邻两段共用一次边界校验。除首次注册外，N 段共查询 N + 1 次状态，空文件也核对一次。摘要只在最终校验成功后返回。不同读取操作之间不复用校验结论。该身份检查不提供内容快照或事务版本锁。
 
 每个 WebHdfsReader 会话保留自己的 libcurl GET handle，逐请求 reset 选项并复用连接缓存；同一 reader 的副本共享会话、计数和永久取消标志。handle 同时只允许一个请求，等待会话使用权时也检查取消；独立 reader 不共享连接或取消状态。`status_ns` / `range_ns` 包含等待会话使用权及 GET 的时间，不能直接解释为纯网络耗时。写入请求仍使用各自请求对象。析构在使用者退出后释放 handle；不增加全进程连接池或后台请求。服务器关闭连接时由 libcurl 按既有协议重新连接，仍拒绝短读、越界和不合法重定向。
 
