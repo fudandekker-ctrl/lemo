@@ -493,6 +493,7 @@ def parser():
     result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
     result.add_argument('--worker-count', type=positive, help='Number of Workers to install; defaults to the site configuration')
     result.add_argument('--cleanup-deployment', action='store_true', help='Release the selected installed environment without executing SQL')
+    result.add_argument('--update-deployment', type=Path, help='Replace the package of an idle reusable trace without importing tables')
     result.add_argument('--reuse-deployment', action='store_true',
                         help='Keep the installed trace services and tables for repeated submissions')
     result.add_argument('--submit-only', action='store_true', help='Submit to an existing deployment and leave cleanup to cleanup_deployment.py')
@@ -1412,6 +1413,12 @@ def _main(args):
         return 2
     if args.standalone_host and (args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('--standalone-host is a local host build mode; packaged SQL workflows use common',file=sys.stderr)
+        return 2
+    if args.update_deployment and (not args.deploy_only or not args.nightly_prepared or not args.nightly
+            or args.nightly_pipeline or args.nightly_site or args.worker_count or args.nightly_exclusive
+            or args.nightly_check_tests or args.nightly_cbo_join_reorder or args.duckdb_parquet_diagnostics
+            or args.tpcds_trace or args.tpcds_lemo_once or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('--update-deployment requires install_deploy.py --nightly-prepared and the original deployment settings', file=sys.stderr)
         return 2
     if args.reuse_deployment and not (args.deploy_only and args.tpcds_trace):
         print('--reuse-deployment requires install_deploy.py --tpcds-trace', file=sys.stderr)

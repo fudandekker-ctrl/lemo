@@ -507,6 +507,109 @@ class StageContracts(unittest.TestCase):
         write(directory / 'nightly-config.json', {'mode': 'lemo-single-round'})
         return directory
 
+    def test_package_update_requires_explicit_package_and_existing_trace(self):
+        from run_tests import main
+        for extra in ([], ['--nightly', '--deploy-only'], ['--nightly', '--nightly-prepared', 'pkg'],
+                      ['--nightly', '--deploy-only', '--nightly-prepared', 'pkg', '--worker-count', '1']):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main(['--update-deployment', 'fixture', *extra]), 2)
+                self.assertIn('--update-deployment', errors.getvalue())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-prepared', 'pkg',
+                                        '--update-deployment', str(directory)])
+            with self.assertRaisesRegex(ValueError, 'reusable trace'):
+                stages.install_deploy(root, args)
+
+    def test_package_update_reuses_tables_and_rolls_back_snapshot_change(self):
+        from nightly import trace_update
+        for changed in (False, True):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                directory = self.installed(root)
+                old = ['lemo-nightly-fixture-control']
+                previous = root / 'old'
+                write(directory / 'package-update.json', {'package': 'prior'})
+                saved = read(directory / 'deployment.json')
+                saved.update(package=str(previous), runtime={'workload': old})
+                write(directory / 'deployment.json', saved)
+                config = {'mode': 'lemo-trace', 'reusable_trace': True, 'source_sha256': 'old'}
+                write(directory / 'nightly-config.json', config)
+                write(directory / 'run.json', {'manifest': {'tables': [{'name': 'items'}]}})
+                args = parser().parse_args(['--nightly', '--deploy-only', '--nightly-prepared', 'new',
+                                            '--update-deployment', str(directory)])
+                deployment = Mock(directory=directory, run_id='fixture', base='/fixture', owned=[])
+                def launch(instances, env, prefix):
+                    deployment.owned.append('lemo-nightly-fixture-' + prefix + 'control')
+                    return deployment.owned.copy()
+                deployment.launch_compute.side_effect = launch
+                info = {'State': {'Running': True}, 'Mounts': [
+                    {'Destination': '/work' + suffix, 'Source': '/remote/package' + suffix if suffix else '/fixture'}
+                    for suffix in ('', '/release', '/source')]}
+                inputs = ([('control',)], {}, [], dict(config, source_sha256='new'), {'new': 'hash'}, {'old': 'hash'})
+                before = {'items': 'unchanged'}
+                after = {'items': 'other'} if changed else before
+                with patch.object(stages, 'prepared_input', return_value=(root / 'new', {'remote': '/new'})), \
+                     patch.object(stages, 'Deployment', return_value=deployment), \
+                     patch.object(stages, 'ResourceLease') as lease, patch.object(stages, 'verify_package'), \
+                     patch.object(stages, 'read_container', return_value=info), \
+                     patch.object(trace_update, 'check_inputs', return_value=inputs), \
+                     patch.object(trace_update, 'service', side_effect=[before, None, after, None, before]):
+                    if changed:
+                        with self.assertRaisesRegex(RuntimeError, 'snapshot changed'):
+                            stages.install_deploy(root, args)
+                        self.assertEqual(read(directory / 'deployment.json'), saved)
+                        self.assertEqual(read(directory / 'nightly-config.json'), config)
+                        self.assertEqual(read(directory / 'source-manifest.json'), {'old': 'hash'})
+                        self.assertEqual(read(directory / 'package-update.json'), {'package': 'prior'})
+                        deployment.cleanup.assert_called_once_with()
+                    else:
+                        self.assertEqual(stages.install_deploy(root, args), directory)
+                        result = read(directory / 'deployment.json')
+                        self.assertEqual(result['runtime']['workload'], deployment.owned)
+                        self.assertEqual(result['prepared_base'], '/new')
+                        self.assertEqual(read(directory / 'source-manifest.json'), {'new': 'hash'})
+                        self.assertEqual(read(directory / 'package-update.json')['after'], before)
+                        deployment.cleanup.assert_called_once_with(old)
+                    deployment.install.assert_not_called()
+                    lease.return_value.close.assert_called_once_with(handoff=True)
+                    self.assertTrue(lease.return_value.request['resume'])
+
+    def test_trace_restart_preserves_pg_rpc_timeout_and_storage_backend(self):
+        from nightly.trace_update import service
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            path = directory / 'instances/control/conf/master.conf'
+            path.parent.mkdir(parents=True)
+            write(path, {'environment': {'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000',
+                                         'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND': 'native'}})
+            with patch('nightly_remote.Remote'):
+                deployment = Deployment({'remote_parent': '/fixture'}, directory, 'fixture')
+                deployment.remote.run.return_value = '{}'
+                for control in ('updated-control', 'rollback-control'):
+                    service(deployment, control, 'restart')
+                    args = deployment.remote.run.call_args.args[0]
+                    self.assertEqual(args[3:-4], ['-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
+                                                 '-e', 'LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native'])
+                    self.assertEqual(args[-4:], [control, 'python3', '-', 'restart'])
+
+    def test_package_update_replaces_resident_module_without_pg_init(self):
+        from nightly.trace_services import refresh_module
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            module = root / 'modules/lemo_pg.so'
+            module.parent.mkdir()
+            module.write_bytes(b'old')
+            (root / 'lib').mkdir()
+            (root / 'lib/lemo_pg.so').write_bytes(b'new')
+            (root / 'bootstrapped').touch()
+            write(root / 'frontend.json', {'portal_abi': 2, 'module': str(module)})
+            refresh_module(root, root)
+            self.assertEqual(module.read_bytes(), b'new')
+            self.assertEqual(read(root / 'frontend.json')['module_sha256'], hashlib.sha256(b'new').hexdigest())
+
     def test_pipeline_passes_exact_stage_outputs_and_can_skip_build(self):
         root = Path('/fixture')
         for prepared in (None, Path('/existing')):

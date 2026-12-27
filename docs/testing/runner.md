@@ -768,12 +768,18 @@ python3 scripts/install_deploy.py --nightly-prepared /absolute/PACKAGE --tpcds-t
 # 将下行的路径换成上一步的 Deployment 输出
 DEPLOYMENT=/absolute/DEPLOYMENT
 python3 scripts/submit_tests.py --nightly-deployment "$DEPLOYMENT" --tpcds-trace 64
+# 仅当代码变动时，用 build_package.py 生成新包，再在同一部署上换包
+python3 scripts/install_deploy.py --nightly-prepared /absolute/NEW_PACKAGE --update-deployment "$DEPLOYMENT"
 python3 scripts/submit_tests.py --nightly-deployment "$DEPLOYMENT" --tpcds-trace 39
 # 完成本轮调试后执行一次
 python3 scripts/cleanup_deployment.py --nightly-deployment "$DEPLOYMENT"
 ```
 
-重复提交允许更换 SQL 编号。每次提交完成后状态仍为 `installed`，测试之间服务继续占用原来的资源。启用 Oracle 时，安装阶段额外预留 48 GiB，校验在 SQL 计时结束后执行，每次只回收本次 Oracle 容器。代码更新后须用新包重新部署，已有服务不会自动加载工作区改动。
+重复提交允许更换 SQL 编号。每次提交完成后状态仍为 `installed`，测试之间服务继续占用原来的资源。启用 Oracle 时，安装阶段额外预留 48 GiB，校验在 SQL 计时结束后执行，每次只回收本次 Oracle 容器。已有服务不会自动加载工作区改动。
+
+`--update-deployment` 只接受空闲、状态为 `installed` 的可复用 trace。它沿用原部署目录、资源预约、实例配置、PG 数据目录、metastore 和 warehouse。脚本先核验新包、运行配置、数据与 SQL 清单，再停止旧服务，用新包启动计算服务并更新 PG 的模块副本。它不执行初始化、建表或导入。就绪后逐表比较包含表 ID、元数据位置、版本和快照的描述摘要，在原目录写入 `package-update.json`。每次提交仍保留当时的源码清单。换包需要短暂停机，进程内缓存会丢失。
+
+校验不兼容时不会自动新建部署。新服务未通过验证时尝试恢复原服务，恢复失败或清理中断时保留 `updating` 和资源记录，禁止提交，核对失败报告后可显式清理。需要重置数据或更换数据、资源、构建类型时，使用普通安装流程新建部署。
 
 普通部署安装时固定模式、Worker 数、SQL 选择和基线。需要独占运行资源时，在安装命令上加 `--nightly-exclusive`。打包阶段的独占申请只覆盖打包，执行时无法把共享部署改为独占。执行命令必须选择相同模式，trace 还须按原顺序给出同一组 SQL。更换配置前先释放旧部署，再用匹配的包重新安装。
 

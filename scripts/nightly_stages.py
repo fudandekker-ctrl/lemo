@@ -236,7 +236,43 @@ def verify_package(remote, package, base):
                input=''.join(checksum + '  ' + name + '\n' for name, checksum in expected.items()), timeout=600)
 
 
+def update_deployment(root, args):
+    from nightly.trace_update import replace_package
+    directory = args.update_deployment.resolve()
+    if directory.parent != root / 'runs/nightly':
+        raise ValueError('deployment must belong to this checkout runs/nightly')
+    with deployment_lock(directory):
+        saved = read(directory / 'deployment.json')
+        config = read(directory / 'nightly-config.json')
+        if (saved.get('status') != 'installed' or saved['root'] != str(root)
+                or directory.name != saved['run_id'] or not re.fullmatch(r'[a-zA-Z0-9_-]+', directory.name)
+                or config.get('mode') != 'lemo-trace' or config.get('reusable_trace') is not True):
+            raise ValueError('update requires an installed reusable trace in this checkout')
+        package, state = prepared_input(root, args.nightly_prepared)
+        site = saved['site']
+        deployment = Deployment(site, directory, directory.name)
+        lease = ResourceLease(deployment.remote, site, root, directory.name, False, True, saved['request']['exclusive'])
+        lease.request = dict(saved['request'], resume=True)
+        acquired = False
+        with Progress(directory) as progress:
+            try:
+                progress.update('原地换包：核验新包、原部署配置与托管表')
+                deployment.site = lease.acquire(progress)
+                acquired = True
+                count = replace_package(root, deployment, saved, config, package.resolve(), state, progress)
+            except BaseException as error:
+                progress.update('原地换包失败：' + str(error), terminal=True)
+                raise
+            finally:
+                lease.close(handoff=acquired)
+            progress.update(f'换包完成，{count} 张托管表元数据与快照一致，未重新导入', terminal=True)
+    print('Deployment: ' + str(directory), flush=True)
+    return directory
+
+
 def install_deploy(root, args):
+    if getattr(args, 'update_deployment', None):
+        return update_deployment(root, args)
     site = options(args)
     package, state = prepared_input(root, args.nightly_prepared)
     if state['host'] != site['host']:
@@ -408,7 +444,7 @@ def test_deployment(root, args):
         if args.cleanup_deployment and not (directory / 'deployment.json').exists():
             return cleanup_build(root, args, directory)
         saved = read(directory / 'deployment.json')
-        cleanup_retry = args.cleanup_deployment and saved.get('status') in ('cleanup-failed', 'submitted')
+        cleanup_retry = args.cleanup_deployment and saved.get('status') in ('cleanup-failed', 'submitted', 'updating')
         if saved.get('root') != str(root) or (saved.get('status') != 'installed' and not cleanup_retry):
             raise ValueError('deployment belongs to another checkout or has already been consumed')
         site, run_id = saved['site'], saved['run_id']

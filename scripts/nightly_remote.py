@@ -1054,7 +1054,7 @@ exit "$result"
         self.owned.remove(build)
         print('Nightly isolated build/package prepared; no SQL executed',flush=True)
 
-    def start_compute(self, config, mounts, env, source):
+    def compute_plan(self, config, mounts, env, source):
         site = self.site
         resources = site['resources']
         host = site['host']
@@ -1103,6 +1103,10 @@ exit "$result"
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
                               resources['worker_memory'],
                               [mount for mount in mounts if mount[1] != '/work/dataset'] if source else mounts))
+        return instances, metadata_config, container_env
+
+    def start_compute(self, config, mounts, env, source):
+        instances, metadata_config, container_env = self.compute_plan(config, mounts, env, source)
         for name, role, settings, _, _, _ in instances:
             relative = Path('instances') / name
             local = self.directory / relative / 'conf' / (role + '.conf')
@@ -1119,15 +1123,18 @@ exit "$result"
         write(local,metadata_config)
         self.remote.upload(local,self.base+'/instances/control/conf/metadata.conf')
         self.remote.run(['chmod','644',self.base+'/instances/control/conf/metadata.conf'])
-        return [self.launch(name, site['images']['lemo'],
+        return self.launch_compute(instances, container_env)
+
+    def launch_compute(self, instances, container_env, prefix=''):
+        return [self.launch(prefix + name, self.site['images']['lemo'],
                             ['python3', '/work/release/modules/application/runtime/start_role.py', 'common' if role=='master' else role,
                              '--instance-dir', '/work/instances/' + name],
                             cpus, memory, role_mounts, container_env, 1001)
                 for name, role, _, cpus, memory, role_mounts in instances]
 
-    def install(self,config):
+    def compute_inputs(self,config):
         self.trace = config.get('mode') == 'lemo-trace'
-        s,r,b=self.site,self.site['resources'],self.base
+        s,b=self.site,self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
         if getattr(self, 'prepared_base', None):
             mounts += [(self.prepared_base+'/release','/work/release',True),
@@ -1164,12 +1171,22 @@ exit "$result"
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['LEMO_WORKER_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         validate_environment(env)
+        return mounts, env, source
+
+    @staticmethod
+    def frontend_environment(env):
+        return [arg for key, value in env.items() if key.startswith('LEMO_')
+                for arg in ('-e', f'{key}={value}')]
+
+    def install(self,config):
+        s,r,b=self.site,self.site['resources'],self.base
+        mounts, env, source = self.compute_inputs(config)
         workload=self.start_compute(config,mounts,env,source)
         control=workload[0]
         run=read(self.directory/'run.json')
         run.update(metadata_endpoint=f'{s["host"]}:{s["ports"]["metadata"]}',
                    external_connector='iceberg-static',
-                   external_warehouse=(prefix if source else '/work/dataset/') + 'iceberg')
+                   external_warehouse=(source['prefix'] if source else '/work/dataset/') + 'iceberg')
         write(self.directory/'run.json',run)
         self.remote.upload(self.directory/'run.json',b+'/run.json')
         # The client waits for two registered idle Workers before signalling ready.
@@ -1179,8 +1196,7 @@ exit "$result"
                   'rc=$?; if [ ! -f /work/lemo.ready ] && [ ! -s /work/harness-error ]; then '
                   'echo "lemo client exited before readiness (status $rc), see logs/lemo.log" > /work/harness-error; '
                   'fi; exit "$rc"')
-        self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
-                                 for arg in ('-e',f'{key}={value}')],control,
+        self.docker('exec','-d',*self.frontend_environment(env),control,
                     'sh','-c',client)
         self.wait('lemo.ready', s.get('lemo_ready_timeout_seconds', 180) or None, workload)
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
