@@ -1,7 +1,10 @@
 #include "publication_cleanup_faults.hpp"
 namespace lemo::worker_detail::publication_test {
 ShuffleStagingReservation observe_staging(const std::string &key, ShuffleStagingReservation reservation) {
-    if (faults && key == faults->key) faults->staging = reservation.hold;
+    if (faults && key == faults->key) {
+        faults->staging = reservation.hold;
+        faults->staging_bytes = reservation.bytes;
+    }
     return reservation;
 }
 ResultManifest read_manifest(const std::filesystem::path &path) {

@@ -155,7 +155,7 @@ Hash Aggregate 可消费同一 Task 持有的连续 reducer 区间：实际输�
 
 `OutputTracker` 仍是选中输出的唯一权威。Coordinator 在控制回合从已接纳输出生成不可变 metadata lease：token 绑定查询、Exchange、完整 map 域、每个选中 Attempt/incarnation 和输出内容摘要；每个 Exchange 共享一次。Task 派发只带 token、范围与 metadata endpoint。`Cluster.ShuffleMetadata` 每页最多128块，Worker 以完整 token/范围/cursor 为键保留1 MiB有界派生缓存，按原始 bucket/map 顺序解析。lease 由 Task factory/发送请求持有，注册表只留弱引用；旧读者不会混入新 Attempt。退役、查询取消和 RPC 错误仍被检查，不引入第二份恢复状态。
 
-Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Task 输入槽不展开。空块检查 SHA-256 空证明后不下载；非空块继续走既有有界下载窗口、同机借用和完整内容校验。共享 Broadcast/配对 build 读取在接收端适配已有查询内原子对象缓存，缓存键包含选中快照与范围；不把逐块地址重新塞进派发请求。运行时当前读取集合仍与实际块数成正比，真实输出清单/统计仍可能是 M×R，这不是把所有 Shuffle 元数据降到 O(M+R) 的声明。
+Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Task 输入槽不展开。空块检查 SHA-256 空证明后不下载。同 Worker 优先借用已选块。非广播 `SharedShuffleRead` 的远端块在普通逐文件输入预留后，按解析顺序逐块申请同一 `ShuffleInputStore` 的剩余额度。申请成功的块交给 `ShufflePrefetch`，其余块进入磁盘窗口，只有后者计入私有暂存总量和最大块大小。同一逻辑输入可混用两种介质，每块都须完整校验后才能打开。共享 Broadcast/配对 build 读取沿用查询内原子对象缓存，缓存键包含选中快照与范围。派发请求不展开逐块地址，运行时读取集合仍与实际块数成正比，真实输出清单和统计仍可能是 M×R。
 
 下载失败回传逻辑 input 加实际 producer Attempt、incarnation、端口、bucket 和 snapshot。DAG 根据该 Task 原绑定范围及当前选中输出核对：当前失效输出触发原有 Stage 修复，已进入修复的重复事件合并，旧 Attempt 的迟到失败不能撤销替代输出；恶意或不属于原读取域的身份拒绝。重算沿原 DAG 围栏和整 map Task 重试，不由 metadata 服务选新输出。协议版本和兼容见[计划格式](../../reference/protocols/execution-plan.md)与[传输](../../reference/protocols/transport.md)。
 

@@ -1,6 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "gtest_runner.hpp"
 #include "publication_cleanup_faults.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 
 namespace lemo::worker_detail::publication_test {
 Faults *faults=nullptr;
@@ -261,6 +262,93 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
 
 class WorkerPublicationCleanup : public ::testing::Test {
 protected:
+    enum class Fault { None, WrongDigest, ZeroLength };
+    void shared_remote(const std::string &query, unsigned memory_blocks, Fault fault = Fault::None) {
+        // A fixed map selection over the real metadata RPC. Distinct payloads
+        // make an omitted or duplicated map visible in the output bag.
+        struct Tracker final : wire::Cluster::CallbackService {
+            std::vector<ShuffleBlockMetadata> blocks;
+            grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
+                const wire::ShuffleMetadataRequest *, wire::ShuffleMetadataPage *response) override {
+                response->set_snapshot(blocks.front().identity.snapshot);
+                response->set_total(blocks.size());
+                for (const auto &block : blocks) *response->add_blocks() = protobuf::to_wire(block);
+                auto *reactor = context->DefaultReactor();
+                reactor->Finish(grpc::Status::OK);
+                return reactor;
+            }
+        } tracker;
+        const auto second = root / (query + "-second.parquet");
+        DuckDBExecutor check((root / (query + "-spill")).string());
+        check.query("COPY (SELECT i::BIGINT k FROM range(100) t(i)) TO " + sql_string(second.string()) + " (FORMAT PARQUET)");
+        const auto first_proof = fingerprint_local_file(input);
+        const auto second_proof = fingerprint_local_file(second);
+        const auto total = first_proof.bytes + second_proof.bytes;
+        // In the mixed case either block fits alone, but the pair does not.
+        ASSERT_NE(first_proof.bytes, second_proof.bytes);
+        const auto budget = memory_blocks == 2 ? total : memory_blocks * std::max(first_proof.bytes, second_proof.bytes);
+        const auto directory = root / query;
+        const auto snapshot = std::string(64, 'b');
+        NetworkServer producer({"127.0.0.1", 0}, "127.0.0.1", root / (query + "-source"));
+        producer.add_service(&tracker);
+        producer.start();
+        for (uint32_t map = 0; map < 2; ++map) {
+            const auto key = "selected-" + std::to_string(map);
+            producer.publish(key, map ? second : input);
+            const auto &proof = map ? second_proof : first_proof;
+            tracker.blocks.push_back({{{query, 0, map, 0}, producer.incarnation(), 0, 0, snapshot},
+                {producer.endpoint(), key, map && fault == Fault::ZeroLength ? 0 : proof.bytes, {}, {}, InputOrigin::ExchangeOutput},
+                map && fault == Fault::WrongDigest ? std::string(64, '0') : proof.sha256});
+        }
+        auto task = task_for(query, input);
+        task.spec.inputs = {{{}, 0, {}, true}};
+        task.shuffle_reads = {{0, producer.endpoint(), snapshot, 0, 0, 1, 0, 2, 0, 1}};
+        FaultScope scope;
+        scope.value.key = remote_task_key(task.spec.identity);
+        struct RestoreBudget {
+            ~RestoreBudget() { setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES", "0", 1); }
+        } restore;
+        ASSERT_EQ(setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES",
+                         std::to_string(budget).c_str(), 1), 0);
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", directory);
+        worker.set_cluster_registration(task.registration);
+        worker.start();
+        NetworkClient client(worker.endpoint(), 1000);
+        client.submit(worker.incarnation(), task);
+        const auto status = finished(client, worker, task);
+        const auto expected_staging = memory_blocks == 1 ? second_proof.bytes : total - budget;
+        EXPECT_EQ(scope.value.staging_bytes.load(), expected_staging);
+        EXPECT_TRUE(scope.value.staging.expired());
+        if (fault == Fault::ZeroLength) {
+            ASSERT_EQ(status.state, "failed") << status.detail();
+            EXPECT_NE(status.detail().find("Shuffle block exceeds disk window capacity"), std::string::npos);
+            EXPECT_FALSE(status.failed_input());
+            EXPECT_FALSE(status.result);
+            absent(worker, object(task));
+        } else if (fault == Fault::WrongDigest) {
+            ASSERT_EQ(status.state, "fetch_failed") << status.detail();
+            EXPECT_FALSE(status.result);
+            ASSERT_EQ(status.failed_input(), 0u);
+            ASSERT_TRUE(status.failure->shuffle);
+            const auto &failed = *status.failure->shuffle;
+            EXPECT_EQ(failed.producer.task_id, 1u);
+            EXPECT_EQ(failed.snapshot, snapshot);
+            EXPECT_EQ(failed.incarnation, producer.incarnation());
+            absent(worker, object(task));
+        } else {
+            ASSERT_EQ(status.state, "succeeded") << status.detail();
+            ASSERT_TRUE(status.result);
+            ASSERT_EQ(status.result->outputs.size(), 1u);
+            const auto output = root / (query + ".parquet");
+            client.download(object(task), status.result->outputs.front().bytes, output);
+            const auto actual = "SELECT k FROM read_parquet(" + sql_string(output.string()) + ")";
+            const std::string expected = "(SELECT 42::BIGINT k UNION ALL SELECT i FROM range(100) t(i))";
+            EXPECT_EQ(check.query("(" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
+                                  expected + " EXCEPT ALL " + actual + ")").rows, 0u);
+        }
+        closed(client, worker, query);
+        EXPECT_FALSE(fs::exists(directory / ("session-" + worker.incarnation()) / "tasks" / scope.value.key));
+    }
     inline static const fs::path root = fs::temp_directory_path() / ("lemo-publication-cleanup-" + std::to_string(getpid()));
     inline static const fs::path input = root / "source.parquet";
     static void SetUpTestSuite() {
@@ -277,6 +365,11 @@ protected:
         if (!::testing::UnitTest::GetInstance()->Failed()) fs::remove_all(root);
     }
 };
+TEST_F(WorkerPublicationCleanup, SharedRemoteFitsMemory) { shared_remote("shared-memory", 2); }
+TEST_F(WorkerPublicationCleanup, SharedRemoteMixedMedia) { shared_remote("shared-mixed", 1); }
+TEST_F(WorkerPublicationCleanup, SharedRemoteMemoryDisabled) { shared_remote("shared-disk", 0); }
+TEST_F(WorkerPublicationCleanup, SharedRemoteCorruptSecondMap) { shared_remote("shared-corrupt", 2, Fault::WrongDigest); }
+TEST_F(WorkerPublicationCleanup, SharedRemoteRejectsZeroLength) { shared_remote("shared-zero", 2, Fault::ZeroLength); }
 TEST_F(WorkerPublicationCleanup, PublishesCompleteBatch) { run_case(root, input, "baseline"); }
 TEST_F(WorkerPublicationCleanup, UnwindsInputs) { run_case(root, input, "unwind"); }
 TEST_F(WorkerPublicationCleanup, RejectsFailedFinish) { run_case(root, input, "finish-failure"); }

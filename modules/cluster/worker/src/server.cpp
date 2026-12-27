@@ -5,6 +5,7 @@
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/query_trace.h"
 #include <algorithm>
+#include <deque>
 #include <fstream>
 #include <map>
 #include "lemo/common/async_log.hpp"
@@ -1245,16 +1246,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             std::set<uint32_t> cached_inputs;
             std::vector<BroadcastInputLease> broadcast_leases;
             auto runtime_inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(shuffle_inputs);
-            std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> memory_inputs;
+            std::vector<ShuffleReadRequest> memory_reads, reads;
             const std::weak_ptr<worker_detail::ShuffleTaskInputs> weak_inputs=runtime_inputs;
             const auto check_input=[weak_inputs] {
                 const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
             };
             using SharedRoute = std::pair<uint32_t,ShuffleBlockIdentity>;
             auto shared_routes = std::make_shared<std::map<uint32_t,SharedRoute>>();
-            std::vector<ShuffleReadRequest> shared_reads;
+            std::deque<ShuffleReadRequest> remote_shared;
             std::map<uint32_t,std::vector<uint64_t>> parquet_parts;
-            uint64_t shared_bytes=0,shared_largest=0;
             uint64_t physical_input=spec.inputs.size(),resolved_blocks=0;
             for (const auto &read : entry->execution->request.shuffle_reads) {
                 std::vector<uint32_t> collection;
@@ -1319,10 +1319,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(route.first,message,route.second);
                         };
                         runtime_inputs->add(index,borrowed);
-                    } else {
-                        require(block.file.bytes<=UINT64_MAX-shared_bytes,"shared Shuffle byte count overflow");
-                        shared_bytes+=block.file.bytes;shared_largest=std::max(shared_largest,block.file.bytes);shared_reads.push_back(std::move(request));
-                    }
+                    } else if (!read.broadcast && block.file.bytes && block.file.owner.str() != transport.endpoint().str()) {
+                        remote_shared.push_back(std::move(request));
+                    } else reads.push_back(std::move(request));
                 }
                 runtime_inputs->collection(read.input,std::move(collection));
             }
@@ -1364,22 +1363,48 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                     };
                     runtime_inputs->add(index,block);
-                    memory_inputs.emplace(index,std::move(block));cached_inputs.insert(index);
+                    memory_reads.push_back({index, source, {}, digest->second, std::move(block)});
+                    cached_inputs.insert(index);
                 }
             }
 
             // These buffers already own their Worker memory reservation. Their
             // fetches can overlap object preparation without acquiring disk quota.
-            std::vector<ShuffleReadRequest> memory_reads;
-            for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
-                entry->execution->request.input_sha256.at(item.first),item.second});
             for (auto &read : memory_reads)
                 if (const auto found = entry->execution->request.input_checks.find(read.input); found != entry->execution->request.input_checks.end())
                     read.output_check = found->second;
+            // Keep existing concrete input reservations. A shared physical index
+            // is outside request.files, so retain its resolved source and check.
+            while (!remote_shared.empty()) {
+                check_cancel();
+                auto request = std::move(remote_shared.front());
+                remote_shared.pop_front();
+                auto block = shuffle_inputs->allocate(request.source.bytes);
+                if (!block) {
+                    reads.push_back(std::move(request));
+                    continue;
+                }
+                const auto index = request.input;
+                block->check_cancelled = check_input;
+                block->read_failed = [weak_inputs, route = shared_routes->at(index)](const std::string &message) {
+                    if (auto inputs = weak_inputs.lock()) inputs->record_failure(route.first, message, route.second);
+                };
+                runtime_inputs->add(index, block);
+                request.destination.clear();
+                request.memory = std::move(block);
+                memory_reads.push_back(std::move(request));
+            }
+            std::vector<uint32_t> memory_inputs;
+            memory_inputs.reserve(memory_reads.size());
+            for (const auto &read : memory_reads) memory_inputs.push_back(read.input);
             auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
-            for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
-                auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
-            };
+            for (const auto index : memory_inputs) {
+                runtime_inputs->block(index)->await_ready = [weak = std::weak_ptr<ShufflePrefetch>(memory_prefetch), index] {
+                    auto fetch = weak.lock();
+                    if (!fetch) throw Cancelled();
+                    fetch->wait(index);
+                };
+            }
             {
                 auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
                     [this](const auto &request,const auto &check) {
@@ -1421,8 +1446,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             // Only physical downloads need private staging. Keep zero-byte
             // requests in the list so the disk window still rejects them.
-            std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
-            uint64_t staging_bytes=shared_bytes,largest_block=shared_largest;
+            uint64_t staging_bytes=0,largest_block=0;
+            for (const auto &read : reads) {
+                require(read.source.bytes <= UINT64_MAX - staging_bytes, "shared Shuffle byte count overflow");
+                staging_bytes += read.source.bytes;
+                largest_block = std::max(largest_block, read.source.bytes);
+            }
             for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
                 check_cancel();
                 if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;

@@ -32,6 +32,7 @@ struct Faults {
     std::atomic<unsigned> removals{0}, finishes{0}, successful_finishes{0};
     unsigned fail_finish=0;
     std::weak_ptr<void> staging; // Captured before input cleanup, read after the gate.
+    std::atomic<uint64_t> staging_bytes{0};
     bool matches(const std::filesystem::path &path) const {
         return path.string().find(key)!=std::string::npos;
     }
