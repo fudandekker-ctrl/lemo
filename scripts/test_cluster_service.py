@@ -15,17 +15,18 @@ import grpc
 from grpc_transport import channel, call as typed_call, _messages
 from rpc_fixture import convert,values,query_id,bind_query,label_text
 
-if len(sys.argv) != 5:
-    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity|remote-result|s3-download> <fixture> <metadata-binary-or-extensions>')
+if len(sys.argv) != (6 if sys.argv[2:3] in (['s3-download'], ['remote-result']) else 5):
+    raise ValueError('Usage: test_cluster_service.py <lemo> <scheduler|cli|identity|remote-result|s3-download> <fixture> [membership-fixture-or-extensions] <metadata-binary>')
 binary = Path(sys.argv[1]).resolve()
 mode = sys.argv[2]
 case_fixture = Path(sys.argv[3]).resolve()
-metadata_binary = Path(sys.argv[4]).resolve() if mode != 's3-download' else None
+metadata_binary = Path(sys.argv[-1]).resolve()
 if mode not in ('scheduler', 'cli', 'identity', 'remote-result', 's3-download'):
     raise ValueError(f'Unknown cluster service fixture: {mode}')
 root = Path(tempfile.mkdtemp(prefix=f'cluster-service-{mode}-', dir=Path(__file__).resolve().parents[1]/'runs'))
 children = []
 coordinators = {}
+worker_addresses = {}
 
 def cli(*args,ok=True):
     label=None
@@ -94,8 +95,15 @@ def finish(endpoint,id,expected='succeeded'):
     terminal=wait(lambda: (s if (s:=state(endpoint,id)) in ('succeeded','failed','cancelled') else None))
     assert terminal==expected,cli('cluster-status',endpoint,id)
 
+def fixture_catalog():
+    _, catalog, _ = start([metadata_binary, '127.0.0.1:0', root/'catalog'], root/'metadata', 'metadata')
+    os.environ['LEMO_TEST_CATALOG'] = catalog
+
+
 def worker(coordinator,name):
-    return start([binary,'worker',coordinator,'127.0.0.1:0',root/name,'--worker-heartbeat-interval-ms','250'],root/name,'worker')
+    process, endpoint, log = start([binary,'worker',coordinator,worker_addresses.get(name, '127.0.0.1:0'),root/name,'--worker-heartbeat-interval-ms','250'],root/name,'worker')
+    worker_addresses[name] = endpoint
+    return process, endpoint, log
 
 def stop(proc):
     if proc.poll() is None:
@@ -120,6 +128,8 @@ def verify_s3_download():
                 os.environ.pop(key, None)
             store = boto3.client('s3', endpoint_url=f'http://{host}:{port}')
             store.create_bucket(Bucket='lemo-results')
+            os.environ['LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS'] = '6000'
+            fixture_catalog()
             data, plan = root/'input.parquet', root/'plan.native'
             db.execute(f"COPY (SELECT 1::BIGINT user_id, 2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
             subprocess.run([str(case_fixture), '--query-plan', str(plan)], check=True)
@@ -162,10 +172,8 @@ def verify_remote_result():
     from unittest.mock import patch
     fixture = HdfsFixture(root / 'hdfs')
     data, plan = root / 'first.parquet', root / 'fixture.native'
-    settings = dict(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
-                    LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='fixture',
-                    LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
-                    LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs')
+    from remote_fixture_storage import storage_environment
+    settings = fixture.storage_environment()
     try:
         with patch.dict(os.environ, settings), duckdb.connect() as db:
             for key in ('LEMO_STORAGE_RESULT_MODE', 'LEMO_STORAGE_RESULT_ROOT_URI'):
@@ -173,8 +181,18 @@ def verify_remote_result():
             for path, value in ((data, 7), (root / 'second.parquet', 3)):
                 db.execute(f"COPY (SELECT {value}::BIGINT user_id, 2::BIGINT amount) TO '{path}' (FORMAT PARQUET)")
             subprocess.run([str(case_fixture), '--query-plan', str(plan)], check=True)
+            fixture_catalog()
+            os.environ.update(storage_environment(os.environ))
+            membership, registry, _ = start([sys.argv[4], '127.0.0.1', root/'registry'],
+                                            root/'membership-launcher', 'endpoint')
+            coordinators[registry] = membership
+            probe, _, _ = worker(registry, 'membership-worker')
+            wait(lambda: any(m['state'] == 'alive' for m in members(registry)))
+            stop(probe)
+            stop(membership)
             def launch():
                 master, address, _ = start([case_fixture, root/'master', data], root/'master', 'coordinator')
+                os.environ['LEMO_TEST_MASTER_PORT'] = address.split(':')[-1]
                 node, _, _ = worker(address, 'worker')
                 wait(lambda: any(m['state'] == 'alive' for m in members(address)))
                 return master, address, node
@@ -204,9 +222,20 @@ def verify_remote_result():
             cli('cluster-sql', address, root/'job', *args)
             verify(root/'job'/'result.parquet')
             assert len(list(remote.rglob('*.parquet'))) == 4
+            # Crash both owners. A new boot sweeps only disposable sessions,
+            # preserving the HDFS receipts required for a fresh result cursor.
+            old_sessions = []
+            for role in ('master', 'worker'):
+                base = root / role
+                assert not list(base.glob('session-*'))
+                session, = (base / 'tmp').glob('session-*')
+                old_sessions.append(session)
+                (session / 'abandoned').write_text('old')
             stop(master)
             stop(node)
+            assert all(path.exists() for path in old_sessions)
             master, address, node = launch()
+            assert not any(path.exists() for path in old_sessions)
             bind_query(address, 'reopened', request)
             cli('cluster-result', address, 'reopened', root/'reopened.parquet')
             verify(root/'reopened.parquet')
@@ -234,19 +263,19 @@ def verify_scheduler():
     fixture_query=root/'fixture.native'
     subprocess.run([str(fixture),'--query-plan',str(fixture_query)],check=True)
     fixture_message=convert('decode-plan',fixture_query.read_bytes(),values().NativeQuery)
-    coor,address,_=start([fixture,root/'fixture',data],root/'fixture','coordinator')
+    coor,address,_=start([fixture,root/'fixture',data,'--scheduler'],root/'fixture','coordinator')
     # Existing service paths are never owned by a submitted query or release.
     cli('cluster-release',address,'rpc',ok=False)
-    assert next((root/'fixture').glob('session-*/rpc')).is_dir()
+    assert next((root/'fixture/tmp').glob('session-*/rpc')).is_dir()
     cli('cluster-release',address,'.query-logs',ok=False)
-    assert next((root/'fixture').glob('session-*/.query-logs')).is_dir()
+    assert next((root/'fixture/tmp').glob('session-*/.query-logs')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
     cli('cluster-submit',address,'before-join','--query-native-plan-file',fixture_query,'--query-principal','fast')
     assert state(address,'before-join')=='running'
     w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
     finish(address,'before-join')
-    initial_job=next((root/'fixture').glob('session-*/'+query_id(address,'before-join')))
+    initial_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'before-join')))
     previous=query_id(address,'before-join')
     cli('cluster-submit',address,'new-submission','--query-native-plan-file',fixture_query,'--query-principal','fast')
     assert query_id(address,'new-submission')!=previous
@@ -285,9 +314,9 @@ def verify_scheduler():
     diagnostics=cli('cluster-diagnostics',address)
     assert 'LEMO_RESOURCES 1' in diagnostics,diagnostics
     finish(address,'fifo-first'); finish(address,'fifo-second')
-    first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
-    second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))
-    grants=[json.loads(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
+    first_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'fifo-first')))
+    second_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'fifo-second')))
+    grants=[json.loads(line) for line in (root/'fixture/logs/scheduling.log').read_text().splitlines()]
     # Compare each query's first dispatch per Attempt, allowing inter-query
     # overlap and reselection of the same Attempt after a known non-admission.
     # The controlled taskset_offers case proves Query priority when both queries
@@ -341,7 +370,7 @@ def verify_scheduler():
     # Kill while tasks are in flight; remaining Worker must retry without selecting dead attempts.
     stop(w1)
     finish(address,'parallel-a'); finish(address,'parallel-b')
-    jobs=[next((root/'fixture').glob('session-*/'+query_id(address,label))) for label in ('parallel-a','parallel-b')]
+    jobs=[next((root/'fixture/tmp').glob('session-*/'+query_id(address,label))) for label in ('parallel-a','parallel-b')]
     events=[json.loads(line) for job in jobs for line in (job/'events.log').read_text().splitlines()]
     lost=[e for e in events if e['state']=='lost' and e['worker']==e1]
     assert lost,events
@@ -361,8 +390,9 @@ def verify_scheduler():
             rows=[row for row in rows if row.get('request_id')==request]
             return rows if any(row['event']=='query_released' for row in rows) else None
         return wait(read)
-    for label,job in zip(('parallel-a','parallel-b'),jobs):
+    for label in ('parallel-a', 'parallel-b'):
         cli('cluster-release',address,label)
+    for label,job in zip(('parallel-a','parallel-b'),jobs):
         rows=released_history(label)
         assert not job.exists()
         stages=[row for row in rows if row['event']=='stage_state' and row['state']=='completed']
@@ -412,7 +442,7 @@ def verify_scheduler():
     cli('cluster-drain',address,survivor['id'])
     cli('cluster-submit',address,'after-restart','--query-native-plan-file',fixture_query,'--query-principal','fast')
     finish(address,'after-restart')
-    replacement_job=next((root/'fixture').glob('session-*/'+query_id(address,'after-restart')))
+    replacement_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'after-restart')))
     replacement_events=[json.loads(line) for line in (replacement_job/'events.log').read_text().splitlines()]
     assert replacement_events and all(row['request_id']==query_id(address,'after-restart') and row['worker_id']==old['id'] and
         row['incarnation']==restarted['inc'] and row['registration']==restarted['registration'] for row in replacement_events),replacement_events
@@ -421,9 +451,12 @@ def verify_scheduler():
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
-    healthy_job=next((root/'fixture').glob('session-*/'+query_id(address,'healthy')))
+    healthy_job=next((root/'fixture/tmp').glob('session-*/'+query_id(address,'healthy')))
     cli('cluster-release',address,'healthy')
+    cli('cluster-result',address,'healthy',root/'detached.parquet')
+    assert db.execute("SELECT * FROM read_parquet(?) ORDER BY ALL", [str(root/'detached.parquet')]).fetchall()==[(1,2),(1,2)]
     healthy_history=released_history('healthy')
+    assert any(row['event']=='result_consumer_detached' for row in healthy_history)
     assert any(row['event']=='query_state' and row['state']=='succeeded' and row['finished_ms']>=row['started_ms']
                for row in healthy_history),healthy_history
     cli('cluster-release',address,'healthy',ok=False) # released handles are no longer retained
@@ -734,9 +767,9 @@ def verify_cli():
             assert error.code()==grpc.StatusCode.INVALID_ARGUMENT,error
         else:
             raise AssertionError('metadata accepted as native query')
-    sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
+    sessions=list((root/'pg/tmp').glob('session-*'));assert len(sessions)==1,sessions
     assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
-    failures=list((sessions[0].parent/'logs'/'failures'/'historical-refused').glob('events-tail.log'))
+    failures=list((root/'pg/logs/failures/historical-refused').glob('events-tail.log'))
     assert all(' pending ' not in path.read_text() and ' running ' not in path.read_text() for path in failures),failures
     assert all(member['reserved']==0 for member in members(address))
     plans=[]
@@ -828,7 +861,7 @@ def verify_master_identity():
         cli('cluster-submit', address, label, '--query-native-plan-file', plan, '--query-principal', 'fixture')
         finish(address, label)
         request = query_id(address, label)
-        job = next(workspace.glob(f'session-*/{request}'))
+        job = next((workspace/'tmp').glob(f'session-*/{request}'))
         events = [json.loads(line) for line in (job/'events.log').read_text().splitlines()]
         assert events and all(row['request_id'] == request for row in events), events
         sessions.append({row['master_session'] for row in events})
@@ -849,7 +882,17 @@ def verify_master_identity():
     }
 
 
+storage = None
 try:
+    if mode in ('scheduler', 'cli', 'identity'):
+        from hdfs_fixture import HdfsFixture
+        storage = HdfsFixture(root / 'hdfs')
+        os.environ.update(storage.storage_environment())
+        if mode in ('scheduler', 'cli'):
+            # Both scenarios wait for final reclamation after consumer detach.
+            os.environ['LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS'] = '6000'
+        if mode == 'scheduler':
+            fixture_catalog()
     run = {'s3-download': verify_s3_download, 'remote-result': verify_remote_result, 'scheduler': verify_scheduler, 'cli': verify_cli, 'identity': verify_master_identity}
     evidence = run[mode]()
     evidence.update(root=str(root), physical_multi_host=False)
@@ -857,4 +900,6 @@ try:
     print(json.dumps(evidence, indent=2))
 finally:
     for proc in reversed(children):stop(proc)
+    if storage:
+        storage.close()
     print('evidence='+str(root),flush=True)

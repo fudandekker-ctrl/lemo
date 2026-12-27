@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 from moto.server import ThreadedMotoServer
 from pyiceberg.table import StaticTable
 
+from role_layout_fixture import check_role_layout
 from managed_table_fixture import initialize_parquet_table, describe_table_head
 from spark_sql_cluster_fixture import start, wait_for, close_cluster
 
@@ -36,6 +37,7 @@ def main():
             LEMO_STORAGE_S3_SSL_ENABLED='false', LEMO_STORAGE_S3_URL_STYLE='path',
             LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED='true',
             LEMO_METADATA_WAREHOUSE_URI='s3://lemo-managed/warehouse',
+            LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS='12000', LEMO_QUERY_TRACE_ENABLED='1',
             LEMO_EXTENSION_DIRECTORY=str(extensions))
         client = boto3.client('s3', endpoint_url=endpoint, region_name='us-east-1',
             aws_access_key_id='lemo-test', aws_secret_access_key='lemo-test-secret')
@@ -87,15 +89,16 @@ def main():
                 assert result.returncode == 0, (arguments, result.stdout, result.stderr)
                 return result.stdout.strip()
 
-            warehouse = root / 'metastore'
-            warehouse.mkdir()
-            catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
+            warehouse = root / 'metastore/data'
+            catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse.parent)
+            assert (warehouse / 'catalog.db').is_file()
+            assert (warehouse.parent / 'tmp/warehouse-cache').is_dir()
             command('metadata-namespace', catalog, 'create', 'local', 'default', 'default-namespace')
             master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'master',
                 '--master-metadata-endpoint', catalog, '--master-frontend-role', 'fixture',
-                '--master-managed-namespace', 'business=local.default')
+                '--master-managed-namespace', 'business=local.default', '--query-source-partition-bytes', '1')
             with patch.dict(os.environ, LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='native'):
-                start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker',
+                worker = start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker',
                     '--worker-heartbeat-interval-ms', '250')
             wait_for(lambda: ' alive ' in command('cluster-members', master))
             source = root / 'source.parquet'
@@ -128,11 +131,42 @@ def main():
                 rows = command('frontend', 'spark-sql', '-e',
                     'SELECT count(*),count(k),sum(k) FROM `managed:business:sample`')
             assert rows == '3\t2\t2', rows
+            # The imported object has a single group. It must be probed without splitting.
+            probes = [json.loads(line) for line in (root / 'coordinator-1.log').read_text().splitlines()
+                      if '"event":"managed_row_groups"' in line]
+            assert any(p['attempted_files'] == 1 and p['failed_files'] == p['attached_files'] == 0
+                       for p in probes), probes
+            check_role_layout(warehouse.parent, 'metadata')
+            for role in ('master', 'worker'):
+                check_role_layout(root / role, role)
             result_prefix = '/lemo-managed/warehouse-query-results/'
             with lock:
                 uploads = [path for method, path, _, _ in requests
                            if method == 'PUT' and path.startswith(result_prefix) and path.endswith('.parquet')]
             assert uploads, 'SELECT did not publish a remote result outside the managed warehouse'
+            history, = (warehouse / 'result-journals').glob('master-*/q-*.pb')
+            query_id = history.stem[2:]
+            assert list((warehouse / 'result-journals').glob('worker-*/a-*.pb'))
+            assert not (root / 'master/result-history').exists() and not (root / 'worker/retained-results').exists()
+            assert client.list_objects_v2(Bucket='lemo-managed', Prefix='warehouse-query-results/').get('Contents')
+            for process in reversed(children[1:]):
+                process.kill()
+                process.wait(timeout=10)
+            for role in ('master', 'worker'):
+                (root / role).rename(root / ('retired-' + role))
+            assert master == start(binary, root, children, 'coordinator', 'master', master, root / 'master',
+                '--master-metadata-endpoint', catalog, '--master-frontend-role', 'fixture',
+                '--master-managed-namespace', 'business=local.default', '--query-source-partition-bytes', '1')
+            assert worker == start(binary, root, children, 'worker', 'worker', master, worker, root / 'worker',
+                '--worker-heartbeat-interval-ms', '250')
+            wait_for(lambda: ' alive ' in command('cluster-members', master))
+            command('cluster-result', master, query_id, root / 'reopened.parquet')
+            assert [col[0].as_py() for col in pq.read_table(root / 'reopened.parquet').columns] == [3, 2, 2]
+            for role in ('master', 'worker'):
+                check_role_layout(root / role, role)
+            command('cluster-release', master, query_id)
+            assert history.is_file(), 'consumer release removed retained history before expiry'
+            wait_for(lambda: not history.exists() and not list((warehouse / 'result-journals').glob('worker-*/a-*.pb')))
             wait_for(lambda: not client.list_objects_v2(Bucket='lemo-managed',
                      Prefix='warehouse-query-results/').get('Contents'))
             command('metadata-drop', catalog, 'local.default.sample', 'drop-sample', table_id, head, 'purge')

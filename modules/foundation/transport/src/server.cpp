@@ -55,7 +55,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     fs::path root;
     std::string session = token();
     std::function<uint64_t()> execution_count;
-    std::atomic<bool> stopping{false};
+    std::atomic<bool> stopping{false}, recovering{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
     struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; FileSegmentList segments; std::shared_ptr<const ManagedBuffer> buffer; };
@@ -75,7 +75,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
           lifecycle(options.lifecycle_threads, options.lifecycle_pending_limit),
           heartbeat(options.heartbeat_threads ?
               std::make_unique<WorkPool>(options.heartbeat_threads,options.heartbeat_pending_limit) : nullptr) {
-        fs::create_directories(root / ("session-" + session) / "tasks");
+        fs::create_directories(root);
         (void)Endpoint::parse(advertise + ":1");
         address = {advertise, bind.port};
         bind_ = std::move(bind);
@@ -96,6 +96,10 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context,
         std::function<void()> work,RpcDispatch kind=RpcDispatch::Control) {
         auto *reactor = context->DefaultReactor();
+        if (recovering) {
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "server recovering"});
+            return reactor;
+        }
         if (kind == RpcDispatch::Heartbeat && !heartbeat) {
             reactor->Finish({grpc::StatusCode::INTERNAL,"heartbeat executor not configured"});
             return reactor;
@@ -122,7 +126,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     }
     grpc::ServerUnaryReactor *Health(grpc::CallbackServerContext *context,const wire::Empty *,wire::HealthResponse *response) override {
         auto *reactor=context->DefaultReactor();
-        if(stopping)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
+        if(stopping || recovering)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
         else {++requests;response->set_incarnation(session);reactor->Finish(grpc::Status::OK);}
         return reactor;
     }
@@ -135,7 +139,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
 
     grpc::ServerUnaryReactor *ProcessInfo(grpc::CallbackServerContext *context,const wire::Empty *,wire::ProcessInfoResponse *response) override {
         auto *reactor=context->DefaultReactor();
-        if(stopping)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
+        if(stopping || recovering)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
         else {++requests;response->set_pid(getpid());response->set_incarnation(session);response->set_logging_status(logging_status_json());reactor->Finish(grpc::Status::OK);}
         return reactor;
     }
@@ -368,7 +372,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     };
     grpc::ServerWriteReactor<wire::ArtifactBatchChunk> *DownloadBatch(grpc::CallbackServerContext *,
         const wire::ArtifactBatchRequest *request) override {return new BatchStream(*this,*request);}
-    void start() {
+    void start(const std::function<void()> &recover) {
         require(!stopping && !server, "server already started or stopped");
         grpc::ServerBuilder builder;
         install_rpc_trace(builder);
@@ -382,9 +386,15 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         builder.AddListeningPort(bind_.str(), grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(this);
         for (auto *service : services) builder.RegisterService(service);
+        recovering = bool(recover);
         server = builder.BuildAndStart();
         require(bool(server) && port > 0, "cannot start gRPC server");
         address.port = static_cast<uint16_t>(port);
+        if (recover) {
+            try { recover(); }
+            catch (...) { stop(); join(); throw; }
+            recovering = false;
+        }
         const auto temporary = root / "endpoint.tmp";
         { std::ofstream out(temporary); out << address.str() << ' ' << session << '\n'; }
         fs::rename(temporary, root / "endpoint");
@@ -517,7 +527,7 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
     impl_->artifact_drained = std::move(handler);
 }
-void NetworkServer::start() { start_logging(); impl_->start(); }
+void NetworkServer::start(std::function<void()> recover) { start_logging(); impl_->start(recover); }
 void NetworkServer::stop() { impl_->stop(); }
 void NetworkServer::join() { impl_->join(); }
 void NetworkServer::wait() { impl_->join(); }

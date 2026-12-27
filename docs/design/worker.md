@@ -516,7 +516,7 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 
 依据 Spark v4.0.1 `Executor.reportHeartBeat` 的失败计数/成功清零/达到阈值退出，以及 `CoarseGrainedExecutorBackend.onDisconnected` 的 Driver 断连退出。lemo Worker 是常驻服务，适配为废止执行注册并自动重连，不退出进程；gRPC 无等价的 Driver 连接生命周期事件，主要使用有限截止心跳失败。心跳成功只证明该控制链路响应，不证明调度进度；这不是查询卡住检测。阅读了 `ExecutorSuite` 的心跳接收及 SPARK-34949 关闭时禁止重注册断言，未找到该 Suite 的失败阈值退出专测，未执行本项目或上游测试。
 
-Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、worker.id、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每10秒重试。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 lemo 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
+cluster 下 Worker 的 Task、缓存、spill、结果暂存都位于 `tmp/session-<incarnation>/`。正常停机在所有使用者退出后尝试移除此目录。接入 Catalog 后候选、归档回执和稳定身份由 Catalog 保存，会话内的副本仅用于启动重建。Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每10秒重试。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 lemo 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
 
 Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB轮转文件；日志失败只报告 stderr，不进入执行恢复或阻止回收。
 
@@ -532,9 +532,11 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 ### HDFS 成功结果的持久保留
 
-master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation 和既有已确认结果 key，不接受调用方任意 URI。Worker 将字节数、摘要、期限和稳定身份写入稳定根 `retained-results/`，不从普通 Attempt 恢复计算。原 reaper 执行到期删除与失败重试；保留期限和短期读者租约分别约束新读者与已有读者，只有物理删除及记录删除都成功才归还容量。元信息磁盘 I/O 不持有 Worker 状态锁。重复归档不延长保留期，也不重置活跃读者的短租约；已归档原生候选重启后继续占用原候选额度，持久结果回执在物理删除后移除才释放相应责任。
+接入 Catalog 的 S3 结果也使用下述归档回执与期限，原生 CREATE 意图仅适用于 HDFS。
 
-`hdfs-candidates/` 的意图先于 CREATE，拥有确认先于提供可发布 Buffer；已知候选重启后清理，已归档候选将责任交给持久结果记录。未知 CREATE 保留隔离记录并围栏新的 HDFS 结果写入，不以空额度计数声称未知数据已删除。普通 Shuffle 和 Task 仍使用原临时会话清理；稳定记录不属于旧 session 清理范围。恢复前提与保留时长由[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护。
+master 固定成功结果的期限，`ArchiveResult` 只接受当前 incarnation 和既有已确认结果 key，不接受调用方任意 URI。Worker 将字节数、摘要、期限和稳定身份写入 Catalog 归档记录，不从普通 Attempt 恢复计算。原 reaper 执行到期删除与失败重试；保留期限和短期读者租约分别约束新读者与已有读者，只有物理删除及记录删除都成功才归还容量。元信息磁盘 I/O 不持有 Worker 状态锁。重复归档不延长保留期，也不重置活跃读者的短租约；已归档原生候选重启后继续占用原候选额度，持久结果回执在物理删除后移除才释放相应责任。
+
+Catalog 候选记录中的意图先于 CREATE，拥有确认先于提供可发布 Buffer；已知候选重启后清理，已归档候选将责任交给持久结果记录。未知 CREATE 保留隔离记录并围栏新的 HDFS 结果写入，不以空额度计数声称未知数据已删除。普通 Shuffle 和 Task 仍使用原临时会话清理；稳定记录不属于旧 session 清理范围。恢复前提与保留时长由[部署指南](../guides/deployment/cluster.md#远端结果存储)维护。
 
 <a id="shuffle-prefetch-thread-creation"></a>
 ## 输入准备与执行适配

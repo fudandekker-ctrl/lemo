@@ -34,6 +34,33 @@ protected:
     void create() { committing(context); require_ok(store->InsertTable("analytics", "orders", "/metadata/v1")); }
     CommitContext update(std::string id = "update") { auto next = context; next.operation_id = std::move(id); return next; }
 };
+TEST_F(IcebergStoreUnit, CompactHandoffRequiresExactTerminalStateAndSurvivesRestart) {
+    const std::string digest(64,'a');
+    EXPECT_FALSE(take(store->compact_handoff(context,digest)));
+    committing(context);
+    EXPECT_FALSE(take(store->compact_handoff(context,digest)));
+    EXPECT_FALSE(take(store->handoff_receipt(context.operation_id)));
+    require_ok(store->InsertTable("analytics","orders","/metadata/v1"));
+    auto wrong = context;
+    wrong.payload = "other";
+    EXPECT_FALSE(take(store->compact_handoff(wrong,digest)));
+    EXPECT_TRUE(take(store->compact_handoff(context,digest)));
+    store.reset();
+    store = std::make_unique<SqliteStore>(database,"catalog");
+    require_ok(store->Initialize());
+    EXPECT_TRUE(take(store->compact_handoff(context,digest)));
+    EXPECT_FALSE(take(store->compact_handoff(context,std::string(64,'b'))));
+    const auto receipt = take(store->handoff_receipt(context.operation_id));
+    ASSERT_TRUE(receipt);
+    EXPECT_EQ(receipt->payload,context.payload);
+    EXPECT_EQ(receipt->digest,digest);
+    const auto aborted = update("discarded");
+    preparing(aborted);
+    EXPECT_FALSE(take(store->compact_handoff(aborted,digest)));
+    require_ok(store->abort_write(aborted));
+    EXPECT_TRUE(take(store->compact_handoff(aborted,digest)));
+    EXPECT_EQ(take(store->write_state(aborted)),"aborted");
+}
 TEST_F(IcebergStoreUnit, ReadinessRequiresSchemaBootstrapAndCanBeReopened) {
     const auto fresh = root / "fresh.sqlite"; SqliteStore unready(fresh, "catalog");
     EXPECT_FALSE(unready.Initialize()); require_ok(unready.InitializeSchema()); require_ok(unready.Initialize()); require_ok(unready.Initialize());

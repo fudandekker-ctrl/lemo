@@ -12,7 +12,7 @@
 - 控制节点默认一起启动 Web 控制台。该节点的镜像还须预装控制台使用的 Python `grpcio` 和 `protobuf`（仓库测试使用 1.76.0 和 6.33.0）；`runtime` 在目标镜像中验证模块与包中的生成代码能一起加载。
 - 镜像必须与 Linux 制品架构和运行库兼容。PG 安装、模块、lemo、非 glibc 动态库均进入版本包，包括 `libpq`、DuckDB 及其传递依赖。目标镜像中的加载检查负责发现 glibc/加载器不兼容；不承诺任意 Linux 发行版通用。
 - 默认使用 common：metastore 与 Master 独立进程，Master 只持有 `managed_namespaces` 的目录定位。新集群可以没有业务表；建表与写入走标准内表入口，不把数据文件注册给 Master。
-- 多节点部署必须配置共享 HDFS 仓库，包括使用外置元信息服务的情况。单节点可省略仓库配置，使用内置服务自己的目录。显式指定仓库时，部署器只接受 HDFS URI。模板选用 WebHDFS。改用默认的 libhdfspp 前，请确认制品包含对应 SDK，见[HDFS 指南](../storage/hdfs.md)。
+- 部署器要求所有拓扑配置共享 HDFS 仓库，包括单节点和外置元信息服务。模板选用 WebHDFS。改用默认的 libhdfspp 前，请确认制品包含对应 SDK，见[HDFS 指南](../storage/hdfs.md)。
 
 配置模板：[cluster.json](../../../examples/deployment/cluster.json)。复制到自己的操作目录，替换示例 IP、镜像 ID、CPU、UID、端口和目录。模板全零镜像 ID 仅是占位；不对应真实镜像。`uid` 在镜像中必须解析为 `pg_user`。每套部署使用新的 `name` 和独立的 `root`，不要填写已有测试的名称或目录。
 
@@ -34,7 +34,7 @@
 | Worker 资源 | 每个 `nodes[]` 的 `cpus`、`threads`、`slots`、`memory_bytes`、`container_memory_bytes` | 控制节点也运行 Worker。CPU 集使用目标主机编号，槽位为 1..64，容器内存上限须大于引擎内存预算，均以字节填写 |
 | 控制节点资源 | `control_cpus`、`control_memory_bytes` | Master 与 PG 共用 control 容器。启用的 catalog 和 console 容器也各自使用同一 CPU 集和同样的内存上限。按容器分别计算，CPU 绑定不保证独占 |
 | 目录定位 | `managed_namespaces` | PG schema → Catalog.namespace；PG schema 及 Catalog/namespace 使用小写普通标识符，不重复映射同一 namespace |
-| 共享仓库 | `storage_environment` | 填写 `LEMO_METADATA_WAREHOUSE_URI`、匹配的 HDFS authority、用户和读取端点。结果自动写入[独立的同级目录](cluster.md#local--cluster-存储模式)，清理需要 WebHDFS 端点。可设置同一 authority 的 `LEMO_STORAGE_RESULT_ROOT_URI` 和 `LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND`（native 或 webhdfs）。仅指定 WebHDFS 读取且未提供 RPC 端点时，部署器默认用 WebHDFS 写结果。不接受 S3 或凭据 |
+| 共享仓库 | `storage_environment` | 填写 `LEMO_METADATA_WAREHOUSE_URI`、匹配的 HDFS authority、用户和读取端点。结果自动写入[独立的同级目录](cluster.md#远端结果存储)，清理需要 WebHDFS 端点。可设置同一 authority 的 `LEMO_STORAGE_RESULT_ROOT_URI` 和 `LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND`（native 或 webhdfs）。仅指定 WebHDFS 读取且未提供 RPC 端点时，部署器默认用 WebHDFS 写结果。不接受 S3 或凭据 |
 | 构建位置与固定安装 | `--source`、`--build`、`--pg-deps`、`--duckdb-root` | 在本次 Linux 构建环境中指定；只读复用合格安装，不指向其他活动 checkout 的构建目录 |
 | 制品位置 | `pack --output`、部署时 `--bundle` | 保留本次版本包及打印的 SHA256；输出使用新文件名 |
 
@@ -103,7 +103,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 | preflight | 核对镜像存在、目录归属、端口可绑定；不准备安装、不启动服务 |
 | stage | 新建独立部署目录和所有权标记；按包 SHA256 存入 `releases/`。传输、解包清单与逐文件摘要都核对；同一包已完整存在则复用，不重复传输 |
 | runtime | 在每个目标镜像中短暂运行只读、无网络的检查容器；以实际运行 UID 核对用户、架构、动态库及 PG 安装重定位。所有节点检查成功后，`deploy` 才开始启动 |
-| initialize | 写入角色配置，为 PG 创建数据目录及两份原生配置文件。已有状态目录时拒绝覆盖 |
+| initialize | 写入角色配置，生成 PG 配置，cluster 在 start 时重建数据目录。已有状态目录时拒绝覆盖 |
 | start | 单独调用时先在所有节点运行 `runtime`。启动前检查 `state/.initialized-release` 与包摘要一致。控制节点依次启动已启用的控制台、内置元信息服务、Master、PG 和本机 Worker，再启动其余节点的 Worker。只有内置元信息服务在此阶段等待目录 RPC 就绪 |
 | bind | 初始化 PG 的 Lemo SQL 对象，经元信息接口和 PG 本地 socket [补齐缺失的映射](#每次部署的信息放在哪里) |
 | verify | 在控制节点检查目录 RPC，等待成员数等于节点数且全部为 `alive`。通过 PG 本地 socket 和已启用的 TCP 连接执行 `SELECT 1`，再用 Spark SQL 执行 `SELECT count(*) FROM range(3)` 并要求返回 3。其余节点执行 `worker-stats`。这些检查不读取业务表 |
@@ -113,22 +113,41 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 
 `cluster.json` 管理整套部署。`initialize` 在每台节点的 `state/` 下生成 Worker 配置，其余配置只在控制节点生成。外置元信息服务和已禁用的控制台不生成对应实例文件。
 
-| 进程 | 相对于 `state/` 的配置文件 |
-|---|---|
-| Master | `instances/master/conf/master.conf` |
-| Worker | `instances/worker/conf/worker.conf` |
-| 元信息 | `instances/metadata/conf/metadata.conf` |
-| Web | `instances/console/conf/console.conf` |
-| PostgreSQL | `frontend/data/postgresql.conf`、`frontend/data/pg_hba.conf` |
+### cluster 的本地目录与清理
+
+配置远端仓库并接入 Catalog 时，脚本将每个角色的实例根放在 `state/instances/<角色>/`。直接启动时使用传给该进程的实例根。四个目录按需创建，空目录可以不存在。每台 Worker 有自己的实例，外置 Catalog 在它所在的机器上管理自己的目录。
+
+| 目录 | 用途 | 生命周期 |
+|---|---|---|
+| `conf/` | 各角色自己的 `<角色>.conf`。PG 使用 `frontend.json` 和权限为 0600 的 `pg-password` | 持久保存，受控更新和备份 |
+| `logs/` | 运行日志与诊断历史 | 轮转或定期删除，恢复不依赖日志 |
+| `tmp/` | 进程锁、启动快照、端点、会话及临时计算 | 运行时由所有者回收，停止该实例的全部进程后可整体丢弃 |
+| `data/` | 仅 Catalog 使用，保存需要跨重启恢复的业务元信息 | 整体备份和恢复，禁止按目录年龄删除 |
+
+| 进程及实例名 | 本地内容 | 回收规则 |
+|---|---|---|
+| Catalog `metadata` | `data/catalog.db` 及 SQLite 配套文件、`warehouse.txt`、事务和上传恢复材料、`read-scopes/`、`write-handoffs/`、`result-journals/`、`frontend/`，以及同盘互斥的 `service.lock` | 读保护释放后撤销。归档结果默认保留 8 小时，过期后等读者排空和远端删除确认。终态写交接文件满 24 小时后分批压缩为回执。未决操作、权限和当前投影不按时间删除 |
+| Catalog 缓存 | `tmp/warehouse-cache/`、`tmp/maintenance-cache/`、`tmp/endpoint` | 启动清理已知旧缓存，约每 30 秒清理空闲满 10 分钟的条目，合计超过 256 MiB 时先淘汰最久未使用的可释放文件。跳过在用文件 |
+| Master `master` | `tmp/session-*/` 中的查询工作区、`tmp/coordinator.lock`，自动合并子进程共用实例根 | 查询退役时清理，重启清旧会话。调度和查询历史日志分别按 8、32 MiB 轮转 |
+| Worker `worker` | `tmp/session-*/` 中的 Task、Shuffle、spill、缓存、上传暂存、在线配置和恢复索引，另有 `tmp/worker.lock`、`tmp/endpoint` | 上传确认后释放独立暂存，原输出随 Task 和读者退役。重启清旧会话，失败重试。`logs/worker.log` 按 8 MiB 轮转 |
+| PG `frontend` | `tmp/data/` 是临时 PGDATA，另有 `tmp/modules/`、`tmp/.lemo-pg-staging/`、`tmp/socket/`、管理锁和初始化标记 | 正常停机回收 PGDATA 和模块，异常退出后启动重建。启动日志保留当前和前一份。运行日志每小时或约 8 MiB 轮转，约每 10 秒清理满 24 小时或超出最近 23 份的已关闭日志，保护当前文件 |
+| Web `console` | `tmp/resident-*/` 会话工作区、`tmp/console-deployment.json` 部署状态 | 作业默认保留一小时，30 秒巡检，跳过持锁会话。部署器更新状态文件 |
+
+角色启动器覆盖 `tmp/<角色>.startup.json`。Master、Worker 和 Catalog 的短期文件适配器使用 `tmp/lemo-io-XXXXXX/`，包括外部表描述和自动合并子进程的临时文件。正常退出清理本进程目录，下次启动只回收带归属标记且能取得独占锁的旧目录，跳过未知文件和符号链接。锁文件可跨重启复用，不能在运行时删除。容器标准输出由 Docker 每份 20 MiB 轮转，保留两份。部署根的 `deployment.json`、`state/.initialized-release` 记录制品和部署关系，独立于实例运行数据。
+
+### 新部署与换盘
+
+仅支持新布局，不读取或导入旧部署的本地状态。
+集群换盘时保留每个进程的 `conf/` 和 Catalog 的 `data/`，恢复匹配制品和部署标记。先启动 Catalog、Master，再启动 Worker、PG 和 Web。未确认的远端操作按[结果交接](../../reference/result-storage.md#期限与恢复交接)和[写入恢复](../tables/internal.md#持久化原子提交与恢复)对账。
 
 各角色的 `.conf` 使用 JSON。[角色启动器](../../../modules/application/runtime/start_role.py)将 Master 和 Worker 的 `options` 转成命令行参数，例如 Worker 的 `"--worker-heartbeat-interval-ms": 5000`。支持重复的选项可使用数组。不能重复设置角色字段已经生成的选项。
 
-部署器把 `storage_environment` 写入 Master 和 Worker 的 `environment`，内置元信息服务只接收去掉结果根及结果写入后端的配置。[Worker](worker.md) 的槽位、线程和引擎内存由专用字段生成，不要在 `environment` 重复填写。已有在线配置记录时，重启按 [Worker 恢复规则](worker.md#资源策略与在线管理)决定生效值。其他字段和覆盖范围见[实例配置](../../reference/configuration.md#实例文件与部署描述)。
+部署器把 `storage_environment` 写入 Master 和 Worker 的 `environment`，内置元信息服务只接收去掉结果根及结果写入后端的配置。[Worker](worker.md) 的槽位、线程和引擎内存由专用字段生成，不要在 `environment` 重复填写。在线调整仅在本次运行生效，重启重新读取实例配置。其他字段和覆盖范围见[实例配置](../../reference/configuration.md#实例文件与部署描述)。
 
-容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。单独重启 control 容器后，还需在该容器内启动 PG。按[PG 启动入口](../../../modules/frontend/postgres/runtime/pg_frontend.py)执行以下命令，只启动服务，跳过 SQL 初始化。首次部署由 `deploy` 处理启动和后续绑定。
+容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。单独重启 control 容器后，还需在该容器内启动 PG。使用以下命令完成启动和恢复。
 
 ```sh
-python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/frontend --frontend-pg-runtime-only-enabled
+python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/instances/frontend
 ```
 
 查看状态：
@@ -140,12 +159,12 @@ python3 modules/application/deployment/deploy_cluster.py status \
 
 新部署的 PG 默认监听 `control:pg_port`，允许同子网客户端直接通过 TCP 和 SCRAM 密码认证连接。跨子网来源可用 `pg_client_networks` 明确配置。PG 同时保留 Unix socket 和 peer 认证，供控制台和本地绑定操作使用。初始化密码在所属 state 目录随机生成，脚本不输出密码。控制容器的非 root 用户必须与 PG 用户同名。已有部署可继续用 `verify` 检查原有监听方式。
 
-控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务，PG 本地绑定由 metastore 的表描述生成。部署阶段和失败节点记录在 `state/console-deployment.json`。
+控制台就绪时会打印 Web 地址和 SSH 转发命令。完整 `deploy` 验收后，输出末尾同时列出 PG 内网地址和 Web 访问方式。按打印的命令建立 SSH 转发，再在浏览器打开 `http://127.0.0.1:18765/`（使用实际配置端口）。转发两端使用相同端口，以通过控制台的 Host 校验。集群和执行视图通过 Master 的只读接口取数。表页读取元信息服务，PG 本地绑定由 metastore 的表描述生成。部署阶段和失败节点记录在 cluster 的 `state/instances/console/tmp/console-deployment.json` 或 local 的 `state/console-deployment.json`。
 
 ## 重复运行、更新与失败
 
 版本目录不可原地覆盖；同一包的 `stage` 可以重复运行并校验复用，`status`/`verify` 可重复执行。完整 `deploy` 不是原地升级命令：已有服务占用端口时 preflight 拒绝，已有 state 时 initialize 拒绝，已有角色容器时 start 拒绝。更新使用新的名称、目录和空闲端口，复用已准备的依赖和数据；旧部署继续保留。
 
-脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动或验收失败时保留已启动的控制台和其他资源，并退出非零。控制台已启动且阶段进度写入成功时，可查看 `state/console-deployment.json` 中的阶段和节点。`preflight`、`stage`、`runtime`、`initialize` 或 `bind` 的失败不保证出现在该文件中。结合命令输出，用 `status` 或 `docker logs lemo-<name>-console` 等检查对应容器。PG 初始化中途失败仍保留 state，应排查或改用新部署目录。
+脚本不自动停止、删除容器或清理目录，也不切换业务流量。出现部分启动或验收失败时保留已启动的控制台和其他资源，并退出非零。控制台已启动且阶段进度写入成功时，可查看对应部署状态文件中的阶段和节点。`preflight`、`stage`、`runtime`、`initialize` 或 `bind` 的失败不保证出现在该文件中。结合命令输出，用 `status` 或 `docker logs lemo-<name>-console` 等检查对应容器。PG 初始化中途失败仍保留 state，应排查或改用新部署目录。
 
 这些检查是部署验收，不替代引擎回归、TPC-DS 正确性验证、负载测试或生产容量证明。首次真实目标机部署仍需独立验收；本脚本的本地契约测试不等于已在三机运行通过。

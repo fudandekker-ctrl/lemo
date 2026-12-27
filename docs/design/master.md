@@ -285,13 +285,13 @@ Worker 两条元信息入口共用原读者/文件检查：锁内核对成功回
 
 发布、读取、取消与原生客户端适配细节见[结果存储参考](../reference/result-storage.md)，本节维护状态权威与生命周期合同。
 
-local 模式下，SubmitCursorPlan 保留生产 Worker 的本地文件，SubmitPlan 由 Master 合并本地文件。cluster 模式下，游标和显式文件提交均由生产 Worker 将结果分区写入 S3/HDFS，确认后按独立结果租约交付。两种模式统一由 Master 通过结果游标交付，单文件由客户端按需导出。模式只选择结果位置，来源仍由固定文件绑定决定，不自动迁移输入或禁止混合来源。配置和运维边界由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护；不迁移 Shuffle、broadcast 或 DuckDB spill，不改变业务表提交权威。
+SubmitCursorPlan 和 SubmitPlan 的用户查询均由生产 Worker 将结果分区写入 S3/HDFS，确认后按独立结果租约交付。客户端从 Master 游标按序读取，可在客户端导出单文件。
 
-HDFS 的 RemotePartitions 成功结果（含显式文件提交）由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
+S3/HDFS 的 RemotePartitions 成功结果（含显式文件提交）由 master 固定保留期限，默认 8 小时，与短期消费租约分开。关闭 Portal、断线或释放消费句柄不提前删除已归档数据；期限不因读取或重启延长。到期停止新读者，仍有有效消费租约的读者可排空，再由原 Worker reaper 删除。失败、取消及未提交的归档交接尽快回收；删除失败保留责任和额度。
 
-master 在稳定服务根 `result-history/` 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志；Worker 在稳定根 `retained-results/` 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的新地址/代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
+接入 Catalog 时，Master 在 Catalog 保存结果 Schema、顺序、指纹、期限、稳定 Worker 身份及提交标志。Worker 在 Catalog 保存确认文件的恢复记录。元信息有版本、SHA256、原子替换及文件/目录 fsync。master 先持久化 pending 清单，再确认各 Worker 归档，最后提交清单后才报告 SQL 成功；重启遇到 pending 清单不重跑 SQL、不返回成功，按原文件身份撤销交接。读取通过已安装成员关系查找同一稳定 Worker 的当前代次，旧 incarnation 请求仍被拒绝。普通 Task/Shuffle 不恢复，也不把新 Worker 误认为原所有者。
 
-成功结果记录与数据删除相互独立：Worker 未确认物理删除时，master 保留目录记录重试；Worker 在远端文件及持久记录删除之前不归还结果额度。HDFS 原生候选另有 CREATE 前意图记录，重启后已确认拥有的未选中文件继续删除；未知 CREATE 仍隔离保留，禁止猜测归属删除或宣称已收回容量。具体职责和边界见[Worker 设计](worker.md)及[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)。
+成功结果记录与数据删除相互独立：Worker 未确认物理删除时，master 保留目录记录重试；Worker 在远端文件及持久记录删除之前不归还结果额度。HDFS 原生候选另有 CREATE 前意图记录，重启后已确认拥有的未选中文件继续删除；未知 CREATE 仍隔离保留，禁止猜测归属删除或宣称已收回容量。具体职责和边界见[Worker 设计](worker.md)及[部署指南](../guides/deployment/cluster.md#远端结果存储)。
 
 ArchiveResult 的 Busy 重试只针对Worker明确返回的 RESOURCE_EXHAUSTED，不重发给NameNode。客户端本地Control额度耗尽时按实际permit释放事件等待，不发送RPC；等待不持有额度，取消与原截止时间均可退出。远端Busy由同进程中同endpoint/incarnation的调用共享冷却窗口：按20/40/80/160/250ms上界的半区间随机退避，最多12次实际尝试，沿原总截止时间；冷却后只放一个真实请求试探，成功再恢复正常并发，较早在途成功不能抹去较新的Busy。健康路径不新增等待；注册代次更换仍由Worker原围栏处理，新incarnation不继承旧冷却。进程内最多1024个peer状态、每peer128个归档调用，超限在发送前拒绝。此机制不改服务端接纳、Task并发、原资源计费或持久化次序。
 
@@ -299,11 +299,11 @@ ArchiveResult 的 Busy 重试只针对Worker明确返回的 RESOURCE_EXHAUSTED�
 
 退避依据固定Hadoop3.3.6 `rel/release-3.3.6` 的 `RetryPolicies.ExponentialBackoffRetry`、`calculateExponentialTime`：采用有界次数、指数增长和随机退避；适配为本项目ArchiveResult专用共享冷却和原总截止时间，抖动取上界的[0.5,1]，未复制Hadoop的[0.5,1.5]或通用RPC重试代理。未执行上游测试；本地协议夹具不等于多节点HDFS验收。
 
-恢复要求保留 master/Worker 的稳定根及 `worker.id`，启动时使用同一 HDFS 结果前缀；不是 master HA、磁盘丢失恢复、在途 SQL 恢复或跨部署接管。S3 和 local继续原租约合同，不能将 HDFS 的已归档结果能力推广到这些路径。`QueryResultDelivery::LocalFile/RemotePartitions` 与存储位置仍分别表达。
+接入 Catalog 的 cluster 保留 Catalog、相同公布地址、归档前缀和角色配置即可更换 Master 和 Worker 本地盘。只允许一个活跃部署，不提供 HA、跨部署接管和在途 SQL 恢复。
 
-#### 模式隔离的剩余范围
+#### 来源与结果
 
-local 面向本地输入及单机使用，cluster 面向远端输入；当前入口仍按实际固定来源绑定，不自动迁移数据或禁止混合来源。此处只完成 HDFS 远端成功结果的保留与重启恢复，不将测试/调试入口改造成新的输入准入策略。来源与结果配置由[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)维护。结果发布前短期租约 RPC 仍见[结果保留记录](#remote-result-prepublication-rpcs)。
+输入按固定来源绑定。结果根的配置与权限见[远端结果存储](../guides/deployment/cluster.md#远端结果存储)。
 
 ### QueryService 与 Coordinator 的执行终态交接
 
@@ -766,7 +766,7 @@ Worker 结果 RPC 客户端将受检的解码批次以独占可修改对象交�
 
 开启既有 `LEMO_QUERY_TRACE_ENABLED` 时，`startup_timing` 的 `stage.*` 阶段记录输出收敛、提交物化、完成回调、下阶段准备、Task factory、提交及 scheduler poll；包含 query，分区阶段另含 stage。区间由 steady clock 计时，嵌套/并发区间不能相加；poll 包含正常等待，不直接代表 Master CPU 开销。不开启时不产生这些事件，不改变推进或恢复规则。
 
-每次启动在取得根目录进程独占锁后回收旧的 `session-<32位十六进制身份>` 目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。
+cluster 使用 `tmp/session-<32位小写十六进制身份>`，local 沿用根下的会话目录。cluster 正常停机在查询和 RPC 排空后、释放进程锁前清理本次会话。每次启动在取得根目录进程独占锁后回收旧会话，cluster 同时处理旧版根下的生成目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。
 
 ## 观测与执行裁决
 

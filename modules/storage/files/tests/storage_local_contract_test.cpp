@@ -36,21 +36,20 @@ TEST_P(StorageRoot, ResultStorageModeHasExplicitRootContract) {
     else EXPECT_THROW(query_result_storage_root(),std::invalid_argument);
 }
 INSTANTIATE_TEST_SUITE_P(ResultRoots,StorageRoot,testing::Values(
-    RootCase{"DefaultLocal",{}, {},""},RootCase{"ExplicitLocal","local",{},""},
-    RootCase{"LocalRejectsRoot","local","s3://bucket/key",{}},RootCase{"UnknownMode","remote",{},{}},
-    RootCase{"ClusterRequiresRoot","cluster",{},{}},RootCase{"ClusterS3","cluster","s3://bucket/results/","s3://bucket/results"},
-    RootCase{"ClusterHdfs","cluster","hdfs://host/results","hdfs://host/results"},
+    RootCase{"MissingWarehouse",{}, {},{}},RootCase{"RetiredLocal","local",{},{}},
+    RootCase{"RejectModeOverride","local","s3://bucket/key",{}},RootCase{"UnknownMode","remote",{},{}},
+    RootCase{"RetiredCluster","cluster",{},{},"s3://bucket/wh"},
     RootCase{"ImplicitHdfs",{},{},"hdfs://host/wh-query-results","hdfs://host/wh"},
     RootCase{"ImplicitS3",{},{},"s3://bucket/base/wh-query-results","s3://bucket/base/wh"},
     RootCase{"ExplicitRoot",{},"s3://bucket/results/","s3://bucket/results","s3://bucket/wh"},
-    RootCase{"RootOnly",{},"hdfs://host/results","hdfs://host/results"},
-    RootCase{"LocalWarehouse",{},{},"","/data/warehouse"},
-    RootCase{"ExplicitLocalOverridesWarehouse","local",{},"","hdfs://host/wh"},
+    RootCase{"RootOnly",{},"hdfs://host/results",{}},
+    RootCase{"LocalWarehouse",{},{},{},"/data/warehouse"},
+    RootCase{"RejectLocalOverride","local",{},{},"hdfs://host/wh"},
     RootCase{"RejectNested",{},"hdfs://host/wh/results",{},"hdfs://host/wh"},
     RootCase{"RejectAncestor",{},"s3://bucket/data",{},"s3://bucket/data/wh"},
     RootCase{"RejectEqual",{},"hdfs://host/wh/",{},"hdfs://host/wh"},
     RootCase{"RejectInvalidOverride",{},"/",{},"hdfs://host/wh"},
-    RootCase{"ClusterRejectsFile","cluster","file:///tmp/results",{}}),
+    RootCase{"RejectFileResult",{},"file:///tmp/results",{},"s3://bucket/wh"}),
     [](const testing::TestParamInfo<RootCase> &value){return value.param.name;});
 class LocalMetadata : public Directory,public testing::WithParamInterface<size_t> {};
 TEST_P(LocalMetadata, MetadataByteBudgetIsExactAndBinarySafe) {

@@ -1,3 +1,4 @@
+#include "read_scope_peer.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/query/native_job.hpp"
@@ -8,6 +9,7 @@
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -37,13 +39,13 @@ template<class Predicate> void eventually(Predicate ready, const char *message) 
 }
 // The peer applies the durable outcome before optionally withholding its reply.
 // Losing that reply must retain the journal and replay the original outcome.
-class Peer final : public wire::Metadata::Service {
+class Peer final : public lemo::test::ReadScopePeer {
 public:
     std::mutex mutex;
     std::condition_variable changed;
     std::set<std::string> held, fail_once, held_begins;
     std::map<std::string, unsigned> begins;
-    unsigned cancelled_begins = 0;
+    unsigned cancelled_begins = 0, cancelled_intents = 0;
     std::map<std::string, std::string> identities, states;
     std::map<std::string, unsigned> calls, active_ids;
     unsigned active = 0, maximum = 0;
@@ -105,6 +107,10 @@ public:
         std::unique_lock<std::mutex> lock(mutex);
         const auto &name = request.table().name();
         const auto &id = request.transaction_id();
+        if (!states.count(id) && desired == "aborted") {
+            ++cancelled_intents;
+            return grpc::Status::OK;
+        }
         ++calls[name]; ++active;
         maximum = std::max(maximum, active);
         duplicate = duplicate || ++active_ids[id] > 1;
@@ -143,22 +149,41 @@ fs::path only_journal(const fs::path &root) {
     return path;
 }
 void check_end(const fs::path &path, int expected, bool drained) {
-    std::istringstream input(durable_metadata::read(path));
-    std::string tag, id, endpoint, query;
-    int version, desired;
-    bool local;
-    check(bool(input >> tag >> version >> std::quoted(id) >> std::quoted(endpoint) >> std::quoted(query)
-        >> desired >> local) && tag == "LEMO_READ_SCOPE" && version == 4 && query == "end" &&
-        desired == expected && local == drained, "unexpected durable read outcome or local drain");
+    wire::ReadScopeSnapshot snapshot;
+    check(snapshot.ParseFromString(durable_metadata::read(path)) && snapshot.query() == "end" &&
+          snapshot.desired() == expected && snapshot.local_drained() == drained,
+          "unexpected durable read outcome or local drain");
+}
+void dispatch_requires_confirmed_participant(const fs::path &root) {
+    Peer peer;
+    peer.open_journal(root.parent_path() / "dispatch-catalog");
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) {}, "127.0.0.1:9000");
+    auto scope = read(manager, "dispatch");
+    scope->execution_started();
+    SchedulingWorker worker;
+    worker.endpoint = {"127.0.0.1", 1};
+    worker.incarnation = "original";
+    peer.block_participants = true;
+    for (int i = 0; i < 2; ++i) {
+        bool rejected = false;
+        try { scope->before_dispatch(worker); } catch (const std::exception &) { rejected = true; }
+        check(rejected && !peer.recorded, "unconfirmed participant admitted on repeated dispatch");
+    }
+    peer.block_participants = false;
+    scope->before_dispatch(worker);
+    check(peer.recorded && !fs::exists(root), "missing Catalog participant or unexpected local journal");
+    manager.stop();
 }
 void end_recovery(const fs::path &root, bool finished) {
     Peer peer;
+    peer.open_journal(root);
     SchedulingWorker worker;
     worker.endpoint = {"127.0.0.1", 1};
     worker.incarnation = "original";
     {
-        MetadataReadManager manager(peer.endpoint, root);
-        manager.activate([](const auto &, const auto &, auto) {}); // No remote proof before restart.
+        MetadataReadManager manager(peer.endpoint);
+        manager.activate([](const auto &, const auto &, auto) {}, "127.0.0.1:9000"); // No remote proof before restart.
         auto scope = read(manager, "end");
         scope->execution_started();
         scope->before_dispatch(worker);
@@ -173,12 +198,12 @@ void end_recovery(const fs::path &root, bool finished) {
     }
     std::promise<std::function<void()>> proof;
     auto ready = proof.get_future();
-    MetadataReadManager recovered(peer.endpoint, root);
+    MetadataReadManager recovered(peer.endpoint);
     recovered.activate([&](const auto &target, const auto &query, auto confirm) {
         check(query == "end" && target.endpoint.str() == worker.endpoint.str() &&
             target.incarnation == worker.incarnation, "recovery changed the participant");
         proof.set_value(std::move(confirm));
-    });
+    }, "127.0.0.1:9000");
     check(ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
         "recovery did not request the original Worker proof");
     check(!recovered.query_drained("end") && peer.count("end") == 0, "recovery bypassed Worker proof");
@@ -192,8 +217,9 @@ void end_recovery(const fs::path &root, bool finished) {
 }
 void end_retry(const fs::path &root) {
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     auto scope = read(manager, "end");
     scope->execution_started();
     const auto path = only_journal(root);
@@ -215,8 +241,9 @@ void end_retry(const fs::path &root) {
 }
 void end_reentry(const fs::path &root) {
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     auto scope = read(manager, "end");
     scope->execution_started();
     scope->local_drained();
@@ -233,8 +260,9 @@ void end_reentry(const fs::path &root) {
 }
 void first_intent_persistence(const fs::path &root) {
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     auto empty = manager.create();
     auto scope = manager.create();
     auto failed = manager.create();
@@ -248,16 +276,17 @@ void first_intent_persistence(const fs::path &root) {
     std::ofstream(root).close();
     const auto blocked = [&](const auto &target) {
         try { target->acquire({"local", "default", "first"}, 7, "fixed-table"); }
-        catch (const fs::filesystem_error &error) { return error.path1() == root; }
+        catch (const std::exception &error) { return std::string(error.what()).find("unavailable") != std::string::npos || std::string(error.what()).find(root.string()) != std::string::npos; }
         return false;
     };
-    check(blocked(failed) && blocked(scope), "first intent did not report the blocked journal directory");
+    check(blocked(failed), "first intent did not report the blocked Catalog");
     failed->finish(false);
     std::weak_ptr<MetadataReadScope> retired = failed;
     failed.reset();
-    eventually([&] { return retired.expired(); }, "failed first save retained an empty scope while storage was blocked");
+    check(!retired.expired(), "unconfirmed Catalog write was forgotten");
     fs::remove(root);
     fs::rename(parked, root);
+    eventually([&] { return retired.expired(); }, "unconfirmed read intent did not drain after recovery");
     {
         std::lock_guard<std::mutex> guard(peer.mutex);
         check(peer.begins.empty(), "failed first save sent a read RPC");
@@ -276,22 +305,23 @@ void first_intent_persistence(const fs::path &root) {
         "empty or retried scope did not drain");
     manager.stop();
     std::lock_guard<std::mutex> guard(peer.mutex);
-    check(peer.states.size() == 1 && peer.states.at(first.transaction_id) == "committed" &&
+    check(peer.cancelled_intents == 1 && peer.states.size() == 1 && peer.states.at(first.transaction_id) == "committed" &&
         peer.begins.at("first") == 1 && peer.calls.at("first") == 1 && !peer.conflict,
         "empty scope or failed journal save changed remote transaction lifetime");
 }
 void isolation_and_proofs(const fs::path &root) {
     Peer peer;
+    peer.open_journal(root);
     peer.held.insert("slow");
     peer.fail_once.insert("retry");
     std::mutex observer_mutex;
     std::map<std::string, std::function<void()>> confirmations;
-    MetadataReadManager manager(peer.endpoint, root);
+    MetadataReadManager manager(peer.endpoint);
     manager.activate([&](const auto &target, const auto &query, auto confirmed) {
         check(query == "protected", "wrong participant query");
         std::lock_guard<std::mutex> lock(observer_mutex);
         confirmations.emplace(target.incarnation, std::move(confirmed));
-    });
+    }, "127.0.0.1:9000");
     auto slow = read(manager, "slow");
     slow->finish(true);
     peer.await([&] { return peer.calls["slow"] == 1; }, "slow close did not enter RPC");
@@ -349,10 +379,11 @@ void isolation_and_proofs(const fs::path &root) {
 }
 void bounded_shutdown_and_recovery(const fs::path &root, bool success) {
     Peer peer;
+    peer.open_journal(root);
     peer.held = {"first", "second", "queued"};
     {
-        MetadataReadManager manager(peer.endpoint, root);
-        manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+        MetadataReadManager manager(peer.endpoint);
+        manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
         auto first = read(manager, "first"); first->finish(success);
         peer.await([&] { return peer.calls["first"] == 1; }, "first RPC did not enter");
         auto second = read(manager, "second"); second->finish(!success);
@@ -372,8 +403,8 @@ void bounded_shutdown_and_recovery(const fs::path &root, bool success) {
     }
     peer.open_all();
     peer.await([&] { return peer.active == 0; }, "old peer calls did not exit");
-    MetadataReadManager recovered(peer.endpoint, root);
-    recovered.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected recovered participant"); });
+    MetadataReadManager recovered(peer.endpoint);
+    recovered.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected recovered participant"); }, "127.0.0.1:9000");
     eventually([&] { return recovered.query_drained("first") && recovered.query_drained("second") &&
         recovered.query_drained("queued"); }, "pending close journals did not recover");
     recovered.stop();
@@ -423,8 +454,9 @@ CompiledQuery preparation_job(bool snapshots = true) {
 }
 void preparation_cancelled_before_entry(const fs::path &root) {
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     PlanningJobs runner;
     CancellationSource cancelled;
     const auto context = CancellationContext{}.with(cancelled.token());
@@ -450,14 +482,15 @@ void preparation_cancelled_before_entry(const fs::path &root) {
 }
 void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
     Peer peer;
+    peer.open_journal(root);
     peer.held_begins.insert("first");
     peer.held.insert("first");
     CancellationSource cancelled;
     PlanningJobs runner;
     std::string transaction;
     {
-        MetadataReadManager manager(peer.endpoint, root);
-        manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+        MetadataReadManager manager(peer.endpoint);
+        manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
         auto jobs = bind_preparation_jobs(runner, &manager, CancellationContext{}.with(cancelled.token()));
         auto result = std::async(std::launch::async, [&] {
             try { (void)jobs->run_job(preparation_job()); return false; }
@@ -479,8 +512,12 @@ void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
         }
         check(!journal.empty() && transaction == "read-" + journal.stem().string() + "-0",
             "first acquisition did not use its journal identity");
-        const auto intent = "\"local\" \"default\" \"first\" \"" + transaction + "\" 7 \"fixed-table\"";
-        check(durable_metadata::read(journal).find(intent) != std::string::npos,
+        wire::ReadScopeSnapshot record;
+        check(record.ParseFromString(durable_metadata::read(journal)) && record.sources_size() == 1, "invalid journal");
+        const auto &source = record.sources(0);
+        check(source.table().catalog() == "local" && source.table().ns() == "default" &&
+              source.table().name() == "first" && source.transaction_id() == transaction &&
+              source.revision() == 7 && source.table_id() == "fixed-table",
             "in-flight read has no recoverable table, transaction and version identity");
         cancelled.cancel();
         check(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready && result.get(),
@@ -501,8 +538,8 @@ void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
     }
     peer.open_all();
     peer.await([&] { return peer.active == 0; }, "old cleanup reply did not drain");
-    MetadataReadManager recovered(peer.endpoint, root);
-    recovered.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected recovered participant"); });
+    MetadataReadManager recovered(peer.endpoint);
+    recovered.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected recovered participant"); }, "127.0.0.1:9000");
     eventually([&] {
         for (const auto &entry : fs::directory_iterator(root)) if (entry.path().extension() == ".read") return false;
         return true;
@@ -527,8 +564,9 @@ void shared_preparation(const fs::path &root, bool reset) {
         }
     } runner;
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     auto owner = manager.create();
     for (const auto &entry : job_versions())
         owner->acquire(entry.table, entry.snapshot.catalog_revision, entry.snapshot.table_id);
@@ -562,8 +600,9 @@ void shared_preparation(const fs::path &root, bool reset) {
 }
 void preparation_normal_routes(const fs::path &root) {
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root);
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    peer.open_journal(root);
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); }, "127.0.0.1:9000");
     PlanningJobs runner;
     auto normal = bind_preparation_jobs(runner, &manager, {});
     normal->run_job(preparation_job());
@@ -603,6 +642,7 @@ int main(int argc, char **argv) {
         shared_preparation(root / "shared", false);
         shared_preparation(root / "reset", true);
         preparation_normal_routes(root / "normal");
+        dispatch_requires_confirmed_participant(root / "dispatch");
         isolation_and_proofs(root / "isolation");
         bounded_shutdown_and_recovery(root / "commit", true);
         bounded_shutdown_and_recovery(root / "cancel", false);

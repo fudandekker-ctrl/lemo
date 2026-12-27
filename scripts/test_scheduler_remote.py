@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import time
 import unittest
+from remote_fixture_storage import storage_environment
 
 from test_membership_remote import ssh, output, transfer
 
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RemoteScheduler(unittest.TestCase):
     def test_three_host_scheduler(self):
         self.assertIn('LEMO_SCHEDULER_REMOTE_CONFIG', os.environ, 'explicit remote configuration required')
+        storage = [key + '=' + value for key, value in storage_environment(os.environ).items()]
         config = json.loads(Path(os.environ['LEMO_SCHEDULER_REMOTE_CONFIG']).read_text())
         master, build = config['master'], config['build']
         workers = config['workers']
@@ -285,14 +287,14 @@ class RemoteScheduler(unittest.TestCase):
             mounts = lambda host: [(release_root+'/release','/release',True),(remote+'/state','/state',False)]
             start(master,names['master'],config['images'][master],
                   ['nice','-n','19','/release/fixture','/state/master','/state/data.parquet',master],.5,'512m',mounts(master),
-                  env=['LD_LIBRARY_PATH=/release'])
+                  env=[*storage,'LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS=180000','LD_LIBRARY_PATH=/release'])
             address = endpoint(master,names['master'],'coordinator')
             docker(master,['exec',names['master'],'/release/fixture','--query-plan','/state/fixture.native'])
             for host in workers:
                 start(host,names[host],config['images'][host],
                       ['nice','-n','19','/release/lemo','worker',address,host+':0','/state/worker','--worker-heartbeat-interval-ms','250'],
                       .25 if host.endswith('.192') else .5,'512m',mounts(host),
-                      env=['LD_LIBRARY_PATH=/release','LEMO_WORKER_SLOTS=1','LEMO_WORKER_ENGINE_THREADS=1',
+                      env=[*storage,'LD_LIBRARY_PATH=/release','LEMO_WORKER_SLOTS=1','LEMO_WORKER_ENGINE_THREADS=1',
                            'LEMO_WORKER_ENGINE_MEMORY_BYTES=64000000','LEMO_WORKER_ENGINE_MAX_TEMP_BYTES=64000000'])
                 endpoint(host,names[host],'worker')
                 docker(host,['exec',names[host],'/release/fixture','--prepare-source','/state/data.parquet'])
@@ -306,8 +308,10 @@ class RemoteScheduler(unittest.TestCase):
             cli('cluster-cancel',address,'cancel-inflight')
             finish('cancel-inflight','cancelled')
             wait(lambda: all(member['reserved']==0 for member in members()))
+            cli('cluster-release',address,'cancel-inflight')
             phases.append(dict(name='cancel-inflight',cancelled=True,reservations_released=True))
             run_batch('after-cancel',1,16)
+            wait(lambda: 'LEMO_QUERIES 1 0' in cli('cluster-diagnostics',address).splitlines(), seconds=300)
             capture('final')
             success = not query_failures
             self.assertFalse(query_failures, 'remote query failures with unchanged limits: ' + repr(query_failures))

@@ -12,6 +12,37 @@ inline int write_registration_timeout_ms(const std::string &root, int rpc_ms) {
     return rpc_ms < hdfs_ms && root.rfind("hdfs://", 0) == 0 ? hdfs_ms : rpc_ms;
 }
 }
+struct ReadScopeOwner {
+    std::string master, generation;
+};
+struct ReadScopeSnapshot {
+    struct Source {
+        MetadataTable table;
+        std::string transaction_id;
+        int64_t revision;
+        std::string table_id;
+    };
+    struct Participant {
+        std::string endpoint, incarnation, registration;
+        bool closed;
+        std::string worker_id, root_lock_identity, boot_sequence_id;
+        uint64_t boot_generation;
+    };
+    std::string id, catalog_endpoint, query;
+    int desired = -1;
+    bool local_drained = false;
+    std::vector<Source> sources;
+    std::vector<Participant> participants;
+};
+
+struct WriteHandoff {
+    MetadataWrite write;
+    std::vector<MetadataFile> files;
+};
+struct PendingRewrite {
+    std::string operation, source, principal;
+    MetadataRewritePreview preview;
+};
 class MetadataClient {
   public:
     MetadataViewSnapshot load_view(const MetadataTable &);
@@ -39,6 +70,15 @@ class MetadataClient {
     MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,
         const std::string &expected_metadata, int64_t older_than_ms, int32_t retain_last, int32_t retain_metadata = 2);
     MetadataMaintenance maintenance_status(const MetadataTable &, const std::string &operation);
+    void save_write_handoff(const MetadataWrite &, const std::vector<MetadataFile> & = {});
+    std::optional<WriteHandoff> load_write_handoff(const std::string &operation);
+    std::optional<PendingRewrite> load_pending_rewrite(const ReadScopeOwner &);
+    void save_pending_rewrite(const ReadScopeOwner &, const PendingRewrite &);
+    void forget_pending_rewrite(const ReadScopeOwner &, const std::string &operation);
+    std::vector<std::string> claim_read_scopes(const ReadScopeOwner &);
+    ReadScopeSnapshot load_read_scope(const ReadScopeOwner &, const std::string &id);
+    void save_read_scope(const ReadScopeOwner &, const ReadScopeSnapshot &, uint64_t sequence);
+    void forget_read_scope(const ReadScopeOwner &, const std::string &id, uint64_t sequence);
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &, const CancellationContext & = {});
     MetadataTableDescription describe_table_v2(const MetadataTable &, const CancellationContext & = {},

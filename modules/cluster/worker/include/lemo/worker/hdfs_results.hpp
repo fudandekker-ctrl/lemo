@@ -5,6 +5,7 @@
 #include <vector>
 
 namespace lemo {
+struct ResultJournal;
 class HdfsResultEntry;
 // An immutable HDFS candidate. Copies pin the remote object until consumers,
 // ordinary Attempt artifacts and result leases have all drained.
@@ -30,6 +31,7 @@ public:
     ~HdfsResultStore();
     std::shared_ptr<BlockSinkFactory> scoped(std::string query, std::string task, uint32_t port,
         std::function<void()> check);
+    void restore_result_journal(std::shared_ptr<ResultJournal>);
     void reap();
     void request_stop();
     uint64_t charged_bytes() const;

@@ -755,6 +755,11 @@ class NightlyReport(unittest.TestCase):
                     config['cbo_join_reorder'] = reorder
                     config['query_timeout_seconds'] = 1800
                 env = {'HOME': '/home/bench', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS': '360000'}
+                if not object_source:
+                    with self.assertRaisesRegex(ValueError, 'warehouse'):
+                        deployment.start_compute(config, mounts, env, object_source)
+                    deployment.launch.assert_not_called()
+                    continue
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
                 self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 4 + ['launch'] * 3)
@@ -764,7 +769,8 @@ class NightlyReport(unittest.TestCase):
                     local, remote = upload.args
                     name, image, command, cpus, memory, role_mounts, runtime_env, uid = launch.args
                     role = 'master' if index == 0 else 'worker'
-                    self.assertEqual(remote, f'/remote/run/instances/{name}/conf/{role}.conf')
+                    instance = 'control/master' if object_source and not index else name
+                    self.assertEqual(remote, f'/remote/run/instances/{instance}/conf/{role}.conf')
                     self.assertEqual(command, ['python3', '/work/release/modules/application/runtime/start_role.py', 'common' if role=='master' else role,
                                                '--instance-dir', f'/work/instances/{name}'])
                     self.assertEqual((image, cpus, memory, runtime_env, uid),
@@ -773,6 +779,9 @@ class NightlyReport(unittest.TestCase):
                     self.assertEqual(role_mounts, expected_mounts if index and object_source else mounts)
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
                     self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
+                    if object_source:
+                        self.assertEqual(native_env['LEMO_METADATA_WAREHOUSE_URI'],
+                                         'hdfs://fixture/lemo/nightly/fixture-run/warehouse')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
                     for flag, expected in (('--query-cbo-enabled', 'on' if reorder else cbo), ('--query-cbo-join-reorder-enabled', reorder)):
                         if expected and not index:
@@ -782,9 +791,11 @@ class NightlyReport(unittest.TestCase):
                             self.assertNotIn(flag, args)
                     if not index:
                         self.assertNotIn('--planning-engine', args)
+                        if object_source:
+                            self.assertIn('/work/instances/control/master', args)
                     if index:
                         self.assertEqual(args[-2:], ['--worker-heartbeat-interval-ms', '1000'])
-                        self.assertIn(f'/work/worker/state{index - 1}', args)
+                        self.assertIn(f'/work/instances/{name}', args)
                         self.assertEqual(native_env['LEMO_WORKER_SLOTS'], '3')
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_THREADS'], '5')
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_MEMORY_BYTES'], '123456789')
@@ -810,6 +821,7 @@ class NightlyReport(unittest.TestCase):
                 _,metadata_env=launch_spec('metadata',metadata,Path('/work/release'))
                 self.assertEqual(metadata['metadata_listen_endpoint'],'192.0.2.10:33193')
                 if object_source:
+                    self.assertEqual(metadata['metadata_state_directory'], '/work/instances/control/metadata')
                     self.assertEqual(metadata_env['LEMO_METADATA_WAREHOUSE_URI'],
                         'hdfs://fixture/lemo/nightly/fixture-run/warehouse')
 
@@ -1107,7 +1119,8 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import Mock, patch
         from nightly_remote import Deployment
         deployment = object.__new__(Deployment)
-        deployment.site = {'resources': {}, 'dataset': '/data','host':'host','ports':{'metadata':33193}}
+        deployment.site = {'resources': {}, 'dataset': '/data','host':'host','ports':{'metadata':33193},
+                           'object_source': {'prefix': 'hdfs://warehouse/dataset/'}, 'extensions': '/extensions'}
         deployment.directory=Path('/local/run')
         deployment.remote=Mock()
         deployment.base = '/remote/run'
@@ -1120,6 +1133,7 @@ class NightlyReport(unittest.TestCase):
         client = deployment.docker.call_args.args[-1]
         deployment.docker.assert_called_once_with(
             'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
+            '-e', 'LEMO_EXTENSION_DIRECTORY=/extensions',
             '-e', 'LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
             client,
@@ -1144,9 +1158,12 @@ class NightlyReport(unittest.TestCase):
             self.assertFalse(error.exists())
         deployment.wait.assert_called_once_with('lemo.ready', 180, ['control', 'worker0', 'worker1'])
         deployment.site['lemo_ready_timeout_seconds'] = 0
+        deployment.site.pop('object_source')
+        deployment.site['hdfs_dataset'] = {'prefix': 'hdfs://warehouse/dataset/'}
         with patch('nightly_remote.read', return_value={}), patch('nightly_remote.write'), \
              self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
-            deployment.install({'query_timeout_seconds': 1800})
+            deployment.install({'query_timeout_seconds': 1800, 'nightly': {'environment': {
+                'hdfs_rpc_endpoint': '192.0.2.2:48400', 'hdfs_web_endpoint': 'http://192.0.2.2:48401'}}})
         deployment.wait.assert_called_with('lemo.ready', None, ['control', 'worker0', 'worker1'])
         self.assertIn('LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=1860000', deployment.docker.call_args.args)
 

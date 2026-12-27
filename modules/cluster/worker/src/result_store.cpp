@@ -1,5 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "result_store.hpp"
+#include "lemo/protocol/result_journal.hpp"
+#include "lemo/storage/uri.hpp"
 #include "lemo/worker/hdfs_results.hpp"
 #include "staging_cleanup.hpp"
 #include "lemo/common/durable_metadata.hpp"
@@ -31,9 +33,18 @@ ResultStore::ResultStore(fs::path directory, std::mutex &state, std::mutex &clea
     const std::atomic<bool> &stop, NetworkServer &network, CursorFactory open_cursor, Diagnostic diagnostic, Storage storage)
     : directory_(std::move(directory)), mutex_(state), cleanup_mutex_(cleanup), stopping_(stop),
       transport_(network), open_cursor_(std::move(open_cursor)), diagnostic_(std::move(diagnostic)), storage_(std::move(storage)) {}
-void ResultStore::restore_archives(fs::path directory,std::string worker,std::string storage_root) {
+void ResultStore::save_archive(const wire::ArchivedResultRecord &record) {
+    if (journal_) journal_->save(record.key(), record);
+    else durable_metadata::write(archive_directory_ / (record.key() + ".pb"), record.SerializeAsString());
+}
+void ResultStore::erase_archive(const std::string &key) {
+    if (journal_) journal_->erase("a-" + key);
+    durable_metadata::erase(archive_directory_ / (key + ".pb"));
+}
+void ResultStore::restore_archives(fs::path directory,std::string worker,std::string storage_root, ResultJournalPtr journal) {
+    journal_ = std::move(journal);
     archive_directory_=std::move(directory);archive_worker_=std::move(worker);archive_root_=std::move(storage_root);
-    if(archive_root_.rfind("hdfs://",0)!=0)return;
+    if(!journal_ && archive_root_.rfind("hdfs://",0)!=0)return;
     fs::create_directories(archive_directory_);durable_metadata::sync_directory(archive_directory_.parent_path());
     for(const auto &file:fs::directory_iterator(archive_directory_)) {
         if(file.path().extension()!=".pb")continue;
@@ -43,7 +54,8 @@ void ResultStore::restore_archives(fs::path directory,std::string worker,std::st
             file.path().filename()==record.key()+".pb" && record.uri().rfind(archive_root_+"/",0)==0 &&
             record.sha256().size()==64 && record.manifest_sha256().size()==64,"archived result ownership mismatch");
         const QueryLookup query(record.query_id());
-        validate_hdfs_uri(record.uri());
+        if (archive_root_.rfind("s3://", 0) == 0) validate_s3_uri(record.uri());
+        else validate_hdfs_uri(record.uri());
         if (record.key().compare(0, query.prefix.size(), query.prefix) != 0) grouped_by_query_ = false;
         require(retained_results_.size()<4096 && record.bytes()<=retained_limit_-retained_bytes_,"archived result capacity exhausted");
         RetainedResult held{};held.bytes=held.storage_bytes=record.bytes();held.sha256=record.sha256();
@@ -55,7 +67,7 @@ void ResultStore::restore_archives(fs::path directory,std::string worker,std::st
     }
 }
 wire::ArchivedResultRecord ResultStore::archive(const std::string &key,uint64_t expires,bool discard) {
-    require(valid_key(key) && !archive_directory_.empty() && archive_root_.rfind("hdfs://",0)==0,"durable HDFS results not configured");
+    require(valid_key(key) && !archive_directory_.empty() && (journal_ || archive_root_.rfind("hdfs://",0)==0),"durable results not configured");
     std::unique_lock<std::mutex> lock(mutex_);
     const auto found=retained_results_.find(key);
     if(discard && found==retained_results_.end())return {};
@@ -63,7 +75,7 @@ wire::ArchivedResultRecord ResultStore::archive(const std::string &key,uint64_t 
     auto &held=found->second;
     require(!held.archived || held.archive_expiry==expires || (discard && held.archive_expiry==0),"result retention identity conflict");
     require(discard || (expires>durable_metadata::now_ms() && expires-durable_metadata::now_ms()<=7ULL*24*3600000),"invalid result retention deadline");
-    require(held.remote_confirmed && held.remote_uri.rfind(archive_root_+"/",0)==0,"result is not a confirmed HDFS output");
+    require(held.remote_confirmed && held.remote_uri.rfind(archive_root_+"/",0)==0,"result is not a confirmed remote output");
     CleanupClaim cleanup(lock,cleanup_mutex_);if(!cleanup)throw WorkerBusy("result cleanup busy; retry archive");
     wire::ArchivedResultRecord record;record.set_key(key);record.set_query_id(held.query);record.set_uri(held.remote_uri);
     record.set_bytes(held.bytes);record.set_sha256(held.sha256);record.set_manifest_sha256(held.manifest_sha256);
@@ -75,7 +87,7 @@ wire::ArchivedResultRecord ResultStore::archive(const std::string &key,uint64_t 
     if(first_archive || discard)held.deadline=std::chrono::steady_clock::now()+
         (held.cursor && !discard?std::chrono::seconds(60):std::chrono::seconds(0));
     if(discard)held.retiring=true;
-    cleanup.run([&]{durable_metadata::write(archive_directory_/(key+".pb"),record.SerializeAsString());return true;});
+    cleanup.run([&]{save_archive(record);return true;});
     return record;
 }
 bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::mutex> &lock, bool background) {
@@ -125,16 +137,46 @@ bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::m
     }
     if(found->second.cleanup_reported)
         cleanup.run([&] {diagnostic_(key,"result_cleanup_completed",path.string(),*log_context);return true;});
-    if(found->second.durable)cleanup.run([&]{durable_metadata::erase(archive_directory_/(key+".pb"));return true;});
+    if (found->second.durable) {
+        try { cleanup.run([&] { erase_archive(key); return true; }); }
+        catch (const std::exception &error) {
+            if (!found->second.cleanup_reported) {
+                found->second.cleanup_reported = true;
+                const std::string detail = error.what();
+                cleanup.run([&] { diagnostic_(key, "result_cleanup_failed", detail, *log_context); return true; });
+            }
+            return false;
+        }
+    }
     retained_bytes_-=found->second.storage_bytes;retained_results_.erase(found);return true;
 }
 void ResultStore::reap_locked(std::unique_lock<std::mutex> &lock) {
     const auto now=std::chrono::steady_clock::now();
     std::vector<std::string> keys;
     for(const auto &entry:retained_results_)
-        if(entry.second.archived ? durable_metadata::now_ms()>=entry.second.archive_expiry :
+        if(entry.second.archived ? (durable_metadata::now_ms()>=entry.second.archive_expiry ||
+                (entry.second.cursor && now>=entry.second.deadline)) :
             (entry.second.retiring || now>=entry.second.deadline))keys.push_back(entry.first);
-    for(const auto &key:keys)release_locked(key,lock,true);
+    for (const auto &key : keys) {
+        auto it = retained_results_.find(key);
+        if (it == retained_results_.end()) continue;
+        auto &held = it->second;
+        if (held.archived && held.cursor && now >= held.deadline) {
+            // A lost Master cannot close its cursor. Fence the old reader
+            // before releasing the lock and drain it independently of the TTL.
+            CleanupClaim cleanup(lock, cleanup_mutex_);
+            if (!cleanup) continue;
+            const auto cursor = held.cursor;
+            held.closed_readers.insert(held.cursor_id);
+            cleanup.run([&] { cursor->close(); return true; });
+            if (held.cursor == cursor) {
+                held.cursor.reset();
+                held.cursor_id.clear();
+                held.cursor_descriptor.clear();
+            }
+        }
+        release_locked(key,lock,true);
+    }
 }
 
 void ResultStore::artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &lock) {
@@ -317,7 +359,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             bool dispatched=false;
             // publishing pins the entry while network I/O runs without the
             // Worker state or global cleanup lock. Release only marks it retiring.
-            const bool journal=!archive_directory_.empty() && uri.rfind("hdfs://",0)==0;
+            const bool journal=!archive_directory_.empty() && (journal_ || uri.rfind("hdfs://",0)==0);
             wire::ArchivedResultRecord intent;
             if(journal) {
                 intent.set_key(key);intent.set_query_id(result.query);intent.set_uri(uri);intent.set_bytes(file.bytes);
@@ -326,21 +368,20 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             }
             lock.unlock();
             try {
-                if(journal)durable_metadata::write(archive_directory_/(key+".pb"),intent.SerializeAsString());
+                if(journal)save_archive(intent);
                 storage_.publish(path,uri,{file.bytes,digest},*stop,dispatched);
                 if(journal) {
                     intent.set_confirmed(true);
-                    durable_metadata::write(archive_directory_/(key+".pb"),intent.SerializeAsString());
+                    save_archive(intent);
                 }
             }
             catch(...) {
                 // Only a proof that no CREATE was dispatched can retire an
                 // intent without remote deletion. Otherwise recovery retains it.
-                if(!dispatched && journal) {
-                    try{durable_metadata::erase(archive_directory_/(key+".pb"));}
-                    catch(...){lock.lock();throw;}
-                }
-                lock.lock();if(!dispatched){result.remote_uri.clear();result.durable=false;}throw;
+                lock.lock();
+                if (!dispatched) result.remote_uri.clear();
+                // release_locked will retry the durable erase independently.
+                throw;
             }
             lock.lock();
             result.remote_confirmed=true;
@@ -422,7 +463,7 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
     if(cursor)cursor->close();
     {
         std::lock_guard<std::mutex> lock(mutex_);auto found=retained_results_.find(key);
-        if(found!=retained_results_.end() && found->second.cursor==cursor) {
+        if(found!=retained_results_.end() && found->second.cursor==cursor && found->second.cursor_id==cursor_id) {
             auto &held=found->second;held.cursor.reset();
             require(held.closed_readers.size()<4096,"result reader history exhausted");
             held.closed_readers.insert(cursor_id);held.cursor_id.clear();held.cursor_descriptor.clear();

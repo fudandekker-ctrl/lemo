@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from contextlib import ExitStack
+from hdfs_fixture import install_warehouse
 from spark_sql_cluster_fixture import close_cluster, start_cluster, start_metastore
 from spark_sql_grouping_cases import GROUPING_ENTRY_CASES
 from spark_sql_value_cases import VALUE_ENTRY_CASES
@@ -29,7 +31,9 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
         from e2e_shared_environment import FixtureTimings
         timing=FixtureTimings(root)
         shared_info.update(root=root,binary=binary,children=children,cleanup_confirmed=False,timing=timing)
+    storage = ExitStack()
     try:
+        install_warehouse(storage, root)
         subprocess.run([data_python, str(Path(__file__).with_name('spark_sql_cluster_fixture.py')), str(root)],
                        check=True)
         facts = [root / f'part-{i}.parquet' for i in range(2)]
@@ -71,6 +75,7 @@ def spark_cluster_resources(e2e_command, *, writable=False, session_sources=Fals
                 assert all(child.poll() is not None for child in children), 'Shared Spark children remain alive'
                 shared_info['cleanup_confirmed']=True
         finally:
+            storage.close()
             if timing:timing.finish('closed' if shared_info.get('cleanup_confirmed') else 'cleanup-unconfirmed')
 
 

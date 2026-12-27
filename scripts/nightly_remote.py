@@ -1055,6 +1055,8 @@ exit "$result"
         print('Nightly isolated build/package prepared; no SQL executed',flush=True)
 
     def start_compute(self, config, mounts, env, source):
+        if not source:
+            raise ValueError('nightly compute requires an HDFS or S3 warehouse')
         site = self.site
         resources = site['resources']
         host = site['host']
@@ -1085,28 +1087,31 @@ exit "$result"
         if source:
             metadata_env['LEMO_METADATA_WAREHOUSE_URI'] = (urlsplit(source['prefix']).scheme+'://' + urlsplit(source['prefix']).netloc +
                 '/lemo/nightly/' + self.run_id + '/warehouse')
-        master_config = dict(master_listen_endpoint=master, master_advertise_host=host, master_state_directory='/work/results/master',
+            native_env['LEMO_METADATA_WAREHOUSE_URI'] = metadata_env['LEMO_METADATA_WAREHOUSE_URI']
+        master_config = dict(master_listen_endpoint=master, master_advertise_host=host, master_state_directory='/work/instances/control/master',
                              master_frontend_roles=['bench'], master_metadata_endpoint=catalog,
                              master_managed_namespaces={'business':'local.nightly'},
                              options=options, environment=native_env)
-        metadata_config = dict(metadata_listen_endpoint=catalog,metadata_state_directory='/work/results/metastore',
+        metadata_config = dict(metadata_listen_endpoint=catalog,metadata_state_directory='/work/instances/control/metadata',
                                environment=metadata_env)
         instances = [('control', 'master', master_config, resources['control_cpus'],
                       resources['control_memory'], mounts)]
         for index in range(len(resources['worker_cpus'])):
             name = f'worker{index}'
             worker_config = dict(worker_master_endpoint=master, worker_listen_endpoint=f'{host}:{site["ports"][name]}', worker_advertise_host=host,
-                                 worker_state_directory=f'/work/worker/state{index}', worker_slots=resources['slots'],
+                                 worker_state_directory=f'/work/instances/{name}', worker_slots=resources['slots'],
                                  worker_engine_threads=resources['threads'], worker_engine_memory_bytes=resources['worker_execution_bytes'],
                                  options={'--worker-heartbeat-interval-ms': 1000},
                                  environment={**native_env, 'LEMO_WORKER_RESOURCE_MODE': 'shared'})
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
                               resources['worker_memory'],
                               [mount for mount in mounts if mount[1] != '/work/dataset'] if source else mounts))
-        for name, role, settings, _, _, _ in instances:
+        for name, role, settings, _, _, _ in [*instances, ('control', 'metadata', metadata_config, None, None, None)]:
             relative = Path('instances') / name
+            if name == 'control':
+                relative /= role
             local = self.directory / relative / 'conf' / (role + '.conf')
-            local.parent.mkdir(parents=True)
+            local.parent.mkdir(parents=True, exist_ok=True)
             write(local, settings)
             remote = f'{self.base}/{relative.as_posix()}'
             self.remote.run(['install', '-d', '-m', '755', remote + '/conf'])
@@ -1115,10 +1120,6 @@ exit "$result"
             self.remote.run(['chmod', '755', remote])
             self.remote.upload(local, remote + '/conf/' + local.name)
             self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
-        local = self.directory / 'instances/control/conf/metadata.conf'
-        write(local,metadata_config)
-        self.remote.upload(local,self.base+'/instances/control/conf/metadata.conf')
-        self.remote.run(['chmod','644',self.base+'/instances/control/conf/metadata.conf'])
         return [self.launch(name, site['images']['lemo'],
                             ['python3', '/work/release/modules/application/runtime/start_role.py', 'common' if role=='master' else role,
                              '--instance-dir', '/work/instances/' + name],
@@ -1141,7 +1142,7 @@ exit "$result"
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
             allowed={'LEMO_STORAGE_S3_ENDPOINT','LEMO_STORAGE_S3_URL_STYLE','LEMO_STORAGE_S3_SSL_ENABLED','LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED','AWS_REGION','LEMO_STORAGE_HDFS_WEB_ENDPOINT','LEMO_STORAGE_HDFS_AUTHORITY','LEMO_STORAGE_HDFS_USER',
-                     'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_MODE','LEMO_STORAGE_RESULT_ROOT_URI'}
+                     'LEMO_STORAGE_HDFS_READ_BACKEND','LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND','LEMO_STORAGE_HDFS_RPC_ENDPOINT','LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND','HADOOP_CONF_DIR','LEMO_STORAGE_RESULT_ROOT_URI'}
             validate_environment(source.get('environment', {}))
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
             env.update(source.get('environment',{}))
@@ -1157,8 +1158,9 @@ exit "$result"
                        LEMO_STORAGE_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
             if s['hdfs_dataset'].get('table_write_backend') == 'native':
                 env['LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'] = 'native'
-        if source:
-            env['LEMO_EXTENSION_DIRECTORY']='/extensions'
+        else:
+            raise ValueError('nightly compute requires an HDFS or S3 warehouse')
+        env['LEMO_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'lemo-trace':
             env['LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
@@ -1169,7 +1171,7 @@ exit "$result"
         run=read(self.directory/'run.json')
         run.update(metadata_endpoint=f'{s["host"]}:{s["ports"]["metadata"]}',
                    external_connector='iceberg-static',
-                   external_warehouse=(prefix if source else '/work/dataset/') + 'iceberg')
+                   external_warehouse=prefix + 'iceberg')
         write(self.directory/'run.json',run)
         self.remote.upload(self.directory/'run.json',b+'/run.json')
         # The client waits for two registered idle Workers before signalling ready.
@@ -1221,6 +1223,10 @@ exit "$result"
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):
             oracle=self.launch('oracle',s['images']['lemo'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
             self.wait('oracle.done',round_seconds,[oracle])
+        # Keep the evidence layout without archiving role configuration or Catalog data.
+        role_logs = b + '/instances/control/master/logs'
+        self.remote.run(['sh', '-c', 'if test -d "$1"; then mkdir -p "$2" && cp -R "$1" "$2/"; fi',
+                         'collect-master-logs', role_logs, b + '/results/master'])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
         extract_evidence(bundle, self.directory)

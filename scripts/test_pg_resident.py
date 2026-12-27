@@ -15,14 +15,13 @@ import shlex
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
-from test_fixture_cleanup import cleanup_frontend
 import struct
 import subprocess
 import tempfile
 import time
 import duckdb
 from test_pg_custom_scan import Client,packet
-from test_worker_resources import rpc
+from rpc_fixture import active_queries, rpc
 from pg_frontend import identifier
 from pg_native_query_checks import assert_composition as assert_native_wire_composition
 from pg_native_query_checks import assert_complete_global_window, assert_global_ntile_phases
@@ -401,12 +400,13 @@ def main():
     children=[];logs=[];started=False;clients=[];shared_workers=[]
     active_case_root=root;shared_cli_queries=[]
     completion_gate = None
+    hdfs = None
     def run(argv):
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
         return p.stdout
     def start(argv,label):
-        path=active_case_root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log,env=dict(os.environ,LEMO_WORKER_SLOTS='1'));children.append(p)
+        path=active_case_root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log,env=dict(os.environ,LEMO_WORKER_SLOTS='1',**hdfs.storage_environment()));children.append(p)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             if p.poll() is not None:raise RuntimeError(path.read_text())
@@ -638,6 +638,8 @@ def main():
         fixture_sources={'orders':[file], 'items':[typed], 'money':[money], 'money_overflow':[money_overflow]}
         if args.case == 'distributed-aggregates':
             fixture_sources['aggregate_single'] = [typed]
+        from hdfs_fixture import HdfsFixture
+        hdfs = HdfsFixture(root/'hdfs')
         warehouse=root/'warehouse';warehouse.mkdir()
         metadata_endpoint=start([args.metadata_binary.resolve(),'127.0.0.1:0',warehouse],'metadata')
         master_args=[binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',metadata_endpoint,'--master-frontend-role',getpass.getuser(),'--master-frontend-role','lemo_reader','--master-frontend-role','native_window_reader','--master-frontend-role','lemo_generator_reader','--master-frontend-role','lemo_slice_reader','--query-result-consumer-lease-ms','2500']
@@ -738,7 +740,7 @@ def main():
                 columns=[(row[0],row[1],row[2]!='NO') for row in
                          db.execute('DESCRIBE SELECT * FROM read_parquet('+literal(paths[0])+')').fetchall()]
                 initialize_parquet_table(binary,metadata_endpoint,master_endpoint,getpass.getuser(),name,
-                    'local.resident.'+name,'seed-'+name,paths,columns,root,partitions=max(1,len(paths)),
+                    'local.resident.'+name,'seed-'+name,[hdfs.stage(path) for path in paths],columns,root,partitions=max(1,len(paths)),
                     preserve=name in dict(statistics_tables))
                 if name in dict(statistics_tables) or name in dict(optimizer_tables):
                     from managed_table_fixture import owned_parquet_files,describe_table_head
@@ -826,12 +828,12 @@ def main():
         timing_phase('frontend_start_bootstrap')
         run([binary,'frontend','pg','start',frontend]);started=True
         timing_phase('source_binding')
-        postmaster=(frontend/'data/postmaster.pid').read_text().splitlines()[0]
+        postmaster=(frontend/'tmp/data/postmaster.pid').read_text().splitlines()[0]
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         oracle_prepared={}
         def query(sql):
             rows,errors,desc,_=client.query(sql)
-            if errors:raise AssertionError((sql,errors,(frontend/'postgres.log').read_text()))
+            if errors:raise AssertionError((sql,errors,(frontend/'logs/postgres.log').read_text()))
             definition=prepared_definition(sql)
             if definition is not None:
                 name,types,body=definition;oracle_prepared[name]=(types,body)
@@ -852,7 +854,7 @@ def main():
                     diagnostic = [rpc(address, 6, 'LEMO_CLUSTER 1 diagnostics') for address in addresses]
                     capacities = [list(map(int, rpc(address, 7, json.dumps(incarnation)).split()))
                                   for address, incarnation in shared_workers]
-                    if all('LEMO_QUERIES 1 0' in text for text in diagnostic) and all(running == queued == 0 for _, running, queued in capacities):
+                    if all(active_queries(text) == 0 for text in diagnostic) and all(running == queued == 0 for _, running, queued in capacities):
                         return
                     assert time.monotonic() < deadline, (diagnostic, capacities)
                     time.sleep(.02)
@@ -1102,7 +1104,7 @@ def main():
             identity=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
             if args.shared_native_cases:
                 shared_cli_queries.append((address, identity))
-            execution=next(directory.glob('session-*/'+identity))
+            execution=next((directory/'tmp').glob('session-*/'+identity))
             for name in ('stage-statistics.txt',):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)
             return output
@@ -1223,7 +1225,7 @@ def main():
                 db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
                 def empty_session_registry(timeout=6):
                     deadline=time.monotonic()+timeout
-                    while 'LEMO_QUERIES 1 0' not in rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics'):
+                    while active_queries(rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')) != 0:
                         assert time.monotonic()<deadline
                         time.sleep(.02)
                 def run_session_case(case_root, oracle):
@@ -1234,7 +1236,7 @@ def main():
                             query=query, failed=failed, literal=literal, empty_registry=empty_session_registry)
                     else:
                         permission_case = args.subcase in SHARED_PERMISSION_PROTOCOL_CASES
-                        hba = frontend/'data/pg_hba.conf'
+                        hba = frontend/'tmp/data/pg_hba.conf'
                         original_hba = hba.read_bytes() if permission_case else None
                         original_identity = query('SELECT current_user, session_user') if permission_case else None
                         if permission_case:
@@ -1956,11 +1958,11 @@ print(json.dumps(result))
                 deadline=time.monotonic()+10
                 while True:
                     status=diagnostics();slots,running,queued=capacity()
-                    if 'LEMO_QUERIES 1 0' in status and running==0 and queued==0:return
+                    if active_queries(status) == 0 and running==0 and queued==0:return
                     assert time.monotonic()<deadline,(status,slots,running,queued)
                     time.sleep(.02)
             def published():
-                return set((root/'master').glob('session-*/**/result-remote.txt')) | set((root/'master').glob('session-*/**/result.parquet'))
+                return set((root/'master/tmp').glob('session-*/**/result-remote.txt')) | set((root/'master/tmp').glob('session-*/**/result.parquet'))
             records=[]
             slow='SELECT SUM(s.value::double precision) AS total FROM generate_series(1::bigint,1000000000::bigint) AS s(value)'
             query('EXPLAIN '+slow) # Validate the owned plan before waiting for execution.
@@ -2938,7 +2940,7 @@ print(json.dumps(result))
             def finish_isolated_environment():
                 nonlocal started
                 run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
-                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                run([install/'bin/pg_ctl','-D',frontend/'tmp/data','-m','fast','-w','stop']);started=False
             def execute_special_case(case_root):
                 run_aggregate_demand(args=args, check=check, client=client, db=db, error_evidence=error_evidence, evidence=evidence, execute_native=execute_native, finish_environment=finish_isolated_environment if not args.shared_native_cases else None, literal=literal, native_baseline=native_baseline, native_oracle=native_oracle, oracle=oracle, peer_endpoint=peer_endpoint, query=query, root=case_root, worker_endpoint=worker_endpoint)
             if args.shared_native_cases:
@@ -3262,7 +3264,7 @@ print(json.dumps(result))
             assert query(sql)==expected,(sql,expected)
             failed("SELECT CONCAT_WS('|',VARIADIC ARRAY[label,'x']) FROM business.items",'0A000')
             assert query("SELECT pg_catalog.concat_ws('|') AS empty,pg_catalog.concat_ws(NULL::TEXT) AS missing")==[['',None]]
-            assert json.loads((frontend/'frontend.json').read_text())['builtin_compatibility_revision']==2
+            assert json.loads((frontend/'conf/frontend.json').read_text())['builtin_compatibility_revision']==2
             query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.items TO lemo_reader')
             query('SET ROLE lemo_reader');query("PREPARE concatws_acl AS SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1");query('RESET ROLE')
             query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") FROM PUBLIC');query('SET ROLE lemo_reader')
@@ -5092,7 +5094,7 @@ print(json.dumps(result))
                 cleanup_action(f'close client {index}', client.close)
         if started:
             cleanup_action('stop PG', lambda: run([
-                install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']))
+                binary,'frontend','pg','stop',frontend]))
         for process in reversed(children):
             cleanup_action(f'stop child {process.pid}', lambda process=process: stop_child(process))
         for index, log in enumerate(logs):
@@ -5105,9 +5107,10 @@ print(json.dumps(result))
                         cleanup_action('summarize Worker execution', lambda: summarize_execution(root, timing))
         if body_ok and args.case=='trace-contract':
             cleanup_action('trace assertions', check_trace)
-        # Failed teardown retains the frontend for diagnosis, as does a failed body.
-        cleanup_action('cleanup frontend', lambda: cleanup_frontend(
-            root, frontend, succeeded=body_ok and not cleanup_errors))
+        if hdfs:
+            cleanup_action('stop test HDFS', hdfs.close)
+        if body_ok and not cleanup_errors:
+            assert not (frontend/'tmp/data').exists() and not (frontend/'tmp/modules').exists()
         if completion_gate is not None:
             cleanup_action('close completion proxy', completion_gate.proxy.close)
         if args.shared_native_cases:

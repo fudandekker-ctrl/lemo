@@ -6,14 +6,8 @@
 #include "lemo/plan/statement.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/protocol/task.hpp"
-#include "lemo/storage/immutable_file.hpp"
-#include "lemo/common/durable_metadata.hpp"
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
 #include <algorithm>
 #include <set>
-#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <filesystem>
@@ -24,35 +18,8 @@ void require(bool ok, const std::string &s) {
     if (!ok)
         throw std::invalid_argument(s);
 }
-class WriteLock {
-  public:
-    explicit WriteLock(const fs::path &directory) {
-        fd_ = ::open((directory / "lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-        if (fd_ < 0) throw std::runtime_error("cannot open metadata write lock");
-        if (::flock(fd_, LOCK_EX)) { ::close(fd_); throw std::runtime_error("cannot lock metadata write"); }
-    }
-    ~WriteLock() { ::close(fd_); }
-    WriteLock(const WriteLock &) = delete;
-    WriteLock &operator=(const WriteLock &) = delete;
-  private:
-    int fd_;
-};
-void immutable_record(const fs::path &path, const std::string &text) {
-    if (fs::exists(path)) {
-        require(fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) == text.size(),
-                "metadata handoff record changed");
-        std::ifstream in(path, std::ios::binary);
-        const std::string previous((std::istreambuf_iterator<char>(in)), {});
-        require(!in.bad() && previous == text, "metadata handoff operation reused with different content");
-    } else {
-        publish_local_bytes(text, path);
-    }
-}
-MetadataRead resume_write(MetadataClient &client, const MetadataWrite &write, const fs::path &job) {
-    std::ifstream selected(job / "metadata-selected.txt");
-    auto files = metadata_files(selected);
-    selected >> std::ws;
-    require(selected.eof(), "selected handoff unavailable; computation is never implicitly restarted");
+MetadataRead resume_write(MetadataClient &client, const MetadataWrite &write, const std::vector<MetadataFile> &files) {
+    require(!files.empty(), "selected handoff unavailable; computation is never implicitly restarted");
     // Begin is idempotent, including after a successful publication. A status
     // NotFound alone must not be mistaken for another missing dependency.
     client.begin(write);
@@ -69,26 +36,15 @@ MetadataRead resume_write(MetadataClient &client, const MetadataWrite &write, co
     }
 }
 } // namespace
-MetadataWrite read_metadata_write(const fs::path &job) {
-    std::ifstream in(job / "metadata-write.txt");
-    auto write = metadata_write(in);
-    in >> std::ws;
-    require(in.eof(), "invalid recovery write");
-    return write;
-}
-static void prepare_metadata_output(const Endpoint &endpoint,const fs::path &root,const MetadataWrite &write) {
+static void prepare_metadata_output(const Endpoint &endpoint,const MetadataWrite &write) {
     require(!write.operation.empty() && write.operation.size()<=128 &&
         write.operation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,
         "invalid metadata operation");
-    const auto job=fs::absolute(root/write.operation).lexically_normal();
-    fs::create_directories(job);
-    for(auto p=job;p!=p.root_path();p=p.parent_path())durable_metadata::sync_directory(p);
-    WriteLock lock(job);
-    std::ostringstream request;metadata_write(request,write);request << '\n';
-    immutable_record(job/"metadata-write.txt",request.str());
-    MetadataClient(endpoint).begin(write);
+    MetadataClient client(endpoint);
+    client.save_write_handoff(write);
+    client.begin(write);
 }
-static MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::path &root,
+static MetadataRead commit_metadata_output(const Endpoint &endpoint,
     const MetadataWrite &write, const std::vector<ResultManifest> &selected) {
     require(!write.operation.empty() && write.operation.size() <= 128 &&
             write.operation.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos,
@@ -109,29 +65,25 @@ static MetadataRead commit_metadata_output(const Endpoint &endpoint, const fs::p
                              file.rows,file.bytes,file.sha256,file.matched_rows});
         }
     }
-    const auto job = fs::absolute(root / write.operation).lexically_normal();
-    fs::create_directories(job);
-    for (auto path = job; path != path.root_path(); path = path.parent_path())
-        durable_metadata::sync_directory(path);
-    WriteLock lock(job);
-    std::ostringstream request;
-    metadata_write(request, write); request << '\n';
-    const auto selection = encode_metadata_seal_selection(files);
-    // Persist both before the first remote mutation. A failed/unknown call never
-    // authorizes deleting data or starting a new logical operation.
-    immutable_record(job / "metadata-write.txt", request.str());
-    immutable_record(job / "metadata-selected.txt", selection + '\n');
     MetadataClient client(endpoint);
-    return resume_write(client, write, job);
+    client.save_write_handoff(write, files);
+    return resume_write(client, write, files);
 }
 std::optional<MetadataRead> recover_metadata_output(MetadataClient &client,
-    const fs::path &job, MetadataRecoveryAction action) {
-    require(fs::is_directory(job), "metadata recovery directory missing");
-    WriteLock lock(job);
-    auto write = read_metadata_write(job);
+    const std::string &operation, MetadataRecoveryAction action) {
+    auto record = client.load_write_handoff(operation);
+    require(record.has_value(), "Catalog write handoff missing");
+    const auto &handoff = *record;
+    const auto &write = handoff.write;
     switch (action) {
     case MetadataRecoveryAction::Resume:
-        return resume_write(client, write, job);
+        if (handoff.files.empty()) {
+            // A compacted terminal handoff can only replay its existing receipt.
+            // In particular never issue Begin for a selection-less intent.
+            require(client.status(write) == "committed", "selected handoff unavailable; computation is never implicitly restarted");
+            return client.commit(write);
+        }
+        return resume_write(client, write, handoff.files);
     case MetadataRecoveryAction::Abort:
         client.abort(write);
         return std::nullopt;
@@ -222,10 +174,10 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
 }
 
 PreparedClusterWrite make_cluster_metadata_write(
-    CompiledQuery &&plan, const Endpoint &catalog_endpoint, const fs::path &metadata_writes,
+    CompiledQuery &&plan, const Endpoint &catalog_endpoint,
     const std::string &operation, const std::function<MetadataWrite(const std::string &)> &make_write) {
     return PreparedClusterWrite{std::move(plan),
-        [make_write,operation,catalog_endpoint,metadata_writes]
+        [make_write,operation,catalog_endpoint]
         (const std::vector<ResultManifest> &selected,const std::string &query) {
             const auto write = make_write(query);
             uint64_t rows = 0;
@@ -234,7 +186,7 @@ PreparedClusterWrite make_cluster_metadata_write(
                 rows += file.rows;
             }
             try {
-                const auto committed = commit_metadata_output(catalog_endpoint,metadata_writes,write,selected);
+                const auto committed = commit_metadata_output(catalog_endpoint,write,selected);
                 require(!write.cow_delete || committed.deleted_rows.has_value(), "missing DELETE row count");
                 return WriteResult{operation,committed.table_id,committed.metadata,
                     committed.deleted_rows.value_or(rows),committed.revision};
@@ -243,24 +195,24 @@ PreparedClusterWrite make_cluster_metadata_write(
                     error.code == MetadataErrorCode::Unsupported ? "0A000" :
                     write.is_partition_overwrite() && error.code == MetadataErrorCode::Validation ? "22023" : "08007";
                 throw ClusterQueryError(state, std::string(error.what()) + "; operation=" + operation +
-                    "; recovery=" + (metadata_writes / operation).string());
+                    "; recovery=catalog:" + operation);
             } catch (const std::exception &error) {
                 throw ClusterQueryError("08007", std::string(error.what()) + "; operation=" + operation +
-                    "; recovery=" + (metadata_writes / operation).string());
+                    "; recovery=catalog:" + operation);
             }
-        }, [make_write,operation,catalog_endpoint,metadata_writes](const std::string &query) {
+        }, [make_write,operation,catalog_endpoint](const std::string &query) {
             const auto write = make_write(query);
-            try { prepare_metadata_output(catalog_endpoint,metadata_writes,write); }
+            try { prepare_metadata_output(catalog_endpoint,write); }
             catch (const MetadataError &e) {
                 const bool row_level = write.cow_delete.has_value() || write.row_delta.has_value();
                 const auto state = e.code == MetadataErrorCode::Conflict &&
                         (!write.rewrite_files.empty() || row_level) ? "40001" :
                     e.code == MetadataErrorCode::Unsupported && row_level ? "0A000" : "08007";
                 throw ClusterQueryError(state,std::string(e.what()) +
-                    "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());
+                    "; operation=" + operation + "; recovery=catalog:" + operation);
             }
             catch(const std::exception &e) {throw ClusterQueryError("08007",std::string(e.what()) +
-                "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());}
+                "; operation=" + operation + "; recovery=catalog:" + operation);}
         }, [make_write,catalog_endpoint](const TaskSpec &task,
             const SchedulingWorker &worker, const ResultManifest *result,
             const std::optional<SchedulingWorker> &previous, int timeout_ms,

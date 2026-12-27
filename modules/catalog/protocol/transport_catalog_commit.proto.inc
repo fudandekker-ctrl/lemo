@@ -312,6 +312,30 @@ message MetadataBeginReadTransactionRequest {
   MetadataIntegerEquality integer_equality = 5;
   bool snapshot_only = 6;
 }
+// The address is exclusively bound by the active Master before it can acquire
+// a new generation. All subsequent operations carry that generation.
+message ReadScopeOwner { string master = 1; string generation = 2; }
+message ClaimReadScopesRequest { ReadScopeOwner owner = 1; string previous = 2; string after = 3; }
+message ReadScopeDirectory { string generation = 1; repeated string ids = 2; bool more = 3; }
+message ReadScopeKey { ReadScopeOwner owner = 1; string id = 2; }
+message ReadScopeSource {
+  MetadataTable table = 1; string transaction_id = 2; int64 revision = 3; string table_id = 4;
+}
+message ReadScopeParticipant {
+  string endpoint = 1; string incarnation = 2; string registration = 3; bool closed = 4;
+  string worker_id = 5; string root_lock_identity = 6; string boot_sequence_id = 7;
+  uint64 boot_generation = 8;
+}
+message ReadScopeSnapshot {
+  string id = 1; string catalog_endpoint = 2; string query = 3;
+  optional sint32 desired = 4; bool local_drained = 5;
+  repeated ReadScopeSource sources = 6; repeated ReadScopeParticipant participants = 7;
+}
+message SaveReadScopeRequest {
+  ReadScopeOwner owner = 1; ReadScopeSnapshot snapshot = 2; uint64 sequence = 3;
+}
+message ReadScopeAcknowledgement { ReadScopeKey key = 1; uint64 sequence = 2; }
+
 message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
 message MetadataWriteAttempt { MetadataWrite write = 1; MetadataFile file = 2; string worker = 3; bool closed = 4; string previous_worker = 5; bool partitioned = 6; repeated MetadataFile closed_files = 7; }
 message MetadataUploadInode {
@@ -417,7 +441,71 @@ message MetadataDataRewriteChecks {
 }
 message MetadataDataRewriteCountRequest { repeated MetadataTable scopes = 1; }
 message MetadataDataRewriteCount { uint64 tables = 1; }
+message MetadataHandoffKey { string operation = 1; }
+message PendingRewrite {
+  string operation = 1;
+  string source = 2;
+  string principal = 3;
+  MetadataRewritePreview preview = 4;
+}
+message PendingRewriteRequest { ReadScopeOwner owner = 1; PendingRewrite pending = 2; }
+message CompletedRewrite { ReadScopeOwner owner = 1; string operation = 2; }
+// Per-role result recovery. Only the Catalog has persistent local storage.
+message ResultJournalOwner {
+  string role = 1;
+  string address = 2;
+  string generation = 3;
+  string root_sha256 = 4;
+  string worker_id = 5;
+  string worker_domain = 6;
+  uint32 guard_port = 7;
+  string sequence_id = 8;
+  uint64 boot_generation = 9;
+  string lock_identity = 10;
+}
+message ResultJournalClaim { ResultJournalOwner owner = 1; string previous = 2; }
+message ResultJournalDirectory { ResultJournalOwner owner = 1; repeated string names = 2; }
+message ResultJournalKey { ResultJournalOwner owner = 1; string name = 2; }
+message ResultJournalEntry {
+  oneof record {
+    StoredQueryResult history = 1;
+    ArchivedResultRecord archive = 2;
+    HdfsCandidateRecord candidate = 3;
+  }
+}
+message ResultJournalUpdate {
+  ResultJournalKey key = 1;
+  ResultJournalEntry entry = 2;
+  bool erase = 3;
+  reserved 4;
+}
+message FrontendProjection {
+  enum Action { LOAD = 0; STAGE = 1; PUBLISH = 2; }
+  Action action = 1;
+  string previous = 2;
+  string revision = 3;
+  bytes sealed_catalog = 4;
+}
+message CatalogFrontendProjection {
+  ResultJournalOwner owner = 1;
+  FrontendProjection projection = 2;
+}
 service Metadata {
+  rpc ProjectFrontend(.lemo.wire.CatalogFrontendProjection) returns (.lemo.wire.FrontendProjection);
+  rpc ResultJournalStatus(.lemo.wire.ResultJournalOwner) returns (.lemo.wire.ResultJournalDirectory);
+  rpc ClaimResultJournal(.lemo.wire.ResultJournalClaim) returns (.lemo.wire.ResultJournalDirectory);
+  rpc LoadResultJournal(.lemo.wire.ResultJournalKey) returns (.lemo.wire.ResultJournalEntry);
+  rpc UpdateResultJournal(.lemo.wire.ResultJournalUpdate) returns (.lemo.wire.Empty);
+  rpc SaveWriteHandoff(.lemo.wire.MetadataSealRequest) returns (.lemo.wire.Empty);
+  rpc LoadWriteHandoff(.lemo.wire.MetadataHandoffKey) returns (.lemo.wire.MetadataSealRequest);
+  rpc LoadPendingRewrite(.lemo.wire.ReadScopeOwner) returns (.lemo.wire.PendingRewrite);
+  rpc SavePendingRewrite(.lemo.wire.PendingRewriteRequest) returns (.lemo.wire.Empty);
+  rpc ForgetPendingRewrite(.lemo.wire.CompletedRewrite) returns (.lemo.wire.Empty);
+  rpc ReadScopeGeneration(.lemo.wire.ReadScopeOwner) returns (.lemo.wire.ReadScopeDirectory);
+  rpc ClaimReadScopes(.lemo.wire.ClaimReadScopesRequest) returns (.lemo.wire.ReadScopeDirectory);
+  rpc LoadReadScope(.lemo.wire.ReadScopeKey) returns (.lemo.wire.ReadScopeSnapshot);
+  rpc SaveReadScope(.lemo.wire.SaveReadScopeRequest) returns (.lemo.wire.Empty);
+  rpc ForgetReadScope(.lemo.wire.ReadScopeAcknowledgement) returns (.lemo.wire.Empty);
   rpc CountDataRewriteChecks(.lemo.wire.MetadataDataRewriteCountRequest) returns (.lemo.wire.MetadataDataRewriteCount);
   rpc GetRewriteOperation(.lemo.wire.MetadataRewriteOperationRequest) returns (.lemo.wire.MetadataRewriteOperation);
   rpc ResumeRewriteOperation(.lemo.wire.MetadataRewriteOperationRequest) returns (.lemo.wire.MetadataRewriteOperation);

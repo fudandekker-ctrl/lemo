@@ -45,7 +45,7 @@ def validate_environment(environment):
     for key in environment:
         if not isinstance(key, str):
             raise ValueError('environment setting names must be strings')
-        if key in ('LEMO_SHUFFLE_BUFFERING', 'LEMO_WORKER_SHUFFLE_BUFFERING_MODE'):
+        if key in ('LEMO_STORAGE_RESULT_MODE', 'LEMO_STORAGE_MODE', 'LEMO_SHUFFLE_BUFFERING', 'LEMO_WORKER_SHUFFLE_BUFFERING_MODE'):
             raise ValueError(f'retired environment setting {key}; remove it')
         semantic = NAMES['environment'].get(key)
         canonical = 'LEMO_' + semantic.upper() if semantic else key

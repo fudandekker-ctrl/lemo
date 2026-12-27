@@ -54,9 +54,6 @@ static bool check_write_operation(char **value, void **extra, GucSource source) 
     GUC_check_errdetail("Write operation must be 32 lowercase hexadecimal characters.");
     return false;
 }
-char *lemo_pg_write_scope(void) {
-    return psprintf(UINT64_FORMAT ":%u:%u", GetSystemIdentifier(), MyDatabaseId, GetUserId());
-}
 Datum lemo_write_receipt(PG_FUNCTION_ARGS) {
     char *operation = text_to_cstring(PG_GETARG_TEXT_PP(0));
     if (VARSIZE_ANY_EXHDR(PG_GETARG_TEXT_PP(0)) != 32)
@@ -289,6 +286,12 @@ static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtil
     Node *node=stmt->utilityStmt;
     if(lemo_pg_control_command){if(old_utility)old_utility(stmt,text,readonly,context,params,env,dest,completion);else standard_ProcessUtility(stmt,text,readonly,context,params,env,dest,completion);return;}
     utility_guard(node);
+    if (IsA(node,CreateRoleStmt) || IsA(node,AlterRoleStmt) || IsA(node,DropRoleStmt) ||
+        IsA(node,GrantRoleStmt) || IsA(node,AlterDefaultPrivilegesStmt) || IsA(node,GrantStmt) || IsA(node,CreateSchemaStmt) ||
+        IsA(node,CreateForeignTableStmt) || IsA(node,AlterTableStmt) || IsA(node,DropStmt) ||
+        IsA(node,RenameStmt) || IsA(node,AlterOwnerStmt) || IsA(node,ViewStmt) ||
+        IsA(node,AlterObjectSchemaStmt) || IsA(node,DropOwnedStmt) || IsA(node,ReassignOwnedStmt))
+        lemo_pg_projection_changed();
     if(lemo_pg_schema_utility(stmt,text,readonly,context,params,env,dest,completion,old_utility))return;
     if(IsA(node,CopyStmt))lemo_pg_unsupported("COPY is outside the resident frontend capability set");
     if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&(CURSOR_OPT_HOLD|CURSOR_OPT_SCROLL)))lemo_pg_unsupported("WITH HOLD/SCROLL cursors are unsupported");

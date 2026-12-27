@@ -10,12 +10,26 @@ from unittest.mock import patch
 from deploy_cluster import initialize_namespaces, role_configuration
 from spark_sql_cluster_fixture import close_cluster, start, wait_for
 from start_role import launch_spec
+from hdfs_fixture import HdfsFixture
 
 
-def test_standalone_common_store(e2e_command):
+def storage(root, request, monkeypatch):
+    hdfs = HdfsFixture(root / 'hdfs')
+    request.addfinalizer(hdfs.close)
+    for key, value in hdfs.storage_environment().items():
+        monkeypatch.setenv(key, value)
+    return hdfs
+
+
+def test_standalone_common_store(e2e_command, request, monkeypatch):
     binary, metadata, data_python = map(Path, e2e_command)
     root = Path(tempfile.mkdtemp(prefix='standalone-store-', dir=Path(__file__).resolve().parents[1] / 'runs'))
+    hdfs = storage(root, request, monkeypatch)
     children = []
+    import socket
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        fixed = '127.0.0.1:' + str(reservation.getsockname()[1])
     settings = ['--master-frontend-role', 'fixture', '--master-managed-namespace', 'business=local.default']
     def command(*arguments, **kwargs):
         result = subprocess.run([str(binary), *map(str, arguments)], capture_output=True,
@@ -36,7 +50,7 @@ def test_standalone_common_store(e2e_command):
                 expected = -signal.SIGTERM if process.args[0] == str(metadata) else 0
                 assert process.wait(timeout=30) == expected
     try:
-        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', *settings)
+        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', '--master-metadata-endpoint', fixed, *settings)
         standalone_pid = children[0].pid
         log = root / 'coordinator-0.log'
         catalog = next(line.split('=', 1)[1] for line in log.read_text().splitlines() if line.startswith('metadata='))
@@ -49,7 +63,7 @@ def test_standalone_common_store(e2e_command):
             str(source)], check=True, capture_output=True, text=True, timeout=30)
         from managed_table_fixture import initialize_parquet_table, describe_table_head
         initialize_parquet_table(binary, catalog, master, 'fixture', 'managed:business:sample',
-            'local.default.sample', 'standalone-seed', [source], [('k', 'BIGINT', True)], root, partitions=1)
+            'local.default.sample', 'standalone-seed', [hdfs.stage(source)], [('k', 'BIGINT', True)], root, partitions=1)
         head = describe_table_head(binary, catalog, 'local.default.sample')
         assert read(master) == '3\t2\t2'
         schema=root/'duplicate-schema.txt';schema.write_text('1 1 "k" 0 0 0 1\n')
@@ -58,7 +72,7 @@ def test_standalone_common_store(e2e_command):
         assert conflict.returncode!=0 and 'exist' in conflict.stderr.lower(),conflict.stderr
         assert describe_table_head(binary,catalog,'local.default.sample')==head
         assert children[0].poll() is None
-        duplicate = subprocess.run([str(binary), 'standalone', '127.0.0.1:0', str(root / 'state'), *settings],
+        duplicate = subprocess.run([str(binary), 'standalone', '127.0.0.1:0', str(root / 'state'), '--master-metadata-endpoint', fixed, *settings],
                                    capture_output=True, text=True, timeout=20)
         assert duplicate.returncode != 0 and 'one instance' in duplicate.stderr, duplicate.stderr
         processes = subprocess.check_output(['ps', '-axo', 'ppid=,command='], text=True).splitlines()
@@ -76,7 +90,7 @@ def test_standalone_common_store(e2e_command):
         assert read(master) == '3\t2\t2'
         stop_roles()
         restart_log=root/f'coordinator-{len(children)}.log'
-        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', *settings)
+        master = start(binary, root, children, 'coordinator', 'standalone', '127.0.0.1:0', root / 'state', '--master-metadata-endpoint', fixed, *settings)
         catalog = next(line.split('=', 1)[1] for line in restart_log.read_text().splitlines()
                        if line.startswith('metadata='))
         start(binary, root, children, 'worker', 'worker', master, '127.0.0.1:0', root / 'worker-restart')
@@ -89,7 +103,7 @@ def test_standalone_common_store(e2e_command):
         close_cluster(root, children)
 
 
-def test_common_control_supervisor(e2e_command):
+def test_common_control_supervisor(e2e_command, request, monkeypatch):
     import shutil
     import socket
     import sys
@@ -107,7 +121,6 @@ def test_common_control_supervisor(e2e_command):
         reservation.bind(('127.0.0.1', 0))
         catalog = '127.0.0.1:' + str(reservation.getsockname()[1])
     instance = root / 'control'
-    (instance / 'conf').mkdir(parents=True)
     (root / 'metastore').mkdir()
     settings = {
         'metadata': {'metadata_listen_endpoint': catalog, 'metadata_state_directory': str(root / 'metastore')},
@@ -116,7 +129,10 @@ def test_common_control_supervisor(e2e_command):
                    'master_metadata_endpoint': catalog,
                    'master_managed_namespaces': {'business': 'local.default'}}}
     for role, value in settings.items():
-        (instance / 'conf' / (role + '.conf')).write_text(json.dumps(value))
+        conf = instance / role / 'conf'
+        conf.mkdir(parents=True)
+        (conf / (role + '.conf')).write_text(json.dumps(value))
+    hdfs = storage(root, request, monkeypatch)
     children = []
     try:
         master = start(sys.executable, root, children, 'coordinator', runtime / 'start_role.py', 'common',
@@ -135,7 +151,7 @@ def test_common_control_supervisor(e2e_command):
         processes = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True).splitlines()
         roles = [int(pid) for pid, parent in (row.split() for row in processes) if int(parent) == supervisor.pid]
         assert len(roles) == 2, roles
-        assert all((instance / (role + '.startup.json')).is_file() for role in settings)
+        assert all((instance / role / 'tmp' / (role + '.startup.json')).is_file() for role in settings)
         supervisor.terminate()
         assert supervisor.wait(timeout=40) == 0
         for pid in roles:
@@ -151,9 +167,10 @@ def test_common_control_supervisor(e2e_command):
         shutil.rmtree(release)
 
 
-def test_common_empty_namespace(e2e_command):
+def test_common_empty_namespace(e2e_command, request, monkeypatch):
     binary, metadata = map(Path, e2e_command)
     root = Path(tempfile.mkdtemp(prefix='common-deployment-', dir=Path(__file__).resolve().parents[1] / 'runs'))
+    hdfs = storage(root, request, monkeypatch)
     children = []
     config = {'control': '127.0.0.1', 'master_port': 0, 'worker_port': 0,
               'pg_user': 'fixture', 'managed_namespaces': {'business': 'local.default'}}
@@ -197,9 +214,10 @@ def test_common_empty_namespace(e2e_command):
         close_cluster(root, children)
 
 
-def test_common_file_import(e2e_command):
+def test_common_file_import(e2e_command, request, monkeypatch):
     binary, metadata, data_python = map(Path, e2e_command)
     root = Path(tempfile.mkdtemp(prefix='common-import-', dir=Path(__file__).resolve().parents[1] / 'runs'))
+    hdfs = storage(root, request, monkeypatch)
     children = []
 
     def command(*arguments, success=True, **kwargs):

@@ -649,7 +649,7 @@ class SharedSelection(unittest.TestCase):
 
     def test_catalog_selection_preserves_seed_and_full_configuration(self):
         base = [sys.executable, str(ROOT / 'scripts/test_pg_resident_catalog.py'),
-                '/bin/lemo', '/deps', '/module', '/extensions']
+                '/bin/lemo', '/deps', '/module', '/extensions', '/metadata']
         for case in ('row_description', 'projection_aliases', 'bound_column_reads', 'compiled_source_identity'):
             self.assertEqual(shared.shared_command([*base, '--case', case]), (tuple([*base, '--shared-seed', 'original']), case))
         for case in ('prepared_snapshot_advance', 'prepared_schema_change_fence', 'drop_and_rebind_mapping'):

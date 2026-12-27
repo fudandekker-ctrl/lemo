@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real native Iceberg/Hudi publishers against the read-only metadata service."""
 import argparse
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -147,6 +148,7 @@ endpoint = None
 def start():
     global service, endpoint
     service = subprocess.Popen([str(args.service.resolve()), '127.0.0.1:0', str(root / 'service')],
+                               env=dict(os.environ, **storage.storage_environment()),
                                stdout=subprocess.PIPE, stderr=(root / 'service.log').open('a'), text=True)
     line = service.stdout.readline().strip()
     assert line.startswith('metadata='), line
@@ -168,6 +170,8 @@ def catalog(action, *values, **options):
 def describe(name):
     return decode(cli('metadata-describe-v2', name))
 
+from hdfs_fixture import HdfsFixture
+storage = HdfsFixture(root / 'internal-hdfs')
 try:
     start()
     if needs_ice:
@@ -217,18 +221,18 @@ try:
         catalog('attach', 'collision2', 'iceberg-hadoop-local', ice, 'global-op', ok=False, contains='changed')
 
     if case in (None, 'management_receipt_atomicity'):
-        with sqlite3.connect(root / 'service/catalog.db') as db:
+        with sqlite3.connect(root / 'service/data/catalog.db') as db:
             db.execute("CREATE TRIGGER fail_attach BEFORE INSERT ON ice_management WHEN NEW.operation='attach-fault' BEGIN SELECT RAISE(ABORT,'injected attach receipt failure'); END")
         catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault', ok=False, contains='receipt failure')
-        with sqlite3.connect(root / 'service/catalog.db') as db:
+        with sqlite3.connect(root / 'service/data/catalog.db') as db:
             assert db.execute("SELECT COUNT(*) FROM external_catalogs WHERE name='rollback'").fetchone()[0] == 0
             db.execute('DROP TRIGGER fail_attach')
         catalog('attach', 'rollback', 'iceberg-hadoop-local', ice, 'attach-fault')
-        with sqlite3.connect(root / 'service/catalog.db') as db:
+        with sqlite3.connect(root / 'service/data/catalog.db') as db:
             db.execute("CREATE TRIGGER fail_detach BEFORE INSERT ON ice_management WHEN NEW.operation='detach-rollback' BEGIN SELECT RAISE(ABORT,'injected detach receipt failure'); END")
         catalog('detach', 'rollback', 'detach-rollback', ok=False, contains='receipt failure')
         assert 'external' in shlex.split(catalog('describe-v2', 'rollback'))
-        with sqlite3.connect(root / 'service/catalog.db') as db:
+        with sqlite3.connect(root / 'service/data/catalog.db') as db:
             db.execute('DROP TRIGGER fail_detach')
         catalog('detach', 'rollback', 'detach-rollback')
 
@@ -306,7 +310,7 @@ try:
         assert shlex.split(catalog('describe-v2', 'ice'))[0] == old_id
         assert describe('ice.analytics.orders')['source'] == initial['source']
         assert describe('hudi.analytics.orders')['version'] == committed_hudi['version']
-        with sqlite3.connect(root / 'service/catalog.db') as db:
+        with sqlite3.connect(root / 'service/data/catalog.db') as db:
             assert db.execute('SELECT COUNT(*) FROM ice_tables').fetchone()[0] == 0
             assert db.execute('SELECT COUNT(*) FROM ice_reads').fetchone()[0] == 0
             assert db.execute('SELECT COUNT(*) FROM ice_operations').fetchone()[0] == 0
@@ -334,3 +338,4 @@ try:
     print('PASS external Catalog', case or 'complete workflow', root)
 finally:
     stop()
+    storage.close()

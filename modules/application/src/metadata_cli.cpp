@@ -198,9 +198,11 @@ bool run_metadata_cli(int argc, char **argv) {
         std::cout << "committed table=" << r.table_id << " metadata=" << r.metadata << '\n';
         return true;
     }
-    const auto job = fs::absolute(argv[3]).lexically_normal();
     if (command == "metadata-resume-job" || command == "metadata-abort-job" || command == "metadata-reclaim-job") {
-        require(argc == 4, "recovery requires original job directory");
+        require(argc == 4, "recovery requires catalog:OPERATION");
+        const std::string target = argv[3];
+        require(target.rfind("catalog:", 0) == 0 && target.size() > 8, "recovery requires catalog:OPERATION");
+        const auto job = target.substr(8);
         if (command == "metadata-abort-job") {
             recover_metadata_output(client, job, MetadataRecoveryAction::Abort);
             std::cout << "aborted\n";

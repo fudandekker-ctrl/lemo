@@ -6,9 +6,10 @@
 namespace lemo {
 // Worker identity, admission, attempts, input preparation, execution, publication and cleanup.
 // Uses the common server for network I/O; owns its DuckDB resource instances through WorkerNode.
+struct ResultJournal;
 class WorkerServer {
 public:
-    WorkerServer(Endpoint bind, std::string advertise_host, std::filesystem::path root);
+    WorkerServer(Endpoint bind, std::string advertise_host, std::filesystem::path root, std::shared_ptr<ResultJournal> journal = {});
     ~WorkerServer();
     WorkerServer(const WorkerServer &) = delete;
     WorkerServer &operator=(const WorkerServer &) = delete;

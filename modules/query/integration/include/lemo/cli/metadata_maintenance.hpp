@@ -48,7 +48,7 @@ public:
     using Resolve = std::function<MetadataTable(const std::string &)>;
     using Sample = std::function<void(MetadataClient &)>;
     MetadataMaintenanceService(MetadataMaintenanceOptions, Select, Resolve, Sample,
-        const Endpoint &, ClusterQueryService &, const std::filesystem::path &,
+        const Endpoint &, ClusterQueryService &,
         std::shared_ptr<MetadataReadManager>);
     ~MetadataMaintenanceService();
     MetadataMaintenanceService(const MetadataMaintenanceService &) = delete;

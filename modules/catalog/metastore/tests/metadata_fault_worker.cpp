@@ -1,4 +1,4 @@
-#include "service.hpp"
+#include "warehouse_fixture.hpp"
 #include "sqlite_store.hpp"
 #include "../src/catalog_manager.hpp"
 #include "lemo/transport/server.hpp"
@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
         const std::string mode = argv[2];
         const auto root = std::filesystem::absolute(argv[1]);
         bool injected = false;
-        lemo::metadata::Service service(root, [&](bool committed) {
+        lemo::metadata::ServiceFixture service(root, [&](bool committed) {
             if (mode != "conflict") {
                 if (committed == (mode == "after"))
                     _exit(74);

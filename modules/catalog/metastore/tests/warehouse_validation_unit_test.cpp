@@ -1,5 +1,5 @@
 #include "catalog_sqlite_fixture.hpp"
-#include "../../transaction/src/iceberg/warehouse.hpp"
+#include "warehouse_fixture.hpp"
 #include "../../transaction/src/iceberg/validated_files_operations.hpp"
 #include <iceberg/type.h>
 #include <fstream>
@@ -26,32 +26,100 @@ protected:
         CatalogSqliteFixture::TearDown();
     }
 };
-TEST_F(LocalWarehouseUnit, LocalConfigurationIsDurableAndCannotSilentlyMoveExistingAuthority) {
-    Warehouse warehouse(root, false); EXPECT_EQ(warehouse.location(), root.string()); EXPECT_FALSE(warehouse.remote());
-    EXPECT_TRUE(fs::is_regular_file(root / "warehouse.txt")); Warehouse reopened(root, true); EXPECT_EQ(reopened.location(), root.string());
-    setenv("LEMO_METADATA_WAREHOUSE_URI", "/different", 1); EXPECT_THROW(Warehouse(root, true), MetadataError);
-    unsetenv("LEMO_METADATA_WAREHOUSE_URI"); EXPECT_EQ(Warehouse(root, true).location(), root.string());
+TEST_F(LocalWarehouseUnit, CacheSweepProtectsOpenFilesAndBoundsCombinedIdleBytes) {
+    using Clock = WarehouseCache::Clock;
+    WarehouseCache cache(root);
+    auto active = cache.pin(false, "active");
+    auto old = cache.pin(true, "older");
+    auto recent = cache.pin(false, "recent");
+    const auto a = *active, b = *old, c = *recent;
+    std::ofstream(a) << "open";
+    std::ofstream(b) << "older";
+    std::ofstream(c) << "recent";
+    old.reset();
+    recent.reset();
+    cache.sweep(Clock::now(), 6);
+    EXPECT_TRUE(fs::exists(a));
+    EXPECT_FALSE(fs::exists(b));
+    EXPECT_TRUE(fs::exists(c));
+    const auto expiry = Clock::now() + std::chrono::minutes(11);
+    cache.sweep(expiry);
+    EXPECT_TRUE(fs::exists(a));
+    EXPECT_FALSE(fs::exists(c));
+    active.reset();
+    cache.sweep(expiry);
+    EXPECT_FALSE(fs::exists(a));
+}
+TEST_F(LocalWarehouseUnit, CacheRestartsRemoveOnlyGeneratedFilesAndRetryFailedCleanup) {
+    fs::create_directory(root / "warehouse-cache");
+    const auto legacy = root / "warehouse-cache" / std::string(64, 'a');
+    std::ofstream(legacy) << "legacy";
+    std::ofstream(root / "warehouse-cache" / "keep") << "user";
+    const auto abandoned = root / "tmp" / "maintenance-cache" / (std::string(64, 'b') + ".download");
+    fs::create_directories(abandoned.parent_path());
+    std::ofstream(abandoned) << "partial";
+    const auto draft = abandoned.parent_path() / ".lemo-publish-0-1234";
+    std::ofstream(draft) << "staging";
+    std::ofstream(legacy.string() + ".backup.download") << "keep";
+    std::ofstream(legacy.string() + ".other.publish") << "keep";
+    std::ofstream(draft.string() + "-1") << "keep";
+    WarehouseCache cache(root);
+    EXPECT_TRUE(fs::exists(legacy));
+    EXPECT_FALSE(fs::exists(abandoned));
+    EXPECT_FALSE(fs::exists(draft));
+    EXPECT_TRUE(fs::exists(legacy.string() + ".backup.download"));
+    EXPECT_TRUE(fs::exists(legacy.string() + ".other.publish"));
+    EXPECT_TRUE(fs::exists(draft.string() + "-1"));
+    EXPECT_TRUE(fs::exists(root / "warehouse-cache" / "keep"));
+    const auto path = *cache.pin(false, "retry");
+    std::ofstream(path) << "delete me";
+    const fs::path blocked = path.string() + ".download";
+    fs::create_directory(blocked);
+    std::ofstream(blocked / "obstruction") << "busy";
+    EXPECT_THROW(cache.sweep(WarehouseCache::Clock::now(), 0), std::system_error);
+    EXPECT_TRUE(fs::exists(path));
+    fs::remove_all(blocked);
+    fs::create_symlink(root / "warehouse-cache" / "keep", blocked);
+    EXPECT_THROW(cache.sweep(WarehouseCache::Clock::now(), 0), std::system_error);
+    EXPECT_THROW(cache.pin(false, "retry"), std::system_error);
+    EXPECT_TRUE(fs::is_symlink(blocked));
+    fs::remove(blocked);
+    cache.sweep(WarehouseCache::Clock::now(), 0);
+    EXPECT_FALSE(fs::exists(path));
+}
+TEST_F(LocalWarehouseUnit, WarehouseRejectsMissingAndLocalConfiguration) {
+    EXPECT_THROW(Warehouse(root, false), MetadataError);
+    setenv("LEMO_METADATA_WAREHOUSE_URI", root.c_str(), 1);
+    EXPECT_THROW(Warehouse(root, false), MetadataError);
+    EXPECT_FALSE(fs::exists(root / "warehouse.txt"));
+    setenv("LEMO_METADATA_WAREHOUSE_URI", "s3://bucket/warehouse", 1);
+    Warehouse warehouse(root, false);
+    EXPECT_TRUE(warehouse.remote());
+    EXPECT_EQ(Warehouse(root, true).location(), warehouse.location());
+    setenv("LEMO_METADATA_WAREHOUSE_URI", "s3://bucket/other", 1);
+    EXPECT_THROW(Warehouse(root, true), MetadataError);
 }
 TEST_F(LocalWarehouseUnit, PathChecksRejectRelativeTraversalOutsideAndSymlinkEscapes) {
-    Warehouse warehouse(root, false); const auto local = root / "object";
+    WarehouseFixture warehouse(root); const auto local = root / "object";
     EXPECT_NO_THROW(warehouse.check(local.string()));
     EXPECT_THROW(warehouse.check("relative"), MetadataError);
     EXPECT_THROW(warehouse.check((root / ".." / "escape").string()), MetadataError);
     EXPECT_THROW(warehouse.check((root.parent_path() / "outside-object").string()), MetadataError);
     fs::create_directory_symlink(root.parent_path(), root / "alias"); EXPECT_THROW(warehouse.check((root / "alias" / "outside-object").string()), MetadataError);
+    std::ofstream(root / "warehouse.txt") << "test";
     fs::create_symlink(root / "warehouse.txt", root / "symlink"); EXPECT_THROW(warehouse.check((root / "symlink").string()), MetadataError);
 }
 TEST_F(LocalWarehouseUnit, PublicationIsImmutableAndIndependentReadersUseSameOwnedLocation) {
-    Warehouse warehouse(root, false); const auto object = (root / "object").string();
+    WarehouseFixture warehouse(root); const auto object = (root / "object").string();
     EXPECT_FALSE(warehouse.exists(object)); warehouse.publish_bytes(object, "payload"); EXPECT_TRUE(warehouse.exists(object));
-    EXPECT_EQ(warehouse.size(object), 7u); EXPECT_EQ(warehouse.read(object), object); EXPECT_EQ(warehouse.stage(object), object); EXPECT_THROW(warehouse.closed(object), MetadataError);
+    EXPECT_EQ(warehouse.size(object), 7u); EXPECT_EQ(*warehouse.read(object), object); EXPECT_EQ(*warehouse.stage(object), object); EXPECT_THROW(warehouse.closed(object), MetadataError);
     const auto fingerprint = warehouse.fingerprint(object, 7); EXPECT_EQ(fingerprint.bytes, 7u); EXPECT_EQ(fingerprint.sha256, "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5");
     EXPECT_THROW(warehouse.publish_bytes(object, "replacement"), std::exception);
     const auto reader = warehouse.independent_reader(); EXPECT_FALSE(reader->remote()); EXPECT_EQ(reader->location(), root.string()); EXPECT_EQ(reader->size(object), 7u);
     warehouse.remove(object); EXPECT_FALSE(reader->exists(object)); EXPECT_THROW(warehouse.remove(object), MetadataError);
 }
 TEST_F(LocalWarehouseUnit, CopyPublicationPreservesSourceAndRemoteOnlyOperationsRejectLocally) {
-    Warehouse warehouse(root, false); const auto source = root / "source", output = root / "copy"; std::ofstream(source) << "payload";
+    WarehouseFixture warehouse(root); const auto source = root / "source", output = root / "copy"; std::ofstream(source) << "payload";
     warehouse.publish(output.string(), source); EXPECT_TRUE(fs::exists(source)); EXPECT_EQ(warehouse.size(output.string()), 7u);
     EXPECT_THROW(warehouse.range(output.string(), 0, 1), MetadataError);
     EXPECT_THROW(warehouse.inspect(output.string()), MetadataError);

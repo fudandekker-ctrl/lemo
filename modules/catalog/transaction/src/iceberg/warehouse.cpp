@@ -27,23 +27,131 @@ std::string env(const char *name) { const auto value = lemo::get_environment(nam
 bool namespace_token(std::string_view token) {
     return token.size() == 64 && token.find_first_not_of("0123456789abcdef") == token.npos;
 }
+bool generated_cache_name(std::string_view name) {
+    // publish_local_file/bytes can leave their private staging link on a crash.
+    if (name.starts_with(".lemo-publish-")) {
+        name.remove_prefix(std::string_view(".lemo-publish-").size());
+        const auto split = name.find('-');
+        const auto generated_number = [](std::string_view value) {
+            unsigned result;
+            if (value.empty() || (value.size() > 1 && value.front() == '0')) return false;
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, result);
+            return parsed.ec == std::errc{} && parsed.ptr == end;
+        };
+        return split != name.npos && generated_number(name.substr(0, split)) && generated_number(name.substr(split + 1));
+    }
+    if (name.ends_with(".download")) name.remove_suffix(9);
+    else if (name.ends_with(".publish")) name.remove_suffix(8);
+    return namespace_token(name);
+}
+void check_cache_paths(const fs::path &path) {
+    for (const auto &parent : {path.parent_path().parent_path(), path.parent_path()})
+        if (!fs::is_directory(fs::symlink_status(parent)))
+            throw std::system_error(std::make_error_code(std::errc::not_a_directory), "invalid warehouse cache root");
+    for (const auto suffix : {"", ".download", ".publish"}) {
+        const auto status = fs::symlink_status(path.string() + suffix);
+        if (fs::exists(status) && !fs::is_regular_file(status))
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument), "invalid warehouse cache file");
+    }
+}
 std::string inode_alias(const std::string &uri, std::string_view inode) {
     require(!inode.empty() && inode.find_first_not_of("0123456789") == inode.npos, "invalid HDFS inode");
     return uri.substr(0, uri.find('/', 7)) + "/.reserved/.inodes/" + std::string(inode);
 }
 }
-Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) {
+WarehouseCache::WarehouseCache(const fs::path &root) : directory_(root / "tmp") {
+    // The Catalog service owns service.lock before constructing its warehouse.
+    fs::create_directory(directory_);
+    require(fs::is_directory(fs::symlink_status(directory_)), "invalid Catalog temporary directory");
+    for (const auto name : {"warehouse-cache", "maintenance-cache"}) {
+        fs::create_directory(directory_ / name);
+        const auto dir = directory_ / name;
+        require(fs::is_directory(fs::symlink_status(dir)), "invalid warehouse cache directory");
+        for (const auto &file : fs::directory_iterator(dir)) {
+            if (generated_cache_name(file.path().filename().string()) && fs::is_regular_file(file.symlink_status()))
+                fs::remove(file.path());
+        }
+    }
+}
+
+WarehouseCache::File WarehouseCache::pin(bool maintenance, const std::string &uri) {
+    const auto path = directory_ / (maintenance ? "maintenance-cache" : "warehouse-cache") /
+                      fingerprint_bytes(uri).sha256;
+    std::lock_guard guard(mutex_);
+    check_cache_paths(path);
+    auto found = files_.find(path);
+    if (found == files_.end())
+        found = files_.emplace(path, Entry{std::make_shared<const fs::path>(path), Clock::now()}).first;
+    else found->second.accessed = Clock::now();
+    return found->second.path;
+}
+
+void WarehouseCache::sweep(Clock::time_point now, uint64_t budget) {
+    struct Candidate {
+        fs::path path;
+        Clock::time_point accessed;
+        uint64_t bytes = 0;
+    };
+    std::vector<Candidate> idle;
+    {
+        std::lock_guard guard(mutex_);
+        for (const auto &[path, entry] : files_)
+            if (entry.path.use_count() == 1) idle.push_back({path, entry.accessed});
+    }
+    // Never count active I/O against the idle cache budget or hold the index
+    // lock for a directory scan, sorting, or remote reads.
+    uint64_t total = 0;
+    std::error_code failure;
+    for (auto &entry : idle) {
+        try {
+            check_cache_paths(entry.path);
+            if (fs::is_regular_file(fs::symlink_status(entry.path))) entry.bytes = fs::file_size(entry.path);
+            total += entry.bytes;
+        } catch (const std::system_error &error) {
+            failure = error.code();
+            entry.path.clear();
+        }
+    }
+    std::sort(idle.begin(), idle.end(), [](const auto &a, const auto &b) { return a.accessed < b.accessed; });
+    for (const auto &entry : idle) {
+        if (entry.path.empty()) continue;
+        const bool evict = total > budget || !entry.bytes || now - entry.accessed >= std::chrono::minutes(10);
+        std::lock_guard guard(mutex_);
+        auto found = files_.find(entry.path);
+        if (found == files_.end() || found->second.accessed != entry.accessed ||
+            found->second.path.use_count() != 1) continue;
+        // Keep failed deletes indexed so the next sweep can retry them.
+        try { check_cache_paths(entry.path); }
+        catch (const std::system_error &error) { failure = error.code(); continue; }
+        std::error_code error;
+        fs::remove(entry.path.string() + ".download", error);
+        if (!error) fs::remove(entry.path.string() + ".publish", error);
+        if (!error && evict) fs::remove(entry.path, error);
+        if (error) failure = error;
+        else if (evict) {
+            total -= entry.bytes;
+            files_.erase(found);
+        }
+    }
+    if (failure) throw std::system_error(failure, "clean warehouse cache");
+}
+
+void Warehouse::sweep_cache() const {
+    if (cache_) cache_->sweep(WarehouseCache::Clock::now());
+}
+
+Warehouse::Warehouse(const fs::path &root, bool existing_catalog, const fs::path &instance) : root_(root) {
     const auto configured = env("LEMO_METADATA_WAREHOUSE_URI");
+    require(configured.starts_with("hdfs://") || configured.starts_with("s3://"), "remote warehouse required");
     const auto record = root_ / "warehouse.txt";
     if (fs::exists(record)) {
         std::ifstream in(record);
         std::getline(in, location_);
-        require(in.good() && (configured.empty() || configured == location_), "warehouse configuration changed");
+        require(in.good() && configured == location_, "warehouse configuration changed");
     } else {
-        location_ = configured.empty() ? root_.string() : configured;
-        // Existing local tables are never silently moved by a new option.
-        require(configured.empty() || !existing_catalog,
-                "configure a remote warehouse only for a new service root");
+        require(!existing_catalog, "missing warehouse binding for existing Catalog");
+        location_ = configured;
     }
     if (location_.rfind("hdfs://", 0) == 0) {
         validate_hdfs_uri(location_);
@@ -60,20 +168,20 @@ Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) 
             hadoop_conf_ = env("HADOOP_CONF_DIR");
             native_hdfs_ = native_hdfs_backend(rpc_endpoint_, authority_, user_, HdfsNativeScope::Warehouse);
         }
-    } else if(location_.starts_with("s3://")) {
+    } else {
         validate_s3_uri(location_);
         require(location_.back()!='/',"warehouse URI must not end in slash");
         s3_=true;
-    } else {
-        require(location_ == root_.string(), "local warehouse must equal service root");
     }
+    cache_ = std::make_shared<WarehouseCache>(instance.empty() ? root_ : instance);
     if (!fs::exists(record)) publish_local_bytes(location_ + "\n", record);
 }
 std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache) const {
     auto result=std::shared_ptr<Warehouse>(new Warehouse);
     result->root_=root_;result->location_=location_;result->s3_=s3_;
     result->gc_namespace_mutex_=gc_namespace_mutex_;
-    result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
+    result->cache_ = cache_;
+    result->maintenance_cache_ = maintenance_cache || maintenance_cache_;
     if(!maintenance_cache)result->cache_locks_=cache_locks_;
     if (maintenance_cache && remote() && !s3_) {
         result->lease_client_ = env("LEMO_METADATA_HDFS_LEASE_CLIENT_PATH");
@@ -187,13 +295,10 @@ bool Warehouse::exists(const std::string &uri) const {
     if (!remote()) return fs::exists(uri);
     try { (void)status(uri); return true; } catch (const HdfsObjectNotFound &) { return false; } catch(const S3ObjectNotFound &) {return false;}
 }
-fs::path Warehouse::stage(const std::string &uri) const {
+WarehouseCache::File Warehouse::stage(const std::string &uri) const {
     check(uri);
-    if (!remote()) return uri;
-    const auto dir = root_ / cache_directory_;
-    fs::create_directories(dir);
-    durable_metadata::sync_directory(root_);
-    return dir / fingerprint_bytes(uri).sha256;
+    if (!remote()) return std::make_shared<const fs::path>(uri);
+    return cache_->pin(maintenance_cache_, uri);
 }
 WarehouseIdentity Warehouse::inspect(const std::string &uri) const {
     check(uri);require(remote(),"identity requires remote warehouse");const auto value=status(uri);
@@ -248,15 +353,15 @@ FileFingerprint Warehouse::fingerprint(const std::string &uri, uint64_t bytes) c
     require(status(uri) == before, "HDFS object changed during verification");
     return result;
 }
-fs::path Warehouse::read(const std::string &uri, uint64_t limit) const {
-    check(uri);
-    if (!remote()) return uri;
+WarehouseCache::File Warehouse::read(const std::string &uri, uint64_t limit) const {
+    const auto file = stage(uri);
+    if (!remote()) return file;
     // Serialize the full cold download/publication, not just individual HTTPs.
     // Independent readers of one cache share stripes; maintenance owns its pool.
     std::lock_guard cache_guard((*cache_locks_)[std::hash<std::string>{}(uri)%cache_locks_->size()]);
     const auto before = status(uri);
     require(before.first <= limit, "HDFS object exceeds read limit");
-    const auto path = stage(uri);
+    const auto &path = *file;
     if (fs::exists(path)) {
         const auto local = fingerprint_local_file(path);
         // Reuse the already captured identity/size. Calling fingerprint() here
@@ -264,7 +369,7 @@ fs::path Warehouse::read(const std::string &uri, uint64_t limit) const {
         const auto remote = remote_fingerprint(uri, before.first);
         require(status(uri)==before, "HDFS object changed during cache verification");
         require(local.bytes == remote.bytes && local.sha256 == remote.sha256, "cached immutable HDFS object changed");
-        return path;
+        return file;
     }
     const auto temporary = path.string() + ".download";
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
@@ -279,7 +384,7 @@ fs::path Warehouse::read(const std::string &uri, uint64_t limit) const {
     require(status(uri) == before, "HDFS object changed during download");
     publish_local_file(temporary, path);
     fs::remove(temporary);
-    return path;
+    return file;
 }
 void Warehouse::publish(const std::string &uri, const fs::path &source) const {
     check(uri);
@@ -312,7 +417,8 @@ void Warehouse::publish_bytes(const std::string &uri, std::string_view bytes) co
 
     // Use a separate staging name so a concurrent reader of a newly
     // committed URI cannot confuse publication staging with its read cache.
-    const auto staging = fs::path(stage(uri).string() + ".publish");
+    const auto file = stage(uri);
+    const auto staging = fs::path(file->string() + ".publish");
     publish_local_bytes(bytes, staging);
     try {
         publish(uri, staging);

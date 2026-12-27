@@ -108,7 +108,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
     worker.set_task_status_callback([&](const TaskStatusUpdate &){++notifications;});worker.start();
     ReleaseGate release{fault}; // Always unblock before Worker joins its threads.
     NetworkClient client(worker.endpoint(),1000);
-    const auto folder=root/("session-"+worker.incarnation())/"tasks"/fault.key;
+    const auto folder=root/ "tmp" / ("session-" +worker.incarnation())/"tasks"/fault.key;
     client.submit(worker.incarnation(),task);
     if(fault.candidate.enabled) {
         fault.candidate.wait();
@@ -120,7 +120,7 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
             "candidate was exposed before publication");
         absent(worker,object(task));
         if (reregister) {
-            const auto cache = root / ("session-" + worker.incarnation()) / "broadcast";
+            const auto cache = root / "tmp" / ("session-" + worker.incarnation()) / "broadcast";
             require(!fs::is_empty(cache), "broadcast candidate has no disk cache");
             until([&] { return producer.erase_artifacts("selected"); }, "broadcast producer did not drain");
             worker.set_cluster_registration("replacement-registration");
@@ -347,7 +347,7 @@ protected:
                                   expected + " EXCEPT ALL " + actual + ")").rows, 0u);
         }
         closed(client, worker, query);
-        EXPECT_FALSE(fs::exists(directory / ("session-" + worker.incarnation()) / "tasks" / scope.value.key));
+        EXPECT_FALSE(fs::exists(directory / "tmp" / ("session-" + worker.incarnation()) / "tasks" / scope.value.key));
     }
     inline static const fs::path root = fs::temp_directory_path() / ("lemo-publication-cleanup-" + std::to_string(getpid()));
     inline static const fs::path input = root / "source.parquet";

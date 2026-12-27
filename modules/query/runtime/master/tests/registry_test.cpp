@@ -852,7 +852,7 @@ void registration_cleanup(const fs::path &root) {
     rejects([&]{client.read_result(incarnation,retained,"conflicting-reader",0,descriptor);});
     client.close_result(incarnation,retained,"result-reader");
     rejects([&]{client.read_result(incarnation,retained,"result-reader",0,descriptor);});
-    const auto folder=root/("session-"+incarnation)/"tasks"/remote_task_key(complete.spec.identity);
+    const auto folder=root/ "tmp" / ("session-" +incarnation)/"tasks"/remote_task_key(complete.spec.identity);
     fs::permissions(folder,fs::perms::owner_read|fs::perms::owner_exec);
     auto running=make_task(1,1000000000);client.submit(incarnation,running);
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);

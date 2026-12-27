@@ -1,4 +1,5 @@
 #include "lemo/catalog/managed_types.hpp"
+#include "lemo/common/environment.hpp"
 #include "external_catalog.hpp"
 #include "iceberg/provider.hpp"
 #include "iceberg/external_io.hpp"
@@ -539,7 +540,7 @@ MetadataTableDescription CatalogRouter::load(const Mount &m, const MetadataTable
     } else {
         if (!requested.empty() || scan) fail(MetadataErrorCode::Unsupported, "external Hudi is metadata-only");
         const fs::path dir(info.location);
-        Temporary tmp(root_); auto output=tmp.path/"description.wire";
+        Temporary tmp(lemo::get_environment("LEMO_METADATA_WAREHOUSE_URI") ? fs::temp_directory_path() : root_); auto output=tmp.path/"description.wire";
         hudi(hudi_bridge_,dir,output,tmp.path/"bridge.log",cancelled);
         if(cancelled)cancelled();
         std::istringstream in(text_file(output));std::string magic;int version=0;in>>magic>>version;

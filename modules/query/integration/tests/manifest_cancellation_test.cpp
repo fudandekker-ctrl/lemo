@@ -1,3 +1,4 @@
+#include "read_scope_peer.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/catalog/metadata_client.hpp"
@@ -34,7 +35,7 @@ const std::string target_uri = "hdfs://cluster/table/metadata/v1.json";
 const std::string independent_uri = "hdfs://cluster/independent/metadata/v1.json";
 // Real read-manager journaling and transport, narrow TM peer: the peer retains
 // each acquired identity until the owner's ordinary finish RPC, not cancellation.
-class Peer final : public wire::Metadata::Service {
+class Peer final : public lemo::test::ReadScopePeer {
 public:
     Endpoint endpoint;
     explicit Peer(const std::string &typed_uri = {}) : typed_uri_(typed_uri) {
@@ -120,8 +121,9 @@ private:
 void check_pinned_time_layout(const fs::path &extensions, const fs::path &root,
                               const CatalogSnapshot &typed, bool fallback, bool conflict) {
     Peer peer(typed.metadata_uri);
-    MetadataReadManager manager(peer.endpoint, root / "typed-reads");
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); });
+    peer.open_journal(root / "typed-reads");
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); }, "127.0.0.1:9000");
     auto scope = manager.create();
     scope->bind("typed-scan");
     FixedSourceResolver resolver({}, {{"clock", conflict ? "catalog.ns.changed" : "catalog.ns.same"}},
@@ -210,8 +212,9 @@ void run(const std::string &endpoint, const fs::path &extensions, const fs::path
     setenv("LEMO_STORAGE_HDFS_USER", "reader", 1);
     if (root.filename() == "metadata-stat") local_boundaries(extensions, root / "local");
     Peer peer;
-    MetadataReadManager manager(peer.endpoint, root / "reads");
-    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); });
+    peer.open_journal(root / "reads");
+    MetadataReadManager manager(peer.endpoint);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected Worker participant"); }, "127.0.0.1:9000");
     auto scope = manager.create(); scope->bind("cancelled-scan");
     FixedSourceResolver resolver({}, {{"target", "catalog.ns.target"}, {"independent", "catalog.ns.independent"}},
         peer.endpoint, extensions, true, [](const std::string &) { return std::optional<std::string>{}; });

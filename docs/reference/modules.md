@@ -35,7 +35,7 @@ Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
-查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 值契约及原文本编码/校验位于 cluster/protocol，由 `lemo_protocol` 编译，单向依赖 lemo_query_protocol 和轻量 lemo_endpoint；protobuf 适配的头与实现位于 cluster/protocol_wire，由 `lemo_task_wire` 显式链接 lemo_protocol 和 lemo_transport。成员/容量契约只依赖值库，RPC 实现和使用 wire 夹具的测试显式消费适配库。原 `lemo/protocol/worker_wire.hpp` 拼写保留，字段、版本、序列化和校验正文不变。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
+结果日志回调在 query/api/protocol，Catalog RPC 适配由 application/src/result_journal.hpp 注入。查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 值契约及原文本编码/校验位于 cluster/protocol，由 `lemo_protocol` 编译，单向依赖 lemo_query_protocol 和轻量 lemo_endpoint；protobuf 适配的头与实现位于 cluster/protocol_wire，由 `lemo_task_wire` 显式链接 lemo_protocol 和 lemo_transport。成员/容量契约只依赖值库，RPC 实现和使用 wire 夹具的测试显式消费适配库。原 `lemo/protocol/worker_wire.hpp` 拼写保留，字段、版本、序列化和校验正文不变。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
 
 独立 metadata 工具链的 `metadata_foundations` 同样重编译 storage 所属的 S3 条件字节发布与 URI 校验；不链接主工程对象或 DuckDB，不复制第二套存储算法。
 
@@ -787,7 +787,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 ## 元信息服务的目录与对象访问
 
-[旧 Catalog 入口](../../modules/application/src/main.cpp)的 `catalog-serve` 将 `CatalogRpcService` 绑定到 `CatalogStore`。[独立 metastore](../../modules/catalog/service/src/main.cpp)通过 `metadata::Runtime` 注册 `Metadata`。Master 的 `--master-legacy-catalog-endpoint` 与 `--master-metadata-endpoint` 互斥，受管内表使用后者。[standalone](../../modules/application/src/cluster.cpp) 在同进程启动自有 metastore，使用实际分配的端口，拒绝另传外部目录端点。
+[旧 Catalog 入口](../../modules/application/src/main.cpp)的 `catalog-serve` 将 `CatalogRpcService` 绑定到 `CatalogStore`。[独立 metastore](../../modules/catalog/service/src/main.cpp)通过 `metadata::Runtime` 注册 `Metadata`。Master 必须配置 `--master-metadata-endpoint`。[standalone](../../modules/application/src/cluster.cpp) 使用该地址在同一进程中启动 metastore，重启时地址须保持一致。
 
 [CatalogProvider](../../modules/catalog/metastore/include/lemo/catalog/provider.hpp) 提供目录、Namespace 和表的访问接口。事务由 Iceberg Service 处理。服务目标见[构建关系](#iceberg-cpp-独立构建)，数据兼容边界见[元信息服务](metadata-service.md)。
 

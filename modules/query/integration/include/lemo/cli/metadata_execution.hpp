@@ -12,8 +12,7 @@ struct StatementPlan;
 class NativePlanningRuntime;
 enum class MetadataRecoveryAction { Resume, Abort, Reclaim };
 std::optional<MetadataRead> recover_metadata_output(MetadataClient &,
-    const std::filesystem::path &job, MetadataRecoveryAction);
-MetadataWrite read_metadata_write(const std::filesystem::path &job);
+    const std::string &operation, MetadataRecoveryAction);
 struct ManagedIcebergWriteTarget {
     LogicalSchema schema;
     std::string location;
@@ -27,6 +26,6 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     const std::string &operation, bool pg_receipt, const CancellationContext & = {});
 // Connect the Master's selected-output callbacks to durable metadata handoff.
 PreparedClusterWrite make_cluster_metadata_write(
-    CompiledQuery &&, const Endpoint &, const std::filesystem::path &,
+    CompiledQuery &&, const Endpoint &,
     const std::string &operation, const std::function<MetadataWrite(const std::string &)> &make_write);
 }

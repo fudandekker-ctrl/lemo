@@ -1,5 +1,7 @@
 #include "service_algorithms.hpp"
+#include "lemo/storage/uri.hpp"
 #include "file_plan_cache.hpp"
+#include "lemo/common/runtime_sessions.hpp"
 #include "lemo/common/rpc_trace.hpp"
 namespace lemo::metadata {
 namespace fs = std::filesystem;
@@ -120,13 +122,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::unique_ptr<CatalogRouter> router;
     std::function<void(bool)> publication_observer;
     std::function<void(const std::string &)> description_observer;
+    RoleRootLease root_lease;
     const int rewrite_threshold = manifest_rewrite_threshold();
     explicit Impl(fs::path p, std::function<void(bool)> observer,
-                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
+                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge,
+                  std::shared_ptr<Warehouse> injected)
         : root(fs::absolute(p).lexically_normal()), database(root / "catalog.db"),
           publication_observer(std::move(observer)), description_observer(std::move(read_observer)) {
-        fs::create_directories(root);
+        if (!injected) (void)query_result_storage_root();
+        root_lease.acquire(root);
         root = fs::canonical(root);
+        const auto instance = root;
+        if (!injected) {
+            root = instance / "data";
+            fs::create_directory(root);
+            require(fs::is_directory(fs::symlink_status(root)), "invalid Catalog data directory");
+        }
         database = root / "catalog.db";
         lock = open((root / "service.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
         require(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "metadata service already active");
@@ -146,7 +157,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         sqlite3_close(db);
         require(!legacy,
                 "legacy Catalog database requires explicit migration; retained without execution or cleanup");
-        warehouse = std::make_shared<Warehouse>(root, existing_catalog);
+        warehouse = injected ? std::move(injected) : std::make_shared<Warehouse>(root, existing_catalog, instance);
         maintenance_warehouse=warehouse->independent_reader(true);
         manager = std::make_unique<CatalogManager>(database);
         auto initialized = std::make_shared<SqliteStore>(database, manager->list().front().id);
@@ -1358,8 +1369,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         // close receipt lets the background probe skip a second remote open.
         for (const auto &storage : {warehouse,maintenance_warehouse}) {
             const auto path = storage->stage(uri);
-            if (!fs::is_regular_file(path)) continue;
-            const auto fingerprint = fingerprint_local_file(path);
+            if (!fs::is_regular_file(*path)) continue;
+            const auto fingerprint = fingerprint_local_file(*path);
             if (fingerprint.bytes == static_cast<uint64_t>(receipt->bytes) && fingerprint.sha256 == receipt->sha256) {
                 io->reuse_verified_input(uri,path);
                 return;
@@ -1615,7 +1626,26 @@ struct Service::Impl : wire::Metadata::CallbackService {
         take(store->progress_partition_upload(object.path,before.token,true));
     }
     void maintenance_loop() noexcept {
+        auto next_cache_sweep = std::chrono::steady_clock::now();
+        auto next_handoff_sweep = next_cache_sweep;
+        fs::directory_iterator handoffs;
         while(!maintenance_stopping) {
+            if (std::chrono::steady_clock::now() >= next_handoff_sweep) {
+                try { sweep_handoffs(handoffs); }
+                catch (const std::exception &error) {
+                    handoffs = {};
+                    capture_log([&] { log_stderr("metadata", "gc", "WARN", "handoff_cleanup_pending", error.what()); });
+                }
+                if (handoffs == fs::directory_iterator{})
+                    next_handoff_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            }
+            if (std::chrono::steady_clock::now() >= next_cache_sweep) {
+                next_cache_sweep = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                try { warehouse->sweep_cache(); }
+                catch (const std::exception &error) {
+                    capture_log([&] { log_stderr("metadata", "gc", "WARN", "cache_cleanup_pending", error.what()); });
+                }
+            }
             try { maintenance_warehouse->cleanup_lease_probe(); }
             catch (const std::exception &error) {
                 capture_log([&] { log_stderr("metadata", "gc", "WARN", "lease_probe_cleanup_pending", error.what()); });
@@ -2843,6 +2873,475 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }); }, RpcDispatch::Control);
     }
 
+    // Serialize generation changes and read intents independently of table
+    // operations. A queued RPC from the previous Master must not overwrite
+    // the state recovered by its successor.
+    std::mutex read_journals;
+    static bool scope_token(const std::string &value) {
+        return value.size() == 32 && value.find_first_not_of("0123456789abcdef") == value.npos;
+    }
+    template<class Action>
+    grpc::ServerUnaryReactor *journal(grpc::CallbackServerContext *context, const wire::ReadScopeOwner &owner,
+                                     Action action, bool claiming = false) {
+        return rpc_server->dispatch(context, [this, context, &owner, action, claiming] { checked([&] {
+            require(owner.master().size() <= 512 && Endpoint::parse(owner.master()).str() == owner.master() &&
+                    scope_token(owner.generation()), "invalid read journal owner");
+            std::lock_guard<std::mutex> guard(read_journals);
+            if (context->IsCancelled())
+                throw RpcStatusError({grpc::StatusCode::CANCELLED, "read journal request cancelled"});
+            const auto base = root / "read-scopes";
+            const auto dir = base / fingerprint_bytes(owner.master()).sha256;
+            for (const auto &path : {base, dir}) {
+                if (fs::create_directory(path)) durable_metadata::sync_directory(path.parent_path());
+                require(fs::is_directory(fs::symlink_status(path)), "invalid read journal directory");
+            }
+            const auto file = dir / "generation";
+            std::string generation;
+            if (fs::exists(fs::symlink_status(file))) {
+                generation = durable_metadata::read(file);
+                require(scope_token(generation), "invalid read journal generation");
+            }
+            require(claiming || owner.generation() == generation, "stale Master generation");
+            action(dir, generation);
+        }); }, RpcDispatch::Control);
+    }
+    std::mutex result_journals;
+    static bool result_digest(const std::string &value) {
+        return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == value.npos;
+    }
+    static void result_key(const wire::ResultJournalOwner &owner, const std::string &name) {
+        require(name.size() >= 3 && name.size() <= 242 && name[1] == '-' &&
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos &&
+                (owner.role() == "master" ? name[0] == 'q' :
+                    (name[0] == 'a' || (name[0] == 'c' && result_digest(name.substr(2))))),
+                "invalid result journal key");
+    }
+    static void result_entry(const wire::ResultJournalOwner &owner, const std::string &name,
+                             const wire::ResultJournalEntry &value) {
+        if (value.has_history()) {
+            const auto &q = value.history();
+            require(name == "q-" + q.query_id() && q.version() == 1 && q.expires_at_ms() &&
+                    fingerprint_bytes(q.storage_root()).sha256 == owner.root_sha256() &&
+                    q.files_size() <= 10000 && q.sealed_empty() == q.files().empty(), "invalid result history");
+        } else if (value.has_archive()) {
+            const auto &a = value.archive();
+            require(name == "a-" + a.key() && a.worker_id() == owner.worker_id() && result_digest(a.sha256()) &&
+                    result_digest(a.manifest_sha256()) && !a.query_id().empty() && !a.uri().empty(),
+                    "invalid archived result");
+        } else {
+            const auto &c = value.candidate();
+            require(value.has_candidate() && name == "c-" + fingerprint_bytes(c.uri()).sha256 &&
+                    c.version() == 1 && c.ownership() <= 2 && !c.query_id().empty(), "invalid HDFS candidate");
+        }
+    }
+    template<class Action>
+    grpc::ServerUnaryReactor *result_journal(grpc::CallbackServerContext *context,
+            const wire::ResultJournalOwner &owner, Action action, bool claim = false) {
+        return rpc_server->dispatch(context, [this, context, &owner, action, claim] { checked([&] {
+            require((owner.role() == "master" || owner.role() == "worker") && scope_token(owner.generation()) &&
+                    !owner.address().empty() && owner.address().size() <= 512 && result_digest(owner.root_sha256()) &&
+                    (owner.role() == "master" ? owner.worker_id().empty() : scope_token(owner.worker_id())),
+                    "invalid result journal owner");
+            std::lock_guard<std::mutex> guard(result_journals);
+            if (context->IsCancelled())
+                throw RpcStatusError({grpc::StatusCode::CANCELLED, "cancelled result journal operation"});
+            const auto base = root / "result-journals";
+            const auto dir = base / (owner.role() + "-" + fingerprint_bytes(owner.address()).sha256);
+            for (const auto &path : {base, dir}) {
+                if (fs::create_directory(path)) durable_metadata::sync_directory(path.parent_path());
+                require(fs::is_directory(fs::symlink_status(path)), "invalid result journal directory");
+            }
+            wire::ResultJournalOwner saved;
+            if (fs::exists(fs::symlink_status(dir / "owner"))) {
+                require(saved.ParseFromString(durable_metadata::read(dir / "owner")) &&
+                        saved.address() == owner.address() && saved.role() == owner.role() &&
+                        saved.root_sha256() == owner.root_sha256() && scope_token(saved.generation()) &&
+                        (saved.role() == "master" || scope_token(saved.worker_id())),
+                        "result journal owner or storage changed");
+            }
+            require(claim || (saved.generation() == owner.generation() && saved.worker_id() == owner.worker_id()),
+                    "stale result journal owner");
+            action(dir, saved);
+        }); }, RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *ProjectFrontend(grpc::CallbackServerContext *context,
+            const wire::CatalogFrontendProjection *request, wire::FrontendProjection *response) override {
+        return result_journal(context, request->owner(), [this, request, response](const auto &, const auto &owner) {
+            using Projection = wire::FrontendProjection;
+            const auto &input = request->projection();
+            require(owner.role() == "master" && request->has_projection(), "invalid projection owner");
+            const auto dir = root / "frontend";
+            if (fs::create_directory(dir)) durable_metadata::sync_directory(root);
+            require(fs::is_directory(fs::symlink_status(dir)), "invalid frontend directory");
+            const auto live = dir / "current";
+            const auto pending = dir / "pending";
+            Projection current;
+            auto read = [](const fs::path &path, Projection &record) {
+                require(record.ParseFromString(durable_metadata::read(path)) && scope_token(record.revision()) &&
+                        !record.sealed_catalog().empty(), "invalid PG projection");
+            };
+            if (fs::exists(fs::symlink_status(live))) read(live, current);
+            if (input.action() == Projection::LOAD) {
+                if (!input.previous().empty()) {
+                    require(input.previous() == current.revision(), "PG projection not published");
+                    return;
+                }
+                *response = std::move(current);
+                return;
+            }
+            require(scope_token(input.revision()) && input.revision() != input.previous(), "invalid PG revision");
+            if (input.action() == Projection::PUBLISH && input.revision() == current.revision()) return;
+            require(input.previous() == current.revision(), "stale PG projection");
+            if (input.action() == Projection::STAGE) {
+                require(input.sealed_catalog().size() > 28 && input.sealed_catalog().size() <= 4 * 1024 * 1024,
+                        "invalid PG projection size");
+                durable_metadata::write(pending, input.SerializeAsString());
+            } else {
+                require(input.action() == Projection::PUBLISH, "invalid PG projection action");
+                Projection staged;
+                read(pending, staged);
+                require(staged.previous() == current.revision() && staged.revision() == input.revision(),
+                        "PG projection stage changed");
+                fs::rename(pending, live);
+                durable_metadata::sync_directory(dir);
+            }
+        });
+    }
+    grpc::ServerUnaryReactor *ResultJournalStatus(grpc::CallbackServerContext *context,
+            const wire::ResultJournalOwner *request, wire::ResultJournalDirectory *response) override {
+        return result_journal(context, *request, [response](const auto &, const auto &saved) {
+            *response->mutable_owner() = saved;
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ClaimResultJournal(grpc::CallbackServerContext *context,
+            const wire::ResultJournalClaim *request, wire::ResultJournalDirectory *response) override {
+        return result_journal(context, request->owner(), [request, response](const auto &dir, const auto &saved) {
+            const auto &owner = request->owner();
+            require((saved.generation() == request->previous() || saved.generation() == owner.generation()) &&
+                    (saved.generation().empty() || saved.worker_id() == owner.worker_id()),
+                    "result journal already claimed");
+            if (owner.role() == "worker") {
+                require(result_digest(owner.worker_domain()) && owner.guard_port() > 0 && owner.guard_port() <= 65535 &&
+                        result_digest(owner.lock_identity()) && scope_token(owner.sequence_id()) &&
+                        owner.boot_generation(), "missing Worker process guard");
+                if (saved.generation() == owner.generation()) {
+                    require(saved.SerializeAsString() == owner.SerializeAsString(), "Worker guard replay differs");
+                } else if (owner.worker_domain() == saved.worker_domain()) {
+                    require(owner.guard_port() == saved.guard_port() && owner.lock_identity() == saved.lock_identity() &&
+                            owner.sequence_id() == saved.sequence_id() && owner.boot_generation() == saved.boot_generation() + 1,
+                            "Worker guard chain changed");
+                }
+            }
+            for (const auto &file : fs::directory_iterator(dir)) {
+                if (file.path().extension() != ".pb") continue;
+                const auto name = file.path().stem().string();
+                result_key(owner, name);
+                require(fs::is_regular_file(file.symlink_status()), "invalid result journal file");
+                response->add_names(name);
+            }
+            durable_metadata::write(dir / "owner", owner.SerializeAsString());
+            *response->mutable_owner() = owner;
+        }, true);
+    }
+    grpc::ServerUnaryReactor *LoadResultJournal(grpc::CallbackServerContext *context,
+            const wire::ResultJournalKey *request, wire::ResultJournalEntry *response) override {
+        return result_journal(context, request->owner(), [request, response](const auto &dir, const auto &owner) {
+            result_key(owner, request->name());
+            require(response->ParseFromString(durable_metadata::read(dir / (request->name() + ".pb"))),
+                    "invalid result journal");
+            result_entry(owner, request->name(), *response);
+        });
+    }
+    grpc::ServerUnaryReactor *UpdateResultJournal(grpc::CallbackServerContext *context,
+            const wire::ResultJournalUpdate *request, wire::Empty *) override {
+        return result_journal(context, request->key().owner(), [request](const auto &dir, const auto &owner) {
+            const auto &name = request->key().name();
+            result_key(owner, name);
+            const auto path = dir / (name + ".pb");
+            if (request->erase()) {
+                require(!request->has_entry(), "invalid journal removal");
+                durable_metadata::erase(path);
+                return;
+            }
+            const auto &next = request->entry();
+            result_entry(owner, name, next);
+            if (fs::exists(fs::symlink_status(path))) {
+                wire::ResultJournalEntry old;
+                require(old.ParseFromString(durable_metadata::read(path)), "invalid existing result record");
+                result_entry(owner, name, old);
+                if (next.has_history() && !old.history().committed())
+                    old.mutable_history()->set_committed(next.history().committed());
+                if (next.has_archive()) {
+                    auto &a = *old.mutable_archive();
+                    if (!a.confirmed()) a.set_confirmed(next.archive().confirmed());
+                    if (a.pending_publication() || !next.archive().expires_at_ms()) {
+                        a.set_pending_publication(next.archive().pending_publication());
+                        a.set_expires_at_ms(next.archive().expires_at_ms());
+                    }
+                }
+                if (next.has_candidate() && old.candidate().ownership()) {
+                    old.mutable_candidate()->set_bytes(next.candidate().bytes());
+                    old.mutable_candidate()->set_ownership(next.candidate().ownership());
+                }
+                require(old.SerializeAsString() == next.SerializeAsString(), "conflicting result journal record");
+            }
+            durable_metadata::write(path, next.SerializeAsString());
+        });
+    }
+
+    std::mutex write_handoffs;
+    fs::path handoff_path(const std::string &operation) {
+        identifier(operation);
+        const auto dir = root / "write-handoffs";
+        if (fs::create_directory(dir)) durable_metadata::sync_directory(root);
+        require(fs::is_directory(fs::symlink_status(dir)), "invalid write handoff directory");
+        return dir / (operation + ".pb");
+    }
+    static wire::MetadataSealRequest load_handoff(const fs::path &path) {
+        wire::MetadataSealRequest record;
+        if (fs::exists(fs::symlink_status(path))) {
+            require(record.ParseFromString(durable_metadata::read(path)) && record.has_write() &&
+                    record.write().operation() == path.stem().string(), "invalid write handoff");
+        }
+        return record;
+    }
+    void sweep_handoffs(fs::directory_iterator &cursor) {
+        const auto dir = root / "write-handoffs";
+        if (!warehouse->remote() || !fs::is_directory(fs::symlink_status(dir))) return;
+        const auto cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24);
+        if (cursor == fs::directory_iterator{}) cursor = fs::directory_iterator(dir);
+        // Yield to lease and table maintenance between batches, including on
+        // stores with many non-terminal intents that must not be removed.
+        for (int i = 0; i < 64 && cursor != fs::directory_iterator{} && !maintenance_stopping; ++i) {
+            const auto entry = *cursor;
+            ++cursor;
+            const auto &path = entry.path();
+            if (path.extension() != ".pb") continue;
+            try {
+                if (!fs::is_regular_file(entry.symlink_status()) || entry.last_write_time() > cutoff) continue;
+                const auto record = load_handoff(path);
+                if (!record.has_write()) continue;
+                const auto write = protobuf::from_wire(record.write());
+                std::shared_lock catalog_guard(catalog_changes);
+                auto writer = store(write.table);
+                std::lock_guard guard(write_handoffs);
+                // A selection may have replaced the initial intent during lookup.
+                if (fs::last_write_time(path) > cutoff || load_handoff(path).SerializeAsString()!=record.SerializeAsString()) continue;
+                if (take(writer->compact_handoff(context(write),fingerprint_bytes(record.SerializeAsString()).sha256)))
+                    durable_metadata::erase(path);
+            } catch (const std::exception &error) {
+                capture_log([&] { log_stderr("metadata","gc","WARN","handoff_cleanup_pending",error.what()); });
+            }
+        }
+    }
+    grpc::ServerUnaryReactor *LoadWriteHandoff(grpc::CallbackServerContext *context,
+            const wire::MetadataHandoffKey *request, wire::MetadataSealRequest *response) override {
+        return rpc_server->dispatch(context, [this, request, response] { checked([&] {
+            std::lock_guard<std::mutex> guard(write_handoffs);
+            *response = load_handoff(handoff_path(request->operation()));
+            if (!response->has_write()) {
+                if (auto saved = take(receipt_reader->handoff_receipt(request->operation()))) {
+                    std::istringstream in(saved->payload);
+                    const auto write = metadata_write(in);
+                    end(in);
+                    require(write.operation == request->operation(), "compacted handoff identity mismatch");
+                    *response->mutable_write() = protobuf::to_wire(write);
+                }
+            }
+        }); }, RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *SaveWriteHandoff(grpc::CallbackServerContext *context,
+            const wire::MetadataSealRequest *request, wire::Empty *) override {
+        return rpc_server->dispatch(context, [this, request] { checked([&] {
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->has_write(), "invalid write handoff");
+            const auto write = protobuf::from_wire(request->write());
+            table_identifier(write.table);
+            require(!write.query.empty(), "missing write handoff query");
+            std::vector<MetadataFile> selection;
+            for (const auto &file : request->files()) {
+                const auto &value = selection.emplace_back(protobuf::from_wire(file));
+                require(value.query == write.query && !value.path.empty() && value.sha256.size() == 64,
+                        "invalid write handoff selection");
+            }
+            if (!selection.empty()) (void)encode_metadata_seal_selection(selection);
+            std::lock_guard<std::mutex> guard(write_handoffs);
+            const auto path = handoff_path(write.operation);
+            if (auto saved = take(receipt_reader->handoff_receipt(write.operation))) {
+                require(this->context(write).payload == saved->payload &&
+                        (request->files().empty() || fingerprint_bytes(request->SerializeAsString()).sha256 == saved->digest),
+                        "compacted write handoff changed");
+                return;
+            }
+            const auto old = load_handoff(path);
+            if (old.has_write()) {
+                require(old.write().SerializeAsString() == request->write().SerializeAsString(),
+                        "write handoff operation reused with different content");
+                if (!old.files().empty()) {
+                    require(request->files().empty() || old.SerializeAsString() == request->SerializeAsString(),
+                            "write handoff selection changed");
+                    durable_metadata::sync_directory(path.parent_path());
+                    return;
+                }
+            }
+            durable_metadata::write(path, request->SerializeAsString());
+        }); }, RpcDispatch::Control);
+    }
+    static wire::PendingRewrite pending_rewrite(const fs::path &path) {
+        wire::PendingRewrite record;
+        if (fs::exists(fs::symlink_status(path))) {
+            require(record.ParseFromString(durable_metadata::read(path)) && record.has_preview() &&
+                    !record.operation().empty(), "invalid pending rewrite");
+        }
+        return record;
+    }
+    grpc::ServerUnaryReactor *LoadPendingRewrite(grpc::CallbackServerContext *context,
+            const wire::ReadScopeOwner *request, wire::PendingRewrite *response) override {
+        return journal(context, *request, [response](const auto &dir, const auto &) {
+            *response = pending_rewrite(dir / "auto-rewrite.pending");
+        });
+    }
+    grpc::ServerUnaryReactor *SavePendingRewrite(grpc::CallbackServerContext *context,
+            const wire::PendingRewriteRequest *request, wire::Empty *) override {
+        return journal(context, request->owner(), [request](const auto &dir, const auto &) {
+            const auto &record = request->pending();
+            const auto path = dir / "auto-rewrite.pending";
+            identifier(record.operation());
+            require(record.ByteSizeLong() <= 8*1024*1024 && record.has_preview() &&
+                    !record.source().empty() && !record.preview().files().empty(), "invalid pending rewrite");
+            const auto old = pending_rewrite(path);
+            require(old.operation().empty() || old.SerializeAsString() == record.SerializeAsString(),
+                    "conflicting pending rewrite");
+            durable_metadata::write(path, record.SerializeAsString());
+        });
+    }
+    grpc::ServerUnaryReactor *ForgetPendingRewrite(grpc::CallbackServerContext *context,
+            const wire::CompletedRewrite *request, wire::Empty *) override {
+        return journal(context, request->owner(), [request](const auto &dir, const auto &) {
+            const auto path = dir / "auto-rewrite.pending";
+            const auto old = pending_rewrite(path);
+            require(old.operation().empty() || old.operation() == request->operation(), "pending rewrite changed");
+            durable_metadata::erase(path);
+        });
+    }
+
+    grpc::ServerUnaryReactor *ReadScopeGeneration(grpc::CallbackServerContext *context,
+            const wire::ReadScopeOwner *request, wire::ReadScopeDirectory *response) override {
+        return journal(context, *request, [response](const auto &, const auto &generation) {
+            response->set_generation(generation);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *ClaimReadScopes(grpc::CallbackServerContext *context,
+            const wire::ClaimReadScopesRequest *request, wire::ReadScopeDirectory *response) override {
+        return journal(context, request->owner(), [request, response](const auto &dir, const auto &generation) {
+            const auto &next = request->owner().generation();
+            require((request->after().empty() && request->previous() == generation) || next == generation,
+                    "read scope ownership changed");
+            require(request->after().empty() || scope_token(request->after()), "invalid scope cursor");
+            std::set<std::string> page;
+            for (const auto &entry : fs::directory_iterator(dir)) {
+                if (entry.path().extension() != ".read") continue;
+                const auto id = entry.path().stem().string();
+                require(scope_token(id) && fs::is_regular_file(entry.symlink_status()), "invalid read journal entry");
+                if (id <= request->after()) continue;
+                page.insert(id);
+                if (page.size() > 4096) {
+                    page.erase(std::prev(page.end()));
+                    response->set_more(true);
+                }
+            }
+            for (const auto &id : page) response->add_ids(id);
+            if (request->after().empty()) durable_metadata::write(dir / "generation", next);
+            response->set_generation(next);
+        }, true);
+    }
+    static void validate_scope(const wire::ReadScopeSnapshot &s) {
+        require(scope_token(s.id()) && s.has_desired() && s.desired() >= -1 && s.desired() <= 1 &&
+                s.sources_size() <= 65536 && s.participants_size() <= 65536 &&
+                Endpoint::parse(s.catalog_endpoint()).str() == s.catalog_endpoint(), "invalid read scope");
+        for (int i = 0; i < s.sources_size(); ++i) {
+            const auto &r = s.sources(i);
+            require(r.has_table() && r.revision() >= 0 && r.transaction_id() == "read-" + s.id() + "-" +
+                    std::to_string(i), "invalid read source");
+        }
+        std::set<std::pair<std::string, std::string>> seen;
+        for (const auto &p : s.participants()) {
+            require(!s.query().empty() && !p.incarnation().empty() &&
+                    Endpoint::parse(p.endpoint()).str() == p.endpoint() &&
+                    seen.emplace(p.endpoint(), p.incarnation()).second &&
+                    p.boot_sequence_id().empty() == (p.boot_generation() == 0) &&
+                    (!p.boot_generation() || (!p.worker_id().empty() && !p.root_lock_identity().empty())),
+                    "invalid read participant");
+        }
+    }
+    static wire::SaveReadScopeRequest read_scope(const fs::path &path, const wire::ReadScopeOwner &owner) {
+        wire::SaveReadScopeRequest saved;
+        require(saved.ParseFromString(durable_metadata::read(path)) && saved.sequence() &&
+                scope_token(saved.owner().generation()) && saved.owner().master() == owner.master() &&
+                saved.snapshot().id() == path.stem().string(), "invalid read journal");
+        validate_scope(saved.snapshot());
+        return saved;
+    }
+    grpc::ServerUnaryReactor *LoadReadScope(grpc::CallbackServerContext *context,
+            const wire::ReadScopeKey *request, wire::ReadScopeSnapshot *response) override {
+        return journal(context, request->owner(), [request, response](const auto &dir, const auto &) {
+            require(scope_token(request->id()), "invalid read scope key");
+            *response = read_scope(dir / (request->id() + ".read"), request->owner()).snapshot();
+        });
+    }
+    static void check_progress(const wire::ReadScopeSnapshot &old, const wire::ReadScopeSnapshot &next) {
+        require(old.catalog_endpoint() == next.catalog_endpoint() &&
+                (old.query().empty() || old.query() == next.query()) &&
+                old.sources_size() <= next.sources_size() && old.participants_size() <= next.participants_size() &&
+                (old.desired() < 0 || (old.desired() == next.desired() &&
+                 old.sources_size() == next.sources_size() && old.participants_size() == next.participants_size() &&
+                 (!old.local_drained() || next.local_drained()))), "regressing read scope");
+        for (int i = 0; i < old.sources_size(); ++i)
+            require(old.sources(i).SerializeAsString() == next.sources(i).SerializeAsString(), "read source changed");
+        std::map<std::pair<std::string, std::string>, const wire::ReadScopeParticipant *> by_worker;
+        for (const auto &p : next.participants()) by_worker[{p.endpoint(), p.incarnation()}] = &p;
+        for (auto p : old.participants()) {
+            const auto it = by_worker.find({p.endpoint(), p.incarnation()});
+            require(it != by_worker.end(), "read participant lost");
+            if (!p.closed()) p.set_closed(it->second->closed());
+            require(p.SerializeAsString() == it->second->SerializeAsString(), "read participant changed");
+        }
+    }
+    grpc::ServerUnaryReactor *SaveReadScope(grpc::CallbackServerContext *context,
+            const wire::SaveReadScopeRequest *request, wire::Empty *) override {
+        return journal(context, request->owner(), [request](const auto &dir, const auto &generation) {
+            require(request->ByteSizeLong() <= 8*1024*1024 && request->sequence(), "invalid read journal request");
+            const auto &s = request->snapshot();
+            validate_scope(s);
+            const auto path = dir / (s.id() + ".read");
+            if (fs::exists(fs::symlink_status(path))) {
+                const auto saved = read_scope(path, request->owner());
+                if (saved.owner().generation() == generation)
+                    require(request->sequence() > saved.sequence() ||
+                            request->SerializeAsString() == saved.SerializeAsString(), "stale read journal sequence");
+                check_progress(saved.snapshot(), s);
+            } else require(request->sequence() == 1, "missing read scope");
+            durable_metadata::write(path, request->SerializeAsString());
+        });
+    }
+    grpc::ServerUnaryReactor *ForgetReadScope(grpc::CallbackServerContext *context,
+            const wire::ReadScopeAcknowledgement *request, wire::Empty *) override {
+        const auto &key = request->key();
+        return journal(context, key.owner(), [request](const auto &dir, const auto &generation) {
+            const auto &key = request->key();
+            require(scope_token(key.id()), "invalid read scope key");
+            const auto path = dir / (key.id() + ".read");
+            if (fs::exists(fs::symlink_status(path))) {
+                const auto saved = read_scope(path, key.owner());
+                const auto &s = saved.snapshot();
+                require(saved.owner().generation() == generation && saved.sequence() == request->sequence() &&
+                        s.desired() >= 0 && s.local_drained() &&
+                        std::all_of(s.participants().begin(), s.participants().end(),
+                            [](const auto &p) { return p.closed(); }), "read scope still in use");
+            }
+            durable_metadata::erase(path);
+        });
+    }
+
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();call.expected_id=request->expected_table_id();
@@ -3042,7 +3541,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
 };
 Service::Service(fs::path root, std::function<void(bool)> observer,
                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
-    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),std::move(hudi_bridge))) {}
+    : Service(std::move(root), std::move(observer), std::move(read_observer), std::move(hudi_bridge), nullptr) {}
+Service::Service(fs::path root, std::function<void(bool)> observer,
+                 std::function<void(const std::string &)> read_observer, std::string hudi_bridge,
+                 std::shared_ptr<Warehouse> injected)
+    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),
+                                   std::move(hudi_bridge), std::move(injected))) {}
 Service::~Service() = default;
 NdvDecision Service::plan_ndv(const MetadataRead &read, const std::string &version, const NdvPolicy &policy,
                               const std::function<bool()> &cancelled) {

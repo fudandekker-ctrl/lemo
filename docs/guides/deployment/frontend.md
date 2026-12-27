@@ -43,14 +43,17 @@ PG_PASSWORD_FILE="$HOME/.lemo-first-sql-password"
   -c 'SELECT SUM(amount) FROM business.orders'
 ```
 
-密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--frontend-pg-user`，并在 master 配置相同的 `--master-frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
+密码文件由部署者准备，只含一行密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--frontend-pg-user`，并在 master 配置相同的 `--master-frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
 
-- `init` 复制模块、初始化 PG 数据目录，把模块摘要和连接配置写入 `frontend.json`。
-- `start` 按需启动 PG，再根据各自的完成标记安装基础函数和 FDW、DDL 恢复函数及写入回执函数。如果本次命令启动了 PG，安装失败时工具会尝试快速停库。使用 `start runs/frontend --frontend-pg-runtime-only-enabled` 会跳过 SQL 安装，此时可在 PG 运行后执行 `./build/test-runner/lemo frontend pg bootstrap runs/frontend --frontend-pg-password-file "$PG_PASSWORD_FILE"` 补齐缺项。
+备份私有 `conf/` 内的 frontend.json 和权限为 0600 的 pg-password。密码和 Master 地址、初始用户名参与保护恢复快照，换盘时保留同一配置和匹配的制品，禁止把密码提交入库。新目录只放回 conf 即可执行 start。临时 PGDATA 只在校验原目录归属且旧进程已停止后重建，初始化和回收使用私有 `tmp/.lemo-pg-staging/data` 中转，启动时清除未完成的副本。恢复失败不放开 TCP。
+
+PGDATA、扩展副本和默认 Unix socket 分别在 `tmp/data`、`tmp/modules`、`tmp/socket`。实例路径过长时，在 init 时用 `--frontend-pg-socket-directory` 指定短路径，外部目录由部署者管理。启动日志和运行日志统一写入 `logs/`，保留策略见[实例布局](script.md#cluster-的本地目录与清理)。
+
+- `init` 在 `conf/` 保存重建所需的配置和密码。
+- `start` 按需启动 PG，再根据各自的完成标记安装基础函数和 FDW、DDL 恢复函数及写入回执函数。如果本次命令启动了 PG，安装失败时工具会尝试快速停库。启动时从 Catalog 恢复持久状态。
 - `bind` 需要 PG 超级用户。它读取 Master 来源的 Schema，按需创建本地 Schema，再执行 `CREATE FOREIGN TABLE`。同名关系已存在时会报错，重复绑定不会刷新映射。此步骤不导入数据。
 - `status` 和 `stop` 管理常驻实例。普通查询直接连接 PG。
 
-旧 Catalog RPC 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --master-catalog-table orders=CATALOG_NAME --master-extension-directory /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。Metadata 服务使用 `--master-metadata-endpoint ENDPOINT`，与旧 Catalog endpoint 互斥；受管内表须使用 Metadata。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
 ## 构建前端及模块边界
 
@@ -108,7 +111,7 @@ DEALLOCATE ranged;
 
 PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核 EXECUTE 权限。旧 ABI 1 的 PG 安装和 frontend 部署目录应保留；升级不能把新模块覆盖到旧 PG 上。
 
-先运行 `python3 scripts/prepare_dev.py` 获取与当前补丁及工具链匹配的独立依赖包和模块，再从 `build/test-runner/test-runner.json` 读取 PG 路径，使用新的 frontend 目录执行前述 init/start/bind。包身份变化不会覆盖旧依赖包，部署目录由操作者分别管理。`--pg-deps` 仅用于通过来源校验的现成只读安装，不负责修补旧安装；依赖包导入见[统一入口](../../testing/runner.md#编译缓存与固定依赖复用)。
+先运行 `python3 scripts/prepare_dev.py` 获取与当前补丁及工具链匹配的独立依赖包和模块，再从 `build/test-runner/test-runner.json` 读取 PG 路径，使用新的 frontend 目录执行前述 init/start/bind。
 
 当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包括 CONCAT_WS 单参数、多参数 COUNT 和仅供转换的标量基数签名。当前 PG 补丁也提供安全 SQL 表达式 UDF 的 inline-only API。旧部署不自动注册或迁移；须使用匹配的新 PG、模块和部署配置。原函数权限在规范化前保存，并在 Portal 使用时重新检查，不仅检查降低后的实现函数。
 

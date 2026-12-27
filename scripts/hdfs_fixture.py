@@ -1,5 +1,8 @@
 """Test-only WebHDFS byte service; no Hadoop cluster or production client code."""
 import http.server
+from unittest.mock import patch
+import os
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -121,7 +124,8 @@ class HdfsFixture:
                     return self.reply(503)  # Stored and closed, but no successful response delivered.
                 lose_reply = fixture.fail_after_create and logical.endswith('.parquet')
                 if lose_reply: fixture.fail_after_create = False
-                if fixture.pause_create and logical.endswith('.parquet'):
+                if (fixture.pause_create and logical.endswith('.parquet')
+                        and getattr(fixture, 'pause_create_path_fragment', '') in logical):
                     fixture.create_entered.set()
                     assert fixture.create_release.wait(25), "CREATE cancellation gate timeout"
                 if lose_reply:
@@ -149,6 +153,23 @@ class HdfsFixture:
         )
         self.thread.start()
 
+    def storage_environment(self):
+        return dict(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
+                    LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='fixture',
+                    LEMO_STORAGE_HDFS_WEB_ENDPOINT=self.endpoint,
+                    LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
+                    LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs',
+                    LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='webhdfs')
+
+    def stage(self, source):
+        source = Path(source)
+        prefix = hashlib.sha256(str(source.resolve().parent).encode()).hexdigest()
+        uri = f'hdfs://warehouse/input/{prefix}/{source.name}'
+        path = self.path(uri)
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(source.read_bytes())
+        return uri
+
     def path(self, uri):
         parsed = urllib.parse.urlsplit(uri)
         assert parsed.scheme == 'hdfs' and parsed.netloc == 'warehouse'
@@ -160,3 +181,27 @@ class HdfsFixture:
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+
+
+def install_warehouse(stack, root):
+    fixture = HdfsFixture(root / 'internal-hdfs')
+    stack.callback(fixture.close)
+    stack.enter_context(patch.dict(os.environ, fixture.storage_environment()))
+    return fixture
+
+
+if __name__ == '__main__':
+    import subprocess
+    import sys
+    import tempfile
+
+    # Native test writers and the independent DuckDB oracle own the fixture
+    # bytes. Metadata, Master and Worker see only the WebHDFS endpoint.
+    with tempfile.TemporaryDirectory(prefix='lemo-ndv-hdfs-') as directory:
+        warehouse = HdfsFixture(Path(directory) / 'hdfs')
+        try:
+            result = subprocess.run(sys.argv[1:], env=dict(os.environ, **warehouse.storage_environment(),
+                                                          LEMO_TEST_HDFS_ROOT=str(warehouse.root)))
+        finally:
+            warehouse.close()
+        sys.exit(result.returncode)

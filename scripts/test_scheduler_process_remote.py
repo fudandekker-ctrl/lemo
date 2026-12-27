@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import time
 import unittest
+from remote_fixture_storage import docker_environment
 import uuid
 from nightly_remote import Remote, site_config, build_cache_options, cache_container_arguments
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ProcessScheduler(unittest.TestCase):
     def test_100_1000_task_dispatch(self):
         self.assertEqual(os.environ.get('LEMO_SCHEDULER_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
+        storage = docker_environment(os.environ)
         site = site_config()
         remote = Remote(site)
         caches = build_cache_options(site)
@@ -97,7 +99,7 @@ class ProcessScheduler(unittest.TestCase):
                     '--mount','type=bind,src='+base+'/source,dst=/work,readonly',
                     '--mount','type=bind,src='+state_path+',dst=/state',
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
-                    '-e','LEMO_SCALE_MEMBERSHIP=1',site['images']['build'],'sh','-c',
+                    *storage,'-e','LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS=180000','-e','LEMO_SCALE_MEMBERSHIP=1',site['images']['build'],'sh','-c',
                     'exec /work/build/test-runner/cluster_service_fixture /state/master /state/data.parquet 127.0.0.1 > /state/master-process.log 2>&1'])
             master_started=True
             master_state=json.loads(docker(['inspect',master_name]))[0]
@@ -113,7 +115,7 @@ class ProcessScheduler(unittest.TestCase):
                 time.sleep(.2)
             print('REMOTE running 100/1000 Worker short/long task comparison', flush=True)
             # Process output goes to owned remote files, keeping progress observable.
-            docker(['exec','-d','-e','LEMO_WORKER_ENGINE_THREADS=1','-e','LEMO_WORKER_SLOTS=1',
+            docker(['exec','-d',*storage,'-e','LEMO_WORKER_ENGINE_THREADS=1','-e','LEMO_WORKER_SLOTS=1',
                     '-e','LEMO_WORKER_ENGINE_MEMORY_BYTES=64000000',name,'sh','-c','python3 scripts/scheduler_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
             deadline = time.monotonic()+5400
             while True:

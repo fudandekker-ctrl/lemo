@@ -564,3 +564,7 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 编译仅为该作业注入 `__lemo_file_import` 固定输入，不登记表名、不保存目录 Schema，也不为外部文件建立内表快照身份。原来源内容稳定性由调用者保证。终端 Writer、选中 Attempt、上传登记、持久交接、Unknown 确认、取消及回收沿用普通追加路径，行为入口见[内表导入指南](../../guides/tables/internal.md#批量-parquet-初始化)。
 
 文件保真追加使用 `SubmitWritePlan` v10 和 `preserve_import_file`（字段15），同时要求只有一个 `import_files` 出现。其他版本不允许保真位；同样拒绝其他写入模式混用。编译阶段使用一个源分区，填入目标版本的实际物理读取映射和 TableOutput 保真描述，不允许扩展成任意输入查询或多文件打包。
+
+## PG 目录交接
+
+ProjectFrontend 由 Master 的当前 Catalog 所有者转送。LOAD 只返回当前快照。STAGE 核对前一版本并写入单个 pending 文件，PUBLISH 仅允许匹配的候选替换 current，重复确认同一版本幂等。每份密文上限 4 MiB。Catalog 的 frontend 目录位于业务元数据根下，须与 Catalog 一起备份。PG 只对传输失败重试同一请求，最多重试两次。权限和 Schema 判断不下放给转发层。部署需要可信的内部 RPC 网络和相同版本组件。范围见[前端恢复合同](../../design/frontend.md#cluster-目录恢复)。

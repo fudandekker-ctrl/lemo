@@ -9,9 +9,9 @@
 策略取决于固定快照可用的元信息。[默认受管读取](../../modules/query/integration/src/read/fixed_sources.cpp)从 MetadataRead 获取文件列表和可选的有序文件大小。Master 解析清单时还能取得逐文件行数。两条路径都可用固定大小合并整文件。原有 Catalog 路径继续使用自己的 Parquet 页脚读取。
 
 <a id="managed-row-groups"></a>
-**受管本地文件切分。** [查询准备](../../modules/query/integration/src/query_preparation.cpp)在读取事务固定文件后、生成物理计划前调用[页脚采集](../../modules/query/table_access/src/scan.cpp)。仅在行组切分开启时尝试清单大小严格大于字节目标的本地绝对路径。跳过对象存储、符号链接文件、需要存储类型转换的来源、超过 256 列的 Schema、纯分析和写入。每次规划跨来源最多尝试 64 个文件，失败也计次。共享 10,000 个列块预算，按行组数乘列数扣费，因而行组数也不超过 10,000。大文件可能增加规划 I/O 和任务数，带行组的来源沿用原有计划复用限制。
+**受管文件切分。** [查询准备](../../modules/query/integration/src/query_preparation.cpp)在读取事务固定文件后、生成物理计划前调用[页脚采集](../../modules/query/table_access/src/scan.cpp)。仅在行组切分开启时尝试清单大小严格大于字节目标的 HDFS 或 S3 对象，也支持固定的本地绝对路径。跳过符号链接文件、需要存储类型转换的来源、超过 256 列的 Schema、纯分析和写入。每次规划跨来源最多尝试 64 个文件，失败也计次。共享 10,000 个列块预算，按行组数乘列数扣费，因而行组数也不超过 10,000。大文件可能增加规划 I/O 和任务数，带行组的来源沿用原有计划复用限制。
 
-只读不可变文件的元信息。先比较清单与本地文件大小，再核对 DuckDB 页脚大小、已有逐文件行数或单文件总行数，以及字段 ID、顺序、名称、类型和连续行组覆盖。已知行数冲突、不可读、预算不足或单行组文件保留整文件；原 Worker 读取和报错规则不变。取消会中止采集。只附加切分所需的文件行数、行组边界和 [N11 统计](optimizer-statistics.md#ndv-slice)，不更新整表统计、不重新选快照、不写入缓存。trace 中 `managed_row_groups` 按规划记录尝试、成功附加、失败的文件数和列块扣费，实际任务数查看 `source_partitions`。
+只读不可变文件的元信息。远端按协议复用当前规划的 FileIO 和 DuckDB 实例，计划和统计保留固定 URI。本地文件先比较清单与文件大小。两类来源均核对 DuckDB 页脚大小、已有逐文件行数或单文件总行数，以及字段 ID、顺序、名称、类型和连续行组覆盖。已知行数冲突、不可读、预算不足或单行组文件保留整文件；原 Worker 读取和报错规则不变。取消会中止采集。只附加切分所需的文件行数、行组边界和 [N11 统计](optimizer-statistics.md#ndv-slice)，不更新整表统计、不重新选快照、不写入缓存。trace 中 `managed_row_groups` 按规划记录尝试、成功附加、失败的文件数和列块扣费，实际任务数查看 `source_partitions`。
 
 [NativeFixedBatch::plan_input_partitions](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp) 取得固定读取域，调用[读查询的分片策略](../../modules/query/integration/src/native_read_planning.cpp)，校验覆盖后生成输入分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，[parquet_source_domain_partitions](../../modules/query/plan/src/physical_rdd.cpp) 先将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，再保持该文件原切片数、按累计压缩字节的均分位置选择最近合法行组边界；仅在最大切片减小，或最大值不变而最小值增大时采用新边界。新最大值不超过原最大值，单个超目标行组仍不可分；累计字节溢出、无改善或容量超限保持原切法/既有回退。不跨文件合并行范围，不改变扫描并行度参考或资源配额。随后 `pack_source_domain_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿原生 Scan、RDD 和 Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
 
@@ -43,7 +43,7 @@
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、逻辑类型和 required 与 Catalog 一致。逻辑类型通过固定字段的受管 doc 标记解读，非法标记或存储类型不匹配仍拒绝；Parquet 读取 Schema 保留该 metadata 中的实际存储类型，不从逻辑 TIME 猜测已有表或分区字段的物理类型。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
-旧 Catalog 适配通过 `lemo master` 的 `--master-legacy-catalog-endpoint HOST:PORT --master-catalog-table orders=TABLE --master-extension-directory DIR` 配置，按 Catalog 表身份定位，同名映射拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
+已挂接的外部目录通过 `lemo master` 的 `--master-metadata-endpoint HOST:PORT --master-catalog-table orders=lake.sales.orders --master-extension-directory DIR` 配置，按 Catalog 表身份定位，同名映射拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
 
 ## Iceberg 选择与边界
 

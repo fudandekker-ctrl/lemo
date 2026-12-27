@@ -200,6 +200,16 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 lemo.session_last_write_operation 查询，在语句错误后保留；断连前已设置客户端操作 ID 的受管 Iceberg 写入可跨连接只读查询 TM 持久回执，查询身份由 PG 实例、数据库和有效角色限定。既有自动分配身份由管理员依据持久日志核对。未知不能据此换身份重写或删除文件。操作见[PG 断连后查询写入回执](../guides/tables/internal.md#pg-断连后查询写入回执)。
 
+## cluster 目录恢复
+
+[PG 启动入口](../../modules/frontend/postgres/runtime/pg_frontend.py)只从 `conf/` 读取持久配置，PGDATA 在 `tmp/` 重建。日志采用 PostgreSQL REL_17_4 的 `syslogger.c` 原生轮转，核对 `pg_ctl` 的 `001_start_stop.pl`、`002_status.pl` 启停与状态场景。Lemo 在现有后台恢复进程中按时间和数量清理已关闭日志，依据 `current_logfiles` 排除当前文件，无法确认时跳过。轮转阈值不构成硬容量上限，同秒轮转可能继续使用同名文件。上游测试未运行。具体周期见[部署指南](../guides/deployment/script.md#cluster-的本地目录与清理)。
+
+接入 Catalog 的 cluster 支持一个活动的常驻 PG 目录。PG 仍负责认证、权限、依赖、事务和 OID 分配。Catalog 只保存经过加密和完整性校验的[目录投影](../../modules/frontend/postgres/src/pg/projection.h)。内容包括登录角色及验证器、成员关系、业务 Schema、lemo 外表和绑定选项、视图、对象与默认 ACL、DDL 来源标识、回执及恢复诊断。重建后通过稳定编号重新关联角色和命名空间，不能仅凭同名替代原身份。客户端显式写入 ID 在此模式按来源标识及有效角色的稳定编号隔离。PGDATA、会话参数、游标、临时表、普通 PG 堆表、任意扩展和用户函数不属于恢复格式。
+
+[内部 RPC](../reference/protocols/frontend-master.md#pg-目录交接)经 Master 转送 Catalog。PG 在提交前锁定目录版本行，读取本次事务的最终目录状态，上传候选。回滚不会发布。PG 写入原生提交记录后、释放锁和返回成功前，按上一版本切换当前投影。若提交后无法确认发布，停止 PG 实例，重新启动按 Catalog 当前版本恢复。未确认的操作需要对账，不能盲目重跑。业务表已远端提交、PG 映射还未提交时继续使用原 [DDL 恢复机制](managed-tables.md)。确认远端 DDL 前，后台必须核对包含本地回执的目录版本已经发布。普通查询不写目录快照。初始管理员必须保持原名、可登录和超级用户权限。视图按依赖顺序重建，拒绝提交自引用和跨视图循环。重放授权时先恢复 Schema 权限，再处理表和列，保留原授权人及各对象的授权顺序。若原授权人之后失去 Schema USAGE，在隔离的恢复事务中仅为重放该条授权临时授予并立即撤销 USAGE。
+
+上游核对 PostgreSQL REL_17_4 的 `xact.c` 中 CommitTransaction、`utility.c`、`user.c`、`aclchk.c`、`pg_namespace.c` 的角色、授权和命名空间创建路径，以及 pg_dumpall 的 dumpRoles、dumpRoleMembership、pg_dump 的 dumpNamespace、dumpTableSchema、getDependencies、pg_dump_sort.c 的 TopoSort、create_view.sql 的视图替换用例和 dumputils 的 buildACLCommands、buildDefaultACLCommands。参考 transactions.sql、create_role.sql、privileges.sql 的事务中止、角色继承、授权选项和撤权场景。保留 PG 原生角色和授权语义、先恢复对象再恢复权限的顺序，适配为受管目录的固定投影，未引入通用 PG 备份服务。核对 pg_ctl 的 001_start_stop.pl、002_status.pl 和 syslogger.c 的时间轮转与截断条件。上游测试仅阅读。
+
 ## 实现、操作与验证入口
 
 当前实现分层见[前端参考](../reference/frontend.md)，部署和升级见[前端指南](../guides/deployment/frontend.md)，支持范围只在[能力矩阵](../development/capabilities.md)维护。协议见[frontend–master](../reference/protocols/frontend-master.md)，历史接入与验收见[工作项](../work-items/README.md)。

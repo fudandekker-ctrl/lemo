@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "fixture_consumption.hpp"
 #include "../../../../../tests/schema_fixture.hpp"
 #include "../../../../../tests/plan_task_fixture.hpp"
 #include "../../../../../tests/native_resource_fixture.hpp"
@@ -45,8 +46,10 @@ int main(int argc,char **argv) {
             std::cout<<"verified_rows="<<expected<<std::endl; return 0;
         }
         const bool short_lease = argc == 4 && std::string(argv[3]) == "--short-consumer-lease";
-        const std::string host=argc==4 && !short_lease ? argv[3] : "127.0.0.1";
-        if (argc==4 && !short_lease) {
+        const bool scheduler = argc == 4 && std::string(argv[3]) == "--scheduler";
+        const bool remote = argc == 4 && !short_lease && !scheduler;
+        const std::string host = remote ? argv[3] : "127.0.0.1";
+        if (remote) {
             const auto file=std::filesystem::path(argv[2]);
             std::filesystem::create_directories(file.parent_path());
             if (std::filesystem::exists(file)) throw std::runtime_error("remote fixture source already exists");
@@ -56,7 +59,11 @@ int main(int argc,char **argv) {
         const bool scale=lemo::get_environment("LEMO_SCALE_MEMBERSHIP")!=nullptr;
         lemo::NetworkOptions options;
         if(!scale) {options.rpc_timeout_ms=1000; options.admission_timeout_ms=15000;}
-        lemo::ClusterQueryService service({host,0},host,argv[1],options,(scale || short_lease ? 60000 : 1500),
+        auto consumption = lemo::test::fixture_consumption(short_lease);
+        // Cover queued slow tasks and leave time for expiry within the 30s cleanup assertion.
+        if (scheduler) consumption.lease_ms = 10000;
+        const auto port = std::getenv("LEMO_TEST_MASTER_PORT");
+        lemo::ClusterQueryService service({host,static_cast<uint16_t>(port ? std::stoi(port) : 0)},host,argv[1],options,(scale || short_lease ? 60000 : 1500),
             [file=std::filesystem::path(argv[2]),query](const lemo::NativeQuery &submitted,uint32_t partitions,const std::string &scenario,const lemo::PlanningCheck &) {
                 if(lemo::encode_native_query(submitted)!=lemo::encode_native_query(query))throw std::invalid_argument("unknown fixture query");
                 if (scenario!="download" && scenario!="slow" && scenario!="fast" && scenario!="gated" && scenario!="slow-many" && scenario!="many" && scenario!="scale-short" && scenario!="scale-long") throw std::invalid_argument("unknown fixture");
@@ -126,7 +133,7 @@ int main(int argc,char **argv) {
                     plan.stages.push_back(collector);plan.result_stage=count;
                 } else plan.stages={stage};
                 return plan;
-            }, short_lease ? lemo::QueryConsumptionOptions{2000,100} : lemo::QueryConsumptionOptions{});
+            }, consumption);
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         while (true) std::this_thread::sleep_for(std::chrono::seconds(1));
     } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

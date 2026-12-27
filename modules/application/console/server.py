@@ -66,7 +66,11 @@ class Console:
         self.cleaner.start()
 
     def _load_frontend(self):
-        config=json.loads((self.opts.frontend_dir/'frontend.json').read_text())
+        root = self.opts.frontend_dir
+        path = root/'conf/frontend.json'
+        config = json.loads(path.read_text())
+        if config.get('managed_socket'):
+            config['socket'] = str(root/'tmp/socket')
         if config.get('version')!=1 or config.get('portal_abi')!=2:
             raise ValueError('Expected a resident Portal frontend deployment')
         if self.master and self.master!=config['master']:
@@ -165,9 +169,11 @@ class Console:
     def _local_startup_config(self, role):
         if not self.opts.deployment_info:
             return {}
-        directory=self.opts.deployment_info.parent/'instances'/role
+        status_dir = self.opts.deployment_info.parent
+        directory = status_dir.parent.parent/role
+        runtime = directory/'tmp'
         try:
-            data=json.loads((directory/(role+'.startup.json')).read_text())
+            data=json.loads((runtime/(role+'.startup.json')).read_text())
             # Keep the Console's diagnostic response contract separate from instance input names.
             fields = {old: data[new] for old, new in NAMES['fields'][role].items() if new in data}
             return {**fields,'config_file':str(directory/'conf'/(role+'.conf'))}

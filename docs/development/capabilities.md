@@ -26,7 +26,7 @@ PG 入口的查询链路为 `PG Query → owned NativeQuery / SourceBinding → 
 
 ### HDFS SELECT 结果生命周期
 
-启用 HDFS cluster 结果存储时，通过两种提交接口完成持久归档的 SELECT 结果默认保留 8 小时。重启时须保留原 Master 和 Worker 的服务根、Worker 身份及同一 HDFS 前缀。Worker 重新注册后，可在保留期内按原 Query ID 从头打开结果。到期清理、读者租约、失败候选及删除重试各有独立的生命周期。范围不包含 S3/local、HA、根盘丢失或旧 PG 游标恢复；配置与容量见[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)，发布、取消与恢复细节见[结果存储参考](../reference/result-storage.md)。
+接入 Catalog 的 S3/HDFS cluster 中，通过两种提交接口完成持久归档的 SELECT 结果默认保留 8 小时。保留 Catalog，按相同公布地址和存储配置重建 Master 与 Worker。Worker 重新注册后，可在保留期内按原 Query ID 从头打开结果。到期清理、读者租约、失败候选及删除重试各有独立的生命周期。范围不包含 HA、Catalog 盘丢失或旧 PG 游标恢复；配置与容量见[部署指南](../guides/deployment/cluster.md#远端结果存储)，发布、取消与恢复细节见[结果存储参考](../reference/result-storage.md)。
 
 ### 物理实现与组合
 

@@ -285,6 +285,12 @@ def call(connection, command, body='', timeout=5):
         return Reply(2 if error.code() in (grpc.StatusCode.NOT_FOUND,grpc.StatusCode.FAILED_PRECONDITION) else 1,detail.encode())
 
 
+def active_queries(diagnostics):
+    counts = {line.split()[0]: int(line.split()[2]) for line in diagnostics.splitlines()
+              if line.startswith(('LEMO_QUERIES 1 ', 'LEMO_DETACHED_RESULTS 1 '))}
+    return counts['LEMO_QUERIES'] - counts['LEMO_DETACHED_RESULTS']
+
+
 def rpc(endpoint,command,body='',timeout=5):
     with channel(endpoint) as connection:response=call(connection,command,body,timeout)
     assert response.status==0,response.body.decode()

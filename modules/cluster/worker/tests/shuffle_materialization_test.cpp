@@ -388,7 +388,7 @@ void worker_policy_contract(const fs::path &root, bool file_backed) {
         require(Clock::now()<deadline,"default storage Worker deadline");
         if(status.state!="succeeded")std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while(status.state!="succeeded");
-    const auto folder=root/"default-worker"/("session-"+server.incarnation())/"tasks"/remote_task_key(task.spec.identity);
+    const auto folder=root/"default-worker"/ "tmp" / ("session-" +server.incarnation())/"tasks"/remote_task_key(task.spec.identity);
     require(!fs::exists(folder/"shuffle"),"default Worker consolidated despite startup policy");
     if (file_backed) for(const auto &output:status.result->outputs)
         require(fs::is_regular_file(folder/"output"/output_file_name(output.port,output.partition)),

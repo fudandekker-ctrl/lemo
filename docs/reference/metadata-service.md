@@ -32,7 +32,7 @@
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
-Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内核对活动作用域和磁盘日志，预留唯一身份。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。从未成功保存的作用域在结束时直接从内存回收，即使日志目录持续不可写也不反复尝试写空日志。执行身份绑定、参与 Worker 登记和远端退出确认仍分别保存。本地退出和结束意图按[读取作用域的收尾顺序](../design/managed-tables.md)保存。重启时继续处理已有日志，包括旧版空日志。
+Master 在[创建读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp)时，在管理器锁内预留随机身份。cluster 的日志位于 Catalog 的 `data/read-scopes/`。Master 通过 `ReadScopeGeneration` 和 `ClaimReadScopes` 比较并替换原启动代次，`LoadReadScope` 逐个取回旧记录。`SaveReadScope` 持久化结构化记录，校验代次、更新序号、来源和参与者身份及终态单调性。同一序号只能重放同一内容。TM 确认所有来源收尾后才用原代次及最终序号调用 `ForgetReadScope`。创建时不单独写入空日志。每次获取前先同步保存包含本次事务 ID、表身份和版本的恢复日志，保存失败时不发送对应的 `BeginReadTransaction`。cluster 在写日志回执未知时重试原序号，随后继续收尾。local 从未成功保存的作用域直接回收。执行身份绑定、参与 Worker 登记和远端退出确认仍分别保存。本地退出和结束意图按[读取作用域的收尾顺序](../design/managed-tables.md)保存。重启时继续处理已有日志，包括旧版空日志。
 
 Master 可通过 `--query-iceberg-scan-planner master --master-extension-directory <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS/S3 模式要求 Master 能通过配置的对应 FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
 
@@ -72,7 +72,7 @@ Master 可通过 `--query-iceberg-scan-planner master --master-extension-directo
 
 `LoadView` 返回视图元数据文档，`LoadCurrentView` 返回当前版本的类型化 Schema 和 SQL 表示，两者都按目录中当前视图头读取并拒绝挂接目录。`CommitViewDefinition` 仅向受管目录发布。替换需要预期的视图身份和旧元数据位置。提交结果未知时先重读确认，见[持久视图元数据发布](../design/metadata.md#持久视图元数据发布)。
 
-[命令入口](../../modules/application/src/metadata_cli.cpp)在本地解析 `metadata-rpc` 命令，再发起类型化调用。旧 `metadata-resume`、`metadata-abort` 和 `metadata-reclaim` 在读文件和发 RPC 前拒绝。受管 SQL 写入恢复沿用 Master 持久化的原操作记录，使用 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。前提与原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
+[命令入口](../../modules/application/src/metadata_cli.cpp)在本地解析 `metadata-rpc` 命令，再发起类型化调用。旧 `metadata-resume`、`metadata-abort` 和 `metadata-reclaim` 在读文件和发 RPC 前拒绝。受管 SQL 的 cluster 写入在 Begin 和 Seal 前分别通过 `SaveWriteHandoff` 保存请求和完整选中清单，`LoadWriteHandoff` 按原 operation 读取。自动合并的 `SavePendingRewrite`、`LoadPendingRewrite`、`ForgetPendingRewrite` 复用读取日志的 Master 代次。local 保留原 Master 目录。两种模式使用 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。前提与原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 客户端按[传输状态映射](protocols/transport.md#服务与消息)还原领域错误。`PermissionDenied` 表示请求被拒绝，不能据此推断已实现认证。
 

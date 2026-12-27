@@ -372,7 +372,7 @@ macro(lemo_register_storage_tests_part_087)
       read_write_transaction_rejection read_execution_abort read_begin_response_loss read_end_response_loss
       prepared_empty_append begin_write_interruption
       seal_write_interruption commit_write_interruption historical_snapshot_after_self_append
-      repeat_portal_execute publication_receipt_without_manifest hdfs_direct_io hdfs_upload_cancel
+      repeat_portal_execute publication_receipt_without_manifest hdfs_direct_io hdfs_result_disk_replacement hdfs_upload_cancel
       hdfs_metadata_footer_reads hdfs_unknown_data_close hdfs_metadata_output_close hdfs_metadata_publish_close
       hdfs_metadata_publish_exists hdfs_metadata_publish_lost hdfs_immutable_metadata_validation
       read_close_journal_restart snapshot_expiration_gc
@@ -414,6 +414,12 @@ macro(lemo_register_storage_tests_part_087)
     set_tests_properties(pg_iceberg_auto_rewrite_embedded PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_iceberg_auto_rewrite_mode_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_iceberg_auto_rewrite_mode_recovery --scenario automatic_rewrite_mode_recovery -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --local-auto-rewrite-recovery)
     set_tests_properties(pg_iceberg_auto_rewrite_mode_recovery PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_hdfs_iceberg_auto_rewrite_mode_recovery COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_hdfs_iceberg_auto_rewrite_mode_recovery --scenario automatic_rewrite_fresh_master -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --local-auto-rewrite-recovery --hdfs)
+    set_tests_properties(pg_hdfs_iceberg_auto_rewrite_mode_recovery PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_hdfs_iceberg_auto_rewrite_unsealed COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_hdfs_iceberg_auto_rewrite_unsealed --scenario unsealed_rewrite_fresh_master -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --auto-rewrite-unsealed --hdfs)
+    set_tests_properties(pg_hdfs_iceberg_auto_rewrite_unsealed PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_hdfs_iceberg_auto_rewrite_worker_proof COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_hdfs_iceberg_auto_rewrite_worker_proof --scenario unsealed_rewrite_fresh_worker -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_iceberg.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_METADATA_BINARY}" --auto-rewrite-worker-proof --hdfs)
+    set_tests_properties(pg_hdfs_iceberg_auto_rewrite_worker_proof PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_iceberg_partition_overwrite_types --cases
       bigints integers dates strings empty_strings
       booleans decimals timestamps instants times

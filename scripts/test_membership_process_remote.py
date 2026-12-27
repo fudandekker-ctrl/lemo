@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import time
 import unittest
+from remote_fixture_storage import docker_environment
 import uuid
 from nightly_remote import Remote, site_config, build_cache_options, cache_container_arguments
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ProcessMembership(unittest.TestCase):
     def test_1000_real_workers(self):
         self.assertEqual(os.environ.get('LEMO_MEMBERSHIP_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
+        storage = docker_environment(os.environ)
         site = site_config()
         remote = Remote(site)
         caches = build_cache_options(site)
@@ -76,7 +78,7 @@ class ProcessMembership(unittest.TestCase):
             docker(['update','--cpus','4',name])
             print('REMOTE running 1/10/100/1000 real Worker processes', flush=True)
             # Process output goes to owned remote files, keeping progress observable.
-            docker(['exec','-d',name,'sh','-c','python3 scripts/membership_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
+            docker(['exec','-d',*storage,name,'sh','-c','python3 scripts/membership_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
             deadline = time.monotonic()+1200
             while True:
                 progress = remote.run(['tail','-n','2',state_path+'/progress.log'])

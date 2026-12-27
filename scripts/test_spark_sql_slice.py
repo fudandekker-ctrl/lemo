@@ -7,6 +7,8 @@ import tempfile
 
 import duckdb
 
+from contextlib import ExitStack
+from hdfs_fixture import install_warehouse
 from spark_sql_cluster_fixture import close_cluster, prepare_facts, start_cluster, start_metastore
 from spark_sql_cli_assertions import verify_cli_batches
 from spark_sql_value_cases import VALUES_ENTRIES, VALUE_ENTRY_CASES
@@ -32,7 +34,9 @@ else:
     raise ValueError('Spark SQL system tests require --metadata PATH')
 
 
+storage = ExitStack()
 try:
+    install_warehouse(storage, root)
     db = duckdb.connect()
     facts = prepare_facts(db, root)
     catalog = start_metastore(metadata_binary, root, children)
@@ -100,4 +104,7 @@ try:
     else:
         raise ValueError(f"unknown Spark SQL test group: {sys.argv[2:]}")
 finally:
-    close_cluster(root, children)
+    try:
+        close_cluster(root, children)
+    finally:
+        storage.close()

@@ -82,7 +82,9 @@ public:
     void set_artifact_drained_handler(std::function<void(const std::string &)> handler);
     void add_service(grpc::Service *service);
     grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context, std::function<void()> work, RpcDispatch kind = RpcDispatch::Control);
-    void start();
+    // Bind the exclusive endpoint before recovery. Normal dispatch remains
+    // closed until the owner installs the recovered state.
+    void start(std::function<void()> recover = {});
     void stop();
     void join();
     void wait();

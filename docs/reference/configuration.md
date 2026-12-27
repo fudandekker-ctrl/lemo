@@ -18,7 +18,7 @@
 | 查询并行度 | `lemo.query_partitions` | [PG 会话参数](#pg-会话参数) |
 | Task 接纳与执行期限 | `--task-admission-timeout-ms`、`--task-execution-timeout-ms` | [Master 任务与结果](#master-任务与结果) |
 | 结果批次大小 | `lemo.query_result_batch_rows`、`lemo.query_result_batch_bytes` | [PG 会话参数](#pg-会话参数) |
-| 远端结果位置 | `LEMO_STORAGE_RESULT_MODE`、`LEMO_STORAGE_RESULT_ROOT_URI` | [存储设置](#存储设置) |
+| 远端结果位置 | `LEMO_METADATA_WAREHOUSE_URI`、`LEMO_STORAGE_RESULT_ROOT_URI` | [存储设置](#存储设置) |
 | PG 认证和来源绑定 | frontend `--frontend-pg-password-file`、bind 的 `--frontend-pg-binding-schema/--frontend-pg-binding-relation/--frontend-pg-binding-source` | [frontend 管理](#frontend-管理) |
 
 ## 命名与分类规则
@@ -64,7 +64,7 @@
 
 `timeout` 是等待/执行期限，`lease` 是需要续租的有效期，`retention` 是终态记录或文件保留期。0、空值、负值的含义逐项记录：例如 Task timeout=0 关闭固定期限，Worker spill=0 禁止 spill，不能套用全局“0=无限”。
 
-`metadata` 表示元信息服务角色；`catalog` 表示逻辑目录或仍独立存在的旧 Catalog 服务。Master 的 `--master-legacy-catalog-endpoint` 与 `--master-metadata-endpoint` 使用不同接口，不能合并。Console 使用 `--console-metadata-endpoint` 连接 Metadata 服务。
+Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使用 `--console-metadata-endpoint`。表名中的 `local` 表示逻辑目录名。
 
 ## 当前生效与优先关系
 
@@ -280,12 +280,11 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## 存储设置
 
-高级环境配置；master、Worker 与 metadata 按各自实际消费者设置。local/cluster 选择结果保存位置，不自动迁移输入数据。S3/HDFS 权限与连接细节见[S3](../guides/storage/s3.md)、[HDFS](../guides/storage/hdfs.md)。
+高级环境配置；master、Worker 与 metadata 按各自实际消费者设置。Catalog、Master 和 Worker 必须配置一致的远端仓库。S3/HDFS 权限与连接细节见[S3](../guides/storage/s3.md)、[HDFS](../guides/storage/hdfs.md)。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_STORAGE_MODE` | `storage_result_mode` | local / cluster；远端 warehouse 或显式结果根默认 cluster，否则 local | SELECT 结果保存策略 |
-| `LEMO_RESULT_ROOT` | `storage_result_root_uri` | local 要求未设置；cluster 默认使用远端 warehouse URI 追加 `-query-results`，可指定独立的 s3:// 或 hdfs:// 前缀 | [远端结果根](../guides/deployment/cluster.md#local--cluster-存储模式) |
+| `LEMO_RESULT_ROOT` | `storage_result_root_uri` | 默认使用远端 warehouse URI 追加 `-query-results`，可指定独立的 s3:// 或 hdfs:// 前缀 | [远端结果根](../guides/deployment/cluster.md#远端结果存储) |
 | `LEMO_S3_ENDPOINT` | `storage_s3_endpoint` | 未设置 | 自定义 S3 endpoint |
 | `LEMO_S3_USE_SSL` | `storage_s3_ssl_enabled` | true/false；默认 true | S3 SSL |
 | `LEMO_S3_URL_STYLE` | `storage_s3_url_style` | vhost / path；默认 vhost | S3 寻址方式 |
@@ -306,7 +305,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（已退役）或无旧名的现行设置 | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_METADATA_WAREHOUSE` | `metadata_warehouse_uri` | 新根默认服务 ROOT；已有根读取 warehouse.txt | warehouse 位置；已有目录与配置须一致 |
+| `LEMO_METADATA_WAREHOUSE` | `metadata_warehouse_uri` | local 默认服务 ROOT，cluster 重启仍须提供原 URI，与 data/warehouse.txt 一致 | warehouse 位置；已有目录与配置须一致 |
 | `LEMO_METADATA_ICEBERG_REST_ENDPOINT`（无旧名） | `metadata_iceberg_rest_endpoint` | 使用 `iceberg-rest` 时必填 | [REST 服务根地址](../guides/tables/external-catalog.md#rest-与固定发布)，由 metastore 追加 `/v1` |
 | `LEMO_METADATA_ICEBERG_REST_TOKEN_FILE`（无旧名） | `metadata_iceberg_rest_token_file` | 可选文件路径 | [REST 读取器](../../modules/catalog/metastore/src/iceberg/rest_reader.hpp)使用首行作为 Bearer token，要求非空且不超过 16384 字节 |
 | `LEMO_METADATA_HDFS_LEASE_CLIENT` | `metadata_hdfs_lease_client_path` | 未设置 | 维护用 Hadoop hdfs 可执行文件绝对路径；需 RPC 地址 |
@@ -363,12 +362,11 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 | `--master` | `frontend_pg_master_endpoint` | init 必填 | PG 连接的 Master |
 | `--port` | `frontend_pg_port` | init 默认 55432；1..65535 | PG 端口 |
 | `--listen` | `frontend_pg_listen_address` | init 默认 127.0.0.1 | PG TCP 监听地址 |
-| `--socket-dir` | `frontend_pg_socket_directory` | init 根据部署路径摘要生成 /tmp/lemo-pg-* | Unix socket 目录 |
+| `--socket-dir` | `frontend_pg_socket_directory` | init 默认 cluster 使用实例下的 `tmp/socket`，local 根据部署路径摘要生成 `/tmp/lemo-pg-*` | Unix socket 目录 |
 | `--allow-host` | `frontend_pg_allowed_host_network` | init 默认空，可重复；CIDR/samehost/samenet | 额外 SCRAM 客户端网络 |
 | `--user` | `frontend_pg_user` | init 默认 OS 用户名 | PG 数据库角色，不切换 OS 用户 |
 | `--password-file` | `frontend_pg_password_file` | init 必填；其他管理子命令可选 | 单行密码文件；凭据不写入参数清单 |
 | `--auth-local` | `frontend_pg_local_auth_method` | init 默认 scram-sha-256；另有 trust/peer | 本地认证方式 |
-| `--runtime-only` | `frontend_pg_runtime_only_enabled` | start 默认 false | 只启动进程，跳过 bootstrap |
 | `--schema` | `frontend_pg_binding_schema` | bind 默认 business | Foreign Table 所在 Schema |
 | `--relation` | `frontend_pg_binding_relation` | bind 必填 | Foreign Table 名 |
 | `--source` | `frontend_pg_binding_source` | bind 必填 | Master 来源名 |
@@ -404,7 +402,7 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 
 Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS、仓库与结果字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
 
-`start_role.py --instance-dir` 默认使用当前目录。单角色启动读取 `conf/<role>.conf`，写入 `<role>.startup.json`。快照只包含角色字段，不含 `options` 和 `environment`。使用 `common` 时，同一实例目录下须同时提供 `conf/master.conf` 和 `conf/metadata.conf`，两者的元信息端点必须一致。
+`start_role.py --instance-dir` 默认使用当前目录。单角色启动读取 `conf/<role>.conf`，cluster 写入 `tmp/<role>.startup.json`，local 写入 `<role>.startup.json`。快照只包含角色字段，不含 `options` 和 `environment`。使用 `common` 时，可在父目录下分别提供 `master/conf/master.conf` 和 `metadata/conf/metadata.conf`，也兼容同一目录下的 `conf/master.conf` 和 `conf/metadata.conf`，两者的元信息端点必须一致。
 
 `master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 

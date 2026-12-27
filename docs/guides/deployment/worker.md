@@ -44,9 +44,9 @@
 - 实际实例线程数变化报告 draining，停止新接纳。托管 Worker 还须等对应的心跳上报被 Master 接受。已接纳任务排空后才在同一实例上执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
 - 多参数 SET 不构成原子事务；失败时尝试恢复实例设置。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
-- [资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在 Worker 根目录保存 `resources.state` 和每个请求的 `resource-request-<id>.state`。回复丢失时，用原请求 ID、原预期版本和相同目标重放。换版本或改目标都会冲突。历史回执不会随后续心跳刷新，当前状态另行查询。
+- [资源控制器](../../../modules/cluster/worker/src/resource_configuration.cpp)在接入 Catalog 的 cluster 会话目录中保存 `resources.state` 和每个请求的 `resource-request-<id>.state`。回复丢失时，用原请求 ID、原预期版本和相同目标重放。换版本或改目标都会冲突。历史回执不会随后续心跳刷新，当前状态另行查询。
 
-重启时，若没有保存的状态或状态中的请求 ID 为空，Worker 从环境读取实例预算。已有管理请求时，`applying` 和 `draining` 按保存的目标配置和目标版本创建实例，其他状态使用保存的生效配置。实例成功初始化后，旧 `unavailable` 转为 `failed`。只修改 `worker.conf` 中的线程、槽位或引擎内存不能覆盖已保存的管理配置。
+Worker 重启后重新读取角色配置。在线资源调整只对当前进程有效，需长期保留的调整应写入实例配置。
 
 排查配置更新时，先用 `lemo worker-resources ENDPOINT` 查看最新状态。若托管 Worker 已显示 `applied`，但 `confirmed_revision` 落后于 `revision`，继续核对注册关系与心跳。集群端如何判定 `updating`、停止新预留并保留已有占用，见[成员与资源围栏](../../reference/protocols/cluster.md#注册与资源围栏)。内部 gRPC 使用匹配构建，历史 inventory 的本地文本兼容性不能证明混合版本可滚动部署。
 
@@ -92,7 +92,7 @@ WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理�
 
 历史 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。该反例属于旧版本，不推断 2.0.0 仍有相同缺陷；当前保留显式 SET 与真实写盘限制验收，不能只检查 `current_setting`。依赖升级依据见[2.0.0 审计](../../work-items/duckdb-2-upgrade-audit.md)。
 
-输入视图、连接临时对象和 profiling 参数按连接隔离；输出与 HDFS 读取会话仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
+输入视图、连接临时对象和 profiling 参数按连接隔离；输出与 HDFS 读取会话仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/tmp/session-<incarnation>/spill`。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
 
 任务连接创建后登记到 Worker 的 Attempt，再记录资源快照和执行任务语句，取消可从第一条语句起定位到连接。配置在实例创建/更新时核验，不逐 Task 比较配置相等，避免与在线 SET 竞争。永久停止标记跨语句保留，执行适配在清单生成和目录发布前再次检查；最终对外成功状态仍由 WorkerServer 与取消共用同一把状态锁裁定。文件目录改名本身不代表已对 master 宣告成功。执行失败时，在本次调用的语句/结果句柄及自有连接、桥接资源释放后，清理本次创建的 `output.tmp`；已有临时目录、成功输出及共享 spill 不归该清理器删除。取消的整个 Attempt 文件仍由服务在连接退出后清理。
 
@@ -141,7 +141,7 @@ RSS 达到上限的 90% 或采样失败会暂停新任务，回落至 80% 及以
 
 从启动环境移除 `LEMO_WORKER_SHUFFLE_BUFFERING_MODE` 和 `LEMO_SHUFFLE_BUFFERING`。Worker 会拒绝这两个名称。常规 Writer 的多桶 Shuffle 始终使用 DuckDB 受管批次，每批追加后释放固定页，按实例内存和临时磁盘预算溢写。达到批次目标或写入结束时编码 Parquet 行组。Single、单桶及表输出沿原路径。Direct/Consolidated 决定文件输出路径的物理布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
 
-Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。Attempt 诊断写入 `logs/worker.log`，清理积压等事件还需查看进程日志，见[运行日志参考](../../reference/runtime-observability.md#排查入口)。
+Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。托管实例的端点和进程锁位于 [tmp 目录](script.md#cluster-的本地目录与清理)。Attempt 诊断写入 `logs/worker.log`，清理积压等事件还需查看进程日志，见[运行日志参考](../../reference/runtime-observability.md#排查入口)。
 
 Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
 

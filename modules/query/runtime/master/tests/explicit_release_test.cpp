@@ -89,7 +89,7 @@ public:
             }, QueryConsumptionOptions{600000, 10});
         endpoint = service->endpoint();
         channel = grpc::CreateChannel(endpoint.str(), grpc::InsecureChannelCredentials());
-        for (const auto &entry : fs::directory_iterator(root))
+        for (const auto &entry : fs::directory_iterator(root / "tmp"))
             if (entry.path().filename().string().rfind("session-", 0) == 0) session = entry.path();
         check(!session.empty(), "missing query session");
     }

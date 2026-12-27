@@ -8,6 +8,14 @@ cluster 的 SubmitPlan 和 SubmitCursorPlan 共用已选分区、保留及回收
 
 本次核对 DuckDB v2.0.0 `src/common/types/value.cpp` 的 ToString、DefaultCastAs，`src/common/types/data_chunk.cpp` 的 Initialize、SetValue，`plan_copy_to_file.cpp` 的顺序设置及 `copy_preserve_order.test_slow`、`parquet_bound_schema_roundtrip.test`。沿用项目单文件 ParquetOutputWriter 的 DuckDB 回调，按顺序追加有类型的批次，BLOB 和 BC 时间戳按公开结果表示还原，完整封存后才发布目标。核对 PostgreSQL 17.4 `src/backend/tcop/pquery.c` 的 PortalRunSelect 与 `src/test/regress/sql/portals.sql` 的游标关闭用例。保留 PG 逐行消费和 Portal 结束边界。Web 交接使用 Lemo 的 CloseResult、查询租约和新游标，从头重读原结果，不依赖 PG 本地物化。分片、重放、远端清理与归档仍由 Lemo 现有协议和所有者负责。上游用例仅阅读。
 
+## 结果换盘恢复
+
+核对 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TaskResultGetter.enqueueSuccessfulTask、TaskResultGetterSuite 间接结果丢失用例，沿用按身份取回、校验和回收的边界。Spark 可重算丢失的任务，Lemo 的成功结果只重开已提交的远端清单。Catalog 使用[受管表恢复](../design/managed-tables.md)相同的独立持久权威。核对 Utils.startServiceOnPort 及 UtilsSuite 的 isBindCollision 用例。采用实际绑定判定冲突，继任证明要求原端口独占，不能像新服务那样改用任意端口。未运行上游测试。
+
+## 本地运行会话
+
+已核对 Spark 4.0.1 固定版本 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockManager.createLocalDirs/doStop`、`Worker.WorkDirCleanup`、`DiskBlockManagerSuite` 与 `WorkerSuite` 的临时目录构造、退出清理和过期目录回收场景。采用每次启动隔离临时目录、退出清理、后台排除活跃使用者的原则。Lemo 由持有独占根锁的角色管理会话，传输层只创建自身根，重启清理依赖生成身份而非最近修改时间。远端回执不在此清理范围。短期适配器通过进程级 `TMPDIR` 隔离。启动只尝试清理名称匹配、带归属标记并且能独占加锁的目录。按目录句柄删除内容，最后移除标记，跳过被替换的路径。上游测试未运行。
+
 ## 固定源码与采用方式
 
 已核对 Spark v4.0.1 `SparkPlan.executeToIterator`、`executeCollect` 和 `SparkPlanSuite`：分区结果消费与 SQL 计算分离。Spark 默认 SELECT 收集并不等于远端结果存储；本项远端保留是明确的项目需求，不宣称照搬 Spark 的结果落盘机制。

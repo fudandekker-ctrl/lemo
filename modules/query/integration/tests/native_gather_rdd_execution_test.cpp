@@ -2436,7 +2436,7 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
                 for(const auto &worker:std::vector<std::pair<fs::path,Endpoint>>{{directory.path/"worker-a",first.endpoint()},
                         {directory.path/"worker-b",second.endpoint()}}) {
                     const auto incarnation=NetworkClient(worker.second,500).health();
-                    const auto path=worker.first/("session-"+incarnation)/"tasks"/remote_task_key(manifest->identity)/"output"/
+                    const auto path=worker.first/ "tmp" / ("session-" +incarnation)/"tasks"/remote_task_key(manifest->identity)/"output"/
                         output_file_name(file.port,file.partition);
                     for(const auto &payload:std::vector<fs::path>{path,path.parent_path()/("port-"+std::to_string(file.port)+".data")})
                         if(fs::is_regular_file(payload)) {check(fs::remove(payload),"failed to remove the selected prefix payload");removed=true;break;}

@@ -58,6 +58,8 @@ WorkerInventory 新增 registration_protocol、installed_registration、registra
 
 Inventory 可附带 `root_lock_identity`、`previous_incarnation`、`boot_sequence_id` 和 `boot_generation`。Registry 只用经反向 Inventory 核对的证据确认旧查询退出。对带代次的派发记录，要求持久 Worker ID、锁身份、启动序列标识匹配，实例 ID 不同，且代次严格更高。缺失代次的旧派发记录仍可核对直接前任。未取得有效证据时沿用 CloseQuery。
 
+接入 Catalog 时 Worker 从 Master 的 ResultCatalog 取得端点并核对结果根。先绑定固定公布地址，再由 Catalog 按角色、地址及上一代 CAS 接管日志。Worker 在读者和执行线程退出前独占一个不监听的回环 TCP 端口。仅同一系统启动和网络命名空间内成功重绑该端口才可沿用旧序列并递增代次。端口冲突拒绝接管，缺少证据不得凭相同 ID、地址或心跳超时解除旧读取保护。
+
 协议 1 要求非零 snapshot_sequence。准备报告遵守 inventory snapshot_sequence，旧观察不覆盖当前状态；registration_ready 必须有非空 installed_registration 且 retiring_attempts=0。token 与 Registry 当前关系不符时不开放容量。普通 Heartbeat 的反向 inventory 核对保留同一门禁。Worker 本地注册请求序号不新增 wire 字段：单在途注册 future 保存其请求序号，安装时由本地 Worker 核验；请求超时后重试仍由原注册幂等合同处理。
 
 清理及回收的状态权威见[master](../../design/master.md#large-cluster-architecture)和[Worker](../../design/worker.md#registration-reentry)。本协议不授权接管旧任务、撤销独立结果租约或回收表提交证据。
@@ -91,7 +93,7 @@ TaskRuntime 在原 Worker 状态锁内裁决失败与先行取消，完整对象
 <a id="inventory-observation-order"></a>
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 先核对身份、注册关系及 incarnation 内不变的能力，再忽略已安装序号及更早的活动/预算快照；合法的旧快照只续租，不因携带旧资源版本而报错，也不修改容量、就绪状态、活动身份或预留。只有较新观察才检查资源版本单调性并应用资源变化；较新观察中的配置回退或未升级版本的容量变化仍拒绝。主动 HeartbeatReport 与反向 Heartbeat 遵守同一顺序。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
-`WorkerInventory.result_root_sha256` 在 local 为空，在 cluster 为规范化结果根 URI 的 SHA-256 小写十六进制摘要。注册时反向验证、心跳及报告均须与 Master 一致，缺失不能匹配远端根。摘要不校验后端网络端点或访问权限。
+`WorkerInventory.result_root_sha256` 对 `catalog-v1`、Catalog 地址和结果根用换行连接后计算摘要。注册时反向验证、心跳及报告均须与 Master 一致，缺失不能匹配远端根。摘要不校验后端网络端点或访问权限。
 
 WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。匹配构建采用 DuckDB 2.0.0 的 Hash 语义；Task 和 Remote 的能力上限见[版本总览](task.md#协议对象和版本)。消息版本不是调度或存储权威。
 
@@ -143,15 +145,15 @@ Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记
 
 Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，按后端使用 session/results 下独立文件或直接持有远端候选；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
-cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。上传确认后立即删除独立暂存文件，原 Task 文件按原生命周期清理。远端删除失败或结果不确定时保留所有者及额度。远端结果不注册为可下载的 transport artifact。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
+cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。上传确认后立即删除独立暂存文件，原 Task 文件按原生命周期清理。远端删除失败或结果不确定时保留所有者及额度。候选和读者跨代交接见 [Catalog 日志](../result-storage.md#期限与恢复交接)。远端结果不注册为可下载的 transport artifact。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#远端结果存储)。
 
 首次保留和每次读批使用[独立的结果 RPC 期限](../result-storage.md#result-publication-handoff)，可响应查询或游标取消。调整 Task 执行期限不改变这两种调用的超时。控制和生命周期 RPC 使用各自的期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 
 Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新增 wire 字段：查询窗口默认 4、上限 4，同一 Worker endpoint/incarnation 单在途，窗口 1 可串行准入。取消 token 直接取消客户端 RPC 并排空回调；完成事件唤醒等待。每个已确认 key 按 TTL/3 的准备期限续租，最终逐 key 续租后按原顺序交付；不以 RenewResults 查询级续租替代，以免旧代 retiring 条目干扰新代。失败保留派发前登记的全部尝试身份，包括未知响应。
 
-结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。普通保留仅在当前 Worker 进程代内有效。Worker 取得根目录独占锁后回收符合条件的旧临时 session，清理失败由维护线程重试。HDFS 已归档结果按[持久归档合同](#hdfs-结果归档能力)重开。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
+结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。普通保留仅在当前 Worker 进程代内有效。Worker 取得根目录独占锁后回收符合条件的旧临时 session，清理失败由维护线程重试。S3/HDFS 已归档结果按[持久归档合同](#hdfs-结果归档能力)重开。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload。普通租约交付使用内存清单，HDFS 持久归档另写交接记录。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
+Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload。普通租约交付使用内存清单，持久归档另写交接记录。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
@@ -182,6 +184,6 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ### HDFS 结果归档能力
 
-WorkerInventory 的 `result_archive_protocol=1` 表示支持 `ArchiveResult`；缺失为 0，注册代内不得改变。HDFS 结果持久保留要求该能力，不能将不支持误报成已归档。请求包含 incarnation、既有结果 key、固定的绝对到期毫秒和 pending 交接撤销标志；回执包含稳定 Worker 身份、已确认 URI、大小、摘要及相同期限。重复归档不延长期限，冲突期限拒绝；撤销用于未提交交接，按原读者/物理排空回收。旧 incarnation 不能读、关闭或归档新进程的结果。
+WorkerInventory 的 `result_archive_protocol=1` 表示支持 `ArchiveResult`；缺失为 0，注册代内不得改变。S3/HDFS 结果持久保留要求该能力，不能将不支持误报成已归档。请求包含 incarnation、既有结果 key、固定的绝对到期毫秒和 pending 交接撤销标志；回执包含稳定 Worker 身份、已确认 URI、大小、摘要及相同期限。重复归档不延长期限，冲突期限拒绝；撤销用于未提交交接，按原读者/物理排空回收。旧 incarnation 不能读、关闭或归档新进程的结果。
 
 master 的提交标志不进入 Task 状态权威；它只决定 SELECT 成功结果是否已持久交付。PG 仍经 Master 转发 Worker 解码的有界批次。重启重新打开游标从序号 0 开始，不恢复在途 SQL 或旧 PG 会话；保留及部署限制见[结果生命周期](../../design/master.md#result-storage-modes)。

@@ -1439,7 +1439,7 @@ struct NetworkCoordinator::Impl {
             inputs.push_back({&item,i});owners.push_back(item.worker.endpoint.str()+" "+item.worker.incarnation);
             ordered.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
                 remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held",file.bytes,item.sha256.at(i),
-                query_result_storage_root().rfind("hdfs://",0)==0?item.worker.worker_id:std::string{}});
+                item.worker.worker_id});
         };
         std::optional<Input> empty_result;
         for(const auto &item:selected)for(size_t i=0;i<item.local.outputs.size();++i) {

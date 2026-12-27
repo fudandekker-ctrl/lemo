@@ -88,6 +88,8 @@ PYTHON
 
 ## 4. 启动 common 角色并初始化内表
 
+每个服务终端都要先按[远端结果存储](deployment/cluster.md#远端结果存储)设置同一个 `LEMO_METADATA_WAREHOUSE_URI` 和匹配的 HDFS 或 S3 环境。表目录和结果目录均须允许服务读、写、删除。本例的输入文件由同一主机上的 Worker 读取。
+
 先在独立终端 M 启动 metastore：
 
 ```sh

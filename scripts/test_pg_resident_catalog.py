@@ -7,7 +7,9 @@ import json
 import os
 import shlex
 from pathlib import Path
-from test_fixture_cleanup import cleanup_frontend
+from contextlib import ExitStack
+from hdfs_fixture import install_warehouse
+from rpc_fixture import active_queries
 import struct
 import subprocess
 import sys
@@ -21,7 +23,7 @@ from pyiceberg.types import NestedField,IntegerType,LongType,StringType
 import grpc
 from grpc_transport import ProxyServer, forward
 from test_pg_custom_scan import Client,packet
-from test_worker_resources import rpc,quote
+from test_worker_resources import rpc
 from resident_shared_cases import SHARED_CATALOG_CASES
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -35,7 +37,7 @@ class Proxy:
         body=request.message.SerializeToString(deterministic=True)
         assert len(body)<=1024*1024
         response=forward(upstream,request,timeout=5)
-        if request.service=='Transport':return response
+        if request.service=='Transport' or request.method=='ProjectFrontend':return response
         kinds={'SchemaControl':'schema_control','DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','WaitQuery':'wait_query','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
         kind=kinds[request.method]
         pending=kind=='fetch_batch' and response.HasField('pending')
@@ -146,6 +148,7 @@ CATALOG_CASES = (
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)
+    p.add_argument('metadata',type=Path)
     p.add_argument('--case', choices=CATALOG_CASES)
     p.add_argument('--shared-read-cases', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--shared-seed', choices=('original','advanced','renamed','nul','wide'), default='original', help=argparse.SUPPRESS)
@@ -182,6 +185,8 @@ def main():
             time.sleep(.02)
         raise RuntimeError('service startup deadline')
     try:
+        storage = ExitStack()
+        install_warehouse(storage, root)
         upstream=SqlCatalog('fixture',uri='sqlite:///'+str(root/'iceberg.sqlite'),warehouse=(root/'warehouse').as_uri());upstream.create_namespace('sales')
         properties = {'format-version':'2'}
         if case in SCAN_POLICIES:
@@ -190,7 +195,7 @@ def main():
             shape, target = GROUP_CASES[case]
             properties['write.parquet.row-group-limit'] = '65536' if shape == 'single' else '8192'
         def create_table(name):
-            table=upstream.create_table(name,schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
+            table=upstream.create_table(name,location=(root/'warehouse'/name.replace('.', '/')).as_uri(),schema=Schema(NestedField(1,'discard',IntegerType(),required=False),NestedField(2,'amount',LongType(),required=False),NestedField(3,'key',IntegerType(),required=False),NestedField(4,'label',StringType(),required=True)),properties=properties)
             with table.update_schema() as update:update.delete_column('discard')
             return table
         table = create_table('sales.orders')
@@ -243,13 +248,22 @@ def main():
                 {'amount':20,'key':2,'label':'two'}, {'amount':60,'key':6,'label':'six'}],schema=arrow))
         first_uri=table.metadata_location
         timing_phase('catalog_start')
-        catalog=start([binary,'catalog-serve','127.0.0.1:0',root/'catalog.sqlite',root/'catalog'],'catalog')
-        def commit(request,revision,uri,source=table,name='sales.orders'):
-            kinds={'long':0,'int':5,'string':3};fields=source.schema().fields
-            schema=str(len(fields))+'\n'+''.join(f'{f.field_id} {quote(f.name)} {kinds[str(f.field_type)]} 0 0 {int(not f.required)}\n' for f in fields)
-            response=rpc(catalog,6,'LEMO_CATALOG 1 commit\n'+quote(request)+' '+quote(str(source.metadata.table_uuid))+' '+quote(name)+' '+str(revision)+' '+quote(uri)+'\n'+schema)
-            assert response.startswith('LEMO_CATALOG 1 ok'),response
-        commit('initial',0,first_uri)
+        catalog=start([args.metadata.resolve(),'127.0.0.1:0',root/'catalog'],'metadata')
+        def commit(request, revision, uri, source=table, name='sales.orders'):
+            from urllib.parse import unquote, urlsplit
+            directory = root/'warehouse'/name.replace('.', '/')/'metadata'
+            hint = directory/'version-hint.text'
+            assert (int(hint.read_text()) if hint.exists() else 0) == revision, request
+            assert source.metadata_location == uri
+            metadata = directory/f'v{revision+1}.metadata.json'
+            pending = directory/(request+'.pending')
+            pending.write_bytes(Path(unquote(urlsplit(uri).path)).read_bytes())
+            pending.replace(metadata)
+            pending.write_text(str(revision+1))
+            pending.replace(hint)
+            return str(metadata)
+        first_uri=commit('initial',0,first_uri)
+        run([binary,'metadata-catalog',catalog,'attach','fixture','iceberg-hadoop-local',root/'warehouse','attach-fixture'])
         timing_phase('master_start')
         policy = []
         if case in AGG_CASES:
@@ -257,7 +271,7 @@ def main():
                       '--query-state-aggregates-enabled', mode]
         if case in DIMENSION_CASES:
             commit('dimension', 0, dimension.metadata_location, dimension, 'sales.dimension')
-            policy = ['--master-catalog-table', 'dimension=sales.dimension']
+            policy = ['--master-catalog-table', 'dimension=fixture.sales.dimension']
             if case in ADAPTIVE_JOIN_CASES:
                 if profile != 'default':
                     policy += ['--query-aqe-enabled', 'on', '--query-source-small-file-packing-enabled', 'off',
@@ -292,7 +306,7 @@ def main():
             task_timeout, expected_read = RESULT_DEADLINES[case]
             if task_timeout is not None:
                 policy = ['--task-execution-timeout-ms', str(task_timeout)]
-        master=start([binary,'master','127.0.0.1:0',root/'master','--master-legacy-catalog-endpoint',catalog,'--master-catalog-table','lake=sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
+        master=start([binary,'master','127.0.0.1:0',root/'master','--master-metadata-endpoint',catalog,'--master-catalog-table','lake=fixture.sales.orders','--master-extension-directory',args.extensions.resolve(),'--master-frontend-role',getpass.getuser(),'--query-result-consumer-lease-ms','2500',*policy],'coordinator')
         timing_phase('worker_start')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker')
         if worker_count == 2:
@@ -312,10 +326,10 @@ def main():
             run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','dimension','--frontend-pg-binding-source','dimension'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
-            rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows
+            rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'logs/postgres.log').read_text());return rows
         def empty_registry(timeout=6):
             deadline=time.monotonic()+timeout
-            while 'LEMO_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
+            while active_queries(rpc(master,6,'LEMO_CLUSTER 1 diagnostics')) != 0:
                 assert time.monotonic()<deadline;time.sleep(.02)
         def records(name):
             # Ignore a trailing partial line, including any partial UTF-8 character.
@@ -429,7 +443,7 @@ def main():
             shared_uri=table.metadata_location
             pg_baseline=pg_snapshot(client)
             def durable_state():
-                return (catalog_fixture_snapshot(root/'catalog.sqlite',root/'catalog'),
+                return (catalog_fixture_snapshot(root/'catalog/data/catalog.db',root/'internal-hdfs/tables'),
                         catalog_fixture_snapshot(root/'iceberg.sqlite',root/'warehouse'))
             durable_baseline=durable_state()
             allowed=frozenset(c for c,g in SHARED_CATALOG_SEEDS.items() if g==args.shared_seed)
@@ -442,7 +456,7 @@ def main():
                         assert not proxy.errors and not any(proxy.drops.values()) and proxy.callback is None, 'Catalog proxy fault state leaked'
                     status=rpc(master,6,'LEMO_CLUSTER 1 diagnostics')
                     capacities=[list(map(int,rpc(address,7,json.dumps(incarnation)).split())) for address,incarnation in shared_workers]
-                    if 'LEMO_QUERIES 1 0' in status and all(running==queued==0 for _,running,queued in capacities):return
+                    if active_queries(status) == 0 and all(running==queued==0 for _,running,queued in capacities):return
                     assert time.monotonic()<deadline,(status,capacities)
                     time.sleep(.02)
             def execute_read_case(selected):
@@ -665,7 +679,7 @@ def main():
             for client in clients:
                 try:client.close()
                 except Exception:pass
-            if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
+            if started:run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','stop',frontend])
             if proxy:
                 with proxy.lock:
                     (root/'proxy-requests.json').write_text(json.dumps([{'kind':kind,'request_hex':body.hex(),'response_hex':reply.hex()} for kind,body,reply in proxy.requests],indent=2)+'\n')
@@ -676,9 +690,11 @@ def main():
                 try:process.wait(timeout=5)
                 except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
             for log in logs:log.close()
-            cleanup_frontend(root, frontend, succeeded=body_ok)
+            if started:
+                assert not (frontend/'tmp/data').exists() and not (frontend/'tmp/modules').exists()
             cleanup_ok=True
         finally:
+            storage.close()
             if args.shared_read_cases:
                 (root/'environment-cleanup.json').write_text(json.dumps({
                     'cleanup_confirmed':cleanup_ok,'body_passed':body_ok})+'\n')

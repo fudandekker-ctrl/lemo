@@ -183,6 +183,8 @@ typedef struct LemoPgPartitionField {
     uint32_t source_id;
     int day;
 } LemoPgPartitionField;
+void *lemo_pg_projection(const char *endpoint,const char *key,const char *previous,const char *revision,
+                         const char *snapshot,LemoPgError *error);
 void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
     const char *origin,const char *mapping,const char *operation,const char *table_id,
     const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,int partition_day,const LemoPgPartitionField *partition_fields,uint32_t partition_count,LemoPgError *error);

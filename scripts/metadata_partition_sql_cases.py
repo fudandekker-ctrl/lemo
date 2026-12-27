@@ -476,7 +476,7 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
     pending = faults.pop('held_write')
     assert count('partitioned') == 3
     restart_metadata()
-    journal = root / 'master/metadata-writes' / pending.operation
+    journal = 'catalog:' + pending.operation
     assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, journal])
     assert count('partitioned') == 6
     deadline = time.monotonic() + 10

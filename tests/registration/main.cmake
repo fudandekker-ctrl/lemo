@@ -100,33 +100,33 @@ macro(lemo_register_integration_tests_part_088)
     endif()
     lemo_add_e2e_workflows(pg_catalog_result_deadlines --cases
       remote_read_default remote_read_disabled_task_timeout remote_read_extended_task_timeout
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_catalog_result_deadlines PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_shuffle_coalescing --cases
       compact_on compact_off medium_off medium_on expanded_on expanded_off
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_shuffle_coalescing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_shuffle_partitions --cases
       uniform_off uniform_on skew_off skew_on sparse_off sparse_on small_files_off small_files_on
       low_cardinality_off low_cardinality_on high_cardinality_off high_cardinality_on
       noisy_off noisy_on count_only_off count_only_on single_key_off single_key_on
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_initial_shuffle_partitions PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_row_group_targets --cases
       single_default single_medium single_minimum
       even_medium even_minimum even_default
       uneven_minimum uneven_default uneven_medium
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_row_group_targets PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_small_file_packing --cases
       few_default few_low few_high few_off
       many_high many_default many_low
       mixed_low mixed_high mixed_default
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_small_file_packing PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_scan_runtime_filter --cases
       small_sparse_on small_sparse_off large_sparse_off large_sparse_on large_dense_on large_dense_off
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_scan_runtime_filter PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_adaptive_broadcast --cases
       dense_small_on dense_small_off dense_large_off dense_large_on sparse_probe_on sparse_probe_off
@@ -134,40 +134,40 @@ macro(lemo_register_integration_tests_part_088)
       merged_dense_small_on merged_dense_small_off merged_dense_large_off merged_dense_large_on
       merged_sparse_probe_on merged_sparse_probe_off merged_two_buckets_on merged_two_buckets_off
       default_two_buckets_on default_two_buckets_off
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_adaptive_broadcast PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_initial_broadcast --cases
       tiny_one_auto tiny_one_disabled tiny_one_forced
       tiny_two_forced tiny_two_disabled tiny_two_auto
       larger_one_disabled larger_one_auto larger_one_forced
       larger_two_auto larger_two_forced larger_two_disabled
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_initial_broadcast PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_aggregate_stages --cases
       low_narrow_on low_narrow_off low_wide_off low_wide_on
       striped_narrow_off striped_narrow_on striped_wide_on striped_wide_off
       clustered_narrow_on clustered_narrow_off clustered_wide_off clustered_wide_on
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_aggregate_stages PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
     lemo_add_e2e_workflows(pg_catalog_scan_policy --cases
       scan_policy_defaults scan_policy_groups scan_policy_whole scan_policy_unpacked scan_policy_cost
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_catalog_scan_policy PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_resident_catalog --cases
       row_description projection_aliases bound_column_reads compiled_source_identity
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_resident_catalog PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_resident_catalog_snapshots --cases
       prepared_snapshot_advance prepared_schema_change_fence rename_and_move_mapping invalid_source_options
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_resident_catalog_snapshots PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_resident_catalog_rpc --cases
       lost_submit_reply lost_wait_reply lost_fetch_reply cancel_during_submit cancel_during_fetch
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_resident_catalog_rpc PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_resident_catalog_result_errors --cases
       invalid_text_datum row_exceeds_batch_bytes drop_and_rebind_mapping
-      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_resident_catalog_result_errors PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_subqueries_correlation --subcases
       disjunctive_correlated_count joined_alias_scalar correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
@@ -2566,9 +2566,9 @@ macro(lemo_register_integration_tests_part_088)
     lemo_label_googletest(cluster_service_cli)
     add_test(NAME cluster_service_master_identity COMMAND lemo_it_scenario_test cluster_service_master_identity -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> identity $<TARGET_FILE:aggregate_contract_fixture> "${LEMO_METADATA_BINARY}")
     lemo_label_googletest(cluster_service_master_identity)
-    add_test(NAME cluster_service_remote_result COMMAND lemo_it_scenario_test cluster_service_remote_result -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> remote-result $<TARGET_FILE:cluster_service_fixture> "${LEMO_METADATA_BINARY}")
+    add_test(NAME cluster_service_remote_result COMMAND lemo_it_scenario_test cluster_service_remote_result -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> remote-result $<TARGET_FILE:cluster_service_fixture> $<TARGET_FILE:cluster_membership_server_fixture> "${LEMO_METADATA_BINARY}")
     lemo_label_googletest(cluster_service_remote_result)
-    add_test(NAME cluster_service_s3_download COMMAND lemo_it_scenario_test cluster_service_s3_download -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> s3-download $<TARGET_FILE:cluster_service_fixture> "${LEMO_DUCKDB_EXTENSIONS}")
+    add_test(NAME cluster_service_s3_download COMMAND lemo_it_scenario_test cluster_service_s3_download -1 -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_cluster_service.py" $<TARGET_FILE:lemo> s3-download $<TARGET_FILE:cluster_service_fixture> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     lemo_label_googletest(cluster_service_s3_download)
     set_tests_properties(cluster_service cluster_service_cli cluster_service_master_identity cluster_service_remote_result cluster_service_s3_download PROPERTIES TIMEOUT 180)
     add_test(NAME spark_sql_slice COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" spark_sql_slice

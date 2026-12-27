@@ -19,6 +19,11 @@
 #include <executor/spi.h>
 #include <parser/parse_type.h>
 #include <postmaster/bgworker.h>
+#include <postmaster/syslogger.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <time.h>
 #include <storage/ipc.h>
 #include <storage/lmgr.h>
 #include <tcop/utility.h>
@@ -40,7 +45,7 @@ static char *ddl_database=NULL,*ddl_role=NULL,*ddl_library=NULL;
 bool lemo_pg_control_command=false;
 
 static void trusted_control_catalogs(void) {
-    const Oid namespace_id=get_namespace_oid("lemo_control",true);const char *names[]={"ddl_state","ddl_receipts","ddl_recovery_errors"};unsigned i;
+    const Oid namespace_id=get_namespace_oid("lemo_control",true);const char *names[]={"ddl_state","ddl_receipts","ddl_recovery_errors","projection","projection_ids"};unsigned i;
     if(!OidIsValid(namespace_id))return;
     HeapTuple tuple=SearchSysCache1(NAMESPACEOID,ObjectIdGetDatum(namespace_id));
     if(!HeapTupleIsValid(tuple))elog(ERROR,"DDL control namespace disappeared");
@@ -65,11 +70,24 @@ static int control_sql(const char *sql,bool read_only) {
         if(result<0)elog(ERROR,"lemo DDL catalog operation failed");
     }PG_FINALLY();{if(pushed)PopActiveSnapshot();lemo_pg_control_command=previous;AtEOXact_GUC(true,guc_level);SetUserIdAndSecContext(user,context);}PG_END_TRY();return result;
 }
+#include "projection.h"
 static char *origin(void) {
     char *value;
     control_sql("SELECT origin FROM lemo_control.ddl_state WHERE singleton",true);
     if(SPI_processed!=1)lemo_pg_unsupported("DDL control catalogs are not initialized");
     value=SPI_getvalue(SPI_tuptable->vals[0],SPI_tuptable->tupdesc,1);return pstrdup(value);
+}
+char *lemo_pg_write_scope(void) {
+    char *scope;
+    if (!projection_enabled()) return psprintf(UINT64_FORMAT ":%u:%u", GetSystemIdentifier(), MyDatabaseId, GetUserId());
+    SPI_connect();
+    PG_TRY(); {
+        const Oid role = projection_id('r',GetUserId(),false);
+        const char *identity = psprintf("%s:%u",origin(),role);
+        scope = SPI_palloc(strlen(identity)+1);
+        strcpy(scope,identity);
+    } PG_FINALLY(); { SPI_finish(); } PG_END_TRY();
+    return scope;
 }
 static const char *mapping_id(Oid relid) {
     ForeignTable *table=GetForeignTable(relid);ListCell *cell;
@@ -78,7 +96,7 @@ static const char *mapping_id(Oid relid) {
 }
 static void *ddl_request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop,Oid ns,const LemoPgField *fields,uint32 count,uint32 partition_source,bool partition_day,const LemoPgPartitionField *partition_fields,uint32 partition_count) {
     void *volatile rpc=NULL,*volatile reply=NULL;LemoPgError error;
-    rpc=lemo_pg_ddl_start(lemo_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?GetUserId():InvalidOid,fields,count,partition_source,partition_day,partition_fields,partition_count,&error);
+    rpc=lemo_pg_ddl_start(lemo_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?projection_id('r',GetUserId(),false):InvalidOid,fields,count,partition_source,partition_day,partition_fields,partition_count,&error);
     if(!rpc)lemo_pg_abi_error(&error);
     PG_TRY();{
         int state;while(!(state=lemo_pg_rpc_poll(rpc,NULL,&error)))lemo_pg_wait_fd(lemo_pg_rpc_wait_fd(rpc));
@@ -155,6 +173,7 @@ static void apply_mapping(Oid relid,void *before,void *after) {
     CommandCounterIncrement();if(!matches(relid,after))lemo_pg_unsupported("applied DDL mapping differs from remote Schema");
 }
 static void record_outcome(const char *operation,const char *mapping,const char *table,const char *outcome) {
+    lemo_pg_projection_changed();
     control_sql(psprintf("INSERT INTO lemo_control.ddl_receipts(operation,mapping,table_id,outcome) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",quote_literal_cstr(operation),quote_literal_cstr(mapping),quote_literal_cstr(table),quote_literal_cstr(outcome)),false);
     control_sql(psprintf("SELECT 1 FROM lemo_control.ddl_receipts WHERE operation=%s AND mapping=%s AND table_id=%s AND outcome=%s",quote_literal_cstr(operation),quote_literal_cstr(mapping),quote_literal_cstr(table),quote_literal_cstr(outcome)),true);
     if(SPI_processed!=1)lemo_pg_unsupported("DDL local receipt identity conflict");
@@ -226,11 +245,13 @@ static bool recover_create(const char *client,const char *source,const char *map
     volatile bool applied=true;
     if(strncmp(source,"managed:",8) || !sep || !sep[1])lemo_pg_unsupported("invalid CREATE source identity");
     const char *name=sep+1;
+    const Oid remote_ns=ns;
+    ns=projection_id('n',remote_ns,true);
     if(!create_name_lock(ns,name,background))return false;
     PG_TRY();{
-        reply=create_request(source,"recover",client,mapping,operation,table,ns,NULL,0,0,false,NULL,0);
+        reply=create_request(source,"recover",client,mapping,operation,table,remote_ns,NULL,0,0,false,NULL,0);
         check_ddl_reply(reply,operation,mapping,source,table);
-        if(lemo_pg_ddl_create_namespace(reply,0)!=ns)lemo_pg_unsupported("CREATE namespace identity changed");
+        if(lemo_pg_ddl_create_namespace(reply,0)!=remote_ns)lemo_pg_unsupported("CREATE namespace identity changed");
         const char *state=lemo_pg_ddl_text(reply,0,3);
         if(!strcmp(state,"committed")) {
             if(lemo_pg_ddl_create_superseded(reply,0)) {
@@ -240,7 +261,7 @@ static bool recover_create(const char *client,const char *source,const char *map
                 const char *schema=get_namespace_name(ns);
                 if(!schema || strlen(schema)!=(size_t)(sep-(source+8)) || strncmp(schema,source+8,strlen(schema)))
                     lemo_pg_unsupported("original PG schema changed before CREATE recovery");
-                const Oid owner=lemo_pg_ddl_create_owner(reply,0);
+                const Oid owner=projection_id('r',lemo_pg_ddl_create_owner(reply,0),true);
                 if(!OidIsValid(owner) || !superuser_arg(owner) ||
                    get_role_oid(lemo_pg_ddl_text(reply,0,5),true)!=owner)
                     lemo_pg_unsupported("original CREATE administrator changed");
@@ -382,6 +403,14 @@ static void recover_all(bool background) {
                 const char *state=lemo_pg_ddl_text(list,i,3);
                 can_ack[i]=!strcmp(state,"aborted") || (!strcmp(state,"committed") && receipt_exists(list,i));
             }
+            if (count && projection_enabled()) {
+                // A PG commit becomes visible before XACT_EVENT_COMMIT
+                // publishes its snapshot. Only acknowledge receipts covered
+                // by a revision already durable at the Catalog.
+                control_sql("SELECT revision FROM lemo_control.projection WHERE singleton",true);
+                if (SPI_processed != 1) elog(ERROR,"missing PG projection");
+                projection_rpc(SPI_getvalue(SPI_tuptable->vals[0],SPI_tuptable->tupdesc,1),"",NULL);
+            }
         }
         for(i=0;i<count;++i) {
             MemoryContext saved_context=CurrentMemoryContext;
@@ -390,7 +419,10 @@ static void recover_all(bool background) {
             const char *mapping=lemo_pg_ddl_text(list,i,1);
             BeginInternalSubTransaction(NULL);
             PG_TRY();{
-                if(recover_item(client,list,i,background,can_ack[i]))control_sql(psprintf("DELETE FROM lemo_control.ddl_recovery_errors e WHERE operation=%s AND NOT EXISTS(SELECT 1 FROM lemo_control.ddl_receipts r WHERE r.operation=e.operation AND r.outcome='mapping_removed')",quote_literal_cstr(operation)),false);
+                if(recover_item(client,list,i,background,can_ack[i])) {
+                    control_sql(psprintf("DELETE FROM lemo_control.ddl_recovery_errors e WHERE operation=%s AND NOT EXISTS(SELECT 1 FROM lemo_control.ddl_receipts r WHERE r.operation=e.operation AND r.outcome='mapping_removed')",quote_literal_cstr(operation)),false);
+                    if (SPI_processed) lemo_pg_projection_changed();
+                }
                 ReleaseCurrentSubTransaction();
             }PG_CATCH();{
                 ErrorData *failure;
@@ -402,8 +434,9 @@ static void recover_all(bool background) {
                 MemoryContextSwitchTo(saved_context);
                 CurrentResourceOwner=saved_owner;
                 if(failure->sqlerrcode==ERRCODE_QUERY_CANCELED)ReThrowError(failure);
-                control_sql(psprintf("INSERT INTO lemo_control.ddl_recovery_errors VALUES(%s,%s,%s) ON CONFLICT(operation) DO UPDATE SET message=EXCLUDED.message",
+                control_sql(psprintf("INSERT INTO lemo_control.ddl_recovery_errors VALUES(%s,%s,%s) ON CONFLICT(operation) DO UPDATE SET message=EXCLUDED.message WHERE ddl_recovery_errors.message IS DISTINCT FROM EXCLUDED.message",
                     quote_literal_cstr(operation),quote_literal_cstr(mapping),quote_literal_cstr(failure->message)),false);
+                if (SPI_processed) lemo_pg_projection_changed();
                 FreeErrorData(failure);
             }PG_END_TRY();
             MemoryContextSwitchTo(saved_context);
@@ -438,7 +471,7 @@ Datum lemo_ddl_initialize(PG_FUNCTION_ARGS) {
             for(i=0;i<count;++i){Oid relid=relations[i];if(!lemo_pg_new_identity(id,sizeof(id),&error))lemo_pg_abi_error(&error);
                 if(SPI_execute(psprintf("ALTER FOREIGN TABLE %s.%s OPTIONS (ADD mapping_id %s)",quote_identifier(get_namespace_name(get_rel_namespace(relid))),quote_identifier(get_rel_name(relid)),quote_literal_cstr(id)),false,0)!=SPI_OK_UTILITY)elog(ERROR,"cannot upgrade mapping identity");}
         }
-
+        projection_bootstrap();
     }PG_FINALLY();{SPI_finish();}PG_END_TRY();PG_RETURN_VOID();
 }
 static bool drop_utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtilityContext context,
@@ -667,10 +700,11 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
         PG_TRY();{
             ddl_event_guard();
             const char *client=origin();
-            reply=create_request(source,multi_spec?"prepare-partition-spec":partition_day?"prepare-day":"prepare",client,mapping,operation,"",ns,fields,count,partition_source,partition_day,partition_fields,partition_count);
+            const Oid remote_ns=projection_id('n',ns,false);
+            reply=create_request(source,multi_spec?"prepare-partition-spec":partition_day?"prepare-day":"prepare",client,mapping,operation,"",remote_ns,fields,count,partition_source,partition_day,partition_fields,partition_count);
             const char *table=pstrdup(lemo_pg_ddl_text(reply,0,4));
             check_ddl_reply(reply,operation,mapping,source,table);
-            if(!*table || lemo_pg_ddl_create_namespace(reply,0)!=ns ||
+            if(!*table || lemo_pg_ddl_create_namespace(reply,0)!=remote_ns ||
                strcmp(lemo_pg_ddl_text(reply,0,3),"prepared"))
                 lemo_pg_unsupported("SQL CREATE operation is not newly prepared");
             create_mapping(schema,name,source,mapping,table,fields,count);
@@ -680,7 +714,7 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
                 lemo_pg_unsupported("local CREATE mapping identity changed");
             lemo_pg_ddl_free(reply);reply=NULL;
             committing=true;
-            reply=create_request(source,"commit",client,mapping,operation,table,ns,NULL,0,0,false,NULL,0);
+            reply=create_request(source,"commit",client,mapping,operation,table,remote_ns,NULL,0,0,false,NULL,0);
             check_ddl_reply(reply,operation,mapping,source,table);
             if(strcmp(lemo_pg_ddl_text(reply,0,3),"committed"))
                 lemo_pg_unsupported("SQL CREATE commit is unconfirmed");
@@ -764,10 +798,66 @@ bool lemo_pg_schema_utility(PlannedStmt *stmt,const char *text,bool readonly,Pro
       }PG_END_TRY();
     }PG_FINALLY();{applying_mapping=false;lemo_pg_ddl_free(prepared);lemo_pg_ddl_free(committed);lemo_pg_plan_free(base);lemo_pg_plan_free(result);SPI_finish();}PG_END_TRY();return true;
 }
+// PG owns rotation. Limit completed files in this instance's private log
+// directory without touching the writer, unrelated logs, or redirected paths.
+static void prune_cluster_logs(void) {
+    char expected[MAXPGPATH], current[MAXPGPATH+16], names[23][23];
+    const time_t now = time(NULL);
+    unsigned count = 0;
+    if (!projection_key || !*projection_key || !Log_directory || !Log_filename ||
+        strcmp(Log_filename, "pg-%Y%m%d-%H%M%S.log")) return;
+    strlcpy(expected,DataDir,sizeof(expected));
+    get_parent_directory(expected);
+    get_parent_directory(expected);
+    if (strlcat(expected,"/logs",sizeof(expected)) >= sizeof(expected) || strcmp(expected,Log_directory)) return;
+    FILE *info = fopen(LOG_METAINFO_DATAFILE,"r");
+    if (!info) return;
+    const bool found = fgets(current,sizeof(current),info) && !strncmp(current,"stderr ",7);
+    fclose(info);
+    if (!found) return;
+    current[strcspn(current,"\n")] = 0;
+    const char *active = strrchr(current,'/');
+    if (!active || strncmp(current+7,expected,strlen(expected)) || active != current+7+strlen(expected)) return;
+    int fd = open(expected,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return; }
+    struct dirent *entry;
+    while ((entry=readdir(dir))) {
+        const char *name = entry->d_name;
+        struct stat st;
+        if (strlen(name)!=22 || strncmp(name,"pg-",3) || strspn(name+3,"0123456789")!=8 ||
+            name[11]!='-' || strspn(name+12,"0123456789")!=6 || strcmp(name+18,".log") ||
+            !strcmp(name,active+1) || fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW) ||
+            !S_ISREG(st.st_mode) || st.st_mtime>=now) continue;
+        if (now-st.st_mtime>=86400) {
+            (void)unlinkat(fd,name,0);
+        } else if (count<lengthof(names)) {
+            strlcpy(names[count++],name,sizeof(names[0]));
+        } else {
+            unsigned oldest = 0;
+            for (unsigned i=1;i<count;++i)
+                if (strcmp(names[i],names[oldest])<0) oldest=i;
+            if (strcmp(name,names[oldest])<0) {
+                (void)unlinkat(fd,name,0);
+            } else {
+                (void)unlinkat(fd,names[oldest],0);
+                strlcpy(names[oldest],name,sizeof(names[0]));
+            }
+        }
+    }
+    closedir(dir);
+}
+
 void lemo_ddl_worker(Datum argument) {
+    time_t next_log_sweep = 0;
     (void)argument;pqsignal(SIGTERM,die);BackgroundWorkerUnblockSignals();BackgroundWorkerInitializeConnection(ddl_database,*ddl_role?ddl_role:NULL,0);
     for(;;){
         CHECK_FOR_INTERRUPTS();
+        if (time(NULL)>=next_log_sweep) {
+            prune_cluster_logs();
+            next_log_sweep = time(NULL)+10;
+        }
         PG_TRY();{SetCurrentStatementStartTimestamp();StartTransactionCommand();SPI_connect();PushActiveSnapshot(GetTransactionSnapshot());
             control_sql("SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='lemo_control' AND c.relname='ddl_state'",true);
             if(SPI_processed)recover_all(true);
@@ -778,6 +868,9 @@ void lemo_ddl_worker(Datum argument) {
 }
 void lemo_pg_register_ddl(void) {
     BackgroundWorker worker;
+    DefineCustomStringVariable("lemo.frontend_pg_projection_key","File containing the PG projection key",NULL,
+        &projection_key,"",PGC_POSTMASTER,GUC_SUPERUSER_ONLY,NULL,NULL,NULL);
+    RegisterXactCallback(projection_xact,NULL);
     DefineCustomStringVariable("lemo.session_last_ddl_operation","Last SQL Schema operation",NULL,&last_ddl_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     DefineCustomStringVariable("lemo.frontend_pg_ddl_database","Database containing managed mappings",NULL,&ddl_database,"postgres",PGC_POSTMASTER,0,NULL,NULL,NULL);
     DefineCustomStringVariable("lemo.frontend_pg_ddl_role","DDL recovery catalog role",NULL,&ddl_role,"",PGC_POSTMASTER,0,NULL,NULL,NULL);

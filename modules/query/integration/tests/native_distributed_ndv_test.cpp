@@ -3,7 +3,8 @@
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/catalog/metadata_client.hpp"
-#include "lemo/catalog/catalog_client.hpp"
+#include "../../../application/src/result_journal.hpp"
+#include "lemo/storage/uri.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/cli/ndv_maintenance.hpp"
 #include "../src/ndv_scan_budget.hpp"
@@ -56,6 +57,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/worker/registration.hpp"
 #include "lemo/table/parquet.hpp"
+#include "lemo/table/scan.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
@@ -285,7 +287,7 @@ void verify(Layout layout, bool retry = false, bool all_null = false) {
         if (!reserve(worker, id)) return false;
         if (id.stage_id == maps.id && id.task_id == victim && !id.attempt_id) {
             const auto root = directory.path / (worker.endpoint.str() == endpoints.front().str() ? "worker-a" : "worker-b");
-            victim_root = root / ("session-" + worker.incarnation) / "tasks" / remote_task_key(id);
+            victim_root = root / "tmp" / ("session-" + worker.incarnation) / "tasks" / remote_task_key(id);
         } else if (!removed && id.stage_id == plan.result_stage) {
             if (victim_root.empty()) throw std::runtime_error("missing NDV producer reservation");
             const auto file = victim_root / "output" / output_file_name(maps.exchanges.front().port, 0);
@@ -548,6 +550,17 @@ TEST(DistributedNdv, WindowChargesAtDispatchAfterSlowDecision) {
     EXPECT_FALSE(budget.charge(start + 1101ms, 1, 1));
 }
 
+// Only the fixture's seed writer and independent reader use the backing paths.
+fs::path fixture_file(const std::string &uri) {
+    const auto *root = std::getenv("LEMO_TEST_HDFS_ROOT");
+    const std::string prefix = "hdfs://warehouse/";
+    if (!root || uri.rfind(prefix, 0) != 0 || uri.find("..") != uri.npos)
+        throw std::invalid_argument("unexpected NDV fixture URI: " + uri);
+    const auto relative = fs::path(uri.substr(prefix.size()));
+    if (relative.empty() || relative.is_absolute()) throw std::invalid_argument("invalid NDV object name");
+    return fs::path(root) / relative;
+}
+
 MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, DuckDBExecutor &oracle,
                         const LogicalSchema &schema, uint64_t rows_per_file,
                         const std::function<std::string(uint32_t)> &projection, uint32_t file_count = 2, bool split = false) {
@@ -560,13 +573,14 @@ MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, Duck
     const MetadataWrite write{table, "append-ndv", "append-ndv", base.table_id, base.metadata,
                               false, base.schema_id, base.schema};
     client.begin(write);
-    const auto folder = fs::path(client.describe_table_v2(table).table.location) / "data" / write.operation;
+    const auto folder = client.describe_table_v2(table).table.location + "/data/" + write.operation;
     std::vector<MetadataFile> files;
     for (uint32_t task = 0; task < file_count; ++task) {
-        auto path = folder / ("stage-0-task-" + std::to_string(task) + "-attempt-0-file-0.parquet");
-        MetadataFile attempt{write.query, 0, task, 0, path.string()};
-        client.record_partition_attempt(write, attempt, "fixture-worker", {}, {}, 5000, {});
-        fs::create_directories(folder);
+        const auto uri = folder + "/stage-0-task-" + std::to_string(task) + "-attempt-0.parquet";
+        const auto path = fixture_file(uri);
+        MetadataFile attempt{write.query, 0, task, 0, uri};
+        client.record_write_attempt(write, attempt, "fixture-worker", false, {}, 5000, {});
+        fs::create_directories(path.parent_path());
         oracle.query("COPY (" + projection(task) + ") TO " + sql_string(path.string()) +
                      " (FORMAT PARQUET, FIELD_IDS {" + ids + "}" + (split ? ", ROW_GROUP_SIZE 2048)" : ")"));
         auto file = attempt;
@@ -574,7 +588,7 @@ MetadataRead seed_files(MetadataClient &client, const MetadataTable &table, Duck
         file.rows = rows_per_file;
         file.bytes = fingerprint.bytes;
         file.sha256 = fingerprint.sha256;
-        client.record_partition_attempt(write, attempt, "fixture-worker", {}, {file}, 5000, {});
+        client.record_write_attempt(write, file, "fixture-worker", true, {}, 5000, {});
         files.push_back(file);
     }
     client.seal(write, files);
@@ -688,12 +702,18 @@ TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates
     directory.success = !testing::Test::HasFailure();
 }
 
+ResultJournalPtr worker_journal(const Endpoint &master) {
+    const auto catalog = ClusterClient(master, 5000).call<wire::ResultCatalogLocation>(
+        wire::Empty{}, &wire::Cluster::Stub::ResultCatalog);
+    return application_detail::result_journal(Endpoint::parse(catalog.endpoint()), "worker", query_result_storage_root());
+}
+
 struct RegisteredPair {
     WorkerServer first, second;
     std::unique_ptr<WorkerRegistration> a, b;
     RegisteredPair(const fs::path &root, const Endpoint &address)
-        : first({"127.0.0.1", 0}, "127.0.0.1", root / "a"),
-          second({"127.0.0.1", 0}, "127.0.0.1", root / "b") {
+        : first({"127.0.0.1", 0}, "127.0.0.1", root / "a", worker_journal(address)),
+          second({"127.0.0.1", 0}, "127.0.0.1", root / "b", worker_journal(address)) {
         for (auto *worker : {&first, &second}) {
             worker->set_cluster_registration("");
             worker->start();
@@ -861,7 +881,7 @@ TEST(DistributedNdv, CboReadsCachedJoinKeysWithoutObservationOrCollection) {
     const auto read = client.begin_read_transaction(table, "cbo-sample", 0, head.table_id);
     ASSERT_TRUE(read.whole_table_ndv_absent);
     ASSERT_EQ(read.files.size(), 2u);
-    const auto from = "read_parquet([" + sql_string(read.files.at(0)) + "," + sql_string(read.files.at(1)) + "])";
+    const auto from = "read_parquet([" + sql_string(fixture_file(read.files.at(0)).string()) + "," + sql_string(fixture_file(read.files.at(1)).string()) + "])";
     ASSERT_EQ(oracle.query("SELECT count(*) FROM " + from +
         " HAVING count(*) = 16 AND count(k) = 12 AND count(DISTINCT k) = 9").rows, 1u);
     const auto expected = "SELECT a.k FROM " + from + " a JOIN " + from + " b ON a.k=b.k JOIN " +
@@ -982,8 +1002,8 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
         test::query_outputs(query, {{"k", test::query_column(query, 1, "k")}});
         const auto run = [&](const std::string &name) {
             std::string id;
-            const auto expected = "SELECT k FROM read_parquet([" + sql_string(read.files.at(0)) + "," +
-                                  sql_string(read.files.at(1)) + "])";
+            const auto expected = "SELECT k FROM read_parquet([" + sql_string(fixture_file(read.files.at(0)).string()) + "," +
+                                  sql_string(fixture_file(read.files.at(1)).string()) + "])";
             verify_read(frontend, address, query, mode, root / name, oracle, expected, 16, baseline, id);
         };
         const auto logged = [&](const std::string &reason) {
@@ -1054,7 +1074,7 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     EXPECT_FALSE(client.lookup_ndv(read, version, {2}, 1000));
     // Read only committed catalog state after all Master processes have drained.
     sqlite3 *raw = nullptr;
-    const auto status = sqlite3_open_v2((directory.path / "warehouse" / "catalog.db").c_str(),
+    const auto status = sqlite3_open_v2((directory.path / "warehouse/data/catalog.db").c_str(),
                                         &raw, SQLITE_OPEN_READONLY, nullptr);
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
     ASSERT_EQ(status, SQLITE_OK);
@@ -1072,7 +1092,7 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
     ASSERT_EQ(observed_values.size(), 2u);
     for (const auto &observed : observed_values)
         EXPECT_NE(observed.find("\"approx_ndv\":" + std::to_string(stored) + "}"), observed.npos);
-    const auto input = "read_parquet([" + sql_string(read.files.at(0)) + "," + sql_string(read.files.at(1)) + "])";
+    const auto input = "read_parquet([" + sql_string(fixture_file(read.files.at(0)).string()) + "," + sql_string(fixture_file(read.files.at(1)).string()) + "])";
     const auto exact = oracle.query("SELECT count(DISTINCT k) FROM " + input, [&](duckdb_data_chunk raw) {
         const auto value = reinterpret_cast<d::DataChunk *>(raw)->GetValue(0, 0).GetValue<int64_t>();
         EXPECT_EQ(value, 9);
@@ -1081,8 +1101,8 @@ TEST(DistributedNdv, ResidentMasterPublishesOnlyWithDemandAndCapacity) {
         return true;
     });
     EXPECT_EQ(exact.rows, 1u);
-    const auto sql = "SELECT approx_count_distinct(k) FROM read_parquet([" + sql_string(read.files.at(0)) +
-                     "," + sql_string(read.files.at(1)) + "]) HAVING approx_count_distinct(k) = " + std::to_string(stored);
+    const auto sql = "SELECT approx_count_distinct(k) FROM read_parquet([" + sql_string(fixture_file(read.files.at(0)).string()) +
+                     "," + sql_string(fixture_file(read.files.at(1)).string()) + "]) HAVING approx_count_distinct(k) = " + std::to_string(stored);
     EXPECT_EQ(oracle.query(sql).rows, 1u);
     directory.success = !testing::Test::HasFailure();
 }
@@ -1098,7 +1118,7 @@ TEST(DistributedNdv, SingleSparseFileBoundsBothTableAndFileEstimates) {
         [](uint32_t) { return "SELECT i * 1000003 AS k FROM range(4096) t(i)"; }, 1);
     const auto read = client.begin_read_transaction(table, "one-file", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 1u);
-    const auto from = " FROM read_parquet(" + sql_string(read.files.front()) + ")";
+    const auto from = " FROM read_parquet(" + sql_string(fixture_file(read.files.front()).string()) + ")";
     ASSERT_EQ(oracle.query("SELECT count(*)" + from +
         " HAVING count(DISTINCT k) = 4096 AND approx_count_distinct(k) > count(*)").rows, 1u);
     ServiceProcess master;
@@ -1145,28 +1165,46 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         }, 1, true);
     const auto read = client.begin_read_transaction(table, "slices", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 1u);
-    const auto from = " FROM read_parquet(" + sql_string(read.files[0]) + ", file_row_number=true)";
+    const auto from = " FROM read_parquet(" + sql_string(fixture_file(read.files[0]).string()) + ", file_row_number=true)";
     const auto expected = "SELECT k, count(*)" + from + " GROUP BY k";
     std::vector<uint64_t> counts;
     for (size_t n = 0; n < 4; ++n)
         counts.push_back(oracle.query("SELECT k" + from + " WHERE file_row_number BETWEEN " +
             std::to_string(n * 2048) + " AND " + std::to_string((n + 1) * 2048 - 1) + " GROUP BY k").rows);
     ASSERT_EQ(counts, (std::vector<uint64_t>{4, 17, 1, 1}));
-    // Read the same pinned immutable metadata through the local Catalog
-    // scan (with footers) and both managed scan planners.
+    // A failed optional probe must not change the pin or suppress another file's evidence.
+    {
+        auto source = fixed_metadata_source(read);
+        const auto &uri = read.files.front();
+        const auto broken = uri + ".bad";
+        std::ofstream(fixture_file(broken)) << "corrupt footer";
+        source.object_uris.insert(source.object_uris.begin(), broken);
+        source.file_statistics[broken] = source.file_statistics.at(uri);
+        source.file_statistics[broken].data_bytes = fs::file_size(fixture_file(broken));
+        TableCatalog fixed{{"data", source}};
+        collect_managed_row_groups(fixed, 1, {});
+        const auto &result = fixed.at("data");
+        EXPECT_EQ(result.object_uris, source.object_uris);
+        EXPECT_EQ(result.file_row_groups.count(broken), 0u);
+        EXPECT_FALSE(result.file_statistics.at(broken).rows_known);
+        ASSERT_EQ(result.file_row_groups.at(uri).size(), 4u);
+        auto mismatch = fixed_metadata_source(read);
+        ++mismatch.file_statistics.at(uri).data_bytes;
+        TableCatalog invalid{{"data", mismatch}};
+        collect_managed_row_groups(invalid, 1, {});
+        EXPECT_TRUE(invalid.at("data").file_row_groups.empty());
+        EXPECT_FALSE(invalid.at("data").file_statistics.at(uri).rows_known);
+        fs::remove(fixture_file(broken));
+    }
+    // Read the same snapshot through a registered catalog alias and both managed planners.
     const auto pin = client.begin_read_transaction(table, "manifest", 0, head.table_id, {}, true);
     ASSERT_FALSE(pin.pinned_iceberg_uuid.empty());
     ASSERT_EQ(pin.metadata, read.metadata);
-    ServiceProcess catalog;
-    const auto legacy = catalog.launch(directory.path / "catalog.log", "catalog=", {
-        master_binary, "catalog-serve", "127.0.0.1:0", (directory.path / "catalog.sqlite").string(),
-        (directory.path / "catalog").string()});
-    CatalogClient(legacy).commit({"initial", pin.pinned_iceberg_uuid, "sales.ndv", 0, pin.metadata, pin.schema});
     for (const std::string mode : {"split", "whole", "metadata", "pinned", "metadata-off", "pinned-off", "at-target"}) {
         const bool managed = mode != "split" && mode != "whole";
         const bool enabled = mode != "whole" && mode.find("-off") == mode.npos;
         const bool sliced = enabled && mode != "at-target";
-        const auto target = mode == "at-target" ? std::to_string(fs::file_size(read.files.front())) : "1";
+        const auto target = mode == "at-target" ? std::to_string(fs::file_size(fixture_file(read.files.front()))) : "1";
         SCOPED_TRACE(mode);
         const auto root = directory.path / mode;
         fs::create_directories(root);
@@ -1174,10 +1212,10 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
         ServiceProcess master;
         const auto address = master.launch(log, "coordinator=", {
             master_binary, "master", "127.0.0.1:0", (root / "master").string(),
-            managed ? "--master-metadata-endpoint" : "--master-legacy-catalog-endpoint",
-            managed ? endpoint.str() : legacy.str(),
+            "--master-metadata-endpoint",
+            endpoint.str(),
             managed ? "--master-internal-table" : "--master-catalog-table",
-            managed ? "data=local.default.ndv" : "data=sales.ndv",
+            "data=local.default.ndv",
             "--master-extension-directory", extension_directory,
             "--query-iceberg-scan-planner", mode.rfind("pinned", 0) == 0 ? "master" : "metadata",
             "--query-source-partition-bytes", target, "--query-aqe-enabled", "off",
@@ -1234,13 +1272,11 @@ TEST(DistributedNdv, SliceEstimatesUseOnlyTaskOwnedRowGroups) {
                 EXPECT_NE(line.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * counts[n]) + "}"), line.npos);
             }
         }
-        EXPECT_EQ(probes, unsigned(managed && enabled));
+        EXPECT_EQ(probes, unsigned(enabled));
         EXPECT_EQ(scan_stages, 1u);
         EXPECT_EQ(observations, tasks);
         if (sliced) EXPECT_EQ(seen.size(), tasks);
     }
-    // catalog-serve waits directly in NetworkServer::wait without a signal handler.
-    ASSERT_TRUE(catalog.stop(ServiceProcess::Exit::Terminated));
     client.commit_read_transaction(table, pin.transaction_id);
     client.commit_read_transaction(table, read.transaction_id);
     directory.success = !testing::Test::HasFailure();
@@ -1261,8 +1297,8 @@ TEST(DistributedNdv, ManagedPackingIsIndependentOfSketchObservation) {
     ASSERT_EQ(read.file_bytes.size(), 4u);
     std::string paths;
     for (size_t i = 0; i < 4; ++i) {
-        EXPECT_EQ(read.file_bytes[i], fs::file_size(read.files[i]));
-        paths += (paths.empty() ? "" : ",") + sql_string(read.files[i]);
+        EXPECT_EQ(read.file_bytes[i], fs::file_size(fixture_file(read.files[i])));
+        paths += (paths.empty() ? "" : ",") + sql_string(fixture_file(read.files[i]).string());
     }
     const auto from = " FROM read_parquet([" + paths + "])";
     const auto expected = "SELECT k, count(*)" + from + " GROUP BY k";
@@ -1442,19 +1478,19 @@ void verify_group_decisions(Layout layout, bool encoding = false) {
     auto files = read.files;
     // Independent DuckDB reference for each stable size-ordered pack.
     if (packed) std::stable_sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
-        return fs::file_size(a) > fs::file_size(b);
+        return fs::file_size(fixture_file(a)) > fs::file_size(fixture_file(b));
     });
     const auto source = [&](size_t start, size_t count) {
         std::string paths;
         for (size_t i = start; i < start + count; ++i)
-            paths += (paths.empty() ? "" : ",") + sql_string(files.at(i));
+            paths += (paths.empty() ? "" : ",") + sql_string(fixture_file(files.at(i)).string());
         return " FROM read_parquet([" + paths + "])";
     };
     const auto from = source(0, file_count);
     std::map<std::string, std::string> plans;
     std::map<std::string, uint64_t> estimates;
     if (sliced) {
-        const auto path = sql_string(files.front());
+        const auto path = sql_string(fixture_file(files.front()).string());
         for (const auto &profile : profiles) {
             const auto footer = "SELECT * FROM parquet_metadata(" + path + ") WHERE path_in_schema=" +
                                 sql_string(profile.name) + (profile.has_point ? "" : " AND stats_distinct_count IS NULL");
@@ -1689,8 +1725,8 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
     });
     auto read = client.begin_read_transaction(table, "distribution-proof", 0, head.table_id);
     ASSERT_EQ(read.files.size(), 2u);
-    const auto from = " FROM read_parquet([" + sql_string(read.files.front()) + "," +
-                      sql_string(read.files.back()) + "])";
+    const auto from = " FROM read_parquet([" + sql_string(fixture_file(read.files.front()).string()) + "," +
+                      sql_string(fixture_file(read.files.back()).string()) + "])";
     const auto lookup = [&] { return client.lookup_ndv(read, ndv_engine_version(), fields, 1000); };
     const auto file_lookup = [&](MetadataClient::FileNdvBatch &batch) {
         return client.lookup_ndv(read, ndv_engine_version(), {batch.field}, 1000, {}, &batch);
@@ -1814,14 +1850,14 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                 ASSERT_EQ(file.sample.has_value(), mode == "both");
                 if (!file.sample) continue;
                 const auto &column = profiles.at(id - 1).name;
-                const auto sql = "SELECT count(*) FROM read_parquet(" + sql_string(read.files[index]) +
+                const auto sql = "SELECT count(*) FROM read_parquet(" + sql_string(fixture_file(read.files[index]).string()) +
                     ") HAVING count(" + column + ") = " + std::to_string(file.sample->non_null) +
                     " AND least(count(" + column + "), approx_count_distinct(" + column + ")) = " +
                     std::to_string(file.sample->estimate);
                 EXPECT_EQ(oracle.query(sql).rows, 1u);
                 if (column == "sparse_keys") {
                     EXPECT_EQ(file.sample->estimate, file.rows);
-                    EXPECT_EQ(oracle.query("SELECT count(*) FROM read_parquet(" + sql_string(read.files[index]) +
+                    EXPECT_EQ(oracle.query("SELECT count(*) FROM read_parquet(" + sql_string(fixture_file(read.files[index]).string()) +
                         ") HAVING approx_count_distinct(sparse_keys) > count(*)").rows, 1u);
                 }
             }
@@ -1869,7 +1905,7 @@ TEST(DistributedNdv, DistributionAccuracyAndBatchedLookupCost) {
                     EXPECT_NE(task.find("\"state_plain_bytes_at_point\":" + std::to_string(8 * groups) + "}"), task.npos);
                     const auto &key = profiles.at(trial.group_key - 1).name;
                     const auto actual = oracle.query("SELECT " + key + " FROM read_parquet(" +
-                        sql_string(read.files[index]) + ") GROUP BY " + key).rows;
+                        sql_string(fixture_file(read.files[index]).string()) + ") GROUP BY " + key).rows;
                     if (key == "sparse_keys" || key == "all_null" || key == "mostly_null")
                         EXPECT_EQ(groups, actual);
                     if (key == "sparse_repeat") {
@@ -2009,7 +2045,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
     }), std::runtime_error);
     ASSERT_EQ(client.plan_ndv(read, version, policy).reason, NdvReason::Collect);
     using namespace std::chrono_literals;
-    const auto journals = directory.path / "read-journals";
+    const auto journals = directory.path / "warehouse/data/read-scopes";
     const TableCatalog sources{{"data", fixed_metadata_source(read)}};
     const std::map<std::string, MetadataTable> tables{{"data", table}};
     auto query = test::scan_query_fixture("data", sources.at("data"));
@@ -2017,18 +2053,18 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
     validate_native_query(query);
     test::FixtureWorkers workers(directory.path);
     std::atomic<int> proofs{0};
-    auto reads = std::make_shared<MetadataReadManager>(endpoint, journals);
+    auto reads = std::make_shared<MetadataReadManager>(endpoint);
     reads->activate([&](const SchedulingWorker &worker, const std::string &id, auto closed) {
         if (!NetworkClient(worker.endpoint, 3000).close_query(worker.incarnation, id))
             throw std::runtime_error("NDV participant still active");
         ++proofs;
         closed();
-    });
+    }, "127.0.0.1:9000");
     std::atomic<bool> available{false};
     std::atomic<unsigned> calls{0};
     const NdvMaintenanceOptions options{version, 1, 16, 2, 500ms, 40ms};
     const auto drained = [&] {
-        for (const auto &entry : fs::directory_iterator(journals))
+        for (const auto &entry : fs::recursive_directory_iterator(journals))
             if (entry.path().extension() == ".read") return false;
         return true;
     };
@@ -2053,7 +2089,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         client.publish_file_ndv(read, limited.version, 2, 0, {8, 6, 6}); // Legacy scalar-only entry.
         NdvMaintenance files(limited, endpoint, reads, [] { return true; },
             [&](const TableDefinition &fixed, size_t ordinal, const auto &, const auto &) {
-                EXPECT_EQ(fixed.files.size(), 1u);
+                EXPECT_EQ(fixed.object_uris.size(), 1u);
                 EXPECT_EQ(fixed.selected_file_rows, 8u);
                 EXPECT_EQ(ordinal, 1u);
                 ++calls;
@@ -2096,7 +2132,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         EXPECT_EQ(fixed.schema, (LogicalSchema{{1, "other", {LogicalTypeId::BigInt}, true},
                                       {2, "k", {LogicalTypeId::BigInt}, true}}));
         EXPECT_EQ(fixed.selected_file_rows, read.selected_file_rows);
-        if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.files.size() != 2)
+        if (!fixed.snapshot || fixed.snapshot->metadata_uri != read.metadata || fixed.object_uris != read.files)
             throw std::runtime_error("lost NDV input identity");
         auto built = compile(fixed, Layout::Whole, ordinal);
         const auto endpoints = workers.endpoints();
@@ -2115,7 +2151,7 @@ TEST(DistributedNdv, ManagedReadPublishesOnlyCompleteSelectedResult) {
         metadata::NdvSample sample{};
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
         const auto expected = "SELECT approx_count_distinct(k), count(k), count(*) FROM read_parquet([" +
-            sql_string(read.files[0]) + "," + sql_string(read.files[1]) + "])";
+            sql_string(fixture_file(read.files[0]).string()) + "," + sql_string(fixture_file(read.files[1]).string()) + "])";
         EXPECT_EQ(oracle.query("(" + actual + ") EXCEPT ALL (" + expected + ")").rows, 0u);
         const auto stats = oracle.query(actual, [&](duckdb_data_chunk raw) {
             auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);

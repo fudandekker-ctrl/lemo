@@ -106,6 +106,95 @@ TEST_F(FoundationFile, RuntimeSessionCleanupPreservesCurrentUnknownNamesAndSymli
     EXPECT_TRUE(fs::exists(root / "outside"));
     EXPECT_TRUE(fs::is_symlink(root / ("session-" + std::string(32, 'c'))));
 }
+TEST_F(FoundationFile, ClusterSessionOwnsOnlyGeneratedTemporaryDirectories) {
+    const auto old = "session-" + std::string(32, 'a');
+    const auto id = std::string(32, 'b');
+    fs::create_directory(root / old);
+    fs::create_directories(root / "tmp" / old);
+    fs::create_directory(root / "tmp" / "user-files");
+    fs::create_directory(root / "result-history");
+    write(root / "result-history" / "keep.pb", "receipt");
+    const auto current = root / "tmp" / ("session-" + id);
+    {
+        lemo::RuntimeSession session;
+        EXPECT_THROW(session.open(root, "../escape"), std::invalid_argument);
+        EXPECT_EQ(session.open(root, id), current);
+        EXPECT_TRUE(fs::exists(root / old));
+        EXPECT_FALSE(fs::exists(root / "tmp" / old));
+        write(current / "active", "live");
+        fs::create_directory(root / "tmp" / old);
+        session.sweep();
+        EXPECT_FALSE(fs::exists(root / "tmp" / old));
+        EXPECT_EQ(read(current / "active"), "live");
+    }
+    EXPECT_FALSE(fs::exists(current));
+    EXPECT_TRUE(fs::exists(root / "tmp" / "user-files"));
+    EXPECT_EQ(read(root / "result-history" / "keep.pb"), "receipt");
+}
+TEST_F(FoundationFile, RoleLeaseSurvivesAppearanceOfLegacyLockUntilOwnerExits) {
+    lemo::RoleRootLease contender;
+    {
+        lemo::RoleRootLease owner;
+        owner.acquire(root);
+        write(root / "worker.lock", "");
+        EXPECT_THROW(contender.acquire(root), std::runtime_error);
+    }
+    EXPECT_NO_THROW(contender.acquire(root));
+}
+TEST_F(FoundationFile, ProcessScratchPreservesLiveLeasesAndCleansAbandonedAdapters) {
+    const auto original = fs::temp_directory_path();
+    const auto tmp = root / "tmp";
+    const auto abandoned = tmp / "lemo-io-123456";
+    fs::create_directories(abandoned / "lemo-schema-abcdef");
+    write(abandoned / ".lemo-owned", "");
+    write(abandoned / "lemo-schema-abcdef" / "payload", "stale");
+    fs::create_directory_symlink(root, abandoned / "redirect");
+    fs::create_directory(tmp / "lemo-io-abcdef");
+    fs::create_directory_symlink(tmp / "lemo-io-abcdef", tmp / "lemo-io-654321");
+    fs::path active;
+    {
+        lemo::ProcessScratch owner;
+        owner.open(root);
+        active = fs::temp_directory_path();
+        EXPECT_EQ(active.parent_path(),tmp);
+        EXPECT_FALSE(fs::exists(abandoned));
+        write(active / "input", "live");
+        {
+            lemo::ProcessScratch contender;
+            contender.open(root);
+            EXPECT_NE(active,fs::temp_directory_path());
+            EXPECT_EQ(read(active / "input"),"live");
+        }
+        EXPECT_EQ(fs::temp_directory_path(),active);
+        EXPECT_TRUE(fs::is_directory(tmp / "lemo-io-abcdef"));
+        EXPECT_TRUE(fs::is_symlink(tmp / "lemo-io-654321"));
+    }
+    EXPECT_FALSE(fs::exists(active));
+    EXPECT_EQ(fs::temp_directory_path(),original);
+}
+TEST_F(FoundationFile, ScratchExitDoesNotFollowReplacementLinkEvenWithMarker) {
+    const auto other = root / "other";
+    fs::create_directories(other);
+    write(other / ".lemo-owned", "");
+    write(other / "keep", "outside");
+    {
+        lemo::ProcessScratch owner;
+        owner.open(root);
+        const auto active = fs::temp_directory_path();
+        fs::rename(active, root / "moved");
+        fs::create_directory_symlink(other, active);
+    }
+    EXPECT_EQ(read(other / "keep"), "outside");
+    EXPECT_TRUE(fs::exists(other / ".lemo-owned"));
+}
+TEST_F(FoundationFile, ClusterSessionRejectsRedirectedTemporaryRoot) {
+    const auto old = "session-" + std::string(32, 'a');
+    fs::create_directories(root / "outside" / old);
+    fs::create_directory_symlink(root / "outside", root / "tmp");
+    lemo::RuntimeSession session;
+    EXPECT_THROW(session.open(root, std::string(32, 'b')), std::runtime_error);
+    EXPECT_TRUE(fs::exists(root / "outside" / old));
+}
 TEST(FoundationBuffer, BoundedBinaryReadAndReservationLifetime) {
     auto lease = std::make_shared<int>(7); std::weak_ptr<int> weak = lease;
     auto buffer = std::make_shared<lemo::MemoryManagedBuffer>(std::string("a\0b", 3), lease); lease.reset();

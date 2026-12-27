@@ -1,5 +1,6 @@
 #include "lemo/catalog/managed_types.hpp"
 #include "lemo/common/iceberg_day.hpp"
+#include "lemo/common/environment.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/table/scan.hpp"
@@ -156,48 +157,77 @@ void validate_parquet_fields(DuckDBExecutor &executor, const std::string &file,
 
 struct FooterReader {
     Temporary temporary;
+    std::unique_ptr<FileIO> io;
     DuckDBExecutor executor{(temporary.path / "spill").string()};
-    std::shared_ptr<void> subscription;
-    explicit FooterReader(const CancellationContext &cancel)
-        : subscription(cancel.subscribe([this] { executor.request_stop(); })) {}
+    std::shared_ptr<void> subscription, io_subscription;
+
+    FooterReader(const CancellationContext &cancel, const std::string &scheme)
+        : subscription(cancel.subscribe([this] { executor.request_stop(); })) {
+        if (scheme.empty()) return;
+        if (scheme == "hdfs") {
+            const auto env = [](const char *key) {
+                const auto value = get_environment(key);
+                return std::string(value ? value : "");
+            };
+            auto hdfs = std::make_unique<HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),
+                env("LEMO_STORAGE_HDFS_AUTHORITY"), env("LEMO_STORAGE_HDFS_USER"));
+            io_subscription = cancel.subscribe([session = hdfs.get()] { session->request_stop(); });
+            io = std::move(hdfs);
+        } else {
+            io = std::make_unique<S3FileIO>();
+        }
+        configure_file_io_engine(*io, executor);
+    }
 };
 }
 
 void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
                                 const CancellationContext &check_cancelled) {
     // Bound attempts across all sources, including failures. Avoid starting a
-    // DuckDB instance at all when the manifest has no eligible local files.
+    // DuckDB instance at all when the manifest has no eligible files.
     constexpr uint64_t file_limit = 64, entry_limit = 10000;
     uint64_t attempts = 0, remaining = entry_limit, attached = 0, failed = 0;
-    std::unique_ptr<FooterReader> reader;
+    std::map<std::string, std::unique_ptr<FooterReader>> readers;
     for (auto &entry : tables) {
         auto &table = entry.second;
         if (!table.snapshot || table.empty_source || table.schema.empty() || table.schema.size() > 256 ||
-            !table.object_uris.empty() || !table.file_row_groups.empty()) continue;
+            (!table.object_uris.empty() && !table.files.empty()) || !table.file_row_groups.empty()) continue;
         const auto storage = scalar_storage_schema(table.schema);
         if (!table.parquet_read_schema.empty() && table.parquet_read_schema != storage) continue;
-        for (const auto &path : table.files) {
+        const bool remote = !table.object_uris.empty();
+        const auto count = remote ? table.object_uris.size() : table.files.size();
+        for (size_t index = 0; index < count; ++index) {
             if (attempts == file_limit || remaining < 2 * table.schema.size()) break;
             check_cancelled();
-            const auto file = path.string();
-            const auto it = table.file_statistics.find(file);
+            const auto identity = remote ? table.object_uris[index] : table.files[index].string();
+            std::string scheme;
+            if (remote) {
+                if (identity.rfind("hdfs://", 0) == 0) scheme = "hdfs";
+                else if (identity.rfind("s3://", 0) == 0) scheme = "s3";
+                else continue;
+            } else if (!table.files[index].is_absolute()) continue;
+            const auto it = table.file_statistics.find(identity);
             if (it == table.file_statistics.end() || !it->second.data_bytes_known ||
-                it->second.data_bytes <= target_bytes || !path.is_absolute() ||
-                file.find_first_of("*?[") != std::string::npos || table.file_row_groups.count(file)) continue;
+                it->second.data_bytes <= target_bytes ||
+                identity.find_first_of("*?[") != std::string::npos || table.file_row_groups.count(identity)) continue;
             auto &fixed = it->second;
             ++attempts;
             try {
-                if (!fs::is_regular_file(fs::symlink_status(path)) || fs::file_size(path) != fixed.data_bytes) {
+                if (!remote && (!fs::is_regular_file(fs::symlink_status(identity)) ||
+                                fs::file_size(identity) != fixed.data_bytes)) {
                     ++failed;
                     continue;
                 }
-                if (!reader) reader = std::make_unique<FooterReader>(check_cancelled);
+                auto &reader = readers[scheme];
+                if (!reader) reader = std::make_unique<FooterReader>(check_cancelled, scheme);
+                // Keep transport-specific scan locations out of the pinned plan.
+                const auto file = remote ? reader->io->scan_location(identity) : identity;
                 auto &executor = reader->executor;
                 check_cancelled();
                 uint64_t group_count = 0;
                 auto footer = parquet_statistics(executor, file, &group_count);
                 if (footer.data_bytes != fixed.data_bytes || (fixed.rows_known && fixed.rows != footer.rows) ||
-                    (table.files.size() == 1 && table.selected_file_rows && *table.selected_file_rows != footer.rows)) {
+                    (count == 1 && table.selected_file_rows && *table.selected_file_rows != footer.rows)) {
                     ++failed;
                     continue;
                 }
@@ -217,7 +247,7 @@ void collect_managed_row_groups(TableCatalog &tables, uint64_t target_bytes,
                     continue;
                 }
                 // Never promote the optional footer to whole-table optimizer facts.
-                table.file_row_groups.emplace(file, std::move(groups));
+                table.file_row_groups.emplace(identity, std::move(groups));
                 fixed.rows = footer.rows;
                 fixed.rows_known = true;
                 ++attached;

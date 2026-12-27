@@ -24,6 +24,34 @@ from start_role import launch_spec
 import start_role
 
 
+class RemoteProcessStorage(unittest.TestCase):
+    def setUp(self):
+        self.settings = dict(LEMO_TEST_CATALOG='catalog:7050', LEMO_METADATA_WAREHOUSE_URI='hdfs://ns/tables',
+                             LEMO_STORAGE_HDFS_WEB_ENDPOINT='http://namenode:9870', LEMO_STORAGE_HDFS_USER='test')
+
+    def test_process_environment_forwards_only_fixture_storage(self):
+        from remote_fixture_storage import storage_environment, docker_environment
+        env = dict(self.settings, AWS_SECRET_ACCESS_KEY='excluded', LEMO_STORAGE_UNRELATED='excluded')
+        settings = storage_environment(env)
+        self.assertEqual(settings['LEMO_STORAGE_RESULT_ROOT_URI'], 'hdfs://ns/tables-query-results')
+        self.assertEqual(settings['LEMO_STORAGE_HDFS_AUTHORITY'], 'ns')
+        self.assertEqual(settings['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'], 'webhdfs')
+        self.assertFalse(set(settings) & {'AWS_SECRET_ACCESS_KEY', 'LEMO_STORAGE_UNRELATED'})
+        args = docker_environment(env)
+        self.assertEqual(args[::2], ['-e'] * len(settings))
+        self.assertEqual(dict(arg.split('=', 1) for arg in args[1::2]), settings)
+
+    def test_reject_invalid_process_storage_before_remote_launch(self):
+        from remote_fixture_storage import storage_environment
+        for key, value in [('LEMO_TEST_CATALOG', ''), ('LEMO_METADATA_WAREHOUSE_URI', '/tmp'),
+                           ('LEMO_STORAGE_RESULT_MODE', 'local'), ('LEMO_STORAGE_HDFS_AUTHORITY', 'foreign'),
+                           ('LEMO_STORAGE_HDFS_WEB_ENDPOINT', 'http://user:secret@host:9870'),
+                           ('LEMO_STORAGE_RESULT_ROOT_URI', 'hdfs://ns/tables/results'),
+                           ('LEMO_STORAGE_RESULT_ROOT_URI', 'hdfs://ns/results/../tables')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                storage_environment(dict(self.settings, **{key: value}))
+
+
 class ApplicationParameters(unittest.TestCase):
     def test_canonical_options_and_retired_names(self):
         self.assertEqual(normalize_arguments('console', ['--console-port=123', '--unknown=x']),
@@ -96,9 +124,9 @@ class ApplicationParameters(unittest.TestCase):
                  patch.object(start_role.os, 'execve', side_effect=OSError('exec refused')) as execute:
                 with self.assertRaises(SystemExit) as failure: start_role.main()
             self.assertEqual(failure.exception.code, 1)
-            snapshot = json.loads((instance / 'worker.startup.json').read_text())
+            snapshot = json.loads((instance / 'tmp/worker.startup.json').read_text())
             self.assertEqual(snapshot, {key: config[key] for key in start_role.ROLE_FIELDS['worker']})
-            self.assertNotIn('not-in-snapshot', (instance / 'worker.startup.json').read_text())
+            self.assertNotIn('not-in-snapshot', (instance / 'tmp/worker.startup.json').read_text())
             self.assertEqual(list(instance.glob('.startup-*')), [])
             self.assertEqual(execute.call_args.args[2]['LEMO_TEST_SECRET'], 'not-in-snapshot')
             self.assertTrue(dict(os.environ) == original, 'launcher mutated caller environment')
@@ -107,7 +135,7 @@ class ApplicationParameters(unittest.TestCase):
                  patch.object(start_role.os, 'execve') as execute:
                 with self.assertRaises(SystemExit): start_role.main()
             execute.assert_not_called()
-            self.assertEqual(json.loads((instance / 'worker.startup.json').read_text()), snapshot)
+            self.assertEqual(json.loads((instance / 'tmp/worker.startup.json').read_text()), snapshot)
 
 
 
@@ -115,16 +143,19 @@ class CommonControlLifecycle(unittest.TestCase):
     def test_signal_and_child_failure_drain_both_roles_in_order(self):
         for failure in (None, 'metadata', 'master'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
-                root=Path(directory);(root/'conf').mkdir()
-                (root/'conf/metadata.conf').write_text(json.dumps({
+                root=Path(directory)
+                for role in ('metadata', 'master'):
+                    (root/role/'conf').mkdir(parents=True)
+                (root/'metadata/conf/metadata.conf').write_text(json.dumps({
                     'metadata_listen_endpoint':'meta:2','metadata_state_directory':'/meta'}))
-                (root/'conf/master.conf').write_text(json.dumps({
+                (root/'master/conf/master.conf').write_text(json.dumps({
                     'master_listen_endpoint':'master:3','master_advertise_host':'master',
                     'master_state_directory':'/master','master_frontend_roles':['reader'],
                     'master_metadata_endpoint':'meta:2'}))
                 events=[];handlers={};children={}
                 def launch(argv):
                     role=argv[2]
+                    self.assertEqual(Path(argv[-1]), root/role)
                     child=Mock()
                     child.poll.return_value=0 if role==failure else None
                     child.terminate.side_effect=lambda:events.append(role)
@@ -348,12 +379,33 @@ class ApplicationHttp(unittest.TestCase):
         @contextmanager
         def result(identity):
             self.assertEqual(identity, 'a' * 32)
-            try: yield io.BytesIO(b'payload'), 7
+            try: yield b'col\n', iter([b'payload\n'])
             finally: released.append(True)
-        h.server.app.result_file.side_effect = result
+        h.server.app.result_stream.side_effect = result
+        h.connection = Mock()
         h.send_response = Mock(); h.send_header = Mock(); h.end_headers = Mock()
         h.wfile = Mock(); h.wfile.write.side_effect = BrokenPipeError()
         h.do_GET(); self.assertEqual(released, [True]); h._send.assert_not_called()
+        h.wfile.write.assert_called_once()
+        self.assertTrue(h.close_connection)
+
+    def test_cluster_console_reads_moved_frontend_and_role_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'PgLibrary'):
+            root = Path(directory)
+            (root/'frontend/conf').mkdir(parents=True)
+            (root/'frontend/conf/frontend.json').write_text(json.dumps(dict(
+                version=1, portal_abi=2, master='m:1', cluster=True, managed_socket=True,
+                socket='/old/socket', install='pg')))
+            (root/'master/tmp').mkdir(parents=True)
+            (root/'master/tmp/master.startup.json').write_text(json.dumps(dict(master_listen_endpoint='m:1')))
+            app = server.Console.__new__(server.Console)
+            app.opts = Record(frontend_dir=root/'frontend', deployment_info=root/'console/tmp/console-deployment.json')
+            app.master = None
+            app._load_frontend()
+            self.assertEqual(app.config['socket'], str(root/'frontend/tmp/socket'))
+            snapshot = app._local_startup_config('master')
+            self.assertEqual(snapshot['config_file'], str(root/'master/conf/master.conf'))
+            self.assertIn('m:1', snapshot.values())
 
     def test_query_partitions_default_and_endpoints(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server.threading, 'Thread'):

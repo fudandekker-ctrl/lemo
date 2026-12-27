@@ -13,17 +13,38 @@ namespace lemo::metadata {
 // Table locations are URIs; the service database and staging remain local.
 // Shared byte transport is rebuilt under the service's C++23 toolchain.
 struct WarehouseIdentity { uint64_t bytes; std::string token; };
+// Shared by the foreground, independent readers and maintenance. The last
+// reference to a staged path must outlive even a deferred InputFile::Open.
+class WarehouseCache {
+public:
+    using File = std::shared_ptr<const std::filesystem::path>;
+    using Clock = std::chrono::steady_clock;
+    explicit WarehouseCache(const std::filesystem::path &root);
+    File pin(bool maintenance, const std::string &uri);
+    void sweep(Clock::time_point now, uint64_t budget = 256ULL * 1024 * 1024);
+private:
+    struct Entry {
+        File path;
+        Clock::time_point accessed;
+    };
+    std::filesystem::path directory_;
+    std::mutex mutex_;
+    std::map<std::filesystem::path, Entry> files_;
+};
+
 class Warehouse {
 public:
-    Warehouse(const std::filesystem::path &service_root, bool existing_catalog);
+    Warehouse(const std::filesystem::path &service_root, bool existing_catalog,
+              const std::filesystem::path &instance = {});
     std::shared_ptr<Warehouse> independent_reader(bool maintenance_cache = false) const;
     const std::string &location() const { return location_; }
     bool remote() const { return s3_ || bool(hdfs_) || bool(native_hdfs_); }
     bool hdfs() const {return bool(hdfs_) || bool(native_hdfs_);}
     void check(const std::string &) const;
     bool exists(const std::string &) const;
-    std::filesystem::path stage(const std::string &) const;
-    std::filesystem::path read(const std::string &, uint64_t limit = 8 * 1024 * 1024) const;
+    void sweep_cache() const;
+    WarehouseCache::File stage(const std::string &) const;
+    WarehouseCache::File read(const std::string &, uint64_t limit = 8 * 1024 * 1024) const;
     WarehouseIdentity inspect(const std::string &) const;
     std::string identity(const std::string &) const;
     bool closed(const std::string &) const;
@@ -40,6 +61,7 @@ public:
     void cleanup_lease_probe() const;
     bool remove_closed_upload_inode(const std::string &uri, const std::string &inode);
 private:
+    friend class WarehouseFixture;
     Warehouse() = default;
     std::filesystem::path root_;
     void recover_upload_lease(const std::string &alias);
@@ -52,7 +74,8 @@ private:
     bool hdfs_closed(const std::string &uri) const;
     bool s3_ = false;
     std::string location_;
-    std::string cache_directory_ = "warehouse-cache";
+    bool maintenance_cache_ = false;
+    std::shared_ptr<WarehouseCache> cache_;
     std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();
     std::shared_ptr<std::mutex> gc_namespace_mutex_ = std::make_shared<std::mutex>();
     std::unique_ptr<WebHdfsReader> hdfs_;

@@ -54,8 +54,9 @@ def collect_explain(client, sql):
 
 
 def main():
-    front, sock = OUT / 'frontend', OUT / 'socket'
-    password = OUT / 'password'
+    front = (P/'worker') / 'frontend'
+    sock = front/'tmp/socket'
+    password = front.parent / 'password'
     password.write_text(secrets.token_urlsafe(24) + '\n')
     password.chmod(0o600)
     script = P / 'release/modules/frontend/postgres/runtime/pg_frontend.py'
@@ -116,7 +117,7 @@ def main():
         if started:
             command(['python3', script, 'stop', front])
         if CONFIG.get('trace'):
-            trace_log = front / 'postgres.log'
+            trace_log = front / 'logs/postgres.log'
             if trace_log.exists():
                 records = []
                 for line in trace_log.read_text(errors='replace').splitlines():

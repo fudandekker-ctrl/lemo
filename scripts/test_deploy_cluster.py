@@ -248,18 +248,26 @@ class DeploymentContracts(unittest.TestCase):
                     self.assertEqual(console[-2:], ['/release/modules/application/runtime/start_role.py', 'console'])
                     self.assertEqual(read('console')['console_metadata_endpoint'], endpoint)
                     self.assertEqual(port, 18765)
-                    status = json.loads((root / 'state/console-deployment.json').read_text())
+                    status = json.loads((root / 'state/instances/console/tmp/console-deployment.json').read_text())
                     self.assertEqual((status['phase'], status['commit'], len(status['workers'])), ('start', 'test-commit', 3))
                 else:
-                    self.assertFalse((root / 'state/console-deployment.json').exists())
+                    self.assertFalse((root / 'state/instances/console/tmp/console-deployment.json').exists())
                 catalog, ready, master, pg, worker = events
+                for role in (catalog,master,worker):
+                    self.assertIn('max-size=20m',role)
+                    self.assertIn('max-file=2',role)
                 self.assertEqual(catalog[-2:], ['/release/modules/application/runtime/start_role.py', 'metadata'])
                 self.assertEqual(ready, 'catalog-ready')
                 self.assertEqual(read('metadata')['metadata_listen_endpoint'], endpoint)
                 self.assertEqual(master[-2:], ['/release/modules/application/runtime/start_role.py', 'master'])
                 self.assertEqual(read('master')['master_metadata_endpoint'], endpoint)
-                self.assertEqual(pg[-3:], ['start', '/state/frontend', '--frontend-pg-runtime-only-enabled'])
+                self.assertEqual(pg[-2:], ['start', '/state/instances/frontend'])
                 self.assertEqual(worker[-2:], ['/release/modules/application/runtime/start_role.py', 'worker'])
+                for role in ('worker','master','metadata'):
+                    self.assertEqual(read(role)[role+'_state_directory'], '/state/instances/'+role)
+                self.assertEqual(init[init.index('--frontend-pg-socket-directory')+1], '/state/instances/frontend/tmp/socket')
+                if enabled:
+                    self.assertEqual(read('console')['console_workspace_directory'], '/state/instances/console/tmp')
                 self.assertEqual(read('worker')['worker_slots'], config['nodes'][0]['slots'])
 
     def test_remote_driver_has_no_checkout_import_dependency(self):
@@ -333,7 +341,7 @@ class DeploymentContracts(unittest.TestCase):
                  patch.object(start_role.os, 'execve') as execve:
                 start_role.main()
             self.assertEqual(Path.cwd(), cwd)
-            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()),
+            self.assertEqual(json.loads((instance/'tmp/worker.startup.json').read_text()),
                              {key: value for key, value in settings.items() if key in start_role.ROLE_FIELDS['worker']})
             for key, value in config['storage_environment'].items():
                 self.assertEqual(execve.call_args.args[2][key], value)

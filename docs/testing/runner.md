@@ -101,6 +101,12 @@ Iceberg SQL DDL 的受审 CREATE/ADD COLUMN 拒绝 case、普通固定种子读�
 <a id="iceberg-read-fixtures"></a>
 本地自动重写的独立进程和内嵌模式各跑四个布局，每项使用独立夹具。选择器每轮只查询一个命名空间的待办，因此这两组将单文件输入和重写目标一起放在 `dates`，并检查输入表头不变。前三个布局在确认低于阈值的快照后仍等两次 `dates` 轮询，验证同一快照只预览一次。多列分区布局直接验证重写结果。
 
+模拟 HDFS 的 `pg_hdfs_iceberg --case hdfs_result_disk_replacement` 更换 Master、两个 Worker 和 PG 的本地目录后按原 ID 导出。同时检查实例目录、PG 日志回收和符号链接保护。PG 只复制 conf，先用错误密钥确认无法覆盖 Catalog，再验证角色继承、跨角色列授权、默认权限、函数撤权、视图依赖和自引用拒绝、初始化锁和中断清理、回滚、已提交数据、写入和 DDL 回执。另暂停结果清单恢复和 PG 投影发布，检查直接 RPC 门禁与 DDL 确认顺序。`publication_receipt_without_manifest` 覆盖终态交接压缩后原回执确认，Begin、Seal 和 Commit 中断场景覆盖未决记录保护。模拟 HDFS 的 create_published_restart_recovery 与 add_column_recover_after_frontend_restart 还会重建 PGDATA。 `pg_hdfs_iceberg_auto_rewrite_worker_proof` 核对保护端口占用、复制身份和注册前退出。 `deployment_common_s3_warehouse` 用 S3 夹具验证换盘重开与到期清理。
+
+模拟 HDFS 的 `pg_hdfs_iceberg_auto_rewrite_unsealed` 在文件创建中暂停 Worker，移走 Master 目录，逆序排列预览。要求旧参与者退出前保留读取保护及原操作，退出后放弃未封存操作并只发布一次替代合并。
+
+模拟 HDFS 的 `pg_hdfs_iceberg_auto_rewrite_mode_recovery` 在封存后杀停 Master，移走原目录，用相同服务地址和新目录从 Catalog 恢复。重放响应丢失后再次重启，要求原操作只发布一次且追加数据保留。
+
 本地模式切换恢复 `pg_iceberg_auto_rewrite_mode_recovery` 只静态注册已创建的 `orders`。选择器列举 `local.missing_namespace` 收到 `NOT_FOUND` 后，夹具才追加第三个同分区文件，并核对待恢复日志中的 `managed:auto:native_crash` 和原操作 ID。观察缺失映射与等待提交共用 35 秒等待预算。两次 Master 故障分别覆盖已封存写入的恢复和提交回执丢失后的重放。
 
 本地和模拟 HDFS 的七个具名 identity 分区 DDL 用例各自独立启动，只绑定 `business.input`，保留空写入、分批追加和 `dates` 下的分区校验。它们不准备无关的 `orders`、`sql_created` 和 `sql_created_peer`。
@@ -646,7 +652,22 @@ LEMO_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
 
 构建容器限1核/2GiB，master限1核/1GiB，发生器限0.75核/768MiB；不调整宿主文件描述符或网络参数。既有镜像、依赖、服务和数据只读保留；finally仅停止/移除本轮记录的容器，目录、日志及制品继续保留。报告同时保存源码清单、原生准备记录、分阶段成员与延迟、容器资源和清理结果。通过只证明该受限环境中的真实协议控制面场景，不代表万台物理机器、完整Worker客户端或SQL执行容量。
 
+## 真实进程专项的远端存储
+
+`scheduler_remote`、`membership_process_remote`、`scheduler_process_remote` 从运行 runner 的环境读取一套专用测试 Catalog 和 WebHDFS 配置。先启动相同版本的空测试 Catalog，所有参与主机应能访问它和同一 HDFS 命名空间。不同测试使用独立的 Catalog 和目录，避免复用端点读到旧回执。以下为示例。
+
+~~~sh
+export LEMO_TEST_CATALOG=catalog.test:7050
+export LEMO_METADATA_WAREHOUSE_URI=hdfs://testns/bench/tables
+export LEMO_STORAGE_HDFS_WEB_ENDPOINT=http://namenode.test:9870
+export LEMO_STORAGE_HDFS_USER=bench
+~~~
+
+[配置入口](../../scripts/remote_fixture_storage.py)从仓库 URI 推导命名空间和同级的 `-query-results` 结果前缀，允许显式指定同命名空间、不重叠的 `LEMO_STORAGE_RESULT_ROOT_URI`。仅传入列出的非密钥参数和固定后端。调度专项保留归档 180 秒，计时结束后等待 Master 回收再停止 Worker。中断后须核对本轮专用 Catalog 及远端前缀；容器清理不删除外部存储。模拟成员 RPC 的 `membership_remote` 不启动真实 Worker。
+
 ## 显式跨机 TaskSet 验证
+
+先配置[真实进程专项的远端存储](#真实进程专项的远端存储)。
 
 `scheduler_remote` 必须按名称选择，不随 `all` 或 `it` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `LEMO_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
 
@@ -942,7 +963,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
 
-HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_STORAGE_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `LEMO_STORAGE_RESULT_MODE` / `LEMO_STORAGE_RESULT_ROOT_URI` 固定结果介质；常规 nightly 默认不变。
+HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_STORAGE_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。远端测试须配置共享仓库，可通过 `LEMO_STORAGE_RESULT_ROOT_URI` 指定独立结果前缀。
 
 远端编译打包内部调用 `prepare_dev.py → run_tests.py`，复用组件缓存和构建实现，不单独调用 `--preflight-only`。依赖检查属于正式构建内部，`build-dependencies.json` 保存该次统一构建的依赖结果；安装部署及执行测试不重复编译。失败保留对应 runner 报告和日志。
 
@@ -962,6 +983,8 @@ HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_S
 
 ### 显式远端真实 Worker 组群观测
 
+先配置[真实进程专项的远端存储](#真实进程专项的远端存储)。
+
 `membership_process_remote` 使用 `scripts/nightly/site.json` 的远端、认证、固定构建镜像和只读依赖入口，在新的 `/mnt/disk1/lemo-membership-process-*` 目录准备当前源码。它不运行 nightly、不读取测试数据，不随默认集合访问远端：
 
 ```sh
@@ -974,6 +997,8 @@ LEMO_MEMBERSHIP_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests membership
 准备通过远端同一 runner 完成，默认 Debug，构建阶段限 8 CPU、8 个构建任务，观测前恢复 4 CPU；不借用其他 checkout 的 build。仅续建或复用本轮自有独立源码目录时，可通过 `LEMO_MEMBERSHIP_PROCESS_RESUME` 显式指定该目录；保留原准备记录，更新源码快照并由 runner 重验，不能用它接管其他任务目录。复用时通过 `LEMO_MEMBERSHIP_STATE_SUFFIX` 选择新的状态子目录，已有观测结果不得覆盖；`LEMO_MEMBERSHIP_PIDS_LIMIT` 可显式选择容器进程/线程配额，须随报告说明。达到资源限制、进程退出或成员未收敛时保留失败结果，不降低目标节点数取得通过。结束后停止并移除本轮容器，保留目录与证据。操作端 `runs/lemo-membership-process-*` 保存源码清单、准备日志、进程采样及容器配置；远端准备报告属于该次独立源码目录。外层 runner 的结果需结合内部 `controller.json`、`result.json` 区分环境准备失败和组群失败。
 
 ### 显式远端 100/1000 Worker 派发对比
+
+先配置[真实进程专项的远端存储](#真实进程专项的远端存储)。
 
 `scheduler_process_remote` 仅显式选择时访问远端，沿用站点配置、认证和独立源码准备；不运行 nightly：
 

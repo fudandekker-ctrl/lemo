@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "../src/result_store.hpp"
+#include "lemo/protocol/result_journal.hpp"
 #include "../src/result_fingerprint.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/immutable_file.hpp"
@@ -253,6 +254,25 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         const auto no_cursor=[](const std::string &,const ResultDescriptor &,uint64_t,const std::string &){return std::shared_ptr<ResultCursor>{};};
         const auto no_log=[](const std::string &,const std::string &,const std::string &,const LogContext &){};
         {
+            fs::create_directory(root/"pre-dispatch");
+            worker_detail::ResultStore before(root/"pre-dispatch",state,cleanup,stopping,transport,no_cursor,no_log,storage);
+            auto remote = std::make_shared<ResultJournal>();
+            int saves = 0, erases = 0;
+            remote->update = [&](const wire::ResultJournalUpdate &call) {
+                if (!call.erase()) {
+                    ++saves;
+                    throw std::runtime_error("intent response lost");
+                }
+                if (++erases < 3) throw std::runtime_error("Catalog unavailable");
+            };
+            before.restore_archives(root/"intent", "durable-worker", "hdfs://contract/results", remote);
+            rejects<std::runtime_error>([&] { before.hold(manifest,0,fingerprint.sha256,1000,acquire); }, "intent response lost");
+            std::unique_lock<std::mutex> guard(state);
+            for (int i = 0; i < 3; ++i) before.reap_locked(guard);
+            check(!exists && !removals && saves == 1 && erases == 3,
+                  "undispatched upload leaked its intent or attempted remote deletion");
+        }
+        {
             fs::create_directory(root/"durable-old");
             worker_detail::ResultStore old(root/"durable-old",state,cleanup,stopping,transport,no_cursor,no_log,storage);
             old.restore_archives(journal,"durable-worker","hdfs://contract/results");
@@ -276,14 +296,19 @@ void result_store_contract(const std::filesystem::path &root, bool release_only)
         worker_detail::ResultStore live(root/"durable-live",state,cleanup,stopping,transport,open,no_log,storage);
         live.restore_archives(journal,"durable-worker","hdfs://contract/results");
         const auto live_key=live.hold(manifest,0,fingerprint.sha256,1000,acquire),cursor_id=std::string("archive-reader");
-        const auto expires=durable_metadata::now_ms()+100;
+        const auto expires=durable_metadata::now_ms()+350;
         live.archive(live_key,expires,false);
         ResultDescriptor live_descriptor{live_key,descriptor.schema,descriptor.limits};
+        auto abandoned=live.reader(live_key,"lost-master",live_descriptor,"archive-descriptor",0);
+        live.renew(live_key,100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
+        check(abandoned->closed() && exists,"expired reader blocked reopening or removed archive");
         auto reader=live.reader(live_key,cursor_id,live_descriptor,"archive-descriptor",0);
         live.archive(live_key,expires,false);const auto prior_removals=removals;
         check(fs::is_empty(root/"durable-live") && !transport.acquire_local_artifact(live_key, fingerprint.bytes),
               "archived remote result still exposed a local file");
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
         {std::unique_lock<std::mutex> guard(state);live.reap_locked(guard);}
         check(!transport.acquire_local_artifact(live_key, fingerprint.bytes),
             "expired archive admitted another download while an earlier reader was active");

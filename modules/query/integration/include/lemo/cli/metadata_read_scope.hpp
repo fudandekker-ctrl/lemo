@@ -11,14 +11,16 @@ public:
 };
 // Entry/transaction adapter owns identities and durable recovery. Master sees
 // only ExecutionLifecycle; Registry owns all remote drain RPCs.
+struct ReadScopeOwner;
 class MetadataReadManager {
 public:
     using DrainObserver = std::function<void(const SchedulingWorker &,const std::string &,std::function<void()>)>;
-    MetadataReadManager(Endpoint, std::filesystem::path);
+    explicit MetadataReadManager(Endpoint);
     ~MetadataReadManager();
-    void activate(DrainObserver);
+    void activate(DrainObserver, std::string master);
+    ReadScopeOwner journal_owner() const;
     void stop();
-    // The caller supplies a query obtained from a durable handoff in this root.
+    // The caller supplies a query obtained from a durable handoff in the Catalog.
     bool query_drained(const std::string &query) const;
     std::shared_ptr<MetadataReadScope> create();
 private:

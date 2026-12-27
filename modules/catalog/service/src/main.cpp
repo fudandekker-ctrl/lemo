@@ -1,6 +1,8 @@
 #include "lemo/common/log_record.hpp"
 #include "lemo/catalog/metadata_runtime.hpp"
 #include <iostream>
+#include "lemo/common/environment.hpp"
+#include "lemo/common/runtime_sessions.hpp"
 int main(int argc, char **argv) {
     try {
         if (argc != 3)
@@ -12,6 +14,8 @@ int main(int argc, char **argv) {
         auto endpoint = lemo::Endpoint::parse(bind);
         if (ephemeral)
             endpoint.port = 0;
+        lemo::ProcessScratch scratch;
+        scratch.open(argv[2]);
         lemo::metadata::Runtime server(endpoint, argv[2]);
         server.start();
         lemo::write_log_line(std::cout, "metadata=" + server.endpoint().str(), true);

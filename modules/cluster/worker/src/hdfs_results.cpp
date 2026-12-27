@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include "lemo/common/durable_metadata.hpp"
+#include "lemo/protocol/result_journal.hpp"
 #include <transport.pb.h>
 #include <set>
 #include <algorithm>
@@ -54,6 +55,7 @@ struct HdfsResultStore::Impl {
     uint64_t limit,charged=0,recovery_reserved=0;
     bool stopping=false,recovery_pending=false;
     std::filesystem::path journal;
+    ResultJournalPtr catalog;
     std::mutex mutex,reaping;
     std::map<std::string,std::shared_ptr<HdfsResultEntry>> entries;
     WebHdfsReader cleanup;
@@ -63,7 +65,9 @@ struct HdfsResultStore::Impl {
         if(journal.empty())return;
         wire::HdfsCandidateRecord record;record.set_version(1);record.set_uri(entry->uri);
         record.set_query_id(entry->query);record.set_bytes(entry->bytes);record.set_ownership(ownership);
-        durable_metadata::write(journal/(fingerprint_bytes(entry->uri).sha256+".pb"),record.SerializeAsString());
+        const auto id = fingerprint_bytes(entry->uri).sha256;
+        if (catalog) catalog->save(id, record);
+        else durable_metadata::write(journal/(id+".pb"),record.SerializeAsString());
     }
     void recover() {
         if(journal.empty())return;
@@ -140,6 +144,11 @@ HdfsResultStore::HdfsResultStore(std::string root,std::string session,uint64_t l
         throw std::invalid_argument("HDFS result root differs from configured namespace");
     impl_->recover();
 }
+void HdfsResultStore::restore_result_journal(ResultJournalPtr catalog) {
+    if (!impl_->entries.empty()) throw std::runtime_error("HDFS result recovery already active");
+    impl_->catalog = std::move(catalog);
+    impl_->recover();
+}
 HdfsResultStore::~HdfsResultStore() {request_stop();}
 std::shared_ptr<BlockSinkFactory> HdfsResultStore::scoped(std::string query,std::string task,uint32_t port,
     std::function<void()> check) {
@@ -210,8 +219,9 @@ void HdfsResultStore::reap() {
     std::exception_ptr failure;
     for(const auto &entry:pending) {
         try {
-            if((!entry->writer && entry->recovered_ownership==1) || (entry->writer && entry->writer->creation_uncertain()))throw std::runtime_error("HDFS candidate CREATE outcome remains unknown; ownership and quota retained");
+            if((!entry->writer && entry->recovered_ownership==1) || (entry->writer && entry->writer->creation_uncertain()))throw std::runtime_error("HDFS candidate CREATE outcome remains unknown; ownership and quota retained; uri_sha256=" + fingerprint_bytes(entry->uri).sha256);
             if((entry->writer && entry->writer->owns_file()) || (!entry->writer && entry->recovered_ownership==2))impl_->cleanup.delete_result(entry->uri);
+            if (impl_->catalog) impl_->catalog->erase("c-" + fingerprint_bytes(entry->uri).sha256);
             if(!impl_->journal.empty())durable_metadata::erase(impl_->journal/(fingerprint_bytes(entry->uri).sha256+".pb"));
             std::lock_guard<std::mutex> lock(impl_->mutex);
             if(entry->pinned)continue;

@@ -63,7 +63,7 @@ def main():
         rows=[shlex.split(line) for line in cli('cluster-members',endpoint).splitlines()[1:]]
         return rows
     def events(query):
-        paths=list((ROOT/'master').glob('session-*/'+query+'/events.log'))
+        paths=list((ROOT/'master/tmp').glob('session-*/'+query+'/events.log'))
         if len(paths)!=1:return []
         path=paths[0]
         rows=[]
@@ -174,6 +174,11 @@ def main():
             for repeat in range(1,rounds+1):
                 order=('short','long') if (repeat+(count==1000))%2 else ('long','short')
                 for kind in order:run(count,kind,repeat)
+        phase['name']='result-cleanup'
+        deadline=time.monotonic()+300
+        while 'LEMO_QUERIES 1 0' not in cli('cluster-diagnostics',endpoint).splitlines():
+            if time.monotonic()>deadline:raise RuntimeError('remote results not released')
+            time.sleep(1)
         result['passed']=all(x['state']=='succeeded' and x['result_checked'] for x in result['rounds'])
     except BaseException as error:
         result['error']=repr(error)

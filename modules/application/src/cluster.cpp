@@ -1,13 +1,16 @@
 #include "lemo/common/query_partitions.h"
 #include "parameter_spellings.hpp"
+#include "result_journal.hpp"
 #include "query_observation.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/common/environment.hpp"
+#include "lemo/common/runtime_sessions.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
+#include "lemo/cli/metadata_execution.hpp"
 #include "lemo/cli/ndv_maintenance.hpp"
 #include <mutex>
 #include "lemo/client/cluster.hpp"
@@ -138,14 +141,14 @@ void export_result(const lemo::Endpoint &coordinator, const Status &s, const fs:
 bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
+    lemo::ProcessScratch scratch;
     const bool compaction_child = command == "compaction";
     const bool standalone = command == "standalone";
 #ifndef LEMO_WITH_STANDALONE_HOST
     if(standalone)throw std::invalid_argument("standalone host requires prepare_dev.py --standalone-host with the metadata toolchain");
 #endif
     if (command=="master" || compaction_child || standalone) {
-        (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE [--master-metadata-endpoint ENDPOINT | --master-legacy-catalog-endpoint ENDPOINT] [--master-frontend-role ROLE] [--master-ndv-observation-enabled on|off] [--master-auto-ndv-enabled on|off] [--master-auto-ndv-max-rows N] [--master-auto-ndv-max-files N] [--master-auto-ndv-window-ms N] [--master-auto-ndv-queue-capacity N] [--master-auto-ndv-retry-delay-ms N] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-cbo-enabled on|off] [--query-cbo-join-reorder-enabled on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-metadata-endpoint ENDPOINT [--master-frontend-role ROLE] [--master-ndv-observation-enabled on|off] [--master-auto-ndv-enabled on|off] [--master-auto-ndv-max-rows N] [--master-auto-ndv-max-files N] [--master-auto-ndv-window-ms N] [--master-auto-ndv-queue-capacity N] [--master-auto-ndv-retry-delay-ms N] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-cbo-enabled on|off] [--query-cbo-join-reorder-enabled on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -323,9 +326,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(value == "on" || value == "off", "--query-aqe-enabled requires on|off");
                 execution_options.aqe_enabled = value == "on";
             }
-            else if(option=="--master-legacy-catalog-endpoint" || option=="--master-metadata-endpoint") {
-                require(!catalog_endpoint, "choose either --master-legacy-catalog-endpoint or --master-metadata-endpoint");
-                catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=option=="--master-metadata-endpoint";
+            else if(option=="--master-metadata-endpoint") {
+                require(!catalog_endpoint, "duplicate --master-metadata-endpoint");
+                catalog_endpoint=lemo::Endpoint::parse(value);iceberg_metadata=true;
             }
             else if(option=="--query-iceberg-scan-planner") {
                 require(value=="master" || value=="metadata","--query-iceberg-scan-planner requires master|metadata");
@@ -396,13 +399,11 @@ bool run_cluster_cli(int argc,char **argv) {
             ~SingleInstance(){if(fd>=0)::close(fd);}
         } single_instance;
         std::unique_ptr<lemo::metadata::Runtime> metadata_role;
-        if(standalone) {
-            require(!catalog_endpoint,"standalone owns its metastore; do not supply another catalog endpoint");
-            iceberg_metadata=true;
-        }
 #endif
         require(!catalog_tables.empty() || !managed_namespaces.empty(),"missing registered sources");
-        require(catalog_tables.empty() || bool(catalog_endpoint) || standalone,"Catalog tables require --master-metadata-endpoint or --master-legacy-catalog-endpoint");
+        require(iceberg_metadata && catalog_endpoint, "Master requires --master-metadata-endpoint");
+        const auto storage = lemo::query_result_storage_root();
+        scratch.open(argv[3]);
         if (master_iceberg_scan) {
             require(iceberg_metadata, "--query-iceberg-scan-planner master requires --master-metadata-endpoint");
             require(fs::is_regular_file(extensions / "avro.duckdb_extension"),
@@ -413,17 +414,15 @@ bool run_cluster_cli(int argc,char **argv) {
         require(managed_namespaces.empty() || (iceberg_metadata && (catalog_endpoint || standalone)),"managed namespaces require --master-metadata-endpoint");
 #ifdef LEMO_WITH_STANDALONE_HOST
         if(standalone) {
-            require(!catalog_endpoint,"standalone owns its metastore; do not supply another catalog endpoint");
+            require(catalog_endpoint->port != 0,"standalone requires a fixed metadata port");
             fs::create_directories(argv[3]);
-            const auto lock=fs::path(argv[3])/"standalone.lock";
+            const auto lock=lemo::role_tmp(argv[3])/"standalone.lock";
             single_instance.fd=::open(lock.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
             require(single_instance.fd>=0 && ::flock(single_instance.fd,LOCK_EX|LOCK_NB)==0,
                 "standalone supports one instance per state root");
-            metadata_role=std::make_unique<lemo::metadata::Runtime>(lemo::Endpoint{bind.host,0},
+            metadata_role=std::make_unique<lemo::metadata::Runtime>(*catalog_endpoint,
                 fs::absolute(fs::path(argv[3])/"metastore").lexically_normal());
             metadata_role->start();
-            catalog_endpoint=lemo::Endpoint{advertise,metadata_role->endpoint().port};
-            iceberg_metadata=true;
             lemo::write_log_line(std::cout,"metadata="+catalog_endpoint->str(),true);
         }
 #endif
@@ -537,13 +536,11 @@ bool run_cluster_cli(int argc,char **argv) {
             require(iceberg_metadata && auto_rewrite.enabled && !embedded_rewrite,
                     "compaction requires Master independent mode with managed metadata");
             lemo::MetadataRewriteSelector selector(auto_rewrite,discover_rewrites,next_rewrite_check,
-                *catalog_endpoint,argv[3]);
+                *catalog_endpoint,lemo::role_tmp(argv[3]));
             lemo::compaction_process::serve(selector);
             return true;
         }
-        const auto metadata_writes = fs::absolute(fs::path(argv[3]) / "metadata-writes").lexically_normal();
-        std::shared_ptr<lemo::MetadataReadManager> read_manager;
-        if(iceberg_metadata)read_manager=std::make_shared<lemo::MetadataReadManager>(*catalog_endpoint,fs::path(argv[3])/"metadata-reads");
+        auto read_manager=std::make_shared<lemo::MetadataReadManager>(*catalog_endpoint);
         const lemo::FixedSourceResolver resolve({}, catalog_tables, catalog_endpoint, extensions,
             iceberg_metadata, managed_target);
         std::vector<lemo::ClusterCatalogSource> source_catalogs;
@@ -598,13 +595,14 @@ bool run_cluster_cli(int argc,char **argv) {
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
         };
+        consumption.journal = lemo::application_detail::result_journal(*catalog_endpoint, "master", storage);
         lemo::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal,
                     const lemo::PlanningCheck &check) {
                 return lemo::describe_source_bindings(resolve,authorize,names,principal,check);
             },std::move(source_catalogs),
             lemo::QueryWritePreparer(lower_with_scope,planning_runtime,authorize,
-                catalog_endpoint,iceberg_metadata,metadata_writes,internal_target),
+                catalog_endpoint,iceberg_metadata,internal_target),
             [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal,
                     const lemo::PlanningCheck &check) {
                 check();
@@ -620,9 +618,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 return lower_with_scope(query,partitions,principal,check,std::nullopt,{},master_iceberg_scan,&jobs);
             });
         struct StopReads {std::shared_ptr<lemo::MetadataReadManager> manager;~StopReads(){if(manager)manager->stop();}} stop_reads{read_manager};
-        if(read_manager)read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
+        read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
             service.watch_query_drain(worker,query,std::move(closed));
-        });
+        }, service.endpoint().str());
         // Detach foreground callbacks before joining the consumer. The read
         // manager and query registry must both outlive the final drain.
         std::optional<lemo::NdvMaintenance> ndv_scheduler;
@@ -669,14 +667,10 @@ bool run_cluster_cli(int argc,char **argv) {
             if (embedded_rewrite) {
                 if (observe_rewrite) service.configure_compaction_monitor("embedded",auto_rewrite.enabled,{},pending_tables);
                 const auto selector = std::make_shared<lemo::MetadataRewriteSelector>(
-                    auto_rewrite,discover_rewrites,next_rewrite_check,*catalog_endpoint,argv[3]);
+                    auto_rewrite,discover_rewrites,next_rewrite_check,*catalog_endpoint,lemo::role_tmp(argv[3]));
                 select = [selector] { return selector->select(); };
             } else {
                 std::vector<std::string> child_arguments(argv,argv+argc);
-                if(standalone) {
-                    child_arguments.push_back("--master-metadata-endpoint");
-                    child_arguments.push_back(catalog_endpoint->str());
-                }
                 std::vector<char *> child_argv;
                 for(auto &argument:child_arguments)child_argv.push_back(argument.data());
                 const auto child = std::make_shared<lemo::compaction_process::Child>(
@@ -693,7 +687,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
             }
             rewrite_scheduler.emplace(std::move(auto_rewrite),std::move(select),internal_target,
-                std::move(sample),*catalog_endpoint,service,argv[3],read_manager);
+                std::move(sample),*catalog_endpoint,service,read_manager);
         }
         lemo::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
@@ -710,7 +704,18 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && heartbeat_ms>=50 && heartbeat_ms<=60000,"heartbeat must be 50..60000 ms");
             } else throw std::invalid_argument("unknown Worker membership option");
         }
-        auto worker = std::make_unique<lemo::WorkerServer>(bind,advertise,argv[4]);
+        lemo::ResultJournalPtr journal;
+        const auto storage = lemo::query_result_storage_root();
+        scratch.open(argv[4]);
+        {
+            auto catalog = lemo::ClusterClient(lemo::Endpoint::parse(argv[2]), 5000)
+                .call<lemo::wire::ResultCatalogLocation>(lemo::wire::Empty{}, &lemo::wire::Cluster::Stub::ResultCatalog);
+            require(catalog.root_sha256() == lemo::fingerprint_bytes(storage).sha256,
+                    "Worker result storage root differs from Master");
+            require(!catalog.endpoint().empty(), "Worker requires a Master connected to Catalog");
+            journal = lemo::application_detail::result_journal(lemo::Endpoint::parse(catalog.endpoint()), "worker", storage);
+        }
+        auto worker = std::make_unique<lemo::WorkerServer>(bind, advertise, argv[4], std::move(journal));
         worker->set_upload_registrar([](const auto &table,const auto &worker_identity,const auto &manifest, const std::string &path, uint64_t file_id) {
             const auto &id=manifest.identity;
             try {

@@ -11,7 +11,7 @@
 #include <map>
 #include <set>
 
-namespace lemo {class HdfsResultEntry;}
+namespace lemo {class HdfsResultEntry; struct ResultJournal;}
 namespace lemo::worker_detail {
 // Acquired under Worker state locking. Its lifetime pins ordinary task output;
 // destroy outside that lock. The store never owns or inspects Attempt receipts.
@@ -50,7 +50,7 @@ public:
     ResultStore(const ResultStore &) = delete;
     ResultStore &operator=(const ResultStore &) = delete;
 
-    void restore_archives(std::filesystem::path directory, std::string worker, std::string storage_root);
+    void restore_archives(std::filesystem::path directory, std::string worker, std::string storage_root, std::shared_ptr<ResultJournal> journal = {});
     wire::ArchivedResultRecord archive(const std::string &key, uint64_t expires_at_ms, bool discard);
     std::string hold(const ResultManifest &, uint32_t output, const std::string &digest,
         uint32_t lease_ms, const SourceFactory &source);
@@ -95,6 +95,9 @@ private:
     bool release_locked(const std::string &, std::unique_lock<std::mutex> &, bool background = false);
     std::filesystem::path directory_, archive_directory_;
     std::string archive_worker_, archive_root_;
+    std::shared_ptr<ResultJournal> journal_;
+    void save_archive(const wire::ArchivedResultRecord &);
+    void erase_archive(const std::string &);
     std::mutex &mutex_, &cleanup_mutex_;
     const std::atomic<bool> &stopping_;
     NetworkServer &transport_;

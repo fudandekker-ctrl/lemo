@@ -22,6 +22,9 @@ class Service {
     std::optional<Ndv> lookup_ndv(const MetadataRead &, uint32_t field_id, const std::string &version);
 
   private:
+    friend class ServiceFixture;
+    Service(std::filesystem::path, std::function<void(bool)>, std::function<void(const std::string &)>,
+            std::string, std::shared_ptr<class Warehouse>);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

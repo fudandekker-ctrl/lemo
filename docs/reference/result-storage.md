@@ -1,6 +1,6 @@
 # 查询结果存储实现参考
 
-角色、成功发布及保留期限由[Master 结果生命周期](../design/master.md#result-storage-modes)维护；本页描述当前调用链、适配与取消边界。配置见[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)，上游差异见[源码对照](../work-items/remote-query-results.md)。业务表数据提交不属于查询结果存储。
+角色、成功发布及保留期限由[Master 结果生命周期](../design/master.md#result-storage-modes)维护；本页描述当前调用链、适配与取消边界。配置见[存储模式指南](../guides/deployment/cluster.md#远端结果存储)，上游差异见[源码对照](../work-items/remote-query-results.md)。业务表数据提交不属于查询结果存储。
 
 <a id="result-publication-handoff"></a>
 ## 发布、读取与责任交接
@@ -9,8 +9,8 @@
 
 | 提交入口 | 交付方式 | 消费与重启 |
 |---|---|---|
-| [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。只有 HDFS 结果完成归档后可跨重启重新打开。 |
-| [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → cluster 用 `RemotePartitions`，local 用 `LocalFile` | 两种模式均由 CLI 通过 [Master 游标](protocols/frontend-master.md#分区结果与结果游标)按批导出单文件。local 由 Master 发布文件。封存空结果按 Schema 导出。 |
+| [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。接入 Catalog 的 S3/HDFS 结果完成归档后可跨重启重新打开。 |
+| [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → `RemotePartitions` | 由 CLI 通过 [Master 游标](protocols/frontend-master.md#分区结果与结果游标)按批导出单文件。封存空结果按 Schema 导出。 |
 
 分区交付经 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files` 进入 `prepare_remote_results`。对 SELECT，优先保留指定结果端口的所有非空输出。若该端口有文件但全部为零行，保留首个文件。完全没有 Task 的情形见[封存的终端空结果](#sealed-empty-result)。
 
@@ -44,7 +44,7 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 固定 `hdfs-native` `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72` 的 `FileWriter::close` 在 `complete=false` 后采用 10/20/40ms 起步、逐次翻倍并截断尾段的等待，累计退避 15.5 秒，保留原 RPC 错误传播/超时和确认成功后的关闭/发布条件；不增加执行阶段或 Worker 协议。策略源码由受管准备入口放入固定原生包，强制重编及输出校验不变。
 
-对于配置归档的 HDFS SELECT，QueryService 取得已保留的结果描述后先写 pending，再逐 key 调用 `ArchiveResult` 并核对回执，持久化 committed 后发布 succeeded。ResultStore 持久确认文件，分别按读者和期限保护生命周期，由原 reaper 删除。HdfsResultStore 在 CREATE 前写意图，未知创建保持隔离。重启只根据稳定元信息确认可重新打开的结果。
+对于配置归档的远端 SELECT，QueryService 取得已保留的结果描述后先写 pending，再逐 key 调用 `ArchiveResult` 并核对回执，持久化 committed 后发布 succeeded。ResultStore 持久确认文件，分别按读者和期限保护生命周期，由原 reaper 删除。HdfsResultStore 在 CREATE 前写意图，未知创建保持隔离。重启只根据稳定元信息确认可重新打开的结果。
 
 失败边界：最终 committed 写入结果未知时，先保守保留已归档文件，不能按 pending 撤销；重启按持久标志解决结果。WebHDFS 兼容上传在网络写入前持久化 intent、确认后持久化 receipt，归档前重启也保留清理责任。未封存原生候选的精确字节数可能尚未持久化，恢复时保守预留整个候选预算，删除完成前不归还；未知 CREATE 继续占用预留和准入围栏。
 
@@ -58,11 +58,15 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 ## 期限与恢复交接
 
-成功结果期限、稳定根和所有者身份见[Master 生命周期合同](../design/master.md#result-storage-modes)。首次保留的 Worker 租约、客户端消费租约和 HDFS 归档期限各自生效。状态查询可续消费租约，不能延长归档期限。
+[Catalog 适配器](../../modules/application/src/result_journal.hpp)在 `data/result-journals/<角色>-<公布地址摘要>/` 管理 owner、查询清单 q、文件回执 a 和候选 c。启动先绑定服务端口再按上一代声明所有权。读写核对代次，旧进程不能更新新代。会话内恢复索引可丢弃。
 
-1. Master 重启时读取 `result-history/<request_id>.pb`。只有已提交的记录才按成功结果恢复。未提交记录按失败处理并进入清理，不重跑 SQL。
+原生 HDFS CREATE 返回未知且没有创建证明时，Worker 保留候选和额度。按日志中的 `uri_sha256` 在 Catalog 的 `data/result-journals/worker-<公布地址摘要>/` 中定位 `c-<摘要>` 候选记录，核对原操作、集群的创建记录和租约。仅文件名相符、单次查询不到对象或过期都不足以证明可删除。缺少证明时不自动裁决，禁止手工清空候选目录来释放额度。
+
+成功结果期限、配置和所有者身份见[Master 生命周期合同](../design/master.md#result-storage-modes)。首次保留的 Worker 租约、客户端消费租约和归档期限各自生效。状态查询可续消费租约，不能延长归档期限。
+
+1. Master 重启时读取 Catalog 的查询历史。只有已提交的记录才按成功结果恢复。未提交记录按失败处理并进入清理，不重跑 SQL。
 2. 同一请求同时只能有一个活动游标。如果旧游标仍打开，先将它关闭。在保留期内，通过 [ClusterClient](../../modules/cluster/client/src/cluster.cpp) 用原请求 ID、一个新的游标 ID 和有效批次限制调用 `open_result`，从 `fetch_batch` 序号 0 开始。`cluster-result` 可用原请求 ID 从头下载。Worker 重启后按确认记录恢复远端 URI 和读取租约，删除等待活动游标退出。
-3. 读取每个文件时，Master 按稳定 Worker ID 查找已注册、存活且支持归档的实例，使用当前地址和 incarnation。打开游标成功不保证后续每个分区的所有者都已就绪。
+3. 读取每个文件时，接入 Catalog 时 Master 按固定公布地址和稳定 Worker ID 查找已注册、存活且支持归档的实例，使用当前地址和 incarnation。打开游标成功不保证后续每个分区的所有者都已就绪。
 4. 消费结束后关闭游标并释放请求。普通结果进入回收，未到期的已提交归档只解除本次消费关系。到期后停止接纳新读者，等读者排空并确认删除后再归还额度。
 
 ## 原生私有载体与公开结果类型

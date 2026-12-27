@@ -117,32 +117,29 @@ def load_config(path):
           all(isinstance(value, str) and value and '\0' not in value for value in storage.values()),
           'invalid storage_environment')
     warehouse = storage.get('LEMO_METADATA_WAREHOUSE_URI')
-    check(len(nodes) == 1 or warehouse, 'multiple nodes require a shared HDFS warehouse')
+    check(warehouse, 'deployment requires a shared HDFS warehouse')
     result_root = storage.get('LEMO_STORAGE_RESULT_ROOT_URI')
-    check(warehouse or not (result_root or 'LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND' in storage),
-          'result settings require a shared warehouse')
-    if warehouse:
-        uri = urlsplit(warehouse)
-        check(uri.scheme == 'hdfs' and uri.netloc == storage.get('LEMO_STORAGE_HDFS_AUTHORITY') and
-              uri.path.startswith('/') and not uri.path.endswith('/') and '..' not in PurePosixPath(uri.path).parts and
-              not uri.query and not uri.fragment, 'invalid HDFS warehouse/authority')
-        check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT'), 'WebHDFS endpoint required for result cleanup')
-        check(storage.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
-              'invalid HDFS result write backend')
-        if result_root:
-            result = urlsplit(result_root)
-            check(result.scheme == 'hdfs' and result.netloc == uri.netloc and result.path.startswith('/') and
-                  not result.path.endswith('/') and not result.query and not result.fragment and
-                  '..' not in PurePosixPath(result.path).parts and result.path != uri.path and
-                  not result.path.startswith(uri.path + '/') and not uri.path.startswith(result.path + '/'),
-                  'invalid or overlapping HDFS result root')
-        backend = storage.get('LEMO_STORAGE_HDFS_READ_BACKEND', 'libhdfspp')
-        check(backend in ('libhdfspp', 'webhdfs'), 'invalid HDFS read backend')
-        check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT' if backend == 'webhdfs' else 'LEMO_STORAGE_HDFS_RPC_ENDPOINT'),
-              'HDFS backend endpoint required')
-        check(storage.get('LEMO_STORAGE_HDFS_USER'), 'HDFS user required')
-        check(storage.get('LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
-              'invalid HDFS table write backend')
+    uri = urlsplit(warehouse)
+    check(uri.scheme == 'hdfs' and uri.netloc == storage.get('LEMO_STORAGE_HDFS_AUTHORITY') and
+          uri.path.startswith('/') and not uri.path.endswith('/') and '..' not in PurePosixPath(uri.path).parts and
+          not uri.query and not uri.fragment, 'invalid HDFS warehouse/authority')
+    check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT'), 'WebHDFS endpoint required for result cleanup')
+    check(storage.get('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
+          'invalid HDFS result write backend')
+    if result_root:
+        result = urlsplit(result_root)
+        check(result.scheme == 'hdfs' and result.netloc == uri.netloc and result.path.startswith('/') and
+              not result.path.endswith('/') and not result.query and not result.fragment and
+              '..' not in PurePosixPath(result.path).parts and result.path != uri.path and
+              not result.path.startswith(uri.path + '/') and not uri.path.startswith(result.path + '/'),
+              'invalid or overlapping HDFS result root')
+    backend = storage.get('LEMO_STORAGE_HDFS_READ_BACKEND', 'libhdfspp')
+    check(backend in ('libhdfspp', 'webhdfs'), 'invalid HDFS read backend')
+    check(storage.get('LEMO_STORAGE_HDFS_WEB_ENDPOINT' if backend == 'webhdfs' else 'LEMO_STORAGE_HDFS_RPC_ENDPOINT'),
+          'HDFS backend endpoint required')
+    check(storage.get('LEMO_STORAGE_HDFS_USER'), 'HDFS user required')
+    check(storage.get('LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND', 'webhdfs') in ('native', 'webhdfs'),
+          'invalid HDFS table write backend')
     return config
 
 
@@ -346,8 +343,22 @@ def owned_container(config, role, release_path):
     return details
 
 
+def frontend_path(config):
+    return '/state/instances/frontend'
+
+
+def socket_path(config):
+    return frontend_path(config) + '/tmp/socket'
+
+
 def write_console_status(config, release, manifest, phase, host, failed=False, check_name=None):
-    path = Path(config['root']) / 'state/console-deployment.json'
+    path = Path(config['root']) / 'state'
+    path = path / 'instances/console/tmp'
+    if path.is_symlink():
+        raise ValueError('unsafe console runtime directory')
+    path.mkdir(exist_ok=True)
+    os.chown(path, config['uid'], config['uid'])
+    path = path / 'console-deployment.json'
     if failed and not check_name:
         try:
             previous = json.loads(path.read_text())
@@ -366,7 +377,7 @@ def write_console_status(config, release, manifest, phase, host, failed=False, c
                               {'cpus': n['cpus'], 'container_memory_bytes': n['container_memory_bytes'],
                                'config_file': '/state/instances/worker/conf/worker.conf',
                                'master': f'{config["control"]}:{config["master_port"]}',
-                               'state_directory': '/state/worker'} for n in config['nodes']},
+                               'state_directory': '/state/instances/worker'} for n in config['nodes']},
               }}
     with tempfile.NamedTemporaryFile(mode='w', prefix='.console-deployment-', dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
@@ -450,21 +461,23 @@ def role_configuration(config, node, role, metadata_endpoint):
         storage.setdefault('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', 'webhdfs')
     if role == 'master':
         return dict(master_listen_endpoint=master, master_advertise_host=node['host'],
-                    master_state_directory='/state/master', master_metadata_endpoint=metadata_endpoint,
+                    master_state_directory='/state/instances/master', master_metadata_endpoint=metadata_endpoint,
                     master_frontend_roles=[config['pg_user']],
                     master_managed_namespaces=config['managed_namespaces'], environment=storage)
     if role == 'worker':
         return dict(worker_master_endpoint=master, worker_listen_endpoint=f'{node["host"]}:{config["worker_port"]}',
-                    worker_advertise_host=node['host'], worker_state_directory='/state/worker',
+                    worker_advertise_host=node['host'], worker_state_directory='/state/instances/worker',
                     worker_slots=node['slots'], worker_engine_threads=node['threads'],
                     worker_engine_memory_bytes=node['memory_bytes'], environment=storage)
     if role == 'metadata':
         storage.pop('LEMO_STORAGE_RESULT_ROOT_URI', None)
         storage.pop('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', None)
-        return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/catalog', environment=storage)
+        return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/instances/metadata', environment=storage)
+    work = '/state/instances/console/tmp'
     return dict(console_master_endpoint=master, console_metadata_endpoint=metadata_endpoint,
-                console_frontend_directory='/state/frontend', console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
-                console_workspace_directory='/state/console', console_deployment_info_file='/state/console-deployment.json',
+                console_frontend_directory=frontend_path(config), console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
+                console_workspace_directory=work,
+                console_deployment_info_file=work+'/console-deployment.json',
                 console_result_retention_ms=3600000, console_cleanup_interval_ms=30000)
 
 
@@ -475,28 +488,34 @@ def runtime_mounts(release_path, state, uid):
 
 
 def initialize_frontend(config, node, release_path, state):
-    password = state / 'pg-password'
+    password = state / 'instances/master/tmp/pg-password'
+    password.parent.mkdir(exist_ok=True)
+    os.chown(password.parent, config['uid'], config['uid'])
     with os.fdopen(os.open(password, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
         stream.write(os.urandom(32).hex() + '\n')
         os.fchown(stream.fileno(), config['uid'], config['uid'])
-    networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
-    access = [arg for network in networks for arg in ('--frontend-pg-allowed-host-network', network)]
-    command(['docker', 'run', '--rm', '--network', 'none',
-             *runtime_mounts(release_path, state, config['uid']), node['image'],
-             'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py', 'init', '/state/frontend',
-             '--frontend-pg-dependency-directory', '/release/pg', '--frontend-pg-module-path', '/release/lib/lemo_pg.so',
-             '--frontend-pg-master-endpoint', f'{config["control"]}:{config["master_port"]}', '--frontend-pg-port', str(config['pg_port']),
-             '--frontend-pg-socket-directory', '/state/socket', '--frontend-pg-listen-address', config['control'], '--frontend-pg-user', config['pg_user'],
-             '--frontend-pg-password-file', '/state/pg-password', '--frontend-pg-local-auth-method', 'peer', *access])
+    try:
+        networks = dict.fromkeys(['samehost', *config.get('pg_client_networks', ['samenet'])])
+        access = [arg for network in networks for arg in ('--frontend-pg-allowed-host-network', network)]
+        command(['docker', 'run', '--rm', '--network', 'none',
+                 *runtime_mounts(release_path, state, config['uid']), node['image'],
+                 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend_path(config),
+                 '--frontend-pg-dependency-directory', '/release/pg', '--frontend-pg-module-path', '/release/lib/lemo_pg.so',
+                 '--frontend-pg-master-endpoint', f'{config["control"]}:{config["master_port"]}', '--frontend-pg-port', str(config['pg_port']),
+                 '--frontend-pg-socket-directory', socket_path(config), '--frontend-pg-listen-address', config['control'], '--frontend-pg-user', config['pg_user'],
+                 '--frontend-pg-password-file', str(Path('/state') / password.relative_to(state)), '--frontend-pg-local-auth-method', 'peer', *access])
+    finally:
+        password.unlink(missing_ok=True)
 
 
 def pg_sql(config, statement, tcp_host=None):
     client = ['/release/pg/install/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-h',
-              tcp_host or '/state/socket', '-p', str(config['pg_port']),
+              tcp_host or socket_path(config), '-p', str(config['pg_port']),
               '-U', config['pg_user'], '-d', 'postgres', '-c', statement]
     if tcp_host:
         login = ('import os,sys; from pathlib import Path; '
-                 'os.environ["PGPASSWORD"]=Path("/state/pg-password").read_text().strip(); '
+                 'p=Path("/state/instances/frontend/conf/pg-password"); '
+                 'os.environ["PGPASSWORD"]=p.read_text().strip(); '
                  'os.execv(sys.argv[1],sys.argv[1:])')
         client = ['python3', '-c', login, *client]
     return output(docker(config, 'control', *client))
@@ -598,6 +617,7 @@ except Exception as error:
             (directory / (role + '.conf')).write_text(
                 json.dumps(role_configuration(config, node, role, metadata_endpoint), indent=2) + '\n')
         if control:
+            os.chown(state / 'instances', config['uid'], config['uid'])
             initialize_frontend(config, node, release_path, state)
         (state / '.initialized-release').write_text(release + '\n')
         return
@@ -612,6 +632,7 @@ except Exception as error:
         for role in roles:
             instance_role = INSTANCE_ROLES[role]
             runtime = ['docker', 'run', '-d', '--name', container_name(config, role),
+                       '--log-opt', 'max-size=20m', '--log-opt', 'max-file=2',
                        '--label', 'lemo.deployment=' + identity(config), '--network', 'host',
                        '--cpuset-cpus', node['cpus'] if role == 'worker' else config['control_cpus'],
                        '--memory', str(node['container_memory_bytes'] if role == 'worker' else config['control_memory_bytes']),
@@ -626,7 +647,7 @@ except Exception as error:
                     list_catalogs(config, metadata_endpoint, 'catalog', wait=True)
                 if role == 'control':
                     command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
-                                   'start', '/state/frontend', '--frontend-pg-runtime-only-enabled'))
+                                   'start', frontend_path(config)))
             except (ValueError, OSError, subprocess.CalledProcessError):
                 if role != 'console' and console_port is not None:
                     write_console_status(config, release, manifest, 'start', node['host'], failed=True, check_name=role)
@@ -646,7 +667,7 @@ except Exception as error:
     if action == 'bind':
         if control:
             command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
-                           'bootstrap', '/state/frontend'))
+                           'bootstrap', frontend_path(config)))
             initialize_namespaces(config, metadata_endpoint,
                                   lambda *args: output(docker(config, 'control', '/release/bin/lemo', *args)))
             for schema, target in config['managed_namespaces'].items():

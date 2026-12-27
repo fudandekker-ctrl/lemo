@@ -25,7 +25,7 @@ class Worker:
         self.root = root
         self.probe = Path(executable).parent / "worker_server_fixture"
         self.root.mkdir(exist_ok=existing)
-        if existing: (self.root / 'endpoint').unlink(missing_ok=True)
+        if existing: (self.root / 'tmp/endpoint').unlink(missing_ok=True)
         self.log = (root / 'worker.log').open('a' if existing else 'w')
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('LEMO_WORKER_')}
@@ -38,7 +38,7 @@ class Worker:
     def ready(self):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            endpoint_file = self.root / 'endpoint'
+            endpoint_file = self.root / 'tmp/endpoint'
             if endpoint_file.exists():
                 self.endpoint, self.session = endpoint_file.read_text().split()
                 rpc(self.endpoint, 1, '')
@@ -98,7 +98,7 @@ class Worker:
         raise RuntimeError('task timeout: ' + key)
 
     def task_root(self, key):
-        return self.root / ('session-' + self.session) / 'tasks' / key
+        return self.root / 'tmp' / ('session-' + self.session) / 'tasks' / key
 
 
 def short_requests(worker, label):
@@ -312,18 +312,16 @@ def main():
                 worker.wait(key, 'cancelled')
         finally:
             worker.stop()
-        # Persisted resource configuration survives a new process/incarnation.
+        # A new incarnation starts from the role configuration.
         worker = Worker(executable, root / 'dynamic', '64000000', '2', existing=True)
         try:
             worker.ready()
-            state = worker.applied(5)
-            assert shlex.split(state[7]) == ['LEMO_RESOURCES', '1', 'shared', '3', '3',
-                                             '128000000', '1', '64000000', '1'], state
+            state = worker.applied(1)
+            assert not state[5] and shlex.split(state[7])[4:6] == ['2', '64000000'], state
             assert worker.session != original_session
         finally:
             worker.stop()
-        # Stop while a running task holds a drain boundary. Both in-place
-        # thread updates must resume the saved target.
+        # A pending update belongs to the process that accepted it.
         mode = 'shared'
         pending_root = root / ('pending-' + mode)
         worker = Worker(executable, pending_root, '64000000', '2', '64000000')
@@ -340,27 +338,22 @@ def main():
             state = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
             assert state[2:6] == ['1', '2', 'draining', request], state
             assert worker.call(3, key).startswith('running ')
-            saved = shlex.split((pending_root / 'resources.state').read_text())
+            session_root = pending_root / 'tmp' / ('session-' + worker.session)
+            saved = shlex.split((session_root / 'resources.state').read_text())
             assert saved[2:6] == ['1', '2', 'draining', request], saved
-            target = saved[8]
             worker.process.terminate()
             assert worker.process.wait(timeout=5) == 0, 'pending update blocked graceful shutdown'
-            saved = shlex.split((pending_root / 'resources.state').read_text())
-            assert saved[2:6] == ['1', '2', 'draining', request], saved
+            assert not session_root.exists()
+            assert not (pending_root / 'resources.state').exists()
         finally:
             worker.stop()
-        # Different environment budgets must not replace an accepted target.
         worker = Worker(executable, pending_root, '32000000', '1', '32000000', existing=True)
         try:
             worker.ready()
-            state = worker.applied(2)
+            state = worker.applied(1)
             assert worker.session != previous_session, 'restart reused incarnation'
-            assert state[3:6] == ['2', 'applied', request], state
-            assert state[7] == state[8] == target, state
-            assert state[9] == '2', state
-            # The original request now has a completed durable receipt.
-            replay = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
-            assert replay[2:6] == ['2', '2', 'applied', request], replay
+            assert state[2:6] == ['1', '1', 'applied', ''], state
+            assert state[7] == state[8] and state[9] == '1', state
             try:
                 rpc(worker.endpoint, 3, quote(previous_session) + '\n' + key)
                 raise RuntimeError('restarted Worker accepted an old incarnation')
@@ -369,9 +362,9 @@ def main():
             key = worker.submit('afterpending', 'constant')
             worker.wait(key, 'succeeded')
             record = (worker.task_root(key) / 'resources.txt').read_text()
-            assert record == ('resource_revision 2\nthreads 4\n'
-                              'memory_bytes 128000000\n'
-                              'max_temp_bytes 96000000\n'), record
+            assert record == ('resource_revision 1\nthreads 1\n'
+                              'memory_bytes 32000000\n'
+                              'max_temp_bytes 32000000\n'), record
         finally:
             worker.stop()
         worker = Worker(executable, root / 'low', '2000000', '1')

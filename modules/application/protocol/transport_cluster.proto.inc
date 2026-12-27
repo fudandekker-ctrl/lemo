@@ -1,4 +1,7 @@
+message ResultCatalogLocation { string endpoint = 1; string root_sha256 = 2; }
 service Cluster {
+  rpc ProjectFrontend(.lemo.wire.FrontendProjection) returns (.lemo.wire.FrontendProjection);
+  rpc ResultCatalog(.lemo.wire.Empty) returns (.lemo.wire.ResultCatalogLocation);
   rpc CheckShuffleOutput(.lemo.wire.ShuffleBlockIdentity) returns (.lemo.wire.ShuffleOutputStatus);
   rpc ShuffleMetadata(.lemo.wire.ShuffleMetadataRequest) returns (.lemo.wire.ShuffleMetadataPage);
   rpc DescribeNative(.lemo.wire.NativeDescribeRequest) returns (.lemo.wire.NativeDescribeResponse);

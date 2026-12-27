@@ -3,7 +3,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
-#include "service.hpp"
+#include "warehouse_fixture.hpp"
 #include "view_publication.hpp"
 #include "sqlite_write_transaction.hpp"
 #include "../src/catalog_manager.hpp"
@@ -129,7 +129,7 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     std::atomic<bool> armed{false}, publication_released{false};
     std::promise<void> entered, resume;
     auto resumed = resume.get_future().share();
-    metadata::Service service(root, [&](bool published) {
+    metadata::ServiceFixture service(root, [&](bool published) {
         if (!published && armed.exchange(false)) {
             entered.set_value();
             if (resumed.wait_for(20s) != std::future_status::ready)
@@ -255,7 +255,7 @@ void metadata_observation_before_io_contract(const fs::path &root) {
     };
     struct ObservationCancelled {};
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
@@ -344,7 +344,7 @@ void metadata_observation_before_io_contract(const fs::path &root) {
 
 void metadata_observation_write_lock_contract(const fs::path &root) {
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
@@ -420,7 +420,7 @@ void external_description_contract(const fs::path &root,const std::string &bridg
         std::ofstream(new_table/"bridge.identity")<<"new-source";
         std::ofstream(new_table/"bridge.release").close();
         if(mode==2)std::ofstream(old_table/"bridge.fail").close();
-        metadata::Service service(directory/"service",{},{},bridge);
+        metadata::ServiceFixture service(directory/"service",{},{},bridge);
         NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"service");
         service.install_rpc(server);server.start();MetadataClient client(server.endpoint());
         client.attach_catalog("outside","hudi-cow-local",old_root.string(),"attach-old");
@@ -541,7 +541,7 @@ void metadata_description_lifetime_contract(const fs::path &root) {
     for (int kind = 0; kind < 3; ++kind) {
         const auto directory = root / std::to_string(kind);
         DescriptionBarrier barrier;
-        metadata::Service service(directory, {}, [&](const auto &path) { barrier.observe(path); });
+        metadata::ServiceFixture service(directory, {}, [&](const auto &path) { barrier.observe(path); });
         NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory);
         service.install_rpc(server); server.start();
         MetadataClient client(server.endpoint());
@@ -606,7 +606,7 @@ void metadata_description_error_contract(const fs::path &root) {
         const auto directory = root / (failed_read ? "exception" : "cancel");
         DescriptionBarrier barrier;
         barrier.fail = failed_read;
-        metadata::Service service(directory, {}, [&](const auto &path) { barrier.observe(path); });
+        metadata::ServiceFixture service(directory, {}, [&](const auto &path) { barrier.observe(path); });
         NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory);
         service.install_rpc(server); server.start();
         MetadataClient client(server.endpoint());
@@ -647,7 +647,7 @@ void metadata_description_error_contract(const fs::path &root) {
 
 void metadata_description_expiration_contract(const fs::path &root) {
     DescriptionBarrier barrier;
-    metadata::Service service(root, {}, [&](const auto &path) { barrier.observe(path); });
+    metadata::ServiceFixture service(root, {}, [&](const auto &path) { barrier.observe(path); });
     NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
     service.install_rpc(server); server.start();
     MetadataClient client(server.endpoint());
@@ -690,7 +690,7 @@ void metadata_description_expiration_contract(const fs::path &root) {
 }
 void catalog_reload_rpc_contract(const fs::path &root) {
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
     service.install_rpc(server);
     server.start();
@@ -769,7 +769,7 @@ void drop_contract(const fs::path &root) {
     LogicalSchema schema{{1,"x",{LogicalTypeId::BigInt},true}};MetadataRead original,replacement;
     std::string first_location,first_uuid;
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         original=c.create(t,"drop-create-a",schema);auto info=c.describe_table_v2(t);
         first_location=info.table.location;first_uuid=info.source_identity;
@@ -821,7 +821,7 @@ void drop_contract(const fs::path &root) {
         server.stop();server.join();
     }
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         check(c.drop_table_status("drop-a").state=="waiting_readers" && fs::exists(original.metadata),"restart forgot old reader");
         c.commit_read_transaction(t,"drop-reader-a");c.commit_read_transaction(t,"drop-reader-a");
@@ -845,7 +845,7 @@ void drop_contract(const fs::path &root) {
 }
 void seal_budget_contract(const fs::path &root) {
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
     service.install_rpc(server);
     server.start();
@@ -924,7 +924,7 @@ void schema_contract(const fs::path &root) {
     LogicalSchema initial{{1,"x",{LogicalTypeId::BigInt},true}};MetadataRead before,after;
     MetadataAddColumn add;MetadataWrite old;
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         before=c.create(t,"schema-create",initial);
         auto held=c.begin_read_transaction(t,"schema-reader",0,before.table_id);
@@ -997,7 +997,7 @@ void schema_contract(const fs::path &root) {
         server.stop();server.join();
     }
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         check(c.schema_change_status(add)=="committed" && c.add_nullable_column(add).schema==after.schema,"restart lost Schema receipt");
         auto head=c.describe_table(t);
@@ -1027,7 +1027,7 @@ void sql_schema_contract(const fs::path &root) {
     q.mutable_table()->set_catalog("local");q.mutable_table()->set_ns("default");q.mutable_table()->set_name("sql_ddl");MetadataRead base;
     const auto control=[&](MetadataClient &client,const std::string &action){q.set_action(action);wire::SchemaControlResponse reply;check(reply.ParseFromString(client.schema_control(q.SerializeAsString())),"DDL control codec");return reply;};
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         base=c.create(table,"ddl-create",schema);q.set_table_id(base.table_id);
         auto prepared=control(c,"prepare");check(prepared.items_size()==1 && prepared.items(0).base().metadata()==base.metadata,"DDL prepare did not freeze base");
         auto changed=q;changed.set_mapping("other-mapping");rejects(MetadataErrorCode::Conflict,[&]{c.schema_control(changed.SerializeAsString());});
@@ -1044,7 +1044,7 @@ void sql_schema_contract(const fs::path &root) {
         server.stop();server.join();
     }
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         auto pending=control(c,"list");check(pending.items_size()==1 && pending.items(0).state()=="committed","SQL DDL identity lost after restart");
         const auto metadata=c.describe_table(table).metadata;
         check(control(c,"recover").items(0).result().metadata()==metadata && c.describe_table(table).metadata==metadata,"DDL recovery repeated Schema mutation");
@@ -1080,7 +1080,7 @@ void sql_drop_contract(const fs::path &root) {
     };
     MetadataRead base;
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         base=c.create(table,"drop-create",schema);q.set_table_id(base.table_id);
         auto prepared=control(c,"prepare");
         check(prepared.items(0).has_drop() && prepared.items(0).state()=="prepared","SQL drop admission");
@@ -1097,7 +1097,7 @@ void sql_drop_contract(const fs::path &root) {
         server.stop();server.join();
     }
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         auto replacement=c.create(table,"drop-replacement",schema);
         check(replacement.table_id!=base.table_id,"SQL drop replacement identity");
         auto pending=control(c,"list");
@@ -1155,7 +1155,7 @@ void sql_create_contract(const fs::path &root) {
     multi.mutable_create()->add_partition_fields()->set_source_id(3);
     std::string table_id;
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         c.create_namespace(table.catalog,table.ns,"create-sql-test-namespace");
         request.set_action("prepare");
@@ -1176,7 +1176,7 @@ void sql_create_contract(const fs::path &root) {
         server.stop();server.join();
     }
     {
-        metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+        metadata::ServiceFixture service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server);server.start();MetadataClient c(server.endpoint());
         auto apply=request;
         apply.mutable_create()->clear_columns();
@@ -1250,7 +1250,7 @@ MetadataFile seal_key_write(MetadataClient &c, const MetadataWrite &w, std::opti
 
 void full_overwrite_contract(const fs::path &root) {
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
     service.install_rpc(server);
     server.start();
@@ -1324,7 +1324,7 @@ void partition_overwrite_contract(const fs::path &root) {
     };
     bool lose_receipt = false;
     {
-        metadata::Service service(root, [&](bool durable) {
+        metadata::ServiceFixture service(root, [&](bool durable) {
             if (durable && lose_receipt) {
                 lose_receipt = false;
                 throw MetadataError(MetadataErrorCode::Unknown, "lost durable write acknowledgement");
@@ -1545,7 +1545,7 @@ void partition_overwrite_contract(const fs::path &root) {
     }
     sql(root, "UPDATE ice_operations SET selected='" + escaped_selection + "' WHERE operation='" + scoped_operation + "'");
     {
-        metadata::Service service(root);
+        metadata::ServiceFixture service(root);
         NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server); server.start();
         MetadataClient c(server.endpoint());
@@ -1651,7 +1651,7 @@ void partition_overwrite_contract(const fs::path &root) {
         server.stop(); server.join();
     }
     {
-        metadata::Service service(root);
+        metadata::ServiceFixture service(root);
         NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
         service.install_rpc(server); server.start();
         MetadataClient c(server.endpoint());
@@ -1702,7 +1702,7 @@ static void view_publication_contract(const fs::path &root) {
     if (configured && *configured) return;
     using namespace lemo::metadata;
     fs::create_directories(root);
-    Warehouse warehouse(fs::canonical(root), false);
+    WarehouseFixture warehouse(root);
     const auto view_location = warehouse.location() + "/view";
     const auto first = view_location + "/first.metadata.json";
     const auto second = view_location + "/second.metadata.json";
@@ -1733,7 +1733,7 @@ static void view_rpc_contract(const fs::path &root) {
     const auto configured = lemo::get_environment("LEMO_METADATA_WAREHOUSE_URI");
     if (configured && *configured) return;
     fs::create_directories(root);
-    metadata::Service service(root);
+    metadata::ServiceFixture service(root);
     NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
     service.install_rpc(server);
     server.start();
@@ -1824,7 +1824,7 @@ int main(int argc, char **argv) {
             check(rejected, "invalid name accepted");
         }
         {
-            metadata::Service service(root);
+            metadata::ServiceFixture service(root);
             NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
             service.install_rpc(server);
             server.start();
@@ -2015,7 +2015,7 @@ int main(int argc, char **argv) {
         // Historical managed=false is not an ExternalCatalog connector.
         sql(root, "UPDATE ice_catalogs SET managed=0 WHERE name='analytics'");
         {
-            metadata::Service service(root);
+            metadata::ServiceFixture service(root);
             NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
             service.install_rpc(server);
             server.start(); MetadataClient c(server.endpoint());
@@ -2038,7 +2038,7 @@ int main(int argc, char **argv) {
             server.stop(); server.join();
         }
         {
-            metadata::Service service(root / "managed-types");
+            metadata::ServiceFixture service(root / "managed-types");
             NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "managed-types");
             service.install_rpc(server);
             server.start();

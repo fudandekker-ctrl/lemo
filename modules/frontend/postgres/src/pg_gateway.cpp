@@ -1,5 +1,6 @@
 #include "lemo/common/query_partitions.h"
 #include "pg_session.hpp"
+#include "pg_projection.hpp"
 
 namespace lemo {
 namespace {
@@ -11,6 +12,36 @@ struct Context {std::vector<std::string> bindings;};
 extern "C" {
 int lemo_pg_new_identity(char *out,uint32_t capacity,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{auto id=lemo::token();lemo::require(out && id.size()<capacity,"identity buffer too small");std::memcpy(out,id.c_str(),id.size()+1);return out;})?1:0;
+}
+void *lemo_pg_projection(const char *endpoint,const char *key,const char *previous,const char *revision,
+                         const char *snapshot,LemoPgError *error) {
+    return lemo::guard(error,[&]() -> void * {
+        using Projection = lemo::wire::FrontendProjection;
+        Projection request;
+        request.set_previous(previous);
+        request.set_revision(revision);
+        if (snapshot) {
+            request.set_action(Projection::STAGE);
+            request.set_sealed_catalog(lemo::pg_detail::ProjectionEnvelope(key).seal(revision, snapshot));
+        } else if (*revision) request.set_action(Projection::PUBLISH);
+        return new lemo::RpcHandle(endpoint,[request=std::move(request),path=std::string(key)](lemo::ClusterClient &client) {
+            Projection result;
+            for (int attempt = 0; ; ++attempt) {
+                try {
+                    result = client.call<Projection>(request, &lemo::wire::Cluster::Stub::ProjectFrontend);
+                    break;
+                } catch (const lemo::NetworkError &) {
+                    // Reconnect after a Catalog restart. Never change version,
+                    // repeat the original SQL or retry a revision conflict.
+                    if (attempt >= 2) throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100 << attempt));
+                }
+            }
+            if (request.action()!=Projection::LOAD || result.revision().empty()) return std::string{};
+            return result.revision() + lemo::pg_detail::ProjectionEnvelope(path.c_str()).open(
+                result.revision(),result.sealed_catalog());
+        });
+    });
 }
 void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
     const char *origin,const char *mapping,const char *operation,const char *table_id,

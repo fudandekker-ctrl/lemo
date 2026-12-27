@@ -1,5 +1,144 @@
 #include "metadata_client_operations.hpp"
 namespace lemo {
+namespace {
+wire::ReadScopeOwner scope_owner(const ReadScopeOwner &owner) {
+    wire::ReadScopeOwner value;
+    value.set_master(owner.master);
+    value.set_generation(owner.generation);
+    return value;
+}
+template<class Reply, class Request, class Method>
+Reply journal_rpc(const Endpoint &endpoint, const Request &request, Method method) {
+    metadata_client_detail::NativeRpc rpc;
+    return metadata_client_detail::exchange<Reply>(rpc, endpoint, request, method, 5000);
+}
+}
+void MetadataClient::save_write_handoff(const MetadataWrite &write, const std::vector<MetadataFile> &files) {
+    wire::MetadataSealRequest request;
+    *request.mutable_write() = protobuf::to_wire(write);
+    for (const auto &file : files) *request.add_files() = protobuf::to_wire(file);
+    journal_rpc<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::SaveWriteHandoff);
+}
+std::optional<WriteHandoff> MetadataClient::load_write_handoff(const std::string &operation) {
+    wire::MetadataHandoffKey key;
+    key.set_operation(operation);
+    const auto record = journal_rpc<wire::MetadataSealRequest>(endpoint_, key, &wire::Metadata::Stub::LoadWriteHandoff);
+    if (!record.has_write()) return std::nullopt;
+    if (record.write().operation() != operation) throw std::runtime_error("write handoff identity mismatch");
+    WriteHandoff value{protobuf::from_wire(record.write()), {}};
+    for (const auto &file : record.files()) value.files.push_back(protobuf::from_wire(file));
+    return value;
+}
+std::optional<PendingRewrite> MetadataClient::load_pending_rewrite(const ReadScopeOwner &owner) {
+    const auto record = journal_rpc<wire::PendingRewrite>(endpoint_, scope_owner(owner),
+        &wire::Metadata::Stub::LoadPendingRewrite);
+    if (record.operation().empty()) return std::nullopt;
+    const auto &p = record.preview();
+    PendingRewrite value{record.operation(), record.source(), record.principal(),
+                         {protobuf::from_wire(p.base()), std::nullopt, {}}};
+    if (p.has_partition()) value.preview.partition = p.partition();
+    for (const auto &f : p.files()) value.preview.files.push_back({f.path(), f.bytes(), f.rows()});
+    return value;
+}
+void MetadataClient::save_pending_rewrite(const ReadScopeOwner &owner, const PendingRewrite &value) {
+    wire::PendingRewriteRequest request;
+    *request.mutable_owner() = scope_owner(owner);
+    auto &record = *request.mutable_pending();
+    record.set_operation(value.operation);
+    record.set_source(value.source);
+    record.set_principal(value.principal);
+    auto &p = *record.mutable_preview();
+    *p.mutable_base() = protobuf::to_wire(value.preview.base);
+    if (value.preview.partition) p.set_partition(*value.preview.partition);
+    for (const auto &f : value.preview.files) {
+        auto item = p.add_files();
+        item->set_path(f.path);
+        item->set_bytes(f.bytes);
+        item->set_rows(f.rows);
+    }
+    journal_rpc<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::SavePendingRewrite);
+}
+void MetadataClient::forget_pending_rewrite(const ReadScopeOwner &owner, const std::string &operation) {
+    wire::CompletedRewrite request;
+    *request.mutable_owner() = scope_owner(owner);
+    request.set_operation(operation);
+    journal_rpc<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::ForgetPendingRewrite);
+}
+std::vector<std::string> MetadataClient::claim_read_scopes(const ReadScopeOwner &owner) {
+    const auto previous = journal_rpc<wire::ReadScopeDirectory>(endpoint_, scope_owner(owner),
+        &wire::Metadata::Stub::ReadScopeGeneration);
+    wire::ClaimReadScopesRequest claim;
+    *claim.mutable_owner() = scope_owner(owner);
+    claim.set_previous(previous.generation());
+    std::vector<std::string> ids;
+    while (true) {
+        const auto records = journal_rpc<wire::ReadScopeDirectory>(endpoint_, claim, &wire::Metadata::Stub::ClaimReadScopes);
+        if (records.generation() != owner.generation || (records.more() && records.ids().empty()))
+            throw std::runtime_error("read scope claim not confirmed");
+        for (const auto &id : records.ids()) {
+            if (!ids.empty() && id <= ids.back()) throw std::runtime_error("invalid read journal ordering");
+            ids.push_back(id);
+        }
+        if (!records.more()) return ids;
+        claim.set_after(ids.back());
+    }
+}
+ReadScopeSnapshot MetadataClient::load_read_scope(const ReadScopeOwner &owner, const std::string &id) {
+    wire::ReadScopeKey key;
+    *key.mutable_owner() = scope_owner(owner);
+    key.set_id(id);
+    const auto record = journal_rpc<wire::ReadScopeSnapshot>(endpoint_, key, &wire::Metadata::Stub::LoadReadScope);
+    if (record.id() != id || !record.has_desired()) throw std::runtime_error("invalid read scope response");
+    ReadScopeSnapshot snapshot;
+    snapshot.id = id;
+    snapshot.catalog_endpoint = record.catalog_endpoint();
+    snapshot.query = record.query();
+    snapshot.desired = record.desired();
+    snapshot.local_drained = record.local_drained();
+    for (const auto &r : record.sources())
+        snapshot.sources.push_back({protobuf::from_wire(r.table()), r.transaction_id(), r.revision(), r.table_id()});
+    for (const auto &p : record.participants())
+        snapshot.participants.push_back({p.endpoint(), p.incarnation(), p.registration(), p.closed(),
+            p.worker_id(), p.root_lock_identity(), p.boot_sequence_id(), p.boot_generation()});
+    return snapshot;
+}
+void MetadataClient::save_read_scope(const ReadScopeOwner &owner, const ReadScopeSnapshot &snapshot, uint64_t sequence) {
+    wire::SaveReadScopeRequest request;
+    *request.mutable_owner() = scope_owner(owner);
+    request.set_sequence(sequence);
+    auto &record = *request.mutable_snapshot();
+    record.set_id(snapshot.id);
+    record.set_catalog_endpoint(snapshot.catalog_endpoint);
+    record.set_query(snapshot.query);
+    record.set_desired(snapshot.desired);
+    record.set_local_drained(snapshot.local_drained);
+    for (const auto &source : snapshot.sources) {
+        auto &r = *record.add_sources();
+        *r.mutable_table() = protobuf::to_wire(source.table);
+        r.set_transaction_id(source.transaction_id);
+        r.set_revision(source.revision);
+        r.set_table_id(source.table_id);
+    }
+    for (const auto &participant : snapshot.participants) {
+        auto &p = *record.add_participants();
+        p.set_endpoint(participant.endpoint);
+        p.set_incarnation(participant.incarnation);
+        p.set_registration(participant.registration);
+        p.set_closed(participant.closed);
+        p.set_worker_id(participant.worker_id);
+        p.set_root_lock_identity(participant.root_lock_identity);
+        p.set_boot_sequence_id(participant.boot_sequence_id);
+        p.set_boot_generation(participant.boot_generation);
+    }
+    journal_rpc<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::SaveReadScope);
+}
+void MetadataClient::forget_read_scope(const ReadScopeOwner &owner, const std::string &id, uint64_t sequence) {
+    wire::ReadScopeAcknowledgement request;
+    *request.mutable_key()->mutable_owner() = scope_owner(owner);
+    request.mutable_key()->set_id(id);
+    request.set_sequence(sequence);
+    journal_rpc<wire::Empty>(endpoint_, request, &wire::Metadata::Stub::ForgetReadScope);
+}
 std::string MetadataClient::lookup_write_receipt(const std::string &operation,const CancellationContext &cancelled) {
     metadata_client_detail::NativeRpc rpc;
     return metadata_client_detail::Operations<metadata_client_detail::NativeRpc>(endpoint_,rpc).lookup_write_receipt(operation,cancelled);

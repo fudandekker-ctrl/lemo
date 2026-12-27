@@ -33,9 +33,12 @@
 #include "resource_configuration.hpp"
 #include "memory_admission.hpp"
 #include "result_store.hpp"
+#include "lemo/protocol/result_journal.hpp"
 #include "lemo/common/runtime_sessions.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
@@ -109,16 +112,15 @@ uint64_t broadcast_cache_limit() {
     const auto value = lemo::get_environment("LEMO_WORKER_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
 }
-Socket lock_worker_root(const fs::path &root) {
-    fs::create_directories(root);
-    Socket lock(::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
+Socket lock_worker_root(const fs::path &root, RoleRootLease &lease) {
+    lease.acquire(root);
+    const auto dir = role_tmp(root);
+    Socket lock(::open((dir / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
     require(lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) == 0, "Worker root is already in use or cannot be locked");
     return lock;
 }
 
-// The boot discriminator and both inode identities prevent a copied root or
-// a replaced lock file from making a claim for the prior lock holder.
-std::string worker_root_lock_identity(const fs::path &root, int lock_fd, const std::string &worker_id) {
+std::string kernel_boot() {
     std::string boot;
 #if defined(__APPLE__)
     char uuid[128] = {};
@@ -128,53 +130,12 @@ std::string worker_root_lock_identity(const fs::path &root, int lock_fd, const s
 #elif defined(__linux__)
     std::ifstream("/proc/sys/kernel/random/boot_id") >> boot;
 #endif
-    struct stat directory {}, lock {};
-    if (boot.empty() || ::stat(root.c_str(),&directory) || ::fstat(lock_fd,&lock)) return {};
-    std::ostringstream identity;
-    identity << boot << ' ' << directory.st_dev << ' ' << directory.st_ino << ' '
-             << lock.st_dev << ' ' << lock.st_ino << ' ' << worker_id;
-    return fingerprint_bytes(identity.str()).sha256;
+    return boot;
 }
 struct WorkerBootRecord {
     std::string previous_incarnation, sequence_id;
     uint64_t generation;
 };
-
-WorkerBootRecord persist_worker_incarnation(const fs::path &root, const std::string &lock_identity,
-    const std::string &session) {
-    const auto path = root / "worker-incarnation";
-    WorkerBootRecord record{{}, session, 1};
-    if (fs::exists(fs::symlink_status(path))) {
-        std::istringstream in(durable_metadata::read(path));
-        std::string saved_identity, saved_session;
-        require(bool(in >> saved_identity >> saved_session) &&
-            saved_session.size() == 32 && saved_session.find_first_not_of("0123456789abcdef") == saved_session.npos,
-            "invalid Worker incarnation journal");
-        std::string sequence_id;
-        uint64_t generation = 0;
-        in >> std::ws;
-        if (!in.eof()) {
-            std::string number;
-            require(bool(in >> sequence_id >> number) && sequence_id.size() == 32 &&
-                sequence_id.find_first_not_of("0123456789abcdef") == sequence_id.npos,
-                "invalid Worker boot sequence");
-            generation = wire_text::integer(number, UINT64_MAX);
-            require(generation != 0, "invalid Worker boot generation");
-        }
-        wire_text::finish(in);
-        if (saved_identity == lock_identity && saved_session != session) {
-            record.previous_incarnation = std::move(saved_session);
-            if (generation) {
-                require(generation != UINT64_MAX, "Worker boot generation exhausted");
-                record.sequence_id = std::move(sequence_id);
-                record.generation = generation + 1;
-            }
-        }
-    }
-    durable_metadata::write(path, lock_identity + ' ' + session + ' ' + record.sequence_id + ' ' +
-        std::to_string(record.generation) + '\n');
-    return record;
-}
 
 using FetchFailure = ShuffleFetchFailure;
 class SharedFetchFailure : public ShuffleFetchFailure {
@@ -186,7 +147,7 @@ public:
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    const std::string result_root = query_result_storage_root();
+    const std::string result_root;
     const std::string result_root_sha256 = result_root.empty() ? "" : fingerprint_bytes(result_root).sha256;
     enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, FetchResult, Resources, ResultLease, BroadcastLifecycle };
     struct Request {
@@ -227,7 +188,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
         value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
-        value.result_root_sha256 = result_root_sha256;
+        value.result_root_sha256 = journal ? journal->inventory_digest(result_root) : result_root_sha256;
         value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2;value.result_archive_protocol=1; value.task_status_protocol=1; value.task_result_protocol=1;value.task_definition_protocol=1;value.broadcast_metadata_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
@@ -240,12 +201,18 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
+    RoleRootLease root_lease;
     Socket root_lock;
+    // Bound but never listening. Keep this descriptor until every execution
+    // thread and reader has exited, even after the RPC listener shuts down.
+    std::optional<Socket> process_guard;
+    RuntimeSession runtime_session;
     NetworkServer transport;
     UploadRegistrar upload_registrar;
     fs::path session_root;
     std::string session;
     std::string stable_worker_id, cluster_registration;
+    ResultJournalPtr journal;
     std::string root_lock_identity;
     WorkerBootRecord boot_record{};
     struct PendingStatus { std::string registration; TaskStatusUpdate update; };
@@ -315,37 +282,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::vector<std::thread> execution_threads;
     worker_detail::MemoryAdmission memory_admission{worker_detail::MemoryAdmission::environment_limit()};
 
-    Impl(Endpoint bind, const std::string &advertise, fs::path directory)
-        : root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root)),
-          transport(bind, advertise, root),
-          session(transport.incarnation()) {
-        {
-            const auto identity = root / "worker.id";
-            if (!fs::exists(identity)) {
-                const auto temporary = root / ("worker-id-" + session + ".tmp");
-                { std::ofstream out(temporary); out << token() << '\n'; require(bool(out), "cannot write Worker identity"); }
-                publish_local_file(temporary, identity);
-                fs::remove(temporary);
-            }
-            require(fs::is_regular_file(fs::symlink_status(identity)) && fs::file_size(identity) == 33,
-                "invalid persistent Worker identity");
-            std::ifstream in(identity); in >> stable_worker_id; in >> std::ws;
-            require(in.eof() && stable_worker_id.size() == 32 &&
-                stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
-        }
-        try {
-            auto identity = worker_root_lock_identity(root,root_lock.fd,stable_worker_id);
-            if (!identity.empty()) {
-                boot_record = persist_worker_incarnation(root,identity,session);
-                root_lock_identity = std::move(identity);
-            }
-        } catch (const std::exception &error) {
-            capture_log([&] { log_stderr("worker","runtime","WARN","root_restart_proof_unavailable",error.what()); });
-        }
-        reap_runtime_sessions(root,"session-"+session);
+    Impl(Endpoint bind, const std::string &advertise, fs::path directory, ResultJournalPtr recovery)
+        : result_root(recovery ? recovery->storage : std::string{}), root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root, root_lease)),
+          transport(bind, advertise, role_tmp(root)),
+          session(transport.incarnation()), journal(std::move(recovery)) {
+        stable_worker_id = token();
+        session_root = runtime_session.open(root, session);
         const auto input_memory = shuffle_memory_limit();
         shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(input_memory,session);
-        session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         capture_log([&]{fs::create_directories(root/"logs");});
         error_events=AsyncLogFile(root/"logs"/"worker.log",0,[](LogMessage message) {
@@ -367,14 +311,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 .field("worker_broadcast_cache_bytes", broadcast_disk);
             emit_log(std::clog, std::move(record));
         });
-        resources=std::make_unique<worker_detail::ResourceConfiguration>(root,mutex,task_ready,stopping,
+        resources=std::make_unique<worker_detail::ResourceConfiguration>(session_root,mutex,task_ready,stopping,
             worker_detail::ResourceConfiguration::Hooks{
                 [this] {return cluster_managed;},
                 [this] {return attempts.active_locked().empty();},
                 [this](const WorkerResourceConfig &config) {node->configure(config);},
                 [this](uint32_t slots) {grow_threads(slots);}},
             [] {return WorkerNode::environment_configuration();});
-        node=std::make_unique<WorkerNode>(session_root,resources->status_locked().effective);
+        node=std::make_unique<WorkerNode>(session_root, resources->status_locked().effective, session_root / "hdfs-candidates",result_root);
         if (lemo_query_trace_enabled()) capture_log([&] {
             const auto &status = resources->status_locked();
             const auto &config = status.effective;
@@ -406,7 +350,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
                 log_error(key,phase,detail,context,"artifact_key");
             },result_storage(result_root,session,[this] {return node->open_task();}));
-        results->restore_archives(root/"retained-results",stable_worker_id,result_root);
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return attempts.total_executions_locked();});
         transport.set_artifact_drained_handler([this](const std::string &key) {
@@ -1648,7 +1591,51 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
     }
 
+    void claim_worker_guard(const wire::ResultJournalOwner &old, wire::ResultJournalOwner &next) {
+        auto boot = kernel_boot();
+        require(!boot.empty(), "cannot establish Worker kernel identity");
+#if defined(__linux__)
+        struct stat net {};
+        require(::stat("/proc/self/ns/net", &net) == 0, "cannot establish Worker network namespace");
+        boot += ":" + std::to_string(net.st_dev) + ":" + std::to_string(net.st_ino);
+#endif
+        const auto domain = fingerprint_bytes(boot).sha256;
+        const bool successor = old.worker_domain() == domain;
+        if (successor)
+            require(old.guard_port() > 0 && old.guard_port() <= 65535 && old.boot_generation() < UINT64_MAX,
+                    "invalid previous Worker guard");
+        process_guard.emplace(::socket(AF_INET, SOCK_STREAM, 0));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(successor ? old.guard_port() : 0);
+        socklen_t size = sizeof(address);
+        require(process_guard->fd >= 0 &&
+                ::bind(process_guard->fd, reinterpret_cast<sockaddr *>(&address), size) == 0 &&
+                ::getsockname(process_guard->fd, reinterpret_cast<sockaddr *>(&address), &size) == 0,
+                "Worker process guard unavailable, previous instance may still be active");
+        next.set_worker_domain(domain);
+        next.set_guard_port(ntohs(address.sin_port));
+        if (successor) {
+            root_lock_identity = old.lock_identity();
+            boot_record = {old.generation(), old.sequence_id(), old.boot_generation() + 1};
+        } else {
+            root_lock_identity = fingerprint_bytes(domain + ":" + session).sha256;
+            boot_record = {{}, session, 1};
+        }
+        next.set_lock_identity(root_lock_identity);
+        next.set_sequence_id(boot_record.sequence_id);
+        next.set_boot_generation(boot_record.generation);
+    }
     void start() {
+        if (journal) {
+            transport.start([this] {
+                journal->restore(transport.endpoint().str(), session, stable_worker_id, session_root,
+                    [this](const auto &old, auto &next) { claim_worker_guard(old, next); });
+                node->restore_result_journal(journal);
+                results->restore_archives(session_root / "retained-results", stable_worker_id, result_root, journal);
+            });
+        }
         retained_reaper=std::thread([this] {
             std::map<std::pair<std::string,std::string>,std::string> maintenance_errors;
             auto memory_trace_due = std::chrono::steady_clock::now();
@@ -1716,7 +1703,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if(now>=next_mark_cleanup) {
                         attempts.reap_marks_locked(now);
                         next_mark_cleanup=now+std::chrono::seconds(10);
-                        lock.unlock();reap_runtime_sessions(root,"session-"+session);lock.lock();
+                        lock.unlock();runtime_session.sweep();lock.lock();
                     }
                     maintain("registration_cleanup","registration",[&] {reap_registration(lock);});
                     maintain("attempt_cleanup","attempts",[&] {reap_attempts(lock);});
@@ -1738,7 +1725,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
         });
         grow_threads(resources->slots_locked());
-        transport.start();
+        if (!journal) transport.start();
     }
     void grow_threads(uint32_t count) {
         for (uint32_t i = execution_threads.size(); i < count; ++i) execution_threads.emplace_back([this,i] {
@@ -1848,8 +1835,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error",worker_context(),"scope");}
     }
 };
-WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root))) {}
+WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root, ResultJournalPtr journal)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(journal))) {}
 void WorkerServer::set_upload_registrar(UploadRegistrar registrar) {
     impl_->upload_registrar=std::move(registrar);
 }

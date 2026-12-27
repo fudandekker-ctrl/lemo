@@ -7,8 +7,15 @@ import sqlite3
 import time
 from urllib.parse import unquote, urlsplit
 
-from grpc_transport import call, channel
+from grpc_transport import call, channel, message_class, method_descriptor
 from test_pg_custom_scan import packet
+
+
+def read_record(path):
+    import hashlib
+    header, checksum, data = path.read_bytes().split(b'\n', 2)
+    assert header == b'LEMO_RESULT_METADATA 1' and hashlib.sha256(data).hexdigest().encode() == checksum
+    return message_class(method_descriptor('Metadata', 'SaveReadScope').input_type).FromString(data)
 
 
 def exercise(*, root, store, fixture, workers, reader, master_endpoint,
@@ -22,19 +29,13 @@ def exercise(*, root, store, fixture, workers, reader, master_endpoint,
             time.sleep(.05)
 
     def active_scope():
-        for path in (root / 'master/metadata-reads').glob('*.read'):
-            lines = path.read_text().splitlines()[2:]
-            header = shlex.split(lines[0])
-            count = int(header[7])
-            reads = [shlex.split(line) for line in lines[1:1 + count]]
-            # The source's durable metadata identity is checked against TM below.
-            if any(read[:3] == shlex.split(table) for read in reads):
-                participants = [shlex.split(line) for line in lines[2 + count:]]
-                assert header[5:7] == ['-1', '0'] and header[4], header
-                assert len(participants) == int(lines[1 + count]) and participants
-                assert all(p[3] == '0' for p in participants), participants
-                assert len(reads) == 1, reads
-                return path, header[4], reads[0][3]
+        for path in (store / 'read-scopes').glob('*/*.read'):
+            scope = read_record(path).snapshot
+            if any([r.table.catalog, r.table.ns, r.table.name] == shlex.split(table) for r in scope.sources):
+                assert scope.desired == -1 and not scope.local_drained and scope.query
+                assert scope.participants and all(not p.closed for p in scope.participants)
+                assert len(scope.sources) == 1
+                return path, scope.query, scope.sources[0].transaction_id
         return None
 
     operation = 'gc-read-restart-expire'
@@ -92,8 +93,8 @@ def exercise(*, root, store, fixture, workers, reader, master_endpoint,
             assert read == ('active', old_metadata, old_metadata), read
             assert journal.is_file() and exists(old_data), 'unconfirmed read lost its protection'
             if job and job[0] == 'published' and item == (0,) and cursor and cursor[0] >= old_data:
-                recovered = shlex.split(journal.read_text().splitlines()[2])
-                assert recovered[4:7] == [query_id, '0', '1'], recovered
+                recovered = read_record(journal).snapshot
+                assert recovered.query == query_id and recovered.desired == 0 and recovered.local_drained
                 return job[1]
             return None
 

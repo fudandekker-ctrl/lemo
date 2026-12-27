@@ -7,7 +7,7 @@ struct Runtime::Impl {
     Service service;
     NetworkServer server;
     Impl(const Endpoint &listen, const std::filesystem::path &root)
-        : service(root), server(listen, listen.host, root) {
+        : service(root), server(listen, listen.host, root / "tmp") {
         service.install_rpc(server);
     }
 };

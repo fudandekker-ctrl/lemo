@@ -27,7 +27,6 @@ from pyiceberg.schema import Schema
 from pyiceberg.types import LongType, NestedField
 
 from spark_sql_cluster_fixture import close_cluster, start, wait_for
-from test_fixture_cleanup import cleanup_frontend
 from test_pg_custom_scan import Client, packet
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,6 +151,14 @@ def exercise(stack, binary, deps, module, metadata, mode, extensions):
             warehouse = mount = 's3://lemo-external/lake'
             connector = 'iceberg-static'
         stack.enter_context(patch.dict(os.environ, environment))
+    if mode in ('hdfs', 'hdfs-real'):
+        stack.enter_context(patch.dict(os.environ, LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
+                                      LEMO_STORAGE_HDFS_USER='fixture',
+                                      LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs',
+                                      LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='webhdfs'))
+    else:
+        from hdfs_fixture import install_warehouse
+        install_warehouse(stack, root)
     fixed = mode in ('local', 'hdfs', 'hdfs-real')
     if fixed:
         import pyarrow.parquet as pq
@@ -315,7 +322,7 @@ def exercise(stack, binary, deps, module, metadata, mode, extensions):
             assert errors and errors[0]['C'] == '08007', errors
             operation = query('SHOW lemo.session_last_write_operation')[0][0]
             assert 'operation=' + operation in errors[0]['M']
-            with sqlite3.connect(root / 'store/catalog.db') as db:
+            with sqlite3.connect(root / 'store/data/catalog.db') as db:
                 wait_for(lambda: db.execute('SELECT state FROM ice_operations WHERE operation=?',
                                             (operation,)).fetchone() == ('aborted',))
             wait_for(lambda: all(row.split()[-2:] == ['0', '0']
@@ -353,7 +360,8 @@ def exercise(stack, binary, deps, module, metadata, mode, extensions):
         if mode in ('s3', 'rest'):
             assert objects() == initial
         if mode in ('hdfs', 'hdfs-real'):
-            reads = fixture.requests[published:]
+            reads = [item for item in fixture.requests[published:]
+                     if not item[1].startswith(('/tables/', '/tables-query-results/'))]
             assert all(method == 'GET' for method, _, _ in reads)
             for directory in (lake, output):
                 readers = {user for _, path, params in reads if path.startswith('/' + directory.name + '/')
@@ -372,7 +380,7 @@ def exercise(stack, binary, deps, module, metadata, mode, extensions):
                 client.close()
             if started:
                 run(sys.executable, FRONTEND, 'stop', frontend)
-                cleanup_frontend(root, frontend, succeeded=succeeded)
+                assert not (frontend/'tmp/data').exists() and not (frontend/'tmp/modules').exists()
         finally:
             close_cluster(root, children)
             password.unlink(missing_ok=True)

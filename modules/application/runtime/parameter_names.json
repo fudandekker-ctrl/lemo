@@ -4,7 +4,6 @@
       "--advertise-host": "--master-advertise-host",
       "--frontend-role": "--master-frontend-role",
       "--metadata": "--master-metadata-endpoint",
-      "--catalog": "--master-legacy-catalog-endpoint",
       "--catalog-table": "--master-catalog-table",
       "--internal-table": "--master-internal-table",
       "--managed-namespace": "--master-managed-namespace",
@@ -68,7 +67,6 @@
       "--user": "--frontend-pg-user",
       "--password-file": "--frontend-pg-password-file",
       "--auth-local": "--frontend-pg-local-auth-method",
-      "--runtime-only": "--frontend-pg-runtime-only-enabled",
       "--schema": "--frontend-pg-binding-schema",
       "--relation": "--frontend-pg-binding-relation",
       "--source": "--frontend-pg-binding-source"
@@ -125,7 +123,6 @@
     "LEMO_AQE_TELEMETRY_DIR": "master_result_diagnostics_directory",
     "LEMO_GRPC_PYTHON": "rpc_python_module_directory",
     "LEMO_HUDI_BRIDGE": "storage_hudi_bridge_path",
-    "LEMO_STORAGE_MODE": "storage_result_mode",
     "LEMO_RESULT_ROOT": "storage_result_root_uri",
     "LEMO_S3_ENDPOINT": "storage_s3_endpoint",
     "LEMO_S3_USE_SSL": "storage_s3_ssl_enabled",

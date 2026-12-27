@@ -190,6 +190,7 @@ READ_WRITE_CASES = (
     'publication_receipt_without_manifest',
     'parallel_publication_restart',
     'hdfs_direct_io',
+    'hdfs_result_disk_replacement',
     'hdfs_upload_cancel',
     'hdfs_metadata_footer_reads',
     'hdfs_unknown_data_close',
@@ -471,21 +472,22 @@ def main():
     small_case = native_crash or overwrite_case or (typed_overwrite_case and not local_typed_overwrite) or rewrite_case or auto_rewrite_case
     if small_case:
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
-    real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery)
-    hdfs_mode = '--hdfs' in sys.argv or real_hdfs
+    simulated_unsealed = (auto_rewrite_unsealed or worker_restart_proof) and '--hdfs' in sys.argv
+    real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery and not simulated_unsealed)
+    hdfs_cases = '--hdfs' in sys.argv or real_hdfs
     # Named identity cases write only dates.* from business.input. Keep
     # the full schema for unfiltered DDL, recovery and real Hadoop runs.
     identity_only = ddl_case in IDENTITY_DDL_CASES and not (schema_recovery_only or real_hdfs)
-    # The same independent DDL cases on local storage and simulated HDFS
+    # Independent DDL cases on the shared WebHDFS fixture
     # need neither partition nor search_path fixtures. Keep orders for DROP.
     independent_ddl = ddl_case in LOCAL_DDL_INDEPENDENT_CASES and not (real_hdfs or schema_recovery_only)
     independent_create = independent_ddl and ddl_case in CREATE_TABLE_DDL_CASES
     full_ddl_setup = sql_only and not (identity_only or independent_ddl)
     bind_input_only = identity_only or local_auto_rewrite or independent_create
-    local_reads = not hdfs_mode and (
+    local_reads = not hdfs_cases and (
         read_write_case is not None or
         (shared_reads and shared_family in ('cow', 'basic:seeded', 'basic:range')))
-    simulated_hdfs_workflow = hdfs_mode and not (real_hdfs or schema_recovery_only) and (
+    simulated_hdfs_workflow = hdfs_cases and not (real_hdfs or schema_recovery_only) and (
         ddl_case is not None or read_write_case is not None or
         (shared_reads and shared_family in ('basic:empty', 'basic:seeded')))
     overlap_startup = not (master_scan or tpcds_partition) and (
@@ -494,7 +496,7 @@ def main():
         from pyiceberg.table import StaticTable
     webhdfs_read = '--webhdfs-read' in sys.argv
     if webhdfs_read:
-        assert hdfs_mode
+        assert hdfs_cases
         sys.argv.remove('--webhdfs-read')
     if scan_case in ('independent_dynamic_pruning', 'independent_pruning_cost') and real_hdfs:
         raise SystemExit('Independent dynamic pruning uses the local source fixture')
@@ -533,24 +535,23 @@ def main():
     abort_requests = []
     fixture = None
     child_env = dict(os.environ, LEMO_METADATA_IO_TRACE_ENABLED='1')
-    if hdfs_mode:
-        if real_hdfs:
-            from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
-        else:
-            from hdfs_fixture import HdfsFixture
-        fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
-        child_env.update(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
-                         LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_AUTHORITY='warehouse',
-                         LEMO_STORAGE_HDFS_USER='metadata-user')
-        if real_hdfs and not webhdfs_read:
-            child_env.pop('LEMO_STORAGE_HDFS_READ_BACKEND', None)
-            child_env['LEMO_STORAGE_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
-            scan_backend = 'libhdfspp'
-        else:
-            child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
-            child_env['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'] = 'webhdfs'
-            scan_backend = 'webhdfs'
-        print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
+    if real_hdfs:
+        from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
+    else:
+        from hdfs_fixture import HdfsFixture
+    fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case and real_hdfs else HdfsFixture(root / 'hdfs')
+    child_env.update(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
+                     LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_AUTHORITY='warehouse',
+                     LEMO_STORAGE_HDFS_USER='metadata-user')
+    if real_hdfs and not webhdfs_read:
+        child_env.pop('LEMO_STORAGE_HDFS_READ_BACKEND', None)
+        child_env['LEMO_STORAGE_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
+        scan_backend = 'libhdfspp'
+    else:
+        child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
+        child_env['LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND'] = 'webhdfs'
+        scan_backend = 'webhdfs'
+    print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
 
     def object_path(uri):
         return fixture.path(uri) if fixture else Path(uri)
@@ -561,6 +562,9 @@ def main():
         return p.stdout
 
     def start(args, label, env=None):
+        if label == 'metadata':
+            assert args[2].name == 'data'
+            args = [*args[:2], args[2].parent]
         log = (root / f'{label}-{len(children)}.log').open('w')
         logs.append(log)
         p = subprocess.Popen(list(map(str, args)), stdout=log, stderr=log, env=env)
@@ -599,13 +603,48 @@ def main():
         _, errors, _, _ = client.query(sql)
         assert errors and errors[0]['C'] == state, (sql, errors)
 
+    def write_job(operation):
+        path = root / 'master/metadata-writes' / operation
+        assert not path.exists(), 'cluster write depends on Master disk'
+        return 'catalog:' + operation
+
+    def catalog_handoff(operation):
+        from grpc_transport import message_class, method_descriptor
+        request = message_class(method_descriptor('Metadata', 'LoadWriteHandoff').input_type)
+        with channel(endpoint) as peer:
+            record = metadata_rpc(peer, 'Metadata', 'LoadWriteHandoff', request(operation=operation))
+        assert record.write.operation == operation
+        return record
+
+    def selected_paths(job):
+        return [f.path for f in catalog_handoff(job.removeprefix('catalog:')).files]
+
+    def check_scope_response_loss(peer):
+        faults['lose_scope_response'] = True
+        rows, errors, _, _ = peer.query('SELECT COUNT(*) FROM business.orders')
+        assert errors and not rows and 'unconfirmed_read' in faults
+        reads_drained()
+        with sqlite3.connect(store / 'catalog.db') as db:
+            assert db.execute('SELECT state FROM ice_read_transactions WHERE transaction_id=?',
+                              (faults['unconfirmed_read'],)).fetchone() == ('aborted',)
+
+    def read_journals():
+        local = list((root / 'master/metadata-reads').glob('*.read'))
+        assert not local, 'cluster read recovery depends on the Master disk'
+        return list((store / 'read-scopes').glob('*/*.read'))
+
+    def consumers_drained(diagnostics):
+        counts = {line.split()[0]: int(line.split()[2]) for line in diagnostics.splitlines()
+                  if line.startswith(('LEMO_QUERIES 1 ', 'LEMO_DETACHED_RESULTS 1 '))}
+        return counts['LEMO_QUERIES'] == counts['LEMO_DETACHED_RESULTS']
+
     def reads_drained(held_ids=()):
         deadline = time.monotonic() + 10
         while True:
             with sqlite3.connect(store / 'catalog.db') as db:
                 active = db.execute("SELECT count(*) FROM ice_read_transactions WHERE state='active'" +
                                     (" AND transaction_id NOT IN (" + ','.join('?' for _ in held_ids) + ")" if held_ids else ''), held_ids).fetchone()[0]
-            if active == 0 and not list((root / 'master/metadata-reads').glob('*.read')):
+            if active == 0 and not read_journals():
                 return
             assert time.monotonic() < deadline, ('execution read scopes did not drain', active)
             time.sleep(.05)
@@ -637,7 +676,7 @@ def main():
             assert sql_only and not master_scan and not schema_recovery_only
         elif shared_family == 'cow' or shared_family.startswith('basic:'):
             assert not master_scan and not sql_only
-            assert shared_family != 'cow' or not hdfs_mode
+            assert shared_family != 'cow' or not hdfs_cases
         else:
             assert master_scan and not benchmark_source and not tpcds_nightly and not sql_only
             assert partition_key_operations == shared_family.startswith('keys:')
@@ -661,7 +700,7 @@ def main():
                               for address, incarnation in shared_workers]
                 with sqlite3.connect(store/'catalog.db') as db:
                     pins = db.execute('SELECT count(*) FROM ice_reads WHERE released=0').fetchone()[0]
-                if pins == 0 and 'LEMO_QUERIES 1 0' in diagnostic and all(running == queued == 0 for _, running, queued in capacities):
+                if pins == 0 and consumers_drained(diagnostic) and all(running == queued == 0 for _, running, queued in capacities):
                     return
                 assert time.monotonic() < deadline, (pins, diagnostic, capacities)
                 time.sleep(.02)
@@ -762,6 +801,8 @@ def main():
                 check_create_rejections(case, query, peer, failed, table, catalog_rows, prepared=True)
             elif shared_family == 'basic:range' or (shared_family == 'basic:seeded' and case in (
                     'read_execution_abort', 'read_begin_response_loss', 'read_end_response_loss')):
+                if case == 'read_begin_response_loss':
+                    check_scope_response_loss(peer)
                 check_read_fault_case(case, client=peer, query=query, reads_drained=reads_drained,
                                       store=store, faults=faults, expected=bag, master_log=current_master_log(),
                                       workers=workers, master_endpoint=master_ep)
@@ -833,12 +874,14 @@ def main():
         nonlocal client, pg_started
         if action in ('stop', 'crash'):
             if action == 'crash':
-                install = Path(json.loads((frontend / 'frontend.json').read_text())['install'])
-                run([install / 'bin/pg_ctl', '-D', frontend / 'data', '-m', 'immediate', '-w', 'stop'])
+                config_path = frontend / 'conf/frontend.json'
+                install = Path(json.loads(config_path.read_text())['install'])
+                run([install / 'bin/pg_ctl', '-D', frontend / 'tmp/data', '-m', 'immediate', '-w', 'stop'])
             else:
                 run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
             pg_started = False
             client.socket.close()
+            client = None
             return None
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend]);pg_started = True
         client = new_ddl_client()
@@ -871,7 +914,7 @@ def main():
                                   admission_runner=shared_admission_runner if os.environ.get("LEMO_DDL_ADMISSION_FD") else None)
 
     try:
-        if hdfs_mode and not overlap_startup:
+        if not overlap_startup:
             configure_hdfs_oracle(fixture)
         if tpcds_nightly:
             from tpcds_managed_nightly import execute_nightly, execute_pruning_suite, prepare_nightly, prepare_pruning_suite
@@ -893,8 +936,9 @@ def main():
                 experiment = prepare(root)
             faults['tpcds_reads'] = []
         if fixture:
+            store = store / 'data'
             wrong = dict(child_env, LEMO_STORAGE_HDFS_AUTHORITY='wrong-authority')
-            result = subprocess.run([str(metadata), '127.0.0.1:0', str(store)], env=wrong, capture_output=True, timeout=20)
+            result = subprocess.run([str(metadata), '127.0.0.1:0', str(store.parent)], env=wrong, capture_output=True, timeout=20)
             assert result.returncode != 0, 'invalid first-boot HDFS configuration accepted'
             # Correcting an unsuccessful first boot must work in the same ROOT.
         timings.switch('metadata_start')
@@ -938,6 +982,16 @@ def main():
 
         def handle(request, context, connection):
             nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin, worker_proof_write
+            if (request.service == 'Metadata' and request.method == 'ProjectFrontend'
+                    and request.message.projection.action == request.message.projection.PUBLISH and faults.get('publish_gate')):
+                assert faults['publish_gate'][1].wait(5), 'test did not release publication'
+            if request.service == 'Metadata' and request.method == 'LoadResultJournal' and faults.get('hold_restore'):
+                entered, released = faults['hold_restore']
+                entered.set()
+                assert released.wait(10), 'result restore gate timed out'
+            if (request.service == 'Metadata' and request.method == 'ProjectFrontend'
+                    and request.message.projection.action == request.message.projection.STAGE and faults.get('stage_offline')):
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'Catalog unavailable before PG commit')
             # Bootstrap and immutable fixture reads use the real service without
             # consuming faults aimed at the table under test.
             table = getattr(request.message, 'table', None)
@@ -1018,6 +1072,9 @@ def main():
             try:
                 reply = forward(connection, request, timeout=30)
             except grpc.RpcError as error:
+                if (request.service == 'Metadata' and request.method == 'ProjectFrontend'
+                        and 'PG projection not published' in error.details() and faults.get('publish_gate')):
+                    faults['publish_gate'][0].set()
                 if (local_rewrite_recovery and discovery and request.message.catalog == 'local'
                         and request.message.ns == 'missing_namespace' and error.code() == grpc.StatusCode.NOT_FOUND):
                     missing_namespace_seen.set()
@@ -1028,6 +1085,14 @@ def main():
                                        'operation': operation, 'replay': replay,
                                        'http_request_begin': request_begin,
                                        'http_request_end': len(fixture.requests) if fixture else 0})
+            if (request.service == 'Metadata' and request.method == 'ProjectFrontend'
+                    and request.message.projection.action == request.message.projection.PUBLISH
+                    and faults.pop('lose_projection_publish', False)):
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost PG publish receipt')
+            if (request.service == 'Metadata' and request.method == 'SaveReadScope'
+                    and faults.pop('lose_scope_response', False)):
+                faults['unconfirmed_read'] = request.message.snapshot.sources[0].transaction_id
+                context.abort(grpc.StatusCode.UNAVAILABLE, 'lost initial read scope response')
             if (auto_commit and request.service == 'Metadata' and request.method == 'ResumeRewriteOperation'
                     and request.message.operation == auto_commit.operation and reply.state == 'committed'):
                 resume_published.set()
@@ -1152,7 +1217,7 @@ def main():
             coordinator_args += ['--master-worker-lease-ms', '2000']
         if overwrite_case:
             coordinator_args += ['--master-frontend-role', 'overwrite_insert_only']
-        if not hdfs_mode and not sql_only:
+        if not hdfs_cases and not sql_only:
             coordinator_args += ['--master-frontend-role', 'basic_cow_writer']
         if full_ddl_setup or independent_create:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
@@ -1280,8 +1345,7 @@ def main():
                 initialized = executor.submit(initialize_frontend)
                 start_workers()
                 from pyiceberg.table import StaticTable
-                if hdfs_mode:
-                    configure_hdfs_oracle(fixture)
+                configure_hdfs_oracle(fixture)
                 initialized.result()
         else:
             start_workers()
@@ -1611,7 +1675,12 @@ def main():
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
             other_partition_insert = insert + 'user_id = 2'
             insert += 'user_id IS NULL' if use_default_auto_budget else 'user_id = 1'
-            journal = root / 'master/auto-rewrite.pending'
+            journal = store / 'read-scopes' / hashlib.sha256(master_ep.encode()).hexdigest() / 'auto-rewrite.pending'
+
+            def pending_operation():
+                from grpc_transport import message_class, method_descriptor
+                cls = message_class(method_descriptor('Metadata', 'LoadPendingRewrite').output_type)
+                return cls.FromString(journal.read_bytes().split(b'\n', 2)[2]).operation
 
             def current():
                 return location('native_crash')
@@ -1643,7 +1712,7 @@ def main():
                     return values['id'], values['incarnation']
 
                 def lock_is_held(directory):
-                    with (directory / 'worker.lock').open('rb') as lock:
+                    with (directory / 'tmp/worker.lock').open('rb') as lock:
                         try:
                             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
@@ -1684,14 +1753,19 @@ def main():
                 assert len(original_inventory.root_lock_identity) == 64 and not original_inventory.previous_incarnation
                 assert len(original_inventory.boot_sequence_id) == 32 and original_inventory.boot_generation == 1
                 root_identity = file_identity(worker_root)
-                lock_identity = file_identity(worker_root / 'worker.lock')
-                assert (worker_root / 'worker.id').read_text().strip() == old_id and lock_is_held(worker_root)
+                lock_identity = file_identity(worker_root / 'tmp/worker.lock')
+                assert not (worker_root / 'worker.id').exists() and lock_is_held(worker_root)
+                from grpc_transport import message_class, method_descriptor
+                owner_cls = message_class(method_descriptor('Metadata', 'ResultJournalStatus').input_type)
+                ledger, = (store / 'result-journals').glob('worker-*/owner')
+                owner = owner_cls.FromString(ledger.read_bytes().split(b'\n', 2)[2])
+                assert owner.worker_id == old_id and owner.guard_port and owner.boot_generation == 1
                 fixture.pause_create_path_fragment = '/auto-rewrite-'
                 fixture.pause_create = True
                 try:
                     query(insert)
                     base = current()
-                    assert fixture.create_entered.wait(30), 'old Worker did not reach real HDFS CREATE'
+                    assert fixture.create_entered.wait(30), 'old Worker did not reach HDFS CREATE'
                     write = worker_proof_write
                     assert write and operations() == [(write.operation, 'preparing')]
                     master.kill()
@@ -1707,14 +1781,23 @@ def main():
                 master, restarted_ep = start(restart_args, 'coordinator', coordinator_env)
                 assert restarted_ep == master_ep
 
+                # An exclusive service address alone cannot prove that the
+                # stopped process drained all its local execution threads.
+                with socket.socket() as blocked:
+                    blocked.bind(('127.0.0.1', owner.guard_port))
+                    refused = subprocess.run([str(binary), 'worker', master_ep, worker_endpoint,
+                                              str(root / 'blocked-worker')], env=worker_env,
+                                             capture_output=True, text=True, timeout=15)
+                    assert refused.returncode and 'Worker process guard unavailable' in refused.stderr, refused
+                    assert operations() == [(write.operation, 'preparing')]
+
+                # A stale local identity must not override the Catalog at a new endpoint.
                 other_root = root / 'different-worker-root'
                 other_root.mkdir()
-                for name in ('worker.id', 'worker-incarnation'):
-                    shutil.copyfile(worker_root / name, other_root / name)
-                other_worker, other_endpoint, (other_id, other_incarnation) = restart_worker(other_root, worker_endpoint)
-                assert other_endpoint == worker_endpoint
-                assert other_id == old_id and other_incarnation != old_incarnation
-                other_inventory = inventory(other_endpoint,other_incarnation)
+                (other_root / 'worker.id').write_text(old_id + '\n')
+                other_worker, other_endpoint, (other_id, other_incarnation) = restart_worker(other_root, '127.0.0.1:0')
+                assert other_endpoint != worker_endpoint and other_id != old_id and other_incarnation != old_incarnation
+                other_inventory = inventory(other_endpoint, other_incarnation)
                 assert len(other_inventory.root_lock_identity) == 64
                 assert other_inventory.root_lock_identity != original_inventory.root_lock_identity
                 assert not other_inventory.previous_incarnation
@@ -1726,32 +1809,38 @@ def main():
                 assert operations() == [(write.operation, 'preparing')] and current() == base
                 other_worker.terminate()
                 other_worker.wait(timeout=10)
-                # The same stable ID can move endpoints once the copied root's lease expires.
                 time.sleep(3)
 
-                # B persists a boot generation but cannot register: this address has no Cluster RPC server.
-                with socket.socket() as blocked:
-                    blocked.bind(('127.0.0.1', 0))
-                    blocked.listen()
-                    unreachable = f'127.0.0.1:{blocked.getsockname()[1]}'
-                    middle, middle_endpoint = start([binary, 'worker', unreachable, '127.0.0.1:0',
-                                                      worker_root, '--worker-heartbeat-interval-ms', '500'], 'worker', worker_env)
+                # B claims a guard but cannot register with the Master.
+                def deny_registration(request, context, connection):
+                    if request.service == 'Cluster' and request.method == 'ResultCatalog':
+                        return forward(connection, request)
+                    context.abort(grpc.StatusCode.UNAVAILABLE, 'registration blocked')
+                isolated = ProxyServer(master_ep, deny_registration)
+                isolated.start()
+                try:
+                    middle_root = root / 'middle-worker'
+                    middle, middle_endpoint = start([binary, 'worker', isolated.endpoint, worker_endpoint,
+                                                    middle_root, '--worker-heartbeat-interval-ms', '500'], 'worker', worker_env)
                     middle_id, middle_incarnation = identity(logs[-1])
                     middle_inventory = inventory(middle_endpoint, middle_incarnation)
-                    assert middle_id == old_id and lock_is_held(worker_root)
+                    assert middle_id == old_id and lock_is_held(middle_root)
                     assert middle_inventory.root_lock_identity == original_inventory.root_lock_identity
                     assert middle_inventory.previous_incarnation == old_incarnation
                     assert middle_inventory.boot_sequence_id == original_inventory.boot_sequence_id
                     assert middle_inventory.boot_generation == original_inventory.boot_generation + 1
                     middle.kill()
                     middle.wait(timeout=10)
-                assert not lock_is_held(worker_root)
-
-                successor, next_endpoint, (next_id, next_incarnation) = restart_worker(worker_root, '127.0.0.1:0')
-                assert next_endpoint != worker_endpoint
+                finally:
+                    isolated.close()
+                assert not lock_is_held(middle_root)
+                assert operations() == [(write.operation, 'preparing')]
+                fresh = root / 'fresh-worker'
+                successor, next_endpoint, (next_id, next_incarnation) = restart_worker(fresh, worker_endpoint)
+                assert next_endpoint == worker_endpoint
                 assert successor.poll() is None and next_id == old_id and next_incarnation != old_incarnation
-                assert file_identity(worker_root) == root_identity
-                assert file_identity(worker_root / 'worker.lock') == lock_identity and lock_is_held(worker_root)
+                assert file_identity(fresh) != root_identity
+                assert file_identity(fresh / 'tmp/worker.lock') != lock_identity and lock_is_held(fresh)
                 successor_inventory = inventory(next_endpoint,next_incarnation)
                 assert successor_inventory.root_lock_identity == original_inventory.root_lock_identity
                 assert successor_inventory.previous_incarnation == middle_incarnation
@@ -1774,12 +1863,12 @@ def main():
                 time.sleep(3)
                 assert current() == committed and operations() == records
                 (root / 'result.json').write_text(json.dumps(dict(
-                    status='passed', same_root_lock_proof=True, stable_worker_id=old_id,
+                    status='passed', fresh_disk_guard_proof=True, stable_worker_id=old_id,
                     original_incarnation=old_incarnation, intermediate_incarnation=middle_incarnation,
                     successor_incarnation=next_incarnation,
                     boot_generations=[original_inventory.boot_generation, middle_inventory.boot_generation,
                                       successor_inventory.boot_generation],
-                    different_root_cannot_confirm=True, registry_consumes_proof=True,
+                    different_endpoint_cannot_confirm=True, registry_consumes_proof=True,
                     adjudication_initiated_by='automatic scheduler', original_operation=write.operation,
                     replacement_operation=records[-1][0], single_publication=True, rows_preserved=True,
                     old_files=3, new_files=1),indent=2))
@@ -1790,7 +1879,7 @@ def main():
 
                 def pending_operation_is_original():
                     try:
-                        return operation in journal.read_text()
+                        return operation == pending_operation()
                     except FileNotFoundError:
                         return False
 
@@ -1806,8 +1895,8 @@ def main():
                     query(insert)
                     base = current()
                     assert begin_entered.wait(30), 'automatic operation did not reach the Begin recovery gate'
-                    operation = re.search(r'"(auto-rewrite-[a-f0-9]{32})"', journal.read_text())[1]
-                    handoff = root / 'master/metadata-writes' / operation / 'metadata-write.txt'
+                    operation = pending_operation()
+                    handoff = store / 'write-handoffs' / (operation + '.pb')
                     assert handoff.exists() == auto_before_begin
                     if auto_before_begin:
                         assert held_begin.message.operation == operation
@@ -1863,13 +1952,21 @@ def main():
                 try:
                     query(insert)
                     base = current()
-                    assert fixture.create_entered.wait(30), 'automatic Worker did not reach real HDFS CREATE'
+                    assert fixture.create_entered.wait(30), 'automatic Worker did not reach HDFS CREATE'
                     assert len(operations()) == 1 and operations()[0][1] == 'preparing'
                     operation = operations()[0][0]
-                    old_pending = journal.read_bytes()
                     worker.send_signal(signal.SIGSTOP)
                     master.kill()
                     master.wait(timeout=10)
+                    if simulated_unsealed:
+                        (root / 'master').rename(root / 'retired-unsealed-master')
+                        from grpc_transport import message_class, method_descriptor
+                        cls = message_class(method_descriptor('Metadata', 'LoadPendingRewrite').output_type)
+                        record = cls.FromString(journal.read_bytes().split(b'\n', 2)[2])
+                        record.preview.files.sort(key=lambda f: f.path, reverse=True)
+                        data = record.SerializeToString()
+                        journal.write_bytes(b'LEMO_RESULT_METADATA 1\n' + hashlib.sha256(data).hexdigest().encode() + b'\n' + data)
+                    old_pending = journal.read_bytes()
                     restart_args = list(coordinator_args)
                     restart_args[2] = master_ep
                     master, restarted_ep = start(restart_args, 'coordinator', coordinator_env)
@@ -1918,11 +2015,7 @@ def main():
             try:
                 assert auto_entered.wait(commit_budget), 'automatic rewrite did not reach commit'
                 assert journal.exists() and auto_commit.base_metadata == base
-                if local_rewrite_recovery:
-                    header, digest, payload = journal.read_bytes().split(b'\n', 2)
-                    assert header == b'LEMO_RESULT_METADATA 1' and digest == hashlib.sha256(payload).hexdigest().encode()
-                    source, _, operation = shlex.split(payload.split(b'\n', 1)[0].decode())
-                    assert source == 'managed:auto:native_crash' and operation == auto_commit.operation
+                assert pending_operation() == auto_commit.operation
                 assert set(auto_commit.rewrite_files) == files_at(base) - unrelated and len(auto_commit.rewrite_files) == 3
                 with channel(endpoint) as peer:
                     assert state(peer).state == 'ready'
@@ -1945,8 +2038,10 @@ def main():
                 options = ['--master-auto-rewrite-enabled', 'off']
                 if local_rewrite_recovery:
                     options += ['--master-auto-rewrite-mode', 'embedded']
+                coordinator_args[2] = master_ep
+                (root / 'master').rename(root / 'retired-rewrite-master')
                 master, restarted_master_ep = start(coordinator_args + options, 'coordinator', coordinator_env)
-                assert restarted_master_ep != master_ep
+                assert (restarted_master_ep == master_ep)
                 try:
                     assert resume_published.wait(35), 'restart did not publish the original rewrite'
                     assert state(peer).state == 'committed' and journal.exists()
@@ -1955,7 +2050,7 @@ def main():
                 finally:
                     resume_release.set()
                 master, final_master_ep = start(coordinator_args + ['--master-auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
-                assert final_master_ep != restarted_master_ep
+                assert (final_master_ep == restarted_master_ep)
                 deadline = time.monotonic() + 40
                 while True:
                     receipt = state(peer)
@@ -2154,8 +2249,10 @@ def main():
                 stale = subprocess.run(list(map(str, stale_args)), capture_output=True, text=True, timeout=45)
                 assert stale.returncode != 0 and '40001' in stale.stderr and 'no longer live' in stale.stderr, stale
                 assert head() == after_update
-                stale_job = root / 'master/metadata-writes/compact-stale-preview'
-                assert not (stale_job / 'metadata-selected.txt').exists()
+                with channel(endpoint) as peer:
+                    from grpc_transport import message_class, method_descriptor
+                    key = message_class(method_descriptor('Metadata', 'LoadWriteHandoff').input_type)
+                    assert not metadata_rpc(peer, 'Metadata', 'LoadWriteHandoff', key(operation='compact-stale-preview')).files
                 for operation in ('compact-replaced-input', 'compact-stale-preview'):
                     status = operation_state(operation)
                     assert status.state == 'conflict' and status.conflict, status
@@ -2185,7 +2282,7 @@ def main():
             with channel(recovered_endpoint) as restarted:
                 replay = metadata_rpc(restarted, 'Metadata', 'CommitWrite', request, timeout=20)
             assert replay == receipt and replay.metadata == committed and head() == after_update
-            journal = root / 'master/metadata-writes' / request.operation
+            journal = write_job(request.operation)
             assert run([binary, 'metadata-resume-job', recovered_endpoint, journal]).strip() == 'committed metadata=' + committed
             assert head() == after_update
             if partition_rewrite:
@@ -2355,7 +2452,7 @@ def main():
                 query(overwrite('(1),(2)', 'user_id=1'))
                 assert faults['lost'] and keys() == [1]
                 committed = location('native_crash')
-                journal = root / 'master/metadata-writes' / overwrite_commit.operation
+                journal = write_job(overwrite_commit.operation)
                 assert 'committed metadata=' in run([binary, 'metadata-resume-job', endpoint, journal])
                 assert location('native_crash') == committed
                 query(overwrite('(1)', 'false'))
@@ -2793,7 +2890,7 @@ def main():
                 assert query('SELECT COUNT(*),COUNT(empty_note) FROM business.orders') == [['0', '0']]
                 # Local recovery has its own registered workflow. HDFS and the
                 # unfiltered workflow still exercise the entire fault sequence.
-                if ddl_case == 'optional_column_schema_change' and not hdfs_mode and not schema_recovery_only:
+                if ddl_case == 'optional_column_schema_change' and not hdfs_cases and not schema_recovery_only:
                     from metadata_schema_cases import check_optional_column_values
                     check_optional_column_values(query, client, location, reads_drained, root)
                 else:
@@ -2839,8 +2936,16 @@ def main():
         loser_path = None
         if losing_attempt:
             faults['lose_closed_attempt'] = True
+        if read_write_case == 'hdfs_result_disk_replacement':
+            write_id = 'a104725958554e2cb6315acc2f5d280d'
+            query(f"SET lemo.query_write_operation_id = '{write_id}'")
         query(insert)
         assert client.tags == ['INSERT 0 3'] and oracle() == bag
+        if read_write_case == 'hdfs_result_disk_replacement':
+            query('RESET lemo.query_write_operation_id')
+            lookup = f"SELECT pg_catalog.lemo_write_receipt('{write_id}')"
+            inserted = query(lookup)
+            assert json.loads(inserted[0][0])['state'] == 'committed'
         assert_native_table_handoff(root / 'master')
         if losing_attempt:
             loser = faults.pop('closed_loser')
@@ -2932,14 +3037,9 @@ def main():
             expected += bag
             assert faults['lost'] and client.tags == ['INSERT 0 3'] and oracle() == expected
             op = query('SHOW lemo.session_last_write_operation')[0][0]
-            journal = root / 'master/metadata-writes' / op
-            assert (journal / 'metadata-write.txt').is_file() and (journal / 'metadata-selected.txt').is_file()
-            # Publication receipt remains sufficient after query-owned files are removed.
-            records = shlex.split((journal / 'metadata-selected.txt').read_text())
-            count = int(records[0])
-            assert len(records) == 1 + count * 8
-            for offset in range(1, len(records), 8):
-                assert object_path(records[offset + 4]).is_file(), 'closed candidate is not durable'
+            journal = write_job(op)
+            paths = selected_paths(journal)
+            assert paths and all(object_path(path).is_file() for path in paths), 'closed candidate is not durable'
             assert not list((root / 'master/metadata-writes').rglob('*.parquet')), 'Master staged table payload'
             assert not list((root / 'master').glob('**/final-input/**/*.parquet')), 'Master downloaded table payload'
             before = location()
@@ -2998,6 +3098,32 @@ def main():
             if read_write_case is not None:
                 return
         if not real_hdfs and read_write_case in (None, 'publication_receipt_without_manifest'):
+            handoff = store/'write-handoffs'/(op+'.pb')
+            saved = catalog_handoff(op)
+            assert saved.files and handoff.is_file()
+            service.kill()
+            service.wait(timeout=10)
+            os.utime(handoff, (1, 1))
+            proxy.connection.close()
+            service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+            # Drop the test proxy's subchannel for the killed service.
+            proxy.connection = grpc.insecure_channel(endpoint, options=(*OPTIONS, ('grpc.use_local_subchannel_pool', 1)))
+            deadline = time.monotonic()+10
+            while handoff.exists():
+                assert time.monotonic()<deadline, 'terminal handoff not collected'
+                time.sleep(.05)
+            compacted = catalog_handoff(op)
+            assert compacted.write == saved.write and not compacted.files
+            with channel(endpoint) as peer:
+                metadata_rpc(peer,'Metadata','SaveWriteHandoff',saved)
+                assert not handoff.exists(), 'late request recreated a terminal handoff'
+                saved.files[0].path += '.changed'
+                try:
+                    metadata_rpc(peer,'Metadata','SaveWriteHandoff',saved)
+                except grpc.RpcError as error:
+                    assert 'compacted write handoff changed' in error.details(), error
+                else:
+                    raise AssertionError('compacted selection was mutable')
             # Receipt confirmation must not read an unrelated manifest list.
             # Restore the owned fixture bytes before doing a real table read.
             current_md = json.loads(object_path(before).read_text())
@@ -3027,28 +3153,44 @@ def main():
                 faults['fail'] = None
             assert faults['fail'] is None and location() == before
             op = query('SHOW lemo.session_last_write_operation')[0][0]
-            pending = root / 'master/metadata-writes' / op
+            pending = write_job(op)
             deadline = time.monotonic() + 10
-            while 'LEMO_QUERIES 1 0' not in rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics'):
+            while not consumers_drained(rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics')):
                 assert time.monotonic() < deadline, 'failed Query was not released'
                 time.sleep(.02)
+            if read_write_case is not None:
+                reads_drained()
+                master.kill()
+                master.wait(timeout=10)
+                (root / 'master').rename(root / 'retired-write-master')
+                handoff = store/'write-handoffs'/(op+'.pb')
+                service.kill()
+                service.wait(timeout=10)
+                os.utime(handoff, (1, 1))
+                proxy.connection.close()
+                service, _ = start([metadata, endpoint, store], 'metadata', child_env)
+                # Drop the test proxy's subchannel for the killed service.
+                proxy.connection = grpc.insecure_channel(endpoint, options=(*OPTIONS, ('grpc.use_local_subchannel_pool', 1)))
+                assert handoff.exists(), 'expired age alone removed an unresolved operation'
+                coordinator_args[2] = master_ep
+                master, _ = start(coordinator_args, 'coordinator', coordinator_env)
             if method == 'BeginWrite':
-                assert not (pending / 'metadata-selected.txt').exists(), 'tasks ran before durable begin'
+                assert not catalog_handoff(op).files, 'tasks ran before durable begin'
                 result = subprocess.run([str(binary), 'metadata-resume-job', endpoint, str(pending)], capture_output=True, timeout=40)
                 assert result.returncode != 0, 'resume recomputed missing selection'
                 # The rejected begin did not create a server-side operation.
-                run([binary, 'metadata-rpc', endpoint, 'begin ' + (pending / 'metadata-write.txt').read_text()])
+                with channel(endpoint) as peer:
+                    metadata_rpc(peer, 'Metadata', 'BeginWrite', catalog_handoff(op).write)
                 run([binary, 'metadata-abort-job', endpoint, pending])
                 continue
-            selected = shlex.split((pending / 'metadata-selected.txt').read_text())
-            for offset in range(1, len(selected), 8):
-                assert object_path(selected[offset + 4]).is_file(), 'candidate depends on released Query'
-            reuse = hdfs_mode and child_env.get('LEMO_METADATA_VALIDATION_REUSE_ENABLED') != '0'
+            selected = selected_paths(pending)
+            assert selected and all(object_path(path).is_file() for path in selected), 'candidate depends on released Query'
+            reuse = child_env.get('LEMO_METADATA_VALIDATION_REUSE_ENABLED') != '0'
             if method == 'CommitWrite' and reuse:
                 # Ready survives service restart; damaged proof and changed immutable
                 # objects must reject before any table-head publication.
                 records = list((store / 'validated-writes').glob('*.txt'))
-                proof = next(p for p in records if shlex.split(p.read_text().splitlines()[1])[0] == selected[5])
+                proof = next(p for p in records if shlex.split(p.read_text().splitlines()[1])[0] == selected[0])
                 artifact = proof.parent / shlex.split(proof.read_text().splitlines()[0])[3]
                 original = artifact.read_bytes()
                 artifact.chmod(0o600)
@@ -3058,7 +3200,7 @@ def main():
                 artifact.write_bytes(original)
                 artifact.chmod(0o444)
                 if not real_hdfs:
-                    candidate = object_path(selected[5])
+                    candidate = object_path(selected[0])
                     stat = candidate.stat()
                     os.utime(candidate, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
                     result = subprocess.run([str(binary), 'metadata-resume-job', endpoint, str(pending)], capture_output=True, timeout=40)
@@ -3163,6 +3305,178 @@ def main():
             if read_write_case == 'repeat_portal_execute':
                 return
         rewrite = None
+        if fixture and read_write_case == 'hdfs_result_disk_replacement':
+            import pyarrow.parquet as parquet
+            faults['stage_offline'] = True
+            _, errors, _, _ = client.query('CREATE ROLE not_committed')
+            assert errors and 'Catalog unavailable before PG commit' in errors[0]['M'], errors
+            faults['stage_offline'] = False
+            faults['lose_projection_publish'] = True
+            query("SET DateStyle='SQL, DMY'")
+            query("CREATE ROLE ddl_owner LOGIN VALID UNTIL '2037-01-31 12:00:00+00'")
+            expiry = query("SELECT extract(epoch FROM rolvaliduntil) FROM pg_roles WHERE rolname='ddl_owner'")
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.lemo_write_receipt(text) FROM PUBLIC')
+            query('CREATE VIEW business.v_first AS SELECT user_id FROM business.orders')
+            query('CREATE VIEW business.v_base AS SELECT user_id FROM business.orders')
+            query('CREATE OR REPLACE VIEW business.v_first AS SELECT user_id FROM business.v_base')
+            _, cycle_errors, _, _ = client.query('CREATE OR REPLACE VIEW business.v_first AS SELECT user_id FROM business.v_first')
+            assert cycle_errors and cycle_errors[0]['C']=='0A000' and 'cyclic view' in cycle_errors[0]['M'], cycle_errors
+            assert 'lose_projection_publish' not in faults
+            query('CREATE ROLE warehouse_readers')
+            query('GRANT warehouse_readers TO ddl_owner')
+            query('GRANT USAGE ON SCHEMA business TO warehouse_readers')
+            query('GRANT SELECT ON business.orders TO warehouse_readers')
+            query('REVOKE SELECT ON business.orders FROM warehouse_readers')
+            query('CREATE ROLE grantor_role')
+            query('GRANT USAGE ON SCHEMA business TO grantor_role')
+            query('GRANT SELECT ON business.orders TO grantor_role WITH GRANT OPTION')
+            query('SET ROLE grantor_role')
+            query('GRANT SELECT(user_id) ON business.orders TO warehouse_readers')
+            query('RESET ROLE')
+            query('REVOKE USAGE ON SCHEMA business FROM grantor_role')
+            query('ALTER DEFAULT PRIVILEGES IN SCHEMA business GRANT SELECT ON TABLES TO warehouse_readers')
+            query('BEGIN')
+            query('CREATE ROLE rolled_back')
+            query('ROLLBACK')
+            blocked, resume = faults['publish_gate'] = Event(), Event()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                alteration = executor.submit(query,'ALTER TABLE business.orders ADD COLUMN replacement_note text')
+                try:
+                    assert blocked.wait(4), 'background DDL acknowledgment did not check Catalog visibility'
+                    with sqlite3.connect(store/'catalog.db') as db:
+                        assert db.execute('SELECT count(*) FROM ice_schema_clients WHERE acknowledged=0').fetchone()[0]
+                finally:
+                    resume.set()
+                alteration.result()
+            del faults['publish_gate']
+            receipts = query('SELECT pg_catalog.lemo_ddl_status()')
+            assert json.loads(receipts[0][0])[0]['outcome'] == 'applied'
+            assert (store/'frontend/current').is_file()
+            journals = store / 'result-journals'
+            prior = set(journals.glob('master-*/q-*.pb'))
+            query('SET lemo.query_partitions=3')
+            rows = query('SELECT user_id,amount FROM business.orders')
+            assert Counter((None if key is None else int(key), None if amount is None else Decimal(amount))
+                           for key, amount in rows) == expected
+            reads_drained()
+            history, = set(journals.glob('master-*/q-*.pb')) - prior
+            query_id = history.stem[2:]
+            assert list(journals.glob('worker-*/a-*.pb'))
+            assert not (root / 'master/result-history').exists()
+            for directory in (root/'master',root/'worker-0',root/'worker-1'):
+                assert {p.name for p in directory.iterdir()} == {'logs','tmp'}, directory
+                assert len(list((directory/'tmp').glob('lemo-io-*'))) == 1
+            assert {p.name for p in store.parent.iterdir()} == {'data','tmp'}
+            assert (store.parent/'tmp/endpoint').is_file()
+            restart_ddl_frontend('crash')
+            frontend.rename(root / 'retired-frontend')
+            for n in range(len(workers)):
+                assert not (root / f'worker-{n}/retained-results').exists()
+            for process in [master, *workers]:
+                process.kill()
+                process.wait(timeout=10)
+            for folder in ['master', *(f'worker-{n}' for n in range(len(workers)))]:
+                (root / folder).rename(root / ('retired-' + folder))
+            coordinator_args[2] = master_ep
+            from grpc_transport import message_class, method_descriptor
+            entered, released = faults['hold_restore'] = Event(), Event()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                restart = executor.submit(start,coordinator_args,'coordinator',coordinator_env)
+                try:
+                    assert entered.wait(12), 'Master never reached result recovery'
+                    with channel(master_ep) as connection:
+                        for method in ('QueryStatus','WaitQuery','ReleaseQuery','FetchBatch'):
+                            request = message_class(method_descriptor('Cluster',method).input_type)(request_id=query_id)
+                            try:
+                                metadata_rpc(connection,'Cluster',method,request,timeout=2)
+                            except grpc.RpcError as error:
+                                assert error.code()==grpc.StatusCode.UNAVAILABLE and 'restoring result' in error.details(), error
+                            else:
+                                raise AssertionError('premature '+method)
+                finally:
+                    released.set()
+                master, address = restart.result()
+            assert address == master_ep
+            for n, endpoint_before in enumerate(worker_endpoints):
+                workers[n], address = start([binary, 'worker', master_ep, endpoint_before,
+                    root / f'worker-{n}'], 'worker', worker_env)
+                assert address == endpoint_before
+            deadline = time.monotonic() + 15
+            while run([binary, 'cluster-members', master_ep]).count(' alive ') != len(workers):
+                assert time.monotonic() < deadline
+                time.sleep(.05)
+            path = root / 'reopened.parquet'
+            run([binary, 'cluster-result', master_ep, query_id, path])
+            table = parquet.read_table(path)
+            assert Counter(zip(table.column(0).to_pylist(), table.column(1).to_pylist())) == expected
+            # A replacement PG disk gets only its own configuration.
+            frontend.mkdir(mode=0o700)
+            shutil.copytree(root/'retired-frontend/conf',frontend/'conf')
+            saved_revision = (store/'frontend/current').read_bytes()
+            password = frontend/'conf/pg-password'
+            original = password.read_bytes()
+            password.write_bytes(b'wrong-cluster-key\n')
+            failed_start = subprocess.run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py',
+                                           'start', frontend], capture_output=True, text=True, timeout=45)
+            assert failed_start.returncode and 'PG projection authentication failed' in failed_start.stderr, failed_start.stderr
+            assert (store/'frontend/current').read_bytes() == saved_revision
+            password.write_bytes(original)
+            pg_logs = frontend/'logs'
+            assert {p.name for p in frontend.iterdir()} == {'conf','tmp','logs'}
+            for i in range(27):
+                old = pg_logs/f'pg-20250101-0000{i:02d}.log'
+                old.write_text('prior rotation')
+                os.utime(old,(time.time()-300,time.time()-300))
+            stale = pg_logs/'pg-20240101-000000.log'
+            stale.write_text('expired')
+            os.utime(stale,(1,1))
+            (pg_logs/'user.log').write_text('keep')
+            (pg_logs/'pg-20240101-000001.log').symlink_to('user.log')
+            # initdb or retirement killed before completing the private tree.
+            partial = frontend/'tmp/.lemo-pg-staging/data'
+            partial.mkdir()
+            (partial/'PG_VERSION').write_text('17')
+            with (frontend/'tmp/frontend.lock').open('a') as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                concurrent = subprocess.run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py',
+                                             'start', frontend], capture_output=True, text=True, timeout=45)
+                assert concurrent.returncode and 'BlockingIOError' in concurrent.stderr, concurrent.stderr
+                assert (partial/'PG_VERSION').is_file()
+            restart_ddl_frontend('start')
+            assert not partial.exists()
+            deadline = time.monotonic()+12
+            while stale.exists() or len(list(pg_logs.glob('pg-20250101-*.log')))>23:
+                assert time.monotonic()<deadline, list(pg_logs.iterdir())
+                time.sleep(.05)
+            assert (pg_logs/'pg-20240101-000001.log').is_symlink() and (pg_logs/'user.log').read_text()=='keep'
+            assert query("SHOW log_rotation_size")==[['8MB']]
+            assert (frontend/'tmp/data/PG_VERSION').is_file()
+            # Interrupted startup after installing the HBA but before reload.
+            client.close()
+            (frontend/'tmp/data/.lemo-ready').unlink()
+            restart_ddl_frontend('start')
+            assert (frontend/'tmp/data/.lemo-ready').exists() and not (frontend/'tmp/data/pg_hba.ready').exists()
+            assert query('SELECT pg_catalog.lemo_ddl_status()') == receipts
+            assert query(lookup) == inserted
+            assert query("SELECT extract(epoch FROM rolvaliduntil) FROM pg_roles WHERE rolname='ddl_owner'") == expiry
+            assert len(query('SELECT * FROM business.v_first')) == sum(expected.values())
+            assert query("SELECT rolname FROM pg_roles WHERE rolname IN ('rolled_back','not_committed')") == []
+            query('SET ROLE grantor_role')
+            failed('SELECT user_id FROM business.orders','42501')
+            query('RESET ROLE')
+            assert query("SELECT grantor FROM information_schema.column_privileges WHERE table_schema='business' "
+                         "AND table_name='orders' AND column_name='user_id' AND grantee='warehouse_readers' "
+                         "AND privilege_type='SELECT'") == [['grantor_role']]
+            query('CREATE VIEW business.after_rebuild AS SELECT user_id FROM business.orders')
+            query('SET ROLE ddl_owner')
+            assert len(query('SELECT * FROM business.after_rebuild')) == sum(expected.values())
+            failed(lookup,'42501')
+            assert len(query('SELECT user_id FROM business.orders')) == sum(expected.values())
+            failed('SELECT amount FROM business.orders','42501')
+            query('RESET ROLE')
+            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+            return
+
         if fixture and read_write_case in (None, 'hdfs_direct_io'):
             # A separately selected direct-I/O case must perform a nonempty
             # production read before checking the Worker's HDFS request identity.
@@ -3296,7 +3610,7 @@ def main():
             service.terminate()
             service.wait(timeout=10)
             wrong = dict(child_env, LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/other')
-            result = subprocess.run([str(metadata), endpoint, str(store)], env=wrong, capture_output=True, timeout=20)
+            result = subprocess.run([str(metadata), endpoint, str(store.parent)], env=wrong, capture_output=True, timeout=20)
             assert result.returncode != 0 and b'warehouse configuration changed' in result.stderr
             service, _ = start([metadata, endpoint, store], 'metadata', child_env)
             # Restart may invalidate the cached transport's first request. The
@@ -3356,7 +3670,7 @@ def main():
                 assert location() == before and fixture.metadata_fault_paths
                 assert len(fixture.metadata_fault_paths) == len(set(fixture.metadata_fault_paths)), 'unknown metadata CREATE was retried'
                 op = query('SHOW lemo.session_last_write_operation')[0][0]
-                pending = root / 'master/metadata-writes' / op
+                pending = write_job(op)
                 held = {}
                 with sqlite3.connect(store / 'catalog.db') as db:
                     for path in fixture.metadata_fault_paths:
@@ -3365,13 +3679,13 @@ def main():
                         assert obj == (-1, ''), ('failed/unknown close was acknowledged', fault, obj)
                         held[uri] = object_path(uri).read_bytes()
                 if fault == 'close' and child_env.get('LEMO_METADATA_VALIDATION_REUSE_ENABLED') != '0':
-                    selected = shlex.split((pending / 'metadata-selected.txt').read_text())
+                    selected = selected_paths(pending)
                     proof = next(p for p in (store / 'validated-writes').glob('*.txt')
-                                 if shlex.split(p.read_text().splitlines()[1])[0] == selected[5])
+                                 if shlex.split(p.read_text().splitlines()[1])[0] == selected[0])
                     artifact = proof.parent / shlex.split(proof.read_text().splitlines()[0])[3]
                     run([binary, 'metadata-abort-job', endpoint, pending])
                     assert not proof.exists() and not artifact.exists(), 'aborted validation material retained'
-                    paths = [object_path(selected[offset + 4]) for offset in range(1, len(selected), 8)]
+                    paths = [object_path(path) for path in selected]
                     deadline = time.monotonic() + 10
                     while any(path.exists() for path in paths):
                         assert time.monotonic() < deadline, 'confirmed aborted data not automatically reclaimed'
@@ -3431,6 +3745,7 @@ def main():
 
         if read_write_case in (None, 'read_begin_response_loss'):
             from iceberg_read_cases import check_read_fault_case
+            check_scope_response_loss(client)
             check_read_fault_case('read_begin_response_loss', client=client, query=query, reads_drained=reads_drained,
                                   store=store, faults=faults, expected=expected)
             if read_write_case is not None:
@@ -3456,7 +3771,7 @@ def main():
             while not faults['read_end_blocked']:
                 assert time.monotonic() < deadline, 'read end never reached fault gate'
                 time.sleep(.02)
-            pending_reads = list((root / 'master/metadata-reads').glob('*.read'))
+            pending_reads = read_journals()
             assert pending_reads, 'unknown read end lost recovery journal'
             if read_write_case == 'read_range_close_journal_restart':
                 assert len(pending_reads) == 1, 'shared scope must survive unknown cleanup'
@@ -3469,24 +3784,27 @@ def main():
             # The real Worker/query identities were registered before dispatch.
             recovered_ids = []
             for path in pending_reads:
-                lines = path.read_text().splitlines()
-                payload = '\n'.join(lines[2:]) + '\n'
-                parts = payload.splitlines()
-                header = shlex.split(parts[0]); count = int(header[7])
-                assert int(header[5]) == 1 and int(header[6]) == 1
-                recovered_ids += [shlex.split(parts[i + 1])[3] for i in range(count)]
-                participant_count = int(parts[count + 1])
-                assert participant_count > 0, 'no durable Worker participants before read execution'
-                index = count + 2
-                # Preserve Worker root identity and boot generation in newer journals.
-                parts[index], changed = re.subn(r'^((?:"(?:[^"\\]|\\.)*"\s+){3})1(?=\s|$)', r'\g<1>0', parts[index])
-                assert changed == 1, 'expected a durable Worker-close acknowledgement'
-                payload = '\n'.join(parts) + '\n'
-                path.write_text('LEMO_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
+                from metadata_read_gc_case import read_record
+                old_request = read_record(path)
+                scope = old_request.snapshot
+                assert scope.desired == 1 and scope.local_drained and scope.participants[0].closed
+                recovered_ids.extend(r.transaction_id for r in scope.sources)
+                scope.participants[0].closed = False
+                payload = old_request.SerializeToString()
+                path.write_bytes(b'LEMO_RESULT_METADATA 1\n' + hashlib.sha256(payload).hexdigest().encode() + b'\n' + payload)
+            (root / 'master').rename(root / 'retired-read-master')
             faults['block_read_end'] = False
             coordinator_args[2] = master_ep
             master, _ = start(coordinator_args, 'coordinator', coordinator_env)
             reads_drained()
+            with channel(endpoint) as connection:
+                try:
+                    metadata_rpc(connection, 'Metadata', 'SaveReadScope', old_request)
+                except grpc.RpcError as error:
+                    assert 'stale Master generation' in error.details(), error
+                else:
+                    raise AssertionError('retired Master restored a completed scope')
+            assert not read_journals()
             with sqlite3.connect(store / 'catalog.db') as db:
                 for identity in recovered_ids:
                     assert db.execute('SELECT state FROM ice_read_transactions WHERE transaction_id=?', (identity,)).fetchone() == ('committed',), 'recovery changed desired read outcome'
@@ -3556,7 +3874,7 @@ def main():
             if read_write_case is not None:
                 return
 
-        if hdfs_mode and not real_hdfs and read_write_case in (None, 'hdfs_unconfirmed_worker_exit'):
+        if hdfs_cases and not real_hdfs and read_write_case in (None, 'hdfs_unconfirmed_worker_exit'):
             # Lose the exact Worker incarnations while the CREATE reply is held.
             # Missing Workers must never turn into proof that the query drained.
             fixture.pause_create = True
@@ -3596,7 +3914,7 @@ def main():
             if read_write_case is not None:
                 return
 
-        if not hdfs_mode and (read_write_case is None or read_write_case.startswith('cow_')):
+        if not hdfs_cases and (read_write_case is None or read_write_case.startswith('cow_')):
             from iceberg_read_cases import check_cow_case
             check_cow_case(client=client, failed=failed, json=json, location=location, oracle=oracle, query=query, read_write_case=read_write_case, reads_drained=reads_drained)
             if read_write_case is not None:
@@ -3609,11 +3927,11 @@ def main():
             'historical_read': True, 'portal_replay': True, 'real_hadoop': real_hdfs,
             'cross_table_publication': real_hdfs, 'prepublication_crash_recovered': real_hdfs,
             'worker_direct_write': True, 'master_payload_handoff': False,
-            'metadata_footer_only': hdfs_mode, 'cancel_upload_drained': hdfs_mode,
-            'metadata_publish_native_close': hdfs_mode,
+            'metadata_footer_only': hdfs_cases, 'cancel_upload_drained': hdfs_cases,
+            'metadata_publish_native_close': hdfs_cases,
             'read_scope_drained': True, 'read_scope_response_loss_and_restart': True,
-            'metadata_publish_faults': (['lost'] if real_hdfs else ['close', 'exists', 'lost']) if hdfs_mode else [],
-            'manifest_rewrite': rewrite, 'spark_cow_update_delete': not hdfs_mode,
+            'metadata_publish_faults': (['lost'] if real_hdfs else ['close', 'exists', 'lost']) if hdfs_cases else [],
+            'manifest_rewrite': rewrite, 'spark_cow_update_delete': not hdfs_cases,
             'rows': sum(expected.values())}, indent=2) + '\n')
         print('PASS PG Iceberg append/NULL/DECIMAL/empty/self-read, standard oracle, durable replay and response loss')
     finally:
@@ -3648,7 +3966,12 @@ def main():
             attempt(fixture.close)
         for log in logs:
             attempt(log.close)
-        attempt(lambda: cleanup_frontend(root, frontend, succeeded=succeeded and not cleanup_errors))
+        if (frontend/'conf/frontend.json').exists() and succeeded and not cleanup_errors:
+            assert not (frontend/'tmp/data').exists() and not (frontend/'tmp/modules').exists()
+        else:
+            attempt(lambda: cleanup_frontend(root, frontend, succeeded=succeeded and not cleanup_errors))
+        if read_write_case == 'hdfs_result_disk_replacement' and (root/'retired-frontend').exists():
+            attempt(lambda: cleanup_frontend(root/'retired-frontend', root/'retired-frontend/tmp', succeeded=succeeded and not cleanup_errors))
         if shared_rejections or shared_reads:
             (root / 'environment-cleanup.json').write_text(json.dumps({
                 'cleanup_confirmed': not cleanup_errors, 'body_passed': succeeded,

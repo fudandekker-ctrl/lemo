@@ -167,6 +167,9 @@ Status SqliteStore::InitializeSchema() {
             "CHECK(state IN ('preparing','ready','committing','committed','aborted')),selected TEXT,PRIMARY "
             "KEY(catalog,operation))"));
         ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_handoff_receipts(operation TEXT PRIMARY KEY,catalog TEXT NOT NULL,"
+            "digest TEXT NOT NULL) WITHOUT ROWID"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_rewrite_conflicts(catalog TEXT NOT NULL,operation TEXT NOT NULL,"
             "error TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE UNIQUE INDEX IF NOT EXISTS ice_pg_write_operation "
@@ -778,6 +781,41 @@ Result<std::optional<SqliteStore::RewriteOperation>> SqliteStore::lookup_rewrite
         return error(e);
     }
 }
+Result<std::optional<SqliteStore::HandoffReceipt>> SqliteStore::handoff_receipt(std::string_view operation) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement row(db_, "SELECT o.payload,h.digest,o.state FROM ice_handoff_receipts h LEFT JOIN ice_operations o "
+                           "ON h.catalog=o.catalog AND h.operation=o.operation WHERE h.operation=?");
+        row.bind(1, operation);
+        if (!row.next()) return std::optional<HandoffReceipt>{};
+        auto state = row.bytes(2);
+        if (state != "committed" && state != "aborted")
+            return ValidationFailed("missing terminal operation for compacted handoff");
+        return std::optional(HandoffReceipt{row.bytes(0), row.text(1)});
+    } catch (const SqlError &e) { return error(e); }
+}
+
+Result<bool> SqliteStore::compact_handoff(const CommitContext &ctx, std::string_view digest) {
+    // The transaction already stores the request and idempotent outcome. Only
+    // index its global handoff key and preserve the immutable selection digest.
+    if (digest.size()!=64) return InvalidArgument("invalid handoff digest");
+    std::lock_guard lock(mutex_);
+    try {
+        Statement save(db_, "INSERT INTO ice_handoff_receipts(operation,catalog,digest) "
+            "SELECT operation,catalog,? FROM ice_operations WHERE catalog=? AND operation=? AND payload=? "
+            "AND table_id=? AND ns=? AND name=? AND state IN ('committed','aborted') "
+            "ON CONFLICT(operation) DO NOTHING");
+        save.bind(1,digest); save.bind(2,catalog_); save.bind(3,ctx.operation_id);
+        save.bind(4,ctx.payload); save.bind(5,ctx.table_id); save.bind(6,ctx.ns); save.bind(7,ctx.table);
+        save.next();
+        // A crash after SQLite commit and before unlink must be retryable.
+        Statement check(db_, "SELECT 1 FROM ice_handoff_receipts h JOIN ice_operations o USING(catalog,operation) "
+            "WHERE h.operation=? AND h.catalog=? AND h.digest=? AND o.payload=? AND o.state IN ('committed','aborted')");
+        check.bind(1,ctx.operation_id); check.bind(2,catalog_); check.bind(3,digest); check.bind(4,ctx.payload);
+        return check.next();
+    } catch (const SqlError &e) { return error(e); }
+}
+
 Result<std::string> SqliteStore::write_state(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
     try {

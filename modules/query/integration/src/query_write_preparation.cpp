@@ -114,10 +114,10 @@ void bind_table_write_output(CompiledQuery &query, TableOutput output) {
 QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
     std::shared_ptr<NativePlanningRuntime> planning_runtime, Authorize authorize,
     std::optional<Endpoint> catalog_endpoint, bool iceberg_metadata,
-    std::filesystem::path metadata_writes, Target internal_target)
+    Target internal_target)
     : prepare_([lower_with_scope=std::move(lower_with_scope),
             planning_runtime=std::move(planning_runtime),authorize=std::move(authorize),
-            catalog_endpoint=std::move(catalog_endpoint),iceberg_metadata,metadata_writes=std::move(metadata_writes),
+            catalog_endpoint=std::move(catalog_endpoint),iceberg_metadata,
             internal_target=std::move(internal_target)]
             (const StatementPlan &statement,uint32_t partitions,const std::string &principal,
              const std::string &operation,bool pg_receipt,const PlanningCheck &check_cancelled,PlanningJobExecutor &jobs) {
@@ -183,7 +183,7 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                     (explicit_overwrite || append) ? planning_runtime.get() : nullptr);
                 check_cancelled();
                 return lemo::make_cluster_metadata_write(
-                    std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);
+                    std::move(plan), *catalog_endpoint, operation, target_write.make_write);
                 } catch(...) {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}throw;}
             }) {}
 PreparedClusterWrite QueryWritePreparer::operator()(const StatementPlan &statement, uint32_t partitions,

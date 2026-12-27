@@ -11,8 +11,8 @@ Master 在内存中维护 Task/Attempt、Stage 轮次、请求快照和结果选
 | 原 Master 仍在运行，查询超时或客户端断开 | 用 `lemo cluster-status MASTER_ENDPOINT QUERY_ID` 查看状态。需要停止时执行 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`，再核对终态。断线本身不能证明任务已停止或资源已清理。 |
 | 原 Master 仍在运行，日志中出现一次或多次 FetchFailed | 用原查询 ID 核对状态。运行中先等待 Master 恢复，避免重复提交。若已失败，核对终态错误。写入结果未知时先查原操作回执。 |
 | Master 重启，原 SELECT 尚未完成 | 核对服务和 Worker 注册后重新提交 SQL。新查询从新的执行上下文开始，原输入快照能否继续使用取决于来源合同。 |
-| HDFS 分区结果已成功归档 | 在保留期限内，使用原服务根与同一 HDFS 前缀部署，等待 Worker 重新注册，用原请求 ID 和新游标从第 0 批开始读取，见[重开条件](../reference/result-storage.md#期限与恢复交接)。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#local--cluster-存储模式)。 |
-| Master 重启前 SELECT 已成功，结果未归档 | local、S3 和显式文件交付都不能在新 Master 上按原请求 ID 重开。先检查已下载的文件或客户端已收到的数据。需要重新提交时，注意来源快照可能已变化。 |
+| S3/HDFS 分区结果已成功归档 | 在保留期限内，保留 Catalog、相同公布地址和同一结果前缀，等待 Worker 重新注册，用原请求 ID 和新游标从第 0 批开始读取，见[重开条件](../reference/result-storage.md#期限与恢复交接)。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#远端结果存储)。 |
+| Master 重启前 SELECT 已成功，结果未归档 | 未归档的结果不能在新 Master 上按原请求 ID 重开。先检查已下载的文件或客户端已收到的数据。需要重新提交时，注意来源快照可能已变化。 |
 | SELECT 已成功，但取批失败 | 查看同一请求和游标的 `result_fetch_failed`。记录客户端最后收到的批次，避免把已交付的行再追加一次。消费失败不改变查询执行终态。 |
 | 表写入断线，或返回 SQLSTATE 08007 | 保留原操作 ID。标准 Iceberg 内表按[写入回执](tables/internal.md#pg-断连后查询写入回执)确认。提交结论未知时，重复执行 SQL 会发起新操作。 |
 

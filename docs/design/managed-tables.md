@@ -61,7 +61,11 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 独立服务的 SqliteStore 拥有目录身份、metadata location 与原子操作回执，Iceberg 原生库构造并发布标准快照；同一 SQLite 事务执行表头 CAS、回执及写入终态。统一 provider 仅负责访问和描述，不把各格式的事务统一成通用提交算法。内部托管与外部连接器类别分别判定，外部来源未实现的执行/写入必须明确拒绝。
 
-单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT（包含无业务表来源的单个 SELECT 输入，仍要求全列精确类型）、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+单表写入由 master 选定完整 Attempt 集合，入口保存原请求和精确文件描述，交接到 Catalog 的 `data/write-handoffs/OPERATION.pb`，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT（包含无业务表来源的单个 SELECT 输入，仍要求全列精确类型）、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
+
+恢复参考固定版本 [Iceberg C++ Transaction::Commit](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/transaction.cc) 和 [CommitExceptionMakesOutcomeUnknown](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/transaction_test.cc)。保留提交未知时不清理候选、不依赖原进程事务对象的边界。Lemo 通过原 operation 和 TM 原子回执裁决，Catalog 的交接记录只保存重放输入。清单缺失时拒绝继续计算，清单已登记后拒绝替换。另核对该版本的 `CommitNonRetryableErrorStopsImmediately`。Lemo 的回执压缩由 Catalog 完成，上游测试未执行。
+
+远端仓库的交接清扫在一轮结束约 30 秒后重新开始，每次维护检查最多 64 项。对最后更新已满 24 小时的普通文件，在持锁复核原始内容后，仅当原事务身份匹配且 TM 已提交或已放弃时，先在 SQLite 的 `ice_handoff_receipts` 保存不可替换的操作身份和选中记录摘要，再移除大文件。删除前中断可重试。压缩后查询仍取原操作，已提交可确认回执，无法重新选择文件。未登记、未决、状态冲突和无法解析的记录均保留。
 
 行级写入设置按 DELETE、UPDATE、MERGE 各自的 Iceberg 属性键解析，沿 Iceberg 1.10.0 默认使用 copy-on-write 和 serializable。等值谓词 COW DELETE／UPDATE 的生产提交入口从请求固定的基准表元数据读取这组设置。两种隔离均校验冲突删除及被替换文件，serializable 同时校验匹配的并发新增数据。当前 COW 入口明确拒绝其他模式，包括 merge-on-read。重试仍使用同一基准元数据；发布、冲突结果和未知回执沿用原提交合同。
 
@@ -80,14 +84,18 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 | 边界 | 当前行为及责任 |
 |---|---|
-| 获取前 | 入口在独立于 disposable session 的 `metadata-reads` 日志中保存作用域 ID、来源表身份、请求版本和每次获取的 transaction ID，再调用 TM。部分获取失败也能找到所有已申请身份。日志采用原子持久化、校验和及独占锁；不是表头或 pin 的第二权威。 |
+| 获取前 | 由 Catalog 在 `data/read-scopes/<Master 地址摘要>/` 保存恢复日志。入口先记录作用域 ID、来源表身份、请求版本和每次获取的 transaction ID，再调用 TM。部分获取失败也能找到所有已申请身份。日志采用原子持久化、校验和及独占锁；不是表头或 pin 的第二权威。 |
 | 编译交接 | `CompiledQuery` 携带不编码的生命周期附件；`PreparedClusterWrite` 保留完整编译结果，避免 INSERT…SELECT 丢失读取作用域。EXPLAIN/规划失败没有派发参与者，仍记录结束意图。 |
 | 派发前 | 先绑定实际 execution query ID，再在统一 Worker 校验回调中持久登记精确 endpoint/incarnation，之后才允许发送远端请求；重试和 AQE 沿同一作用域。日志失败则拒绝派发。 |
 | 正常结束与取消 | Coordinator 停止派发并关闭本地执行器后报告本地退出。Registry 按精确身份通过现有 close-query 接口确认远端关闭；draining、RPC 失败、成员 lease 到期和 Worker 身份替换都不算确认。该观察独立于成员记录保留。 |
 | 结束读取 | 本地先退出时，在内存中记录退出，等 committed/aborted 意图到达后一起持久化；后台轮询不提前写入，再次开始执行会清除上次退出标记。结束意图先到时立即持久化，本地退出后再补记。只有已持久记录终态和本地退出且全部参与者已确认 closed，才调用 TM。回复丢失沿原身份、原终态重放。确认落盘失败会重试；收尾失败保存 pending，不替换业务结果。 |
-| Master 重启 | 独占原 root 后加载日志，保留已有结束意图；尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
+| Master 重启 | cluster 绑定原固定服务地址后从 Catalog 接管日志，local 独占原 root 后加载日志。保留已有结束意图，尚无终态意图的作用域转为取消。原进程本地执行已经退出，远端仍按日志中的精确身份重新确认，不能据新 Registry 为空释放保护。无法确认的旧 incarnation 继续保护。 |
 
 `CancelReadAcquisition(table, transaction_id)` 解决获取响应丢失及迟到 Begin 的顺序问题：对尚不存在的获取持久写入 aborted 身份围栏，对已登记获取原子结束；同取消幂等，表不匹配或与 committed 冲突则拒绝。原 `AbortReadTransaction` 对未知身份仍返回 NotFound。适配层仅在没有派发读取或所有读取退出后调用取消，迟到 Begin 由 TM 终态围栏拒绝。
+
+cluster 支持单 Master 独占固定服务地址。升级时先用原目录启动一次，旧日志在 Catalog 确认持久化后才移除，双方记录冲突则拒绝启动。换盘时保留配置中的 Master 和 Catalog 地址。不可通过更换 Master 地址、同时启动多个主节点或超时推断原进程已退出。内部协议要求配套升级。
+
+参考 Spark 4.0.1 的 [Master.beginRecovery 和 completeRecovery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/deploy/master/Master.scala) 与 [PersistenceEngineSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/deploy/master/PersistenceEngineSuite.scala) 的登记恢复和身份往返。Lemo 在 Catalog 保存登记并重新核对参与者。Spark 可移除未响应成员，Lemo 仍需读取退出证据才能解除 pin。
 
 日志损坏、身份或元信息 endpoint 不匹配时拒绝恢复，不猜测释放。停服时尚未完成的收尾可留待下次启动；没有 TTL 或租约到期释放。未保存交接证据的旧 `resident-tx-*` 活跃事务不自动迁移或解除。新作用域不提供跨表一致快照；历史版本过期和文件回收遵守下述持久维护合同。
 
@@ -148,6 +156,14 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 该顺序沿用固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `SqlCatalog::UpdateTable` 先写 metadata 再 CAS 表头，以及 `Transaction::Commit` 在未知状态下保留候选文件、确认提交后才 finalize 的语义。操作日志是 TM 的恢复材料，标准 Iceberg manifest 继续承载快照的数据文件清单。没有 HDFS 身份绑定的对象继续使用 `ice_objects` 中的大小和 SHA 作为过期及 purge 的删除校验。
 
 ## 分区、维护与回收
+
+### 远端仓库的本地缓存
+
+Catalog 在独占服务根后初始化 `tmp/warehouse-cache/`、`tmp/maintenance-cache/`。启动时清除上次进程在这两处及旧版同名根目录生成的 SHA-256 文件和对应的下载、发布暂存文件。仅处理命名匹配的普通文件，拒绝重定向的缓存根。数据库、仓库绑定、事务和上传恢复材料独立存放在实例 `data/`。
+
+[WarehouseCache](../../modules/catalog/transaction/src/iceberg/warehouse.cpp) 由读写和后台维护共享。文件引用覆盖延迟打开、输出流关闭、操作内复用和位置删除校验。维护循环约每 30 秒检查一次，未引用的缓存合计超过 256 MiB 时按最近访问顺序淘汰，距上次获取已满 10 分钟的空闲文件也会清除。扫描中重新获取的文件受保护，删除失败保留索引重试。预算只覆盖两次清扫之间可释放的缓存，不限制在途操作。缓存失效后按远端对象重新读取，不能据缓存存在与否判定表提交。
+
+核对 Iceberg C++ `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/util/cache_internal.h` 中 LruCache 的 Find、Replace 和 ThreadSafeMemoizer，以及 `test/cache_test.cc` 的 Eviction、Caches 和 Threads。沿用命中刷新、并发取得独立引用和冷项淘汰。磁盘侧按字节和时间清理，增加在用文件保护与删除失败重试。未运行上游测试。
 
 ### 内表单列 identity 分区
 
@@ -227,11 +243,11 @@ Master 从受管 Iceberg v2 表的固定读取版本中选择调用方指定的 
 
 单分区合并的操作查询和恢复以 catalog、命名空间、表名和 operation ID 找回原始持久请求。查询可返回持久状态或原始提交回执。恢复通过相同表锁接续已封存结果，保留原输入与输出集合。确认的冲突将原因、终止状态及已确认候选的回收登记一起持久化。提交状态未知仍按原身份确认发布结果；未封存的计算不由恢复入口重新发起。
 
-自动数据文件合并默认开启。Master 定期轮询已注册的受管表和已映射 PG 命名空间中的受管表。有在途待办时优先恢复原操作，停用新合并也继续恢复。TM 在固定快照从 manifest 取得文件规格 ID 和分区元组，按与重写输入校验相同的标准单值编码分组，再按文件大小选择候选。每组保持原分区规格和值。自动预览在释放表锁后扫描，TM 同一时刻只执行一次自动预览；快照过期或文件失效时由既有重试与 Begin 校验处理。Master 以计划输入字节数控制派发间隔，Registry 用可调度槽位的可配置比例限制后台 Attempt 预留，默认向下取整至 10% 对应的槽位数。Master 根目录的待办记录固定原快照、文件组和操作 ID，并采用既有根目录独占锁。实际任务沿普通查询和 Worker 单组写入路径，TM 持有提交状态及回执。重启时按原 ID 查询并恢复已封存输出。对已登记且尚未封存的操作，Master 核对原写入日志和待办，并等待读事务日志确认原参与 Worker 退出。Registry 可以使用同机同一次系统启动下的同目录继任证据：Worker 持有独占锁时持久化实例 ID、启动序列标识和单调代次。续任实例经反向 Inventory 验证后，Registry 核对原派发记录中的 Worker ID、目录及锁文件身份、启动序列标识，并要求代次严格更高。v3 读事务日志沿用直接前任匹配，更早的日志及缺少证据的实例沿用 CloseQuery。TM 持表锁仅裁决仍处于 preparing 的操作，Seal 已完成时改走原提交。确认放弃后才能用新 ID 重新预览和派发；缺少退出证明时保留原待办。重启后若 TM 未登记且本地交接日志不存在，原 Master 已退出且未进入 BeginWrite，可重新预览。若交接日志已落盘，TM 以原完整请求在表锁内写入持久 aborted 记录，或者返回已登记状态；迟到的 BeginWrite 遇到 aborted 会报冲突。
+自动数据文件合并默认开启。Master 定期轮询已注册的受管表和已映射 PG 命名空间中的受管表。有在途待办时优先恢复原操作，停用新合并也继续恢复。TM 在固定快照从 manifest 取得文件规格 ID 和分区元组，按与重写输入校验相同的标准单值编码分组，再按文件大小选择候选。每组保持原分区规格和值。自动预览在释放表锁后扫描，TM 同一时刻只执行一次自动预览；快照过期或文件失效时由既有重试与 Begin 校验处理。Master 以计划输入字节数控制派发间隔，Registry 用可调度槽位的可配置比例限制后台 Attempt 预留，默认向下取整至 10% 对应的槽位数。待办记录与读取日志共用 Catalog 的 Master 代次校验。待办固定原快照、文件组和操作 ID。实际任务沿普通查询和 Worker 单组写入路径，TM 持有提交状态及回执。重启时按原 ID 查询并恢复已封存输出。对已登记且尚未封存的操作，Master 核对原写入日志和待办，并等待读事务日志确认原参与 Worker 退出。接入 Catalog 时 Registry 可以使用[同一网络命名空间的继任证据](../reference/protocols/cluster.md)，换盘无需恢复锁文件。独立服务继续使用同目录继任证据。Worker 持有独占锁时持久化实例 ID、启动序列标识和单调代次。续任实例经反向 Inventory 验证后，Registry 核对原派发记录中的 Worker ID、目录及锁文件身份、启动序列标识，并要求代次严格更高。v3 读事务日志沿用直接前任匹配，更早的日志及缺少证据的实例沿用 CloseQuery。TM 持表锁仅裁决仍处于 preparing 的操作，Seal 已完成时改走原提交。确认放弃后才能用新 ID 重新预览和派发；缺少退出证明时保留原待办。重启后若 TM 未登记且本地交接日志不存在，原 Master 已退出且未进入 BeginWrite，可重新预览。若交接日志已落盘，TM 以原完整请求在表锁内写入持久 aborted 记录，或者返回已登记状态；迟到的 BeginWrite 遇到 aborted 会报冲突。
 
 TM 在表头发布事务中按稳定表 ID 合并数据文件检查通知，Master 按纳管范围分页取待办。确认消费时匹配表 ID 和已处理的元信息版本，保留检查期间到达的新版本。每张表最近一次未选出可执行组的快照和选组策略持久保存。当前快照及策略一致时跳过 manifest 预览，因而只改变元信息的发布可以直接确认。缺失或损坏的记录可以由预览重建。低频命名空间补查负责发现原有表并修复遗漏。
 
-自动数据文件合并默认由 Master 启动同机独立选表进程，也可配置为 Master 内嵌。独立进程通过继承的本机私有 socket 返回固定快照和候选文件组，不监听集群端口。两种模式共用表检查逻辑，并通过 Master 根目录的选择器锁互斥。Master 持有在途日志、查询准入、Worker 槽位和恢复状态，Worker 写出文件，TM 验证与提交快照。选表进程退出后由 Master 重启，恢复和模式切换仍从已持久化的 operation ID 和固定文件组接续。
+自动数据文件合并默认由 Master 启动同机独立选表进程，也可配置为 Master 内嵌。独立进程通过继承的本机私有 socket 返回固定快照和候选文件组，不监听集群端口。两种模式共用表检查逻辑，并通过 Master 根目录的选择器锁互斥。Master 负责在途日志交接、查询准入、Worker 槽位和恢复调度，Worker 写出文件，TM 验证与提交快照。选表进程退出后由 Master 重启，恢复和模式切换仍从已持久化的 operation ID 和固定文件组接续。
 
 ### 内表 manifest 自动合并
 

@@ -45,39 +45,34 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 ```bash
 python3 scripts/prepare_dev.py --standalone-host
 build/standalone-host/lemo standalone 127.0.0.1:30300 runs/standalone \
+  --master-metadata-endpoint 127.0.0.1:30301 \
   --master-frontend-role postgres \
   --master-managed-namespace public=local.default
 ```
 
-宿主输出 `metadata=HOST:PORT` 和 `coordinator=HOST:PORT`。使用输出的元信息地址创建 namespace、初始化内表，沿用[标准建表及导入](../tables/internal.md#批量-parquet-初始化)；Master 不接收文件注册。元信息状态位于状态根的 `metastore/`，该目录可在停止宿主后由独立 metastore 打开；两种模式共用原始表身份、Schema 和快照，不能同时打开同一状态目录。构建边界与验收范围见[runner](../../testing/runner.md#standalone-同进程宿主准备)。
+内嵌 Catalog 使用固定的本机监听地址，重启时沿用同一端点。宿主输出 `metadata=HOST:PORT` 和 `coordinator=HOST:PORT`。使用输出的元信息地址创建 namespace、初始化内表，沿用[标准建表及导入](../tables/internal.md#批量-parquet-初始化)；Master 不接收文件注册。元信息状态位于状态根的 `metastore/`，该目录可在停止宿主后由独立 metastore 打开；两种模式共用原始表身份、Schema 和快照，不能同时打开同一状态目录。构建边界与验收范围见[runner](../../testing/runner.md#standalone-同进程宿主准备)。
 
 ## 启动与查询
 
-### local / cluster 存储模式
+### 远端结果存储
 
-master 与所有 Worker 启动时使用一致的环境：
+启动 Catalog、Master、Worker 前设置相同的远端仓库。只支持 S3 或 HDFS，缺少仓库或仍设置旧模式变量时拒绝启动。standalone 只改变进程组合，也必须配置远端仓库。
 
-| 配置 | SELECT 结果保留 |
-|---|---|
-| 未指定模式 | 配置远端 warehouse 或结果根时自动用 cluster，否则用 local |
-| `LEMO_STORAGE_RESULT_MODE=local` | SubmitCursorPlan 使用 Worker 本地文件，SubmitPlan 使用 Master 本地文件，均由 Master 游标交付 |
-| `LEMO_STORAGE_RESULT_MODE=cluster` | 所有用户 SELECT 由 Worker 写入 S3/HDFS，必须能确定结果根 |
+在 Master 和所有 Worker 设置同一个 `LEMO_METADATA_WAREHOUSE_URI`。例如，`hdfs://warehouse/lemo` 自动使用同级的 `hdfs://warehouse/lemo-query-results`，`s3://bucket/team/tables` 使用 `s3://bucket/team/tables-query-results`。升级前为该目录授予读、写、删除权限，确认未与其他部署共用。通过 `LEMO_STORAGE_RESULT_ROOT_URI` 指定独立前缀可覆盖默认值，禁止与仓库相同或相互嵌套。Master 和 Worker 的结果根必须一致。
 
-在 Master 和所有 Worker 设置同一个 `LEMO_METADATA_WAREHOUSE_URI`。例如，`hdfs://warehouse/lemo` 自动使用同级的 `hdfs://warehouse/lemo-query-results`，`s3://bucket/team/tables` 使用 `s3://bucket/team/tables-query-results`。升级前为该目录授予读、写、删除权限，确认未与其他部署共用。通过 `LEMO_STORAGE_RESULT_ROOT_URI` 指定独立前缀可覆盖默认值，禁止与仓库相同或相互嵌套。手动显式选 local 时不可再指定结果根。仅在 metadata 设置仓库或配置远端输入表、端点不会改变计算角色的默认值。结果根不同的 Worker 无法注册。各角色和 CLI 一起升级。
-
-模式只控制结果位置，业务输入仍按固定来源读取。凭据、端点和清理要求见 [S3](../storage/s3.md) 与 [HDFS](../storage/hdfs.md)。
+业务输入仍按固定来源读取。凭据、端点和清理要求见 [S3](../storage/s3.md) 与 [HDFS](../storage/hdfs.md)。
 
 HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。Worker 从远端校验并解码，Master 只转发有界批次及维护顺序。上传确认后即删除独立暂存文件，远端结果继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
 
-结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。HDFS 的游标和显式下载成功结果默认保留 8 小时，消费关闭不提前删除；到期后原 reaper 在读者退出后删除。local 和 S3仍按原消费租约退役；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
+结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。远端删除失败时保留额度重试，Close 不等待删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 
 S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
 
-HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时长，默认 `28800000`（8 小时），范围 `100..604800000` 毫秒。master 与 Worker 须保留稳定服务根：master 的 `result-history/` 和 Worker 的 `retained-results/`、`hdfs-candidates/`、`worker.id` 都是必要恢复元数据，不能当临时会话删除。结果 Parquet 仍在 HDFS 的查询子目录，Shuffle、Broadcast、spill 和日志仍在本地，规模不承诺“小”。
+接入 Catalog 的 S3/HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时长，默认 28800000（8 小时），范围 100..604800000 毫秒。结果 Parquet 在远端。Catalog 保存恢复元数据。
 
-重启使用原根、相同 HDFS 前缀及新进程代；Worker 重新注册后可按原 Query ID 重新打开结果，从头读取，不承诺恢复原 PG 连接、旧游标位置或在途 SQL。到期清理在重启后继续；服务停机期间不运行清理，恢复服务后补做。读取受短期租约约束，活跃读者可在到期后排空，但不能再打开新读者。已归档文件继续占用原 8 GiB/4096 项 Worker 结果额度；master 同样保留原 1024 项查询登记上限，容量耗尽拒绝新查询，不提前淘汰未到期结果。
+换盘重启使用相同公布地址、相同存储前缀及新进程代；Worker 重新注册后可按原 Query ID 重新打开结果，从头读取，不承诺恢复原 PG 连接、旧游标位置或在途 SQL。到期清理在重启后继续；服务停机期间不运行清理，恢复服务后补做。读取受短期租约约束，活跃读者可在到期后排空，但不能再打开新读者。已归档文件继续占用原 8 GiB/4096 项 Worker 结果额度；master 同样保留原 1024 项查询登记上限，容量耗尽拒绝新查询，不提前淘汰未到期结果。
 
-元信息校验失败或结果前缀变化时保守拒绝恢复，不跳过记录后盲删文件。恢复期间未确认的候选阻止新的 HDFS 结果写入，直到已知文件删除；未知 CREATE 记录需要运维核对，不能用一次 404 或重启证明不会再产生写入。S3/local 与旧进程内结果仍不具备同等跨重启保证。恢复不覆盖服务根磁盘丢失、HA、Kerberos 或跨部署接管。
+元信息校验失败或结果前缀变化时保守拒绝恢复，不跳过记录后盲删文件。恢复期间未确认的候选阻止新的 HDFS 结果写入，直到已知文件删除；未知 CREATE 记录需要运维核对，不能用一次 404 或重启证明不会再产生写入。恢复不覆盖 Catalog 丢失、HA、Kerberos 或跨部署接管。
 
 `master --query-result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
 
@@ -151,7 +146,7 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
   ./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
-`cluster-result` 与 `cluster-sql` 只需连接 Master，通过同一结果游标流式写出单个 Parquet。目标文件必须不存在，目标目录需有足够临时空间并支持硬链接。失败不发布部分文件，不重新提交 SQL。HDFS 归档可在保留期内按原查询 ID 再次导出。[封存空结果](../../reference/result-storage.md#sealed-empty-result)按 Schema 回执生成空 Parquet。
+`cluster-result` 与 `cluster-sql` 只需连接 Master，通过同一结果游标流式写出单个 Parquet。目标文件必须不存在，目标目录需有足够临时空间并支持硬链接。失败不发布部分文件，不重新提交 SQL。S3/HDFS 归档可在保留期内按原查询 ID 再次导出。[封存空结果](../../reference/result-storage.md#sealed-empty-result)按 Schema 回执生成空 Parquet。
 
 ## 优化开关使用手册
 
@@ -241,11 +236,11 @@ Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 
 消费完成后先关闭游标，再用 `cluster-release` 释放请求。[QueryService](../../../modules/query/runtime/master/src/query/query_service.cpp) 要求查询已进入终态、执行对象已清理且游标已关闭。登记锁繁忙或清理队列已满时，可按原请求 ID 重试。客户端超时不会撤销已经开始的清理。
 
 - 普通请求释放后移除登记。再次释放可能返回 `unknown query (released or expired)`。历史诊断不保留可供重放的释放回执。
-- 已提交且未到期的 HDFS 归档仅解除当前消费关系，文件继续保留，见[归档重开条件](../../reference/result-storage.md#期限与恢复交接)。
+- 已提交且未到期的远端归档仅解除当前消费关系，文件继续保留，见[归档重开条件](../../reference/result-storage.md#期限与恢复交接)。
 
 ## 成员与资源
 
-Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
+Worker 的 32 位十六进制稳定身份由 Catalog 按固定公布地址保存；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行。换地址会产生新的稳定身份。
 
 `worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--worker-heartbeat-interval-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`master` 默认60000ms未完成有效心跳即标记lost，`--master-worker-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。成员接纳与具体任务派发分别校验能力；版本范围见[集群协议](../../reference/protocols/cluster.md)，计算和封套的最低能力见[Task 协议](../../reference/protocols/task.md)。Worker 使用 `LEMO_WORKER_ENGINE_THREADS` / `LEMO_WORKER_ENGINE_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
@@ -268,7 +263,7 @@ Worker 初次加入或收到master明确的重新注册要求时清空本地 adm
 
 当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，配置正值 admission timeout 时受该期限约束，0 时不设固定容量等待期限。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
-Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。正常执行不自动保存本地计划文件。已归档的 HDFS 结果按本页的保留条件重新打开，原 Query 的执行状态仍随原进程退出。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出。
+[实例根](script.md#cluster-的本地目录与清理)由进程锁独占，每次启动在 `tmp/session-*` 创建新的临时命名空间。请为各进程配置独占的工作根，`tmp` 须为实体目录。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。正常执行不自动保存本地计划文件。已归档的 HDFS 和 S3 结果按本页的保留条件重新打开，原 Query 的执行状态仍随原进程退出。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出。
 
 SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQE 已接入，独立 Shuffle Service、HA 和容量仍需独立工作与验证。
 
@@ -288,9 +283,9 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 当前生产开关统一见[优化开关使用手册](#优化开关使用手册)。旧关系优化器的成本选择和 Join 顺序搜索开关只保留在测试夹具中。
 
-### 所有 Worker 均有本地副本
+### Worker 从共享仓库读取业务表
 
-本地业务表也由 metastore 管理；先通过[标准创建与导入](../tables/internal.md#批量-parquet-初始化)初始化内表，Master 只配置表或 namespace 定位。Worker 直接读取表拥有的文件，本地 warehouse 要求各候选 Worker 可访问同一路径；跨主机采用 HDFS 或受限 S3 warehouse。原始导入清单只属于该次导入作业。
+业务表由 metastore 管理。先通过[标准创建与导入](../tables/internal.md#批量-parquet-初始化)初始化内表，Master 只配置表或 namespace 定位。Worker 从共享 HDFS 或受限 S3 仓库直接读取表拥有的文件。原始导入清单只属于该次导入作业。
 
 调试固定计划也可使用 `cluster-submit ENDPOINT --query-native-plan-file FILE --query-principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --query-native-plan-file FILE --query-principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 

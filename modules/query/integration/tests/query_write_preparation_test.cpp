@@ -34,7 +34,7 @@ ScopedQueryCompiler unused_compiler() {
         {JoinStrategy::Auto, {}, true, 1024, 1000, true, false, false, false, true, true, true});
 }
 QueryWritePreparer prepare(QueryWritePreparer::Authorize authorize) {
-    return QueryWritePreparer(unused_compiler(), {}, std::move(authorize), {}, false, {},
+    return QueryWritePreparer(unused_compiler(), {}, std::move(authorize), {}, false,
         [](const std::string &) -> MetadataTable { throw std::runtime_error("unexpected target resolution"); });
 }
 class NoJobs final : public PlanningJobExecutor {
@@ -71,7 +71,7 @@ void target_description_cancellation() {
             FixedQuerySources(resolver, [&](const std::string &) { ++input_compilations; throw InputCompilationReached{}; }, false, false),
             {JoinStrategy::Auto, {}, true, 1024, 1000, true, true, true, false, true, true, true});
         QueryWritePreparer preparer(compiler, runtime, [](const std::string &) {},
-            peer.endpoint, true, {}, [](const std::string &) {
+            peer.endpoint, true, [](const std::string &) {
                 return MetadataTable{"catalog", "ns", "target"};
             });
         TableDefinition table({}, peer.schema);

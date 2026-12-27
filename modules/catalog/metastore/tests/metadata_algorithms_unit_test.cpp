@@ -470,7 +470,7 @@ TEST_F(MetadataAlgorithmsFiles, OwnedInputChecksTheWarehouseOnFreshReusedAndBypa
     publish_local_bytes("original", name);
     publish_local_bytes("staged", staged);
     EXPECT_EQ(algorithm::take(io.ReadFile(name, {})), "original");
-    io.reuse_verified_input(name, staged);
+    io.reuse_verified_input(name, warehouse->stage(staged.string()));
     EXPECT_EQ(algorithm::take(io.ReadFile(name, {})), "staged");
     fs::remove(name);
     fs::create_symlink(staged, name);

@@ -186,6 +186,8 @@ inline void sync_dir(const fs::path &path) {
     require(result == 0, "directory durability failed");
 }
 inline void durable_directories(const fs::path &directory, const fs::path &root) {
+    const auto relative = directory.lexically_relative(root);
+    require(!relative.empty() && *relative.begin() != "..", "directory outside durability root");
     fs::create_directories(directory);
     for (auto path = directory; !path.empty(); path = path.parent_path()) {
         sync_dir(path);
@@ -519,16 +521,17 @@ class OwnedIO final : public ice::FileIO {
           base_(ice::arrow::ArrowFileSystemFileIO::MakeLocalFileIO()) {}
     std::function<void(const std::string &)> before_publication;
     void checked(const std::string &name) { warehouse_->check(name); }
-    void reuse_verified_input(const std::string &uri, const fs::path &path) {
+    void reuse_verified_input(const std::string &uri, WarehouseCache::File path) {
         std::lock_guard lock(inputs_mutex_);
         inputs_.insert_or_assign(uri,path);
     }
     class Input final : public ice::InputFile {
         std::string location_;
+        WarehouseCache::File file_;
         std::unique_ptr<ice::InputFile> local_;
       public:
-        Input(std::string location, std::unique_ptr<ice::InputFile> local)
-            : location_(std::move(location)), local_(std::move(local)) {}
+        Input(std::string location, WarehouseCache::File file, std::unique_ptr<ice::InputFile> local)
+            : location_(std::move(location)), file_(std::move(file)), local_(std::move(local)) {}
         std::string_view location() const override { return location_; }
         ice::Result<int64_t> Size() const override { return local_->Size(); }
         ice::Result<std::unique_ptr<ice::SeekableInputStream>> Open() override { return local_->Open(); }
@@ -540,7 +543,7 @@ class OwnedIO final : public ice::FileIO {
             const auto reuse=lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
             const bool enabled=!reuse || std::string_view(reuse)!="0";
             const auto found = enabled ? inputs_.find(name) : inputs_.end();
-            fs::path path;
+            WarehouseCache::File path;
             if (found != inputs_.end()) {
                 // A cached location does not grant access to the URI on a later open.
                 checked(name);
@@ -551,8 +554,8 @@ class OwnedIO final : public ice::FileIO {
                 if (enabled) inputs_.emplace(name, path);
             }
             phase.set_checked_uri(name);
-            auto local = take(base_->NewInputFile(path.string()));
-            return std::unique_ptr<ice::InputFile>(new Input(std::move(name), std::move(local)));
+            auto local = take(base_->NewInputFile(path->string()));
+            return std::unique_ptr<ice::InputFile>(new Input(std::move(name), std::move(path), std::move(local)));
         } catch (const std::exception &e) {
             return ice::IOError(e.what());
         }
@@ -562,14 +565,15 @@ class OwnedIO final : public ice::FileIO {
         return NewInputFile(std::move(name));
     }
     class Stream final : public ice::PositionOutputStream {
+        WarehouseCache::File file_;
         std::unique_ptr<ice::PositionOutputStream> base_;
         OwnedIO &io_;
         std::string path_;
         bool done_ = false;
 
       public:
-        Stream(std::unique_ptr<ice::PositionOutputStream> base, OwnedIO &io, std::string path)
-            : base_(std::move(base)), io_(io), path_(std::move(path)) {}
+        Stream(WarehouseCache::File file, std::unique_ptr<ice::PositionOutputStream> base, OwnedIO &io, std::string path)
+            : file_(std::move(file)), base_(std::move(base)), io_(io), path_(std::move(path)) {}
         ice::Result<int64_t> Position() const override { return base_->Position(); }
         ice::Status Write(std::span<const std::byte> b) override { return base_->Write(b); }
         ice::Status Flush() override { return base_->Flush(); }
@@ -578,13 +582,13 @@ class OwnedIO final : public ice::FileIO {
                 return {};
             ICEBERG_RETURN_UNEXPECTED(base_->Close());
             try {
-                const auto local = io_.warehouse_->stage(path_);
+                const auto &local = *file_;
                 sync_file(local);
                 sync_dir(local.parent_path());
                 auto f = fingerprint_local_file(local);
                 if (io_.warehouse_->remote()) io_.warehouse_->publish(path_, local);
                 take(io_.store_->acknowledge_object(*io_.ctx_, path_, f.bytes, f.sha256));
-                {std::lock_guard lock(io_.inputs_mutex_);io_.inputs_.insert_or_assign(path_,local);}
+                {std::lock_guard lock(io_.inputs_mutex_);io_.inputs_.insert_or_assign(path_,file_);}
                 if(io_.before_publication)io_.before_publication(path_);
                 done_ = true;
                 return {};
@@ -609,10 +613,12 @@ class OwnedIO final : public ice::FileIO {
                     require(!io_.warehouse_->exists(path_), "immutable object already exists");
                 take(io_.store_->reserve_object(*io_.ctx_, path_));
                 const auto local = io_.warehouse_->stage(path_);
-                durable_directories(local.parent_path(), io_.root_);
-                auto output = take(io_.base_->NewOutputFile(local.string()));
+                // Remote staging lives in the cache, already created and pinned by
+                // Warehouse. Only local table directories belong to the durable tree.
+                if (!io_.warehouse_->remote()) durable_directories(local->parent_path(), io_.root_);
+                auto output = take(io_.base_->NewOutputFile(local->string()));
                 auto stream = take(output->Create());
-                return std::unique_ptr<ice::PositionOutputStream>(new Stream(std::move(stream), io_, path_));
+                return std::unique_ptr<ice::PositionOutputStream>(new Stream(local, std::move(stream), io_, path_));
             } catch (const std::exception &e) {
                 return ice::IOError(e.what());
             }
@@ -640,7 +646,7 @@ class OwnedIO final : public ice::FileIO {
     std::optional<CommitContext> ctx_;
     std::unique_ptr<ice::FileIO> base_;
     std::mutex inputs_mutex_;
-    std::map<std::string,fs::path> inputs_;
+    std::map<std::string,WarehouseCache::File> inputs_;
 };
 // This checks the native immutable layout at both the pinned base and live head.
 // Expose the fixed library's history validators for an unchanged write,
@@ -949,7 +955,8 @@ inline std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, con
         require(delete_inputs && f.bytes <= INT64_MAX, "position delete requires a pinned input inventory");
         const bool remote = warehouse && warehouse->remote();
         const auto identity = remote ? warehouse->inspect(f.path).token : std::string{};
-        const auto local_path = remote ? warehouse->read(f.path, f.bytes) : path;
+        const auto cached = remote ? warehouse->read(f.path, f.bytes) : nullptr;
+        const auto &local_path = remote ? *cached : path;
         const auto fingerprint = fingerprint_local_file(local_path);
         require(fingerprint.bytes == f.bytes && fingerprint.sha256 == f.sha256, "selected delete file content changed");
         auto reader = ::parquet::ParquetFileReader::OpenFile(local_path.string(), false);

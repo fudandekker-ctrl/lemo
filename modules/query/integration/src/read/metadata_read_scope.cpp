@@ -6,8 +6,6 @@
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/startup_trace.hpp"
-#include "lemo/common/wire_text.hpp"
-#include "lemo/common/durable_metadata.hpp"
 #include "read_poll_schedule.hpp"
 #include <condition_variable>
 #include <array>
@@ -21,11 +19,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
 namespace lemo {
-namespace fs=std::filesystem;
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
 std::string token() {
@@ -43,46 +37,33 @@ struct ReadState {
     std::vector<ReadEntry> reads;
     std::map<std::string,Participant> workers;
 };
-std::string encode(const ReadState &s) {
-    std::ostringstream out;out<<"LEMO_READ_SCOPE 4 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
-        <<std::quoted(s.query)<<' '<<s.desired<<' '<<s.local_drained<<' '<<s.reads.size()<<'\n';
-    for(const auto &r:s.reads) {metadata_table(out,r.table);out<<std::quoted(r.id)<<' '<<r.revision<<' '<<std::quoted(r.table_id)<<'\n';}
-    out<<s.workers.size()<<'\n';
-    for(const auto &item:s.workers) {const auto &p=item.second;out<<std::quoted(p.worker.endpoint.str())<<' '
-        <<std::quoted(p.worker.incarnation)<<' '<<std::quoted(p.worker.registration)<<' '<<p.closed<<' '
-        <<std::quoted(p.worker.worker_id)<<' '<<std::quoted(p.worker.root_lock_identity)<<' '
-        <<std::quoted(p.worker.boot_sequence_id)<<' '<<p.worker.boot_generation<<'\n';}
-    return out.str();
+ReadScopeSnapshot journal_snapshot(const ReadState &s) {
+    ReadScopeSnapshot value{s.id, s.endpoint, s.query, s.desired, s.local_drained, {}, {}};
+    for (const auto &r : s.reads) value.sources.push_back({r.table, r.id, r.revision, r.table_id});
+    for (const auto &[key, p] : s.workers) {
+        const auto &w = p.worker;
+        value.participants.push_back({w.endpoint.str(), w.incarnation, w.registration, p.closed,
+            w.worker_id, w.root_lock_identity, w.boot_sequence_id, w.boot_generation});
+    }
+    return value;
 }
-ReadState decode(const std::string &bytes) {
-    std::istringstream in(bytes);ReadState s;std::string tag;int version=0;size_t count=0;
-    require(bool(in>>tag>>version>>std::quoted(s.id)>>std::quoted(s.endpoint)>>std::quoted(s.query)
-        >>s.desired>>s.local_drained>>count) && tag=="LEMO_READ_SCOPE" && (version>=1 && version<=4) &&
-        s.id.size()==32 && s.id.find_first_not_of("0123456789abcdef")==s.id.npos &&
-        s.desired>=-1 && s.desired<=1 && count<=65536,"invalid read scope journal");
-    for(size_t i=0;i<count;++i) {ReadEntry r;r.table=metadata_table(in);
-        require(bool(in>>std::quoted(r.id)>>r.revision) && r.revision>=0 && r.id=="read-"+s.id+"-"+std::to_string(i),"invalid read scope identity");
-        if(version>=2)require(bool(in>>std::quoted(r.table_id)),"missing read source identity");
-        s.reads.push_back(std::move(r));}
-    require(bool(in>>count) && count<=65536,"invalid read participant count");
-    for(size_t i=0;i<count;++i) {std::string endpoint;Participant p;
-        require(bool(in>>std::quoted(endpoint)>>std::quoted(p.worker.incarnation)>>std::quoted(p.worker.registration)>>p.closed)
-            && !p.worker.incarnation.empty() && !s.query.empty(),"invalid read participant");
-        if (version >= 3)
-            require(bool(in >> std::quoted(p.worker.worker_id) >> std::quoted(p.worker.root_lock_identity)),
-                "missing read participant root identity");
-        if (version >= 4) {
-            std::string generation;
-            require(bool(in >> std::quoted(p.worker.boot_sequence_id) >> generation),
-                "missing read participant boot generation");
-            p.worker.boot_generation = wire_text::integer(generation, UINT64_MAX);
-            require(p.worker.boot_sequence_id.empty() == (p.worker.boot_generation == 0) &&
-                (!p.worker.boot_generation || (!p.worker.root_lock_identity.empty() && !p.worker.worker_id.empty())),
-                "invalid read participant boot sequence");
-        }
-        p.worker.endpoint=Endpoint::parse(endpoint);
-        require(s.workers.emplace(worker_key(p.worker),std::move(p)).second,"duplicate read participant");}
-    in>>std::ws;require(in.eof(),"trailing read scope journal data");return s;
+ReadState restore(const ReadScopeSnapshot &value) {
+    ReadState s{value.id, value.catalog_endpoint, value.query, value.desired, value.local_drained, {}, {}};
+    for (const auto &r : value.sources) s.reads.push_back({r.table, r.transaction_id, r.revision, r.table_id});
+    for (const auto &p : value.participants) {
+        Participant entry;
+        entry.closed = p.closed;
+        auto &w = entry.worker;
+        w.endpoint = Endpoint::parse(p.endpoint);
+        w.incarnation = p.incarnation;
+        w.registration = p.registration;
+        w.worker_id = p.worker_id;
+        w.root_lock_identity = p.root_lock_identity;
+        w.boot_sequence_id = p.boot_sequence_id;
+        w.boot_generation = p.boot_generation;
+        require(s.workers.emplace(worker_key(w), std::move(entry)).second, "duplicate read participant");
+    }
+    return s;
 }
 void deferred(const std::exception &e) noexcept {capture_log([&] {log_stderr("master","metadata_read","WARN","read_scope_pending",e.what());});}
 bool same_version(const SourceSnapshot &a, const SourceSnapshot &b) {
@@ -117,7 +98,6 @@ public:
                     entry.schema == version.schema;
             });
     }
-    fs::path path;
     std::set<std::string> watching;
     bool journaled=false;
     bool done=false;
@@ -132,11 +112,24 @@ public:
         return std::all_of(state.workers.begin(), state.workers.end(),
             [](const auto &item) { return item.second.closed; });
     }
-    Scope(ReadState value,fs::path file):state(std::move(value)),path(std::move(file)) {}
+    ReadScopeOwner owner;
+    uint64_t sequence = 0;
+    bool unconfirmed = false;
+    Scope(ReadState value, ReadScopeOwner master)
+        : state(std::move(value)), owner(std::move(master)) {}
+    void confirm() {
+        if (!unconfirmed) return;
+        MetadataClient(Endpoint::parse(state.endpoint)).save_read_scope(owner, journal_snapshot(state), sequence);
+        unconfirmed = false;
+    }
     void save(ReadState next) {
-        durable_metadata::write(path, encode(next));
+        // Replay a lost response with the same sequence before advancing.
+        confirm();
+        unconfirmed = true;
+        ++sequence;
         journaled = true;
         state = std::move(next);
+        confirm();
     }
     // A restart already proves local exit. Until finish chooses an outcome,
     // keep the durable state conservative, even across a background poll.
@@ -210,7 +203,7 @@ public:
     void bind(const std::string &query) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.query.empty() || state.query==query,"read scope rebound");
         require(!query.empty() && requested_end < 0 && state.desired < 0, "invalid read scope binding");
-        if (state.query == query) return;
+        if (state.query == query) { confirm(); return; }
         auto next=state;next.query=query;save(std::move(next));
         log_planning_decision("metadata_read", "read_scope_bound", [&](LogRecord &record) {
             record.field("scope_id", state.id).field("query_id", query).field("read_count", uint64_t(state.reads.size()));
@@ -219,11 +212,15 @@ public:
     void before_dispatch(const SchedulingWorker &worker) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && requested_end < 0 && !state.query.empty() && !worker.incarnation.empty(),"read dispatch after scope closing");
         if(state.reads.empty())return;
+        // Another sender can reach this Worker while an earlier Save is
+        // unconfirmed. An in-memory entry alone never permits dispatch.
+        confirm();
         const auto key=worker_key(worker);if(state.workers.count(key))return;
         auto next=state;next.workers.emplace(key,Participant{worker,false});save(std::move(next));
     }
     void execution_started() override {
         std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1 && requested_end < 0,"read execution already closing");
+        confirm();
         local_exit_seen = false;
         if (!state.local_drained) return;
         auto next=state;
@@ -251,7 +248,7 @@ public:
             if(state.desired!=-1 || requested_end!=-1)return;
             requested_end=success?1:0;
             // No successful save means no acquisition RPC or execution handoff.
-            // Retire locally even if the journal directory is still unwritable.
+            // No remote read was started for an empty scope.
             // Recovery always saves the restored state before registering it.
             if (!journaled) {
                 state.desired = requested_end;
@@ -272,6 +269,7 @@ public:
         stopped();
         std::vector<std::pair<std::string,SchedulingWorker>> targets;ReadState snapshot;
         {std::lock_guard<std::mutex> guard(mutex);if(done)return;
+            confirm();
             if (end_update_pending()) save(end_state());
             if(state.desired<0 || !state.local_drained)return;
             snapshot=state;
@@ -295,6 +293,7 @@ public:
         }
         {std::lock_guard<std::mutex> guard(mutex);
             if (!workers_closed()) return;
+            confirm();
             snapshot=state;}
         MetadataClient client(Endpoint::parse(snapshot.endpoint));
         for(const auto &r:snapshot.reads) {
@@ -303,20 +302,22 @@ public:
         }
         stopped();
         std::lock_guard<std::mutex> guard(mutex);
-        durable_metadata::erase(path);done=true;
+        client.forget_read_scope(owner, snapshot.id, sequence);
+        done=true;
     }
 };
 }
 struct MetadataReadManager::Impl : std::enable_shared_from_this<MetadataReadManager::Impl> {
-    Endpoint endpoint;fs::path root;
+    Endpoint endpoint;
+    ReadScopeOwner owner;
     std::mutex mutex,stop_mutex;std::condition_variable wake;
-    bool stopping=false,active=false;int lock=-1;
+    bool stopping=false,active=false;
     DrainObserver observe;std::array<std::thread,2> threads;
     CancellationSource stop_source;
     std::string last_polled;
     std::map<std::string,std::shared_ptr<Scope>> scopes;
-    Impl(Endpoint e,fs::path p):endpoint(std::move(e)),root(fs::absolute(p).lexically_normal()) {}
-    ~Impl() {stop();if(lock>=0)::close(lock);}
+    explicit Impl(Endpoint e):endpoint(std::move(e)) {}
+    ~Impl() {stop();}
     void track(const std::shared_ptr<Scope> &scope) {
         scope->notify = [weak = weak_from_this()](Scope &changed, bool awaiting_workers) {
             if (auto owner = weak.lock()) {
@@ -371,22 +372,22 @@ struct MetadataReadManager::Impl : std::enable_shared_from_this<MetadataReadMana
         }
     }
 };
-MetadataReadManager::MetadataReadManager(Endpoint endpoint,fs::path root):impl_(std::make_shared<Impl>(std::move(endpoint),std::move(root))) {}
+MetadataReadManager::MetadataReadManager(Endpoint endpoint):impl_(std::make_shared<Impl>(std::move(endpoint))) {}
 MetadataReadManager::~MetadataReadManager() {impl_->stop();}
-void MetadataReadManager::activate(DrainObserver observe) {
+void MetadataReadManager::activate(DrainObserver observe, std::string master) {
     auto &p=*impl_;std::unique_lock<std::mutex> guard(p.mutex);
     require(!p.active && !p.stopping,"read manager already active or stopped");
-    fs::create_directories(p.root);durable_metadata::sync_directory(p.root.parent_path());
-    p.lock=::open((p.root/"owner.lock").c_str(),O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
-    require(p.lock>=0 && ::flock(p.lock,LOCK_EX|LOCK_NB)==0,"read manager already owned");
-    for(const auto &entry:fs::directory_iterator(p.root)) {
-        if(entry.path().extension()!=".read")continue;
-        auto state=decode(durable_metadata::read(entry.path()));
-        require(state.endpoint==p.endpoint.str() && entry.path().filename()==state.id+".read","read recovery endpoint/identity changed");
-        auto scope=std::make_shared<Scope>(std::move(state),entry.path());
-        auto next=scope->state;if(next.desired<0)next.desired=0;
-        next.local_drained=true; // Previous owner process exited; remote proofs remain mandatory.
-        scope->save(std::move(next));p.track(scope);
+    require(!master.empty(), "read recovery requires Master identity");
+    p.owner = {std::move(master), token()};
+    MetadataClient catalog(p.endpoint);
+    for (const auto &id : catalog.claim_read_scopes(p.owner)) {
+        auto state = restore(catalog.load_read_scope(p.owner, id));
+        require(state.endpoint == p.endpoint.str(), "read recovery endpoint changed");
+        if (state.desired < 0) state.desired = 0;
+        state.local_drained = true; // Previous process exited. Remote proofs remain mandatory.
+        auto scope = std::make_shared<Scope>(state, p.owner);
+        scope->save(std::move(state));
+        p.track(scope);
     }
     p.observe=std::move(observe);p.active=true;
     try {for(auto &thread:p.threads)thread=std::thread([owner=impl_] {owner->run();});}
@@ -397,9 +398,9 @@ std::shared_ptr<MetadataReadScope> MetadataReadManager::create() {
     // Reserve the identity under the manager lock even before a journal exists.
     // Scope::acquire persists the first intent before contacting the metastore.
     ReadState state;
-    do { state.id = token(); } while (p.scopes.count(state.id) || fs::exists(p.root/(state.id+".read")));
+    do { state.id = token(); } while (p.scopes.count(state.id));
     state.endpoint = p.endpoint.str();
-    auto scope = std::make_shared<Scope>(state, p.root/(state.id+".read"));
+    auto scope = std::make_shared<Scope>(state, p.owner);
     p.track(scope);
     p.wake.notify_one();
     return scope;
@@ -415,6 +416,10 @@ bool MetadataReadManager::query_drained(const std::string &query) const {
     // A scope with dispatched participants is removed only after their drain
     // proofs and read release. No dispatch can precede the durable bind.
     return true;
+}
+ReadScopeOwner MetadataReadManager::journal_owner() const {
+    std::lock_guard<std::mutex> guard(impl_->mutex);
+    return impl_->owner;
 }
 void MetadataReadManager::stop() {impl_->stop();}
 MetadataReadPlanningJobs::MetadataReadPlanningJobs(PlanningJobExecutor &jobs,MetadataReadManager *manager,

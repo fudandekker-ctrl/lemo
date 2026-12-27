@@ -195,16 +195,16 @@ def exercise(binary, root, fixture, stack, evidence):
             time.sleep(.2)
 
     def seal_state(write):
-        database = root / 'store' / 'catalog.db'
+        database = root / 'store/data' / 'catalog.db'
         with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as db:
             state, payload, selected = db.execute(
                 'SELECT state,payload,selected FROM ice_operations WHERE operation=?',
                 (write.operation,)).fetchone()
         name = hashlib.sha256(payload.encode()).hexdigest() + '.txt'
-        return state, selected.split(), root / 'store' / 'sealed-writes' / name
+        return state, selected.split(), root / 'store/data' / 'sealed-writes' / name
 
     def validation_paths(uri):
-        directory = root / 'store' / 'validated-writes'
+        directory = root / 'store/data' / 'validated-writes'
         proof = next(path for path in directory.glob('*.txt')
                      if shlex.split(path.read_text().splitlines()[1])[0] == uri)
         manifest = directory / shlex.split(proof.read_text().splitlines()[0])[3]
@@ -422,7 +422,7 @@ def exercise(binary, root, fixture, stack, evidence):
                 and event['user'] == ['metadata-user']]
 
     def inode_record(uri):
-        with sqlite3.connect(root / 'store' / 'catalog.db') as db:
+        with sqlite3.connect(root / 'store/data' / 'catalog.db') as db:
             return db.execute('SELECT gc_identity,bytes,sha256 FROM ice_objects WHERE path=?', (uri,)).fetchone()
 
     new_table('expiry_identity', 'create-expiry-identity')
@@ -435,7 +435,7 @@ def exercise(binary, root, fixture, stack, evidence):
     original_bytes = fixture.path(expiry_uri).read_bytes()
     assert inode_record(expiry_uri)[0].endswith(':' + str(old_inode))
     # Model an existing row from before the additive migration while retaining its original proof.
-    with sqlite3.connect(root / 'store' / 'catalog.db') as db:
+    with sqlite3.connect(root / 'store/data' / 'catalog.db') as db:
         db.execute('UPDATE ice_objects SET gc_identity=NULL WHERE path=?', (legacy_uri,))
     _, legacy_size, legacy_sha = inode_record(legacy_uri)
     assert legacy_size > 0 and len(legacy_sha) == 64
@@ -463,7 +463,7 @@ def exercise(binary, root, fixture, stack, evidence):
     try:
         assert fixture.delete_entered.wait(25), expiry_status()
         assert file_status(old_alias) is None and file_status(expiry_uri) is None
-        with sqlite3.connect(root / 'store' / 'catalog.db') as db:
+        with sqlite3.connect(root / 'store/data' / 'catalog.db') as db:
             assert db.execute('SELECT done FROM ice_gc_items WHERE operation=? AND path=?',
                               (operation, expiry_uri)).fetchone() == (0,)
         stop(process)

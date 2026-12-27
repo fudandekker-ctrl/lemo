@@ -59,12 +59,18 @@ class PgFrontendContracts(unittest.TestCase):
             for config, message in (({'version': 2, 'portal_abi': 2}, 'unsupported'),
                                     ({'version': 1, 'portal_abi': 1}, 'Old execution-path'),
                                     ({'version': 1}, 'Old execution-path')):
-                (root / 'frontend.json').write_text(json.dumps(config))
+                (root/'conf').mkdir(exist_ok=True)
+                (root / 'conf/frontend.json').write_text(json.dumps(config))
                 with self.subTest(config=config), self.assertRaisesRegex(ValueError, message):
                     frontend.load(root)
             config = {'version': 1, 'portal_abi': 2, 'socket': '/tmp/owned-pg'}
-            (root / 'frontend.json').write_text(json.dumps(config))
+            (root / 'conf/frontend.json').write_text(json.dumps(config))
             self.assertEqual(frontend.load(root), config)
+
+    def test_socket_limit_counts_encoded_path_and_port(self):
+        frontend.check_socket_path('/state/instances/frontend/tmp/socket', 5432)
+        with self.assertRaisesRegex(ValueError, 'frontend-pg-socket-directory'):
+            frontend.check_socket_path('/'+'测'*32, 65535)
 
     def test_preflight_rejects_existing_root_and_foreign_socket_without_creation(self):
         with tempfile.TemporaryDirectory() as directory:

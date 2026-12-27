@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from test_fixture_cleanup import cleanup_frontend
 import signal
 import socket
 import sqlite3
@@ -57,6 +56,9 @@ class Fixture:
     def start_cluster(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
+        from hdfs_fixture import HdfsFixture
+        self.hdfs = HdfsFixture(self.root/'hdfs')
+        self.environment.update(self.hdfs.storage_environment(), LEMO_STORAGE_RESULT_ROOT_URI='hdfs://warehouse/console-results')
         a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
         schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
@@ -68,23 +70,17 @@ class Fixture:
         files = [self.root / f'input-{i}.parquet' for i in range(2)]
         for i, path in enumerate(files):
             pq.write_table(table.slice(i * 1500, 1500), path)
-        self.run([Path(a.binary).parent/'metadata_seed_fixture', self.catalog, '1500', *files])
-        self.seed_reads=self.read_transactions()
-        if self.args.case == 'query_csv_download':
-            from hdfs_fixture import HdfsFixture
-            self.hdfs=HdfsFixture(self.root/'hdfs')
-            self.environment.update(LEMO_STORAGE_RESULT_MODE='cluster',
-                                    LEMO_STORAGE_RESULT_ROOT_URI='hdfs://warehouse/console-results',
-                                    LEMO_STORAGE_HDFS_AUTHORITY='warehouse', LEMO_STORAGE_HDFS_USER='fixture',
-                                    LEMO_STORAGE_HDFS_WEB_ENDPOINT=self.hdfs.endpoint,
-                                    LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs',
-                                    LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND='webhdfs')
         self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
                                 '--query-source-small-file-packing-enabled','off',
                                 '--master-metadata-endpoint',self.catalog,'--master-catalog-table','orders=local.default.orders',
                                 '--master-managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
                                 '--master-frontend-role',getpass.getuser()],'coordinator')
         self.workers=[self.start([a.binary,'worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
+
+        for index, path in enumerate(files):
+            self.run([a.binary,'cluster-import-files',self.master,getpass.getuser(),'managed:monitor:orders',
+                      'console-seed-'+str(index),1,self.hdfs.stage(path)])
+        self.seed_reads=self.read_transactions()
 
     def start_frontend(self):
         a = self.args
@@ -94,12 +90,12 @@ class Fixture:
         self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',self.frontend,'--frontend-pg-dependency-directory',a.pg_deps,'--frontend-pg-module-path',a.pg_module,
                   '--frontend-pg-master-endpoint',self.master,'--frontend-pg-socket-directory',self.socket,'--frontend-pg-port',str(port),'--frontend-pg-listen-address','127.0.0.1','--frontend-pg-local-auth-method','trust','--frontend-pg-password-file',password,
                   '--frontend-pg-allowed-host-network','samenet','--frontend-pg-allowed-host-network','192.0.2.0/24'])
-        hba=(self.frontend/'data/pg_hba.conf').read_text()
-        assert 'host all all samenet scram-sha-256' in hba and 'host all all 192.0.2.0/24 scram-sha-256' in hba
         self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',self.frontend]);self.pg_started=True
+        hba=(self.frontend/'tmp/data/pg_hba.conf').read_text()
+        assert 'host all all samenet scram-sha-256' in hba and 'host all all 192.0.2.0/24 scram-sha-256' in hba
         self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',self.frontend,'--frontend-pg-binding-schema','business','--frontend-pg-binding-relation','orders','--frontend-pg-binding-source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
-        self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
+        self.config=json.loads((self.frontend/'conf/frontend.json').read_text());self.postmaster=(self.frontend/'tmp/data/postmaster.pid').read_text().splitlines()[0]
 
     def wait_deployed_web(self, frontend_ready):
         deadline=time.monotonic()+15
@@ -116,7 +112,7 @@ class Fixture:
         connection=['--console-master-endpoint',self.master,'--console-deployment-info-file',str(deployment_info)] if deployment_info else ['--console-metadata-endpoint',self.catalog]
         self.server=subprocess.Popen([sys.executable,str(ROOT/'modules/application/console/server.py'),'--console-frontend-directory',str(self.frontend),
                                       *connection,'--console-port','0','--console-ready-file',str(ready),
-                                      '--console-workspace-directory',str(self.root/'console-workspaces'),
+                                      '--console-workspace-directory',str(self.root/'console/tmp'),
                                       '--console-result-retention-ms',str(retention_seconds*1000),'--console-cleanup-interval-ms','50'],
                                      env=self.environment,stdout=log,stderr=log)
         deadline=time.monotonic()+15
@@ -137,7 +133,7 @@ class Fixture:
             time.sleep(.1)
         raise AssertionError(state)
     def read_transactions(self):
-        with sqlite3.connect((self.root/'catalog'/'catalog.db').as_uri()+'?mode=ro',uri=True) as database:
+        with sqlite3.connect((self.root/'catalog/data/catalog.db').as_uri()+'?mode=ro',uri=True) as database:
             return database.execute('SELECT transaction_id,state FROM ice_read_transactions ORDER BY catalog,transaction_id').fetchall()
     def query(self,sql,mode='execute'):
         job=self.api('/api/queries',{'sql':sql,'mode':mode,'query_partitions':4})
@@ -159,7 +155,8 @@ class Fixture:
         for log in self.logs:log.close()
         try:self.socket.rmdir()
         except OSError:pass
-        cleanup_frontend(self.root, self.frontend, succeeded=succeeded)
+        if succeeded:
+            assert not (self.frontend/'tmp/data').exists() and not (self.frontend/'tmp/modules').exists()
 
 
 def deployed_console_detects_frontend_readiness(fixture):
@@ -220,7 +217,7 @@ def observe_external_services(fixture):
 
 @contextmanager
 def hidden_catalog_manifests(fixture):
-    manifests = list((fixture.root / 'catalog').rglob('*.avro'))
+    manifests = list(fixture.hdfs.root.rglob('*.avro'))
     assert manifests, 'fixture must contain real manifests'
     hidden_manifests = []
     try:
@@ -239,7 +236,7 @@ def catalog_without_manifests(fixture):
         binding = fixture.api('/api/catalog/resolve', {'table': 'local.default.orders'})
         assert 'layout' in binding and 'layout_error' not in binding
         assert fixture.read_transactions() == fixture.seed_reads, 'binding acquired a read transaction'
-    assert binding['location'].startswith('/') or binding['location'].startswith('file:')
+    assert binding['location'].startswith(fixture.environment['LEMO_METADATA_WAREHOUSE_URI'] + '/')
     assert len(binding['mapping']['fields'])==2 and binding['mapping']['pg_schema']=='business' and binding['mapping']['pg_relation']=='orders'
     assert isinstance(binding['snapshot']['snapshot_id'],str)
     layout=binding['layout']
@@ -257,11 +254,14 @@ def preview_without_manifests(fixture):
 
 
 def compile_only_preview(fixture):
-    before=observations(fixture.master)
+    def executions():
+        return [{key: value for key, value in record.items() if key != 'observed_at'}
+                for record in observations(fixture.master)]
+    before=executions()
     explain=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
     assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('LEMO_NATIVE_QUERY ')
     assert explain['plan_origin']=='preview' and not explain['stages'] and not explain['attempts']
-    assert observations(fixture.master)==before
+    assert executions()==before
     assert fixture.read_transactions()==fixture.seed_reads,'compile-only created a read transaction'
 
 
@@ -291,9 +291,14 @@ def query_execution_details(fixture):
 
 
 def query_csv_download(fixture):
+    from role_layout_fixture import check_role_layout
     scan=fixture.query('SELECT user_id,amount FROM business.orders')
     assert scan['status']=='succeeded' and scan['result']['row_count']=='3000' and len(scan['result']['rows'])==100
     assert not list((fixture.workspace/scan['id']).glob('result.*'))
+    for directory, role in (('catalog', 'metadata'), ('master', 'master'), ('worker-0', 'worker'),
+                            ('worker-1', 'worker'), ('frontend', 'frontend'), ('console', 'console')):
+        check_role_layout(fixture.root / directory, role)
+    assert fixture.workspace.parent == fixture.root / 'console/tmp'
     before=[key for key,_ in fixture.read_transactions()]
     for attempt in range(2):
         if hasattr(fixture,'hdfs'):
@@ -347,7 +352,7 @@ def observe_external_pg_execution(fixture):
         if external:break
         time.sleep(.1)
     assert external and external[0]['sql_query_id'] is None
-    assert (fixture.frontend/'data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
+    assert (fixture.frontend/'tmp/data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
 
 
 def crash_restart_removes_stale_results(fixture):
@@ -457,17 +462,14 @@ def main():
             while True:time.sleep(1)
         if args.shared_read_cases:
             from test_worker_resources import rpc as fixture_rpc
+            from rpc_fixture import active_queries
             def manifest_state():
                 return [(str(path.relative_to(fixture.root)),hashlib.sha256(path.read_bytes()).hexdigest())
-                        for path in sorted((fixture.root/'catalog').rglob('*.avro'))]
+                        for path in sorted(fixture.hdfs.root.rglob('*.avro'))]
             manifests=manifest_state()
             from iceberg_read_environment import catalog_state, validate_catalog_transition, object_digests
-            from urllib.parse import unquote, urlsplit
-            def local_object(uri):
-                parsed=urlsplit(uri)
-                assert parsed.scheme in ('','file'), ('Unexpected Console fixture object',uri)
-                return Path(unquote(parsed.path) if parsed.scheme else uri)
-            catalog_baseline=catalog_state(fixture.root/'catalog')
+            local_object = fixture.hdfs.path
+            catalog_baseline=catalog_state(fixture.root/'catalog/data')
             object_baseline=object_digests(catalog_baseline,local_object)
             def clean_read_state():
                 assert fixture.server.poll() is None and all(p.poll() is None for p in fixture.processes), 'Console shared service exited'
@@ -477,10 +479,10 @@ def main():
                 while True:
                     diagnostic=fixture_rpc(fixture.master,6,'LEMO_CLUSTER 1 diagnostics')
                     capacities=[list(map(int,fixture_rpc(address,7,json.dumps(incarnation)).split())) for address,incarnation in fixture.shared_workers]
-                    current=catalog_state(fixture.root/'catalog')
+                    current=catalog_state(fixture.root/'catalog/data')
                     reads_done=all(row[5] in ('committed','aborted') for row in current['ice_read_transactions'])
                     pins_done=all(row[5]==1 for row in current['ice_reads'])
-                    if reads_done and pins_done and 'LEMO_QUERIES 1 0' in diagnostic and all(running==queued==0 for _,running,queued in capacities):break
+                    if reads_done and pins_done and active_queries(diagnostic)==0 and all(running==queued==0 for _,running,queued in capacities):break
                     assert time.monotonic()<deadline,(diagnostic,capacities)
                     time.sleep(.02)
                 validate_catalog_transition(catalog_baseline,current)
@@ -500,7 +502,7 @@ def main():
                     mark('case_cleanup');clean_read_state()
                     if case!='observe_external_pg_execution':
                         assert fixture.read_transactions()==fixture.seed_reads, 'Read-free Console case acquired a read transaction'
-                    catalog_baseline=catalog_state(fixture.root/'catalog');passed_case=True
+                    catalog_baseline=catalog_state(fixture.root/'catalog/data');passed_case=True
                     return phases
                 finally:
                     mark('finished')

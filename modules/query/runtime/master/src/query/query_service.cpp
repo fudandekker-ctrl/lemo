@@ -1,4 +1,5 @@
 #include "result_retention.hpp"
+#include "lemo/protocol/result_journal.hpp"
 #include "lemo/common/query_partitions.h"
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_error.hpp"
@@ -242,9 +243,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     ClusterWriteReceiptResolver write_receipt;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
-    const std::string result_storage_root = query_result_storage_root();
+    const std::string result_storage_root;
     ClusterRegistry registry;
     fs::path service_root,log_root;
+    RoleRootLease root_lease;
+    RuntimeSession runtime_session;
     uint64_t result_retention_ms=28800000;
     std::chrono::steady_clock::time_point next_session_cleanup{};
     std::shared_ptr<DuckDBInstance> result_instance;
@@ -294,19 +297,22 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct QueryCaller { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
     std::vector<QueryCaller> callers;
     std::thread dispatcher;
+    std::atomic<bool> restored{false};
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
     Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt,ClusterJobPlanResolver jobs)
-        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),job_plan_resolver(std::move(jobs)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms,{},
-            result_storage_root.empty() ? "" : fingerprint_bytes(result_storage_root).sha256),consumption(consume),
+        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),job_plan_resolver(std::move(jobs)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),result_storage_root(consume.journal ? consume.journal->storage : std::string{}),registry(lease,options.rpc_timeout_ms,{},
+            consume.journal ? consume.journal->inventory_digest(result_storage_root) :
+            std::string{}),consumption(consume),
           scheduling_queue([this](LogRecord event) {
               return scheduling_events.append(std::move(event));
           }, master_session) {
         require(consumption.lease_ms>=100 && consumption.lease_ms<=3600000 && consumption.sweep_ms>=10 && consumption.sweep_ms<=consumption.lease_ms,"invalid consumption lease");
         require(consumption.result_renew_ms>0 && consumption.result_renew_ms<=600000,"invalid result renewal cadence");
         require(bool(plan_resolver),"missing plan resolver");
-        fs::create_directories(root);
-        lock_fd=::open((root/"coordinator.lock").c_str(),O_CREAT|O_RDWR,0600);
+        root_lease.acquire(root);
+        const auto lock_dir = role_tmp(root);
+        lock_fd=::open((lock_dir/"coordinator.lock").c_str(),O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
         require(lock_fd>=0,"cannot open Coordinator lock");
         if (::flock(lock_fd,LOCK_EX|LOCK_NB)!=0) { ::close(lock_fd); lock_fd=-1; throw std::runtime_error("Coordinator root already in use"); }
         try {
@@ -316,10 +322,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(used==std::string(value).size() && result_retention_ms>=100 && result_retention_ms<=7ULL*24*3600000,
                     "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS must be 100..604800000");
             }
-            reap_runtime_sessions(service_root,{});
+            root = runtime_session.open(service_root, master_session);
             try {fs::create_directories(log_root);}catch(...) {}
             // Query execution belongs to this boot; logs have separate retention.
-            root/= "session-"+master_session; fs::create_directories(root);
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
@@ -331,13 +336,20 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             rpc_options.heartbeat_threads=1;
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",rpc_options);
             server->add_service(this);
-            restore_result_history();
-            callers.reserve(64);
-            dispatcher=std::thread([this] { dispatch(); });
-            sweeper=std::thread([this]{sweep();});
-            wait_driver=std::thread([this]{complete_query_waits();});
-            server->start();
-        } catch (...) { shutdown(); ::close(lock_fd); lock_fd=-1; throw; }
+            server->start([this] {
+                if (consumption.journal) {
+                    std::string unused;
+                    consumption.journal->restore(server->endpoint().str(), master_session, unused, root, {});
+                    std::lock_guard<std::mutex> guard(mutex);
+                    restore_result_history();
+                }
+                callers.reserve(64);
+                dispatcher=std::thread([this] { dispatch(); });
+                sweeper=std::thread([this]{sweep();});
+                wait_driver=std::thread([this]{complete_query_waits();});
+                restored.store(true);
+            });
+        } catch (...) { shutdown(); runtime_session.close(); ::close(lock_fd); lock_fd=-1; throw; }
     }
     void shutdown() {
         archive_stop.cancel();
@@ -379,7 +391,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         // Complete accepted diagnostic retirement before that namespace can vanish.
         try {drain_logging();}catch(...) {note_log_capture_failure();}
     }
-    ~Impl() { shutdown(); if (lock_fd>=0) ::close(lock_fd); }
+    ~Impl() { shutdown(); runtime_session.close(); if (lock_fd>=0) ::close(lock_fd); }
     // The Coordinator may wait for an in-flight submit fence. Never retain the
     // service registry mutex across that wait, or one slow Worker blocks all RPCs.
     bool cancel_execution(Query &q, std::unique_lock<std::mutex> &guard) {
@@ -430,7 +442,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         for(const auto &file:q.remote_files)owners.emplace(std::make_pair(file.owner.str(),file.incarnation),file.owner);
         return owners;
     }
-    fs::path history_path(const std::string &id) const {return service_root/"result-history"/(id+".pb");}
     void store_result_history(const Query &q,bool committed) {
         wire::StoredQueryResult record;record.set_version(1);record.set_query_id(q.id);record.set_principal(q.principal);
         *record.mutable_result_descriptor()=protobuf::to_wire(ResultDescriptor{q.key,q.result_schema,{}});
@@ -441,15 +452,17 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             *out->mutable_owner()=protobuf::to_wire(file.owner);out->set_incarnation(file.incarnation);out->set_key(file.key);
             out->set_bytes(file.bytes);out->set_sha256(file.sha256);out->set_worker_id(file.archive_worker);
         }
-        durable_metadata::write(history_path(q.id),record.SerializeAsString());
+        consumption.journal->save(q.id, record);
     }
     void restore_result_history() {
-        const auto directory=service_root/"result-history";fs::create_directories(directory);durable_metadata::sync_directory(service_root);
+        const auto directory = root / "result-history";
+        fs::create_directories(directory);
+        durable_metadata::sync_directory(root);
         for(const auto &file:fs::directory_iterator(directory)) {
             if(file.path().extension()!=".pb")continue;
             wire::StoredQueryResult record;
             require(record.ParseFromString(durable_metadata::read(file.path())) && record.version()==1 &&
-                record.storage_root()==result_storage_root && result_storage_root.rfind("hdfs://",0)==0,
+                record.storage_root()==result_storage_root && consumption.journal,
                 "invalid result history or storage configuration changed");
             identity(record.query_id());require(file.path().filename()==record.query_id()+".pb" &&
                 record.expires_at_ms() && (record.sealed_empty() ? record.files_size()==0 : record.files_size()>0) && record.files_size()<=10000 && queries.size()<1024,
@@ -481,7 +494,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if(file.archive_worker.empty())return file;
         const auto members=registry.members();
         const auto owner=std::find_if(members.begin(),members.end(),[&](const auto &item) {
-            return item.worker_id==file.archive_worker && item.state=="alive" && item.inventory.result_archive_protocol==1;
+            return item.worker_id==file.archive_worker &&
+                item.worker.endpoint.str()==file.owner.str() && item.state=="alive" && item.inventory.result_archive_protocol==1;
         });
         require(owner!=members.end(),"archived result Worker is not registered/ready");
         file.owner=owner->worker.endpoint;file.incarnation=owner->worker.incarnation;return file;
@@ -672,7 +686,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     if(!client.release_result(file.incarnation,file.key))drained=false;
                 }
                 require(drained,"retained result deletion still draining; retry cleanup");
-                durable_metadata::erase(history_path(snapshot.id));
+                consumption.journal->erase("q-" + snapshot.id);
+                durable_metadata::erase(root / "result-history" / (snapshot.id + ".pb"));
                 fs::remove_all(root/snapshot.id);
             } catch(...) {guard.lock();q.releasing=false;throw;}
             guard.lock();query_event(q,"query_released");queries.erase(found);return;
@@ -761,7 +776,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto now=std::chrono::steady_clock::now();
             if(now>=next_session_cleanup) {
                 next_session_cleanup=now+std::chrono::seconds(10);
-                guard.unlock();reap_runtime_sessions(service_root,root.filename().string());guard.lock();
+                guard.unlock();runtime_session.sweep();guard.lock();
                 if(stopping)return;
             }
             for(auto &item:queries) {
@@ -875,7 +890,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if (command=="submit_plan" || command=="submit_write_plan" || command=="submit_cursor_plan") {
             const bool writing=command=="submit_write_plan";
-            const bool partitioned = command == "submit_cursor_plan" || (!writing && !result_storage_root.empty());
+            const bool partitioned = command == "submit_cursor_plan" || (!writing && bool(consumption.journal));
             require(!writing || bool(write_resolver),"write submission unavailable");
             require(bool(plan_resolver),"plan submission unavailable");
             if(writing)identity(call.operation);
@@ -977,6 +992,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 << '\n' << task_scheduler->diagnostics();
             std::lock_guard<std::mutex> guard(mutex);
 
+            const auto detached = std::count_if(queries.begin(), queries.end(), [](const auto &item) {
+                const auto &q = *item.second;
+                return q.archive_committed && q.consumer_detached && !q.cleanup_pending &&
+                       !q.releasing && !q.cursor_closing && q.state == "succeeded";
+            });
+            out << "\nLEMO_DETACHED_RESULTS 1 " << detached;
             out << "\nLEMO_QUERIES 1 " << queries.size();
             for (const auto &item : queries) out << '\n' << std::quoted(item.first) << ' ' << item.second->state
                 << ' ' << std::quoted(item.second->detail);
@@ -1474,6 +1495,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     grpc::ServerUnaryReactor *WaitQuery(grpc::CallbackServerContext *context,
         const wire::WaitQueryRequest *request,wire::QueryStatus *response) override {
         auto *reactor=new QueryWait(context,response,request->request_id(),wait_signal);
+        if (!restored.load()) {
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "restoring result journals"});
+            return reactor;
+        }
         grpc::Status status;
         try {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
@@ -1509,6 +1534,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         // particular it must not queue behind cancellation or scheduler notices
         // in the lifecycle pool: those can wait for an execution fence.
         auto *reactor=context->DefaultReactor();
+        if (!restored.load()) {
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "restoring result journals"});
+            return reactor;
+        }
         grpc::Status status;
         if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"status request cancelled"};
         else try {
@@ -1543,6 +1572,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     grpc::ServerUnaryReactor *ReleaseQuery(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::Ack *response) override {
         auto *reactor=context->DefaultReactor();
+        if (!restored.load()) {
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "restoring result journals"});
+            return reactor;
+        }
         grpc::Status status;
         try {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
@@ -1599,6 +1632,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     grpc::ServerUnaryReactor *FetchBatch(grpc::CallbackServerContext *context,
         const wire::FetchBatchRequest *request, wire::FetchBatchResponse *response) override {
         auto *reactor=context->DefaultReactor();
+        if (!restored.load()) {
+            reactor->Finish({grpc::StatusCode::UNAVAILABLE, "restoring result journals"});
+            return reactor;
+        }
         // Admission covers the entire deferred reply, independently of control
         // RPC threads. Reads stay on the existing bounded fetch pool.
         if(fetch_rpc_count.fetch_add(1)>=64) {
@@ -1694,6 +1731,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto worker=registry.task_status_sender(request->worker_id(),request->incarnation(),request->registration());
             task_scheduler->status_updates(worker,updates);response->set_state("accepted");
         },RpcDispatch::Lifecycle);
+    }
+    grpc::ServerUnaryReactor *ProjectFrontend(grpc::CallbackServerContext *context,
+            const wire::FrontendProjection *request, wire::FrontendProjection *response) override {
+        return server->dispatch(context, [this, request, response] {
+            require(consumption.journal && consumption.journal->project_frontend,
+                    "frontend recovery requires a managed cluster Catalog");
+            *response = consumption.journal->project_frontend(*request);
+        });
+    }
+    grpc::ServerUnaryReactor *ResultCatalog(grpc::CallbackServerContext *context, const wire::Empty *,
+            wire::ResultCatalogLocation *response) override {
+        return server->dispatch(context, [this, response] {
+            response->set_root_sha256(fingerprint_bytes(result_storage_root).sha256);
+            if (consumption.journal) response->set_endpoint(consumption.journal->catalog);
+        });
     }
     grpc::ServerUnaryReactor *Members(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::MembersResponse *response) override {
@@ -2168,7 +2220,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             for(const auto &owner:owners) {
                 renewal_due.emplace(renew_at,renewals.size());renewals.push_back({owner.second,owner.first.second});
             }
-            if(q->partitioned_result && result_storage_root.rfind("hdfs://",0)==0) {
+            if(q->partitioned_result && consumption.journal) {
                 Query snapshot;
                 {
                     std::lock_guard<std::mutex> guard(mutex);

@@ -140,11 +140,14 @@ class Identity(unittest.TestCase):
         arguments = ('master', '127.0.0.1:0', 'unused', '--master-metadata-endpoint','127.0.0.1:1','--master-internal-table', 't=local.default.t')
         result = self.run_cli(*arguments, settings={'LEMO_STORAGE_RESULT_MODE': 'invalid'})
         self.assertEqual(result.returncode, 1)
-        self.assertIn('STORAGE_RESULT_MODE', result.stderr)
+        self.assertIn('retired storage mode setting', result.stderr)
         result = self.run_cli(*arguments, settings={
             'LEMO_STORAGE_RESULT_MODE': 'local', 'LEMO_STORAGE_MODE': 'cluster'})
         self.assertEqual(result.returncode, 1)
-        self.assertIn('retired environment setting LEMO_STORAGE_MODE; use LEMO_STORAGE_RESULT_MODE', result.stderr)
+        self.assertIn('retired storage mode setting', result.stderr)
+        result = self.run_cli(*arguments, settings={'LEMO_STORAGE_RESULT_ROOT_URI': 'hdfs://warehouse/result'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('LEMO_METADATA_WAREHOUSE_URI', result.stderr)
 
 
 if __name__ == '__main__':

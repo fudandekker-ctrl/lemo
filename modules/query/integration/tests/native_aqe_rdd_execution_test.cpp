@@ -505,7 +505,7 @@ void generation_recovery(const Directory &directory) {
                     check(id.stage_id==producer->first && id.attempt_id==0,"loss selected an unexpected map Attempt");
                     const auto key=remote_task_key(id);
                     for(const auto &worker:workers) {
-                        const auto path=worker.first/("session-"+worker.second)/"tasks"/key/"output"/
+                        const auto path=worker.first/ "tmp" / ("session-" +worker.second)/"tasks"/key/"output"/
                             output_file_name(file.port,file.partition);
                         if(fs::is_regular_file(path)) {
                             check(fs::remove(path),"cannot remove exact selected native AQE Shuffle block");
@@ -2807,7 +2807,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             for(const auto &manifest:current->blocks.producers)for(const auto &file:manifest->outputs) {
                 if(!file.rows || !file.bytes)continue;
                 for(const auto &worker:loss_workers) {
-                    const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/
+                    const auto path=worker.first/ "tmp" / ("session-" +worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/
                         output_file_name(file.port,file.partition);
                     if(fs::is_regular_file(path)) {
                         check(fs::remove(path),"cannot remove exact selected source Shuffle payload");
@@ -3241,7 +3241,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         const auto erase=[&](const ResultManifest &manifest,const OutputFile &file) {
             if(!file.rows || !file.bytes)return false;
             for(const auto &worker:loss_workers) {
-                const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest.identity)/"output"/output_file_name(file.port,file.partition);
+                const auto path=worker.first/ "tmp" / ("session-" +worker.second)/"tasks"/remote_task_key(manifest.identity)/"output"/output_file_name(file.port,file.partition);
                 if(fs::is_regular_file(path)) { check(fs::remove(path),"cannot remove exact chained Shuffle payload");removed.push_back(manifest.identity);return true; }
             }
             return false;
@@ -3823,7 +3823,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
                     if (file.port!=ref.port || file.partition<ref.partition || file.partition>=range.bucket_end ||
                             !file.rows || !file.bytes) continue;
                     for (const auto *worker : {"graph-worker-a","graph-worker-b"})
-                        for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                        for (const auto &session : fs::directory_iterator(directory.path / worker / "tmp")) {
                             const auto block=session.path()/"tasks"/remote_task_key(map->identity)/"output"/
                                 output_file_name(file.port,file.partition);
                             if (!fs::is_regular_file(block)) continue;
@@ -4074,7 +4074,7 @@ void source_occurrence_application(const Directory &directory,const TableDefinit
                             }
                         if (!consumed) continue;
                         for (const auto &worker : files) {
-                            const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/output_file_name(output.port,output.partition);
+                            const auto path=worker.first/ "tmp" / ("session-" +worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/output_file_name(output.port,output.partition);
                             if (fs::is_regular_file(path) && fs::remove(path)) { removed=manifest->identity;return true; }
                         }
                     }
@@ -4219,7 +4219,7 @@ void source_repartition_application(const Directory &directory,const TableDefini
                 for (const auto &output : manifest->outputs) {
                     if (!output.rows || !output.bytes || output.partition<input.producer->partition || output.partition>=input.shuffle->bucket_end) continue;
                     for (const auto &worker : files) {
-                        const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/output_file_name(output.port,output.partition);
+                        const auto path=worker.first/ "tmp" / ("session-" +worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/output_file_name(output.port,output.partition);
                         if (fs::is_regular_file(path) && fs::remove(path)) { removed=manifest->identity;return true; }
                     }
                 }
@@ -4325,7 +4325,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
                     const auto producer=input.producer->stage_id;
                     for(const auto &map:execution.query.stages)if(map.id==producer)for(const auto &partition:map.tasks)
                         for(const auto *worker:{"graph-worker-a","graph-worker-b"})
-                            for(const auto &session:fs::directory_iterator(directory.path/worker)) {
+                            for(const auto &session:fs::directory_iterator(directory.path / worker / "tmp")) {
                                 TaskIdentity identity{consumer.query_id,producer,partition.id,0};
                                 const auto output=session.path()/"tasks"/remote_task_key(identity)/"output";
                                 const auto manifest=output/"manifest.txt";
@@ -4912,7 +4912,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                             if (file.port!=ref.port || !file.rows || !file.bytes ||
                                     file.partition<ref.partition || file.partition>=range.bucket_end) continue;
                             for (const auto *worker : {"graph-worker-a","graph-worker-b"})
-                                for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                                for (const auto &session : fs::directory_iterator(directory.path / worker / "tmp")) {
                                     const auto path=session.path()/"tasks"/remote_task_key(manifest->identity)/"output"/
                                         output_file_name(file.port,file.partition);
                                     if (!fs::is_regular_file(path)) continue;
@@ -4937,7 +4937,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     if(generation->statistics.stage_id!=stage.id) continue;
                     for(const auto &manifest : generation->blocks.producers) {
                         for(const auto *worker : {"graph-worker-a","graph-worker-b"})
-                        for(const auto &session : fs::directory_iterator(directory.path/worker)) {
+                        for(const auto &session : fs::directory_iterator(directory.path / worker / "tmp")) {
                             const auto output=session.path()/
                                 "tasks"/remote_task_key(manifest->identity)/"output";
                             for(const auto &file : manifest->outputs) {
@@ -5525,7 +5525,7 @@ struct SkewReplay {
 
     std::string block(const TaskIdentity &identity, uint32_t port, uint32_t partition) const {
         for (const auto *worker : {"graph-worker-a","graph-worker-b"})
-            for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+            for (const auto &session : fs::directory_iterator(directory.path / worker / "tmp")) {
                 const auto path=session.path()/"tasks"/remote_task_key(identity)/"output"/output_file_name(port,partition);
                 if (fs::is_regular_file(path)) return path.string();
             }
@@ -5860,7 +5860,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                         for (const auto &file : map->outputs) {
                             if (file.port!=ref.port || file.partition!=ref.partition || !file.rows || !file.bytes) continue;
                             for (const auto *worker : {"graph-worker-a","graph-worker-b"})
-                                for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                                for (const auto &session : fs::directory_iterator(directory.path / worker / "tmp")) {
                                     const auto path=session.path()/"tasks"/remote_task_key(map->identity)/"output"/
                                         output_file_name(file.port,file.partition);
                                     if (!fs::is_regular_file(path)) continue;

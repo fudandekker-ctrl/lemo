@@ -11,6 +11,8 @@
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/query_service.hpp"
+#include "../../../application/src/result_journal.hpp"
+#include "lemo/storage/uri.hpp"
 #include "lemo/native_planning/analysis.hpp"
 #include "lemo/plan/source_binding.hpp"
 #include "lemo/plan/physical_types.hpp"
@@ -140,7 +142,7 @@ struct Recovery {
 
     bool remove_worker_output(const ResultManifest &manifest, const OutputFile &file) const {
         for (const auto *worker : {"worker", "native-worker"}) {
-            for (const auto &session : fs::directory_iterator(root / worker)) {
+            for (const auto &session : fs::directory_iterator(root / worker / "tmp")) {
                 const auto path = session.path() / "tasks" / remote_task_key(manifest.identity) /
                     "output" / output_file_name(file.port, file.partition);
                 if (!fs::is_regular_file(path)) continue;
@@ -667,7 +669,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, 
     const FixedSourceResolver resolve({},tables,metadata,{},true,
         [](const std::string &) -> std::optional<std::string> {return {};});
     const FixedQuerySources sources(resolve,[](const std::string &) {},true,true);
-    auto reads=std::make_shared<MetadataReadManager>(metadata,root/"metadata-reads");
+    auto reads=std::make_shared<MetadataReadManager>(metadata);
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
@@ -712,7 +714,9 @@ void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, 
         return std::move(execution.query);
         } catch (...) {try {scope->finish(false);}catch (...) {}throw;}
     };
-    ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000, lower, {},
+    QueryConsumptionOptions consumption;
+    consumption.journal=application_detail::result_journal(metadata, "master", query_result_storage_root());
+    ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000, lower, consumption,
         [&](const std::vector<std::string> &names, const std::string &principal, const PlanningCheck &check) {
             return describe_source_bindings(resolve,[](const std::string &) {},names,principal,check);
         }, {{"orders",metadata.str(),"local.resident.orders"}}, {},
@@ -722,7 +726,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, 
         });
     reads->activate([&service](const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
         service.watch_query_drain(worker,query,std::move(closed));
-    });
+    }, service.endpoint().str());
     std::cout << "coordinator=" << service.endpoint().str() << std::endl;
     for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
 }

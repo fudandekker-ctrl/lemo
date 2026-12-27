@@ -579,7 +579,7 @@ void source_partition_spec_contract(const fs::path &root) {
     hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &id) {
         if (id.stage_id == producer_id || removed) return true;
         const auto map = remote_task_key({id.query_id,producer_id,tasks.front(),0});
-        const auto output = worker_root / ("session-" + worker.incarnation()) / "tasks" / map / "output";
+        const auto output = worker_root / "tmp" / ("session-" + worker.incarnation()) / "tasks" / map / "output";
         for (uint32_t bucket = 0; bucket < 5; ++bucket) {
             const auto file = output / output_file_name(port,bucket);
             require(fs::is_regular_file(file),"Master must dispatch dense Range Hash Tasks");
@@ -985,7 +985,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
             if(loss && id.stage_id!=shared->id && !removed) {
                 const auto key=remote_task_key({id.query_id,shared->id,0,0});
-                const auto output=root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output";
+                const auto output=root/"worker"/ "tmp" / ("session-" +server.incarnation())/"tasks"/key/"output";
                 const auto &port=shared->tasks[0].output_ports[0];
                 bool deleted=false;
                 for(uint32_t partition=0;partition<port.buckets && !deleted;++partition) {
@@ -1483,7 +1483,7 @@ int main() {
             if (loss) hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
                 if(id.stage_id==2 && !removed) {
                     const auto key=remote_task_key({id.query_id,0,0,0});
-                    const auto output=root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output";
+                    const auto output=root/"worker"/ "tmp" / ("session-" +server.incarnation())/"tasks"/key/"output";
                     const auto &port=native_plan.stages[0].tasks[0].output_ports[0];
                     bool deleted=false;
                     for(uint32_t partition=0;partition<port.buckets && !deleted;++partition) {

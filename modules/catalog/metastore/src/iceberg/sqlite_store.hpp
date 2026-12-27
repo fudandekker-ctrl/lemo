@@ -76,6 +76,9 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     struct WriteReceiptRow { std::string state, table_id, metadata, selected; int64_t revision = 0; std::optional<uint64_t> deleted_rows; };
     iceberg::Result<std::optional<WriteReceiptRow>> lookup_write_receipt(std::string_view operation);
     iceberg::Result<std::string> write_state(const CommitContext &);
+    struct HandoffReceipt { std::string payload, digest; };
+    iceberg::Result<std::optional<HandoffReceipt>> handoff_receipt(std::string_view operation);
+    iceberg::Result<bool> compact_handoff(const CommitContext &, std::string_view digest);
     iceberg::Result<std::string> fence_unregistered_rewrite(const CommitContext &);
     iceberg::Result<std::optional<std::string>> seal_record(const CommitContext &);
     iceberg::Status compact_terminal_seal(const CommitContext &, std::string_view previous,

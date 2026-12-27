@@ -57,7 +57,7 @@ TEST_P(ApplicationMasterAdmission, RefusesBeforeStartingServicesOrCreatingRoleSt
     struct LocalResults {
         std::map<std::string, std::optional<std::string>> saved;
         LocalResults() {
-            for (const auto *name : {"LEMO_STORAGE_RESULT_MODE", "LEMO_STORAGE_RESULT_MODE", "LEMO_STORAGE_RESULT_ROOT_URI", "LEMO_STORAGE_RESULT_ROOT_URI"}) {
+            for (const auto *name : {"LEMO_STORAGE_RESULT_MODE", "LEMO_STORAGE_MODE", "LEMO_STORAGE_RESULT_ROOT_URI", "LEMO_METADATA_WAREHOUSE_URI"}) {
                 const auto old = getenv(name); saved[name] = old ? std::optional<std::string>(old) : std::nullopt;
                 unsetenv(name);
             }
@@ -149,7 +149,7 @@ INSTANTIATE_TEST_SUITE_P(Options, ApplicationMasterAdmission, testing::Values(
     MasterCase{"ThresholdOverflow", "--query-broadcast-threshold-bytes", "9223372036854775808", "--query-broadcast-threshold-bytes requires"},
     MasterCase{"ThresholdMalformed", "--query-broadcast-threshold-bytes", "abc", "--query-broadcast-threshold-bytes requires"},
     MasterCase{"Join", "--query-join-strategy", "hash", "--query-join-strategy requires auto|shuffle|broadcast-right"},
-    MasterCase{"NoEndpoint", "--master-catalog-table", "orders=sales.orders", "--master-metadata-endpoint or --master-legacy-catalog-endpoint"},
+    MasterCase{"NoEndpoint", "--master-catalog-table", "orders=sales.orders", "--master-metadata-endpoint"},
     MasterCase{"Source", "--master-internal-table", "orders=", "NAME=SOURCE"},
     MasterCase{"ReservedSource", "--master-internal-table", "managed:orders=/unused", "reserved managed source"},
     MasterCase{"RemovedObject", "--master-object-table", "orders=s3://unused/data", "registration is retired"},

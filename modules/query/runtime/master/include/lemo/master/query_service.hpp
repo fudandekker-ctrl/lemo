@@ -21,11 +21,13 @@ using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(cons
 using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &, const PlanningCheck &)>;
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
                                                                const std::string &, const std::string &, bool, const PlanningCheck &, PlanningJobExecutor &)>;
+struct ResultJournal;
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
     // Per-owner renewal cadence, below the fixed one-hour Worker result hold.
     int result_renew_ms = 600000;
+    std::shared_ptr<ResultJournal> journal = {};
 };
 struct ClusterCatalogSource {
     std::string source, endpoint, table;

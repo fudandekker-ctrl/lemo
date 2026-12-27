@@ -17,7 +17,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |
 |---|---|---|
 | C++ Spark 规划框架 | 迁移进行中，永久 LP/PP 与完整 native Task 接缝有局部实现；Master 的 SELECT 默认选择 Spark 读规划，状态见唯一总表 | 目标合同见[规划框架设计](../design/planning/spark-framework.md)，依赖与退出条件见[下方迁移计划](#spark-framework-migration) |
-| 结果存储 local / cluster 模式 | 本地及远端结果保留已有实现；配置 HDFS 归档时可按原 Query ID 跨重启重新打开已提交结果。进一步将远端文件生命周期控制交给 Master 仍待职责决策，见[结果存储设计](../design/master.md#result-storage-modes) | 当前配置见[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)；后续先决定清理所有权与故障收尾，再确定实现及验收，跨重启范围以[HDFS 持久归档契约](../reference/result-storage.md)为准 |
+| 远端结果存储 | S3/HDFS 归档后可按原 Query ID 跨重启打开结果。进一步将远端文件生命周期控制交给 Master 仍待职责决策，见[结果存储设计](../design/master.md#result-storage-modes) | 当前配置见[存储模式指南](../guides/deployment/cluster.md#远端结果存储)；后续先决定清理所有权与故障收尾，再确定实现及验收，跨重启范围以[持久归档契约](../reference/result-storage.md)为准 |
 | 关系优化与分布属性 | 持续演进候选：属性满足、Exchange选择、更多Join与子查询形状 | 先证明身份、完整计算域、分布/排序要求和求值边界，再改写；沿既有Dataset/RDD及AQE，不建立平行优化器 |
 | SQL能力扩展 | 按能力矩阵选择类型、内置函数、窗口、统计状态及UDF完整切片 | 按固定DuckDB默认语义及兼容迁移清单贯通前端、协议、规划、Worker及结果，分布式机制继续按Spark迁移；未知能力不批量放行 |
 | 共享与复用扩展 | 一般自动子计划复用等候选方向 | 复用须证明确定性、生产者身份、消费者映射、物化布局、失效及释放；组合AQE与故障恢复分别验证 |

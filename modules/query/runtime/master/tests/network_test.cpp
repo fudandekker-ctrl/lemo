@@ -122,7 +122,7 @@ struct Worker {
         check(status == 0, "cannot launch network worker");
         const auto deadline = std::chrono::steady_clock::now() + 10s;
         while (std::chrono::steady_clock::now() < deadline) {
-            std::ifstream ready(root / "endpoint");
+            std::ifstream ready(root / "tmp/endpoint");
             std::string address, session;
             if (ready >> address >> session) {
                 endpoint = lemo::Endpoint::parse(address);
@@ -322,12 +322,12 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
                 const auto hashes=client.output_hashes(instance,*status.result);
                 check(hashes.size()==1,"managed loss fixture changed output layout");
                 unsigned deleted=0;
-                for(const auto &file:fs::directory_iterator(worker.root/("session-"+instance)/"tasks"/key/"shuffle-blocks"))
+                for(const auto &file:fs::directory_iterator(worker.root/ "tmp" / ("session-" +instance)/"tasks"/key/"shuffle-blocks"))
                     if(lemo::fingerprint_local_file(file.path()).sha256==hashes.front()) {
                         check(fs::remove(file.path()),"cannot remove selected managed spill");++deleted;
                     }
                 check(deleted==1,"selected managed block loss was not injected exactly once");
-            } else check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/port-0-part-0.parquet"),"cannot remove concurrent producer output");
+            } else check(fs::remove(worker.root/ "tmp" / ("session-" +instance)/"tasks"/key/"output/port-0-part-0.parquet"),"cannot remove concurrent producer output");
             check(!fs::exists(job/"mirror"),"concurrent shuffle created Master mirror");
             removed=true;
         }
@@ -354,7 +354,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         std::this_thread::sleep_for(5ms);
     }
     for(const auto &attempt:query.attempts())
-        check(!fs::exists(worker.root/("session-"+instance)/"tasks"/lemo::remote_task_key(attempt.identity)),
+        check(!fs::exists(worker.root/ "tmp" / ("session-" +instance)/"tasks"/lemo::remote_task_key(attempt.identity)),
             "closed repaired query retained an Attempt payload directory");
     fifo.close(ticket);
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";

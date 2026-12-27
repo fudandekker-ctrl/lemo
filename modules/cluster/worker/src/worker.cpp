@@ -88,18 +88,18 @@ WorkerResourceConfig WorkerNode::environment_configuration() {
 }
 WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResources &r)
     : WorkerNode(root, WorkerResourceConfig{"shared", 2, r.threads, r.memory_bytes, r.max_temp_bytes, r.process_partial}) {}
-WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c)
+WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c,
+                       const std::filesystem::path &candidate_journal, const std::string &result_root)
     : configuration_(c) {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
-    const auto result_root=query_result_storage_root();
     const auto write_mode=lemo::get_environment("LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND");
     if(write_mode && std::string(write_mode)!="native" && std::string(write_mode)!="webhdfs")
         throw std::invalid_argument("LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND requires native or webhdfs");
     if(result_root.rfind("hdfs://",0)==0 && (!write_mode || std::string(write_mode)=="native") &&
         (native_hdfs_writer_available() || write_mode))
         hdfs_results_=std::make_shared<HdfsResultStore>(result_root,root.filename().string(),8ULL*1024*1024*1024,
-            (root.filename().string().rfind("session-",0)==0?root.parent_path():root)/"hdfs-candidates");
+            candidate_journal.empty() ? root / "hdfs-candidates" : candidate_journal);
     const auto output_memory=budget("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
     const auto output_disk = output_memory ?
         budget("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0) : 0;
@@ -150,6 +150,9 @@ void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, Partiti
     auto result_store=blocks && spec.result_port && hdfs_results_?
         hdfs_results_->scoped(spec.identity.query_id,remote_task_key(spec.identity),*spec.result_port,[&executor]{executor.check_stopped();}):nullptr;
     execute_task(spec, &executor, mode, hashes, std::move(runtime_inputs),log_context,consolidated,blocks,output_store,result_store,upload_intent);
+}
+void WorkerNode::restore_result_journal(std::shared_ptr<ResultJournal> journal) {
+    if (hdfs_results_) hdfs_results_->restore_result_journal(std::move(journal));
 }
 void WorkerNode::reap_remote_results() {if(hdfs_results_)hdfs_results_->reap();}
 bool WorkerNode::remote_results_drained(const std::string &query) const {return !hdfs_results_ || hdfs_results_->query_drained(query);}

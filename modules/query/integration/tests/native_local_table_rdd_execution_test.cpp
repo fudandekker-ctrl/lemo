@@ -5,6 +5,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/master/query_service.hpp"
+#include "lemo/protocol/result_journal.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/durable_metadata.hpp"
@@ -466,28 +467,36 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     built->planning_heap_closed = true;
     return std::move(*built);
 }
-struct SavedEnvironment {
-    std::string name;std::optional<std::string> previous;
-    SavedEnvironment(const char *key,const char *value) : name(key) {
-        if(const auto old=std::getenv(key))previous=old;
-        if(value)setenv(key,value,1);else unsetenv(key);
-    }
-    ~SavedEnvironment(){if(previous)setenv(name.c_str(),previous->c_str(),1);else unsetenv(name.c_str());}
-};
 void zero_result_service(const Directory &directory,const CompiledQuery &plan,const fs::path &cli) {
     const auto schema=logical_scalar_schema(stage_output_schema(plan.stages.back(),plan.result_port));
     const auto query=test::scan_query_fixture("orders",TableDefinition({directory.path/"unused-description.parquet"},schema));
     for(bool retained:{false,true}) {
-        SavedEnvironment mode("LEMO_STORAGE_RESULT_MODE",retained?"cluster":"local");
-        SavedEnvironment uri("LEMO_STORAGE_RESULT_ROOT_URI",retained?"hdfs://zero-contract/results":nullptr);
-        const auto root=directory.path/(retained?"empty-retained-service":"empty-local-service");
+        const auto root=directory.path/(retained?"empty-retained-service":"empty-ephemeral-service");
+        const auto archive=root.parent_path()/"fixture-catalog";
+        QueryConsumptionOptions consumption;
+        if (retained) {
+            fs::create_directories(archive);
+            auto journal=std::make_shared<ResultJournal>();
+            journal->catalog="127.0.0.1:9000";
+            journal->storage="hdfs://zero-contract/results";
+            journal->restore=[archive](const auto &,const auto &,auto &,const fs::path &session,const auto &) {
+                fs::copy(archive,session/"result-history",fs::copy_options::recursive);
+            };
+            journal->update=[archive](const wire::ResultJournalUpdate &update) {
+                check(update.key().name().rfind("q-",0)==0,"unexpected archive key");
+                const auto path=archive/(update.key().name().substr(2)+".pb");
+                if(update.erase()) durable_metadata::erase(path);
+                else durable_metadata::write(path,update.entry().history().SerializeAsString());
+            };
+            consumption.journal=std::move(journal);
+        }
         std::atomic<bool> entered{false};
         const auto start=[&] {
             return std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",root,NetworkOptions{},5000,
                 [&](const NativeQuery &,uint32_t,const std::string &principal,const PlanningCheck &check_cancelled) {
                     if(principal=="cancel") {entered=true;for(;;){check_cancelled();std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
                     return plan;
-                });
+                },consumption);
         };
         auto service=start();
         const auto wait=[&](const std::string &id,const char *expected) {
@@ -530,7 +539,7 @@ void zero_result_service(const Directory &directory,const CompiledQuery &plan,co
         for(bool remote:{false,true}) {
             id=ClusterClient(service->endpoint(),3000).submit_plan(1,"reader",query,remote);wait(id,"succeeded");
             if(retained) {
-                const auto history=root/"result-history"/(id+".pb");wire::StoredQueryResult record;
+                const auto history=archive/(id+".pb");wire::StoredQueryResult record;
                 check(record.ParseFromString(durable_metadata::read(history)) && record.committed() && record.sealed_empty() && !record.files_size(),
                     "empty archive is not an explicit durable no-file success");
                 service.reset();service=start();
@@ -552,7 +561,7 @@ void zero_result_service(const Directory &directory,const CompiledQuery &plan,co
             if(retained) {
                 // Persisted uncertainty remains a failure; missing flags and
                 // corrupted schema receipts cannot be restored as empty success.
-                const auto history=root/"result-history"/(id+".pb");wire::StoredQueryResult valid;
+                const auto history=archive/(id+".pb");wire::StoredQueryResult valid;
                 check(valid.ParseFromString(durable_metadata::read(history)),"empty history missing after release");
                 service.reset();auto pending=valid;pending.set_committed(false);durable_metadata::write(history,pending.SerializeAsString());
                 service=start();

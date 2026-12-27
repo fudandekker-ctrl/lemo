@@ -50,6 +50,7 @@ char *lemo_pg_write_scope(void);
 
 bool lemo_pg_schema_utility(PlannedStmt *,const char *,bool,ProcessUtilityContext,ParamListInfo,QueryEnvironment *,DestReceiver *,QueryCompletion *,ProcessUtility_hook_type);
 void lemo_pg_register_ddl(void);
+void lemo_pg_projection_changed(void);
 void lemo_pg_register_plan_reuse(void);
 List *lemo_pg_simple_plan(RawStmt *raw, const char *text);
 extern bool lemo_pg_control_command;

@@ -1346,7 +1346,7 @@ void prepared_round_robin_local_read(const Directory &directory, bool scalar_onl
                     if (file.port != ref.port || !file.rows || !file.bytes ||
                             file.partition < ref.partition || file.partition >= read.bucket_end) continue;
                     for (const auto &[root,incarnation] : locations) {
-                        const auto path = root / ("session-" + incarnation) / "tasks" /
+                        const auto path = root / "tmp" / ("session-" + incarnation) / "tasks" /
                             remote_task_key(manifest->identity) / "output" / output_file_name(file.port,file.partition);
                         if (!fs::is_regular_file(path)) continue;
                         check(!lost && fs::remove(path), "could not remove one exact selected mapper block");
@@ -1672,7 +1672,7 @@ void grouped_broadcast_stream(bool final_shuffle, bool build_left, GroupedBuild 
                 for (const auto &manifest : output->blocks.producers) for (const auto &file : manifest->outputs) {
                     if (lost || !file.rows || !file.bytes || file.port != input.producer->port) continue;
                     for (const auto &[root, incarnation] : locations) {
-                        const auto block = root / ("session-" + incarnation) / "tasks" / remote_task_key(manifest->identity) /
+                        const auto block = root / "tmp" / ("session-" + incarnation) / "tasks" / remote_task_key(manifest->identity) /
                             "output" / output_file_name(file.port, file.partition);
                         if (!fs::is_regular_file(block)) continue;
                         ASSERT_TRUE(fs::remove(block));
@@ -2287,7 +2287,7 @@ void fixed_grouped_probe(GroupedProbe scenario) {
             if (task.stage_id != result || task.attempt_id || removed.load()) return;
             const TaskIdentity producer{task.query_id,stage,map,0};
             for (const auto &[root,incarnation] : workers) {
-                const auto block = root / ("session-" + incarnation) / "tasks" / remote_task_key(producer) /
+                const auto block = root / "tmp" / ("session-" + incarnation) / "tasks" / remote_task_key(producer) /
                     "output" / output_file_name(port,0);
                 if (!fs::is_regular_file(block)) continue;
                 check(fs::file_size(block) && fs::remove(block), "failed to remove shared broadcast payload");
@@ -2589,6 +2589,22 @@ public:
     std::atomic<unsigned> begins{0},commits{0},cancels{0};
     std::atomic<bool> wrong_version{false};
 private:
+    grpc::ServerUnaryReactor *ReadScopeGeneration(grpc::CallbackServerContext *context,
+            const wire::ReadScopeOwner *, wire::ReadScopeDirectory *) override {
+        return server_.dispatch(context, [] {});
+    }
+    grpc::ServerUnaryReactor *ClaimReadScopes(grpc::CallbackServerContext *context,
+            const wire::ClaimReadScopesRequest *request, wire::ReadScopeDirectory *reply) override {
+        return server_.dispatch(context, [request,reply] { reply->set_generation(request->owner().generation()); });
+    }
+    grpc::ServerUnaryReactor *SaveReadScope(grpc::CallbackServerContext *context,
+            const wire::SaveReadScopeRequest *, wire::Empty *) override {
+        return server_.dispatch(context, [] {});
+    }
+    grpc::ServerUnaryReactor *ForgetReadScope(grpc::CallbackServerContext *context,
+            const wire::ReadScopeAcknowledgement *, wire::Empty *) override {
+        return server_.dispatch(context, [] {});
+    }
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,
             const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *reply) override {
         return server_.dispatch(context,[&,request,reply] {
@@ -2633,10 +2649,10 @@ public:
 void fixed_preparation_read_lifecycle(const Directory &directory) {
     const auto root=directory.path/"fixed-read-jobs";ReadMetadata metadata(root/"metadata-rpc");
     std::mutex mutex;std::vector<std::pair<std::string,std::function<void()>>> drains;
-    MetadataReadManager manager(metadata.endpoint(),root/"scopes");
+    MetadataReadManager manager(metadata.endpoint());
     manager.activate([&](const SchedulingWorker &,const std::string &query,std::function<void()> closed) {
         std::lock_guard<std::mutex> guard(mutex);drains.emplace_back(query,std::move(closed));
-    });
+    }, "127.0.0.1:9000");
     auto wait=[&](const std::function<bool()> &condition) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(!condition() && std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));

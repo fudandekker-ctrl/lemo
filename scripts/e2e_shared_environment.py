@@ -82,7 +82,7 @@ def shared_command(command):
         return tuple(args[:-2]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident_catalog.py').resolve():
         from resident_shared_cases import SHARED_CATALOG_CASES, SHARED_CATALOG_SEEDS
-        if len(args) != 8 or args[6] != '--case' or args[7] not in SHARED_CATALOG_CASES:
+        if len(args) != 9 or args[7] != '--case' or args[8] not in SHARED_CATALOG_CASES:
             return None
         return tuple([*args[:-2], '--shared-seed', SHARED_CATALOG_SEEDS[args[-1]]]), args[-1]
     if script == Path(__file__).with_name('test_pg_resident.py').resolve():

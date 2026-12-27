@@ -97,7 +97,7 @@ result = Remote(site_config({json.loads(Path(os.environ['LEMO_HDFS_ICEBERG_REAL_
         return json.loads(body)['LocatedBlocks']['isUnderConstruction']
 
     def progress(uri):
-        with sqlite3.connect(root / 'store/catalog.db') as db:
+        with sqlite3.connect((root / 'store/data/catalog.db').as_uri() + '?mode=ro', uri=True) as db:
             return db.execute('SELECT u.done,u.tries,i.inode FROM ice_partition_uploads u '
                               'JOIN ice_partition_upload_inodes i USING (catalog,path) WHERE u.path=?',
                               (uri,)).fetchone()
@@ -234,7 +234,7 @@ result = Remote(site_config({json.loads(Path(os.environ['LEMO_HDFS_ICEBERG_REAL_
             # Crash while the real probe exists and the native check is held.
             hold = root / 'hold-probe'
             hold.touch()
-            record = root / 'store/hdfs-lease-probe'
+            record = root / 'store/data/hdfs-lease-probe'
             prior_calls = len(lease_calls())
             write, uri, path, inode = interrupt('lease-probe-crash')
             alias = f'/.reserved/.inodes/{inode}'

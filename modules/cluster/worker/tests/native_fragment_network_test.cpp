@@ -632,7 +632,7 @@ void run(const fs::path &executable,const fs::path &root,bool cancel_only) {
     require(failed.state=="failed" && !failed.result,"bad native payload published a result");
     rejects<NetworkError>([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");},"unknown or retired artifact");
     const auto failed_key=remote_task_key(bad.spec.identity);
-    const auto session_root=second.root/("session-"+second.incarnation);
+    const auto session_root=second.root/ "tmp" / ("session-" +second.incarnation);
     const auto cleanup_deadline=std::chrono::steady_clock::now()+5s;
     std::string diagnostics;
     do {

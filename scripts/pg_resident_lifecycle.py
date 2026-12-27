@@ -18,7 +18,7 @@ import time
 import xml.etree.ElementTree as ET
 import yaml
 from test_pg_custom_scan import Client, packet
-from test_worker_resources import rpc
+from rpc_fixture import active_queries, rpc
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -705,7 +705,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
     def empty_registry(timeout=6):
         deadline=time.monotonic()+timeout
-        while 'LEMO_QUERIES 1 0' not in diagnostics():
+        while active_queries(diagnostics()) != 0:
             assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
     def describe_types(data):
         count=struct.unpack_from('!H',data)[0];offset=2;types=[]
@@ -2733,7 +2733,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         execute=lambda n:packet(b'E',b'rows_portal\0'+struct.pack('!I',n))
         client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Prows_portal\0')+execute(2)+packet(b'H'))
         first,errors,desc,kind=client.read_until(b's');assert not errors and kind==b's' and len(first)==2 and describe_types(desc)==[23,20,25,16,1082]
-        time.sleep(3);assert 'LEMO_QUERIES 1 1' in diagnostics(),diagnostics()
+        time.sleep(3);assert active_queries(diagnostics()) == 1,diagnostics()
         client.socket.sendall(execute(3)+packet(b'H'));second,errors,_,kind=client.read_until(b's');assert not errors and len(second)==3 and kind==b's'
         client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,kind=client.read_until(b's');assert not errors and kind==b'C'
         assert Counter(map(tuple,first+second+rest))==Counter(map(tuple,expected))
@@ -2797,7 +2797,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 query(f'DROP SCHEMA {owner_schema}')
         if subcase in schema_owner_cases:
             return
-        hba=frontend/'data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
+        hba=frontend/'tmp/data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
         pq.PQresultErrorField.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQresultErrorField.restype=ctypes.c_char_p
         pq.PQerrorMessage.argtypes=[ctypes.c_void_p];pq.PQerrorMessage.restype=ctypes.c_char_p
         pq.PQcmdStatus.argtypes = [ctypes.c_void_p]
@@ -3123,7 +3123,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     if subcase in (None, 'explain_without_dispatch'):
         if subcase is not None:
             assert query(count_orders) == [['1000']]
-        session_root=next((fixture_root/'master').glob('session-*'));before_dispatch=(fixture_root/'master'/'logs'/'scheduling.log').read_bytes()
+        session_root=next((fixture_root/'master/tmp').glob('session-*'));before_dispatch=(fixture_root/'master'/'logs'/'scheduling.log').read_bytes()
         explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Lemo Portal' in row[0] for row in explain)
         empty_registry();assert (fixture_root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
 
@@ -3771,7 +3771,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not c.query('SET lemo.query_result_batch_rows=4')[1]
         parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
         c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
-        rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'LEMO_QUERIES 1 1' in diagnostics();return c
+        rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert active_queries(diagnostics()) == 1;return c
 
     if subcase in (None, 'disconnect_cleanup'):
         disconnected=suspended();disconnected.close();empty_registry(timeout=2)
@@ -3797,7 +3797,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         _,errors,_,kind=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
-        assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
+        assert (frontend/'tmp/data/postmaster.pid').read_text().splitlines()[0]==postmaster
 
     if subcase is None:
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_query_restart_unsupported':True,'artifacts':str(root)},indent=2)+'\n')

@@ -126,21 +126,24 @@ TEST_F(WorkerHost, RegistrationSequenceRejectsLateAndConflictingReplies) {
     EXPECT_FALSE(server.inventory_value().registration_ready);
     EXPECT_EQ(server.resource_revision(), 1u);
 }
-TEST_F(WorkerHost, RootLockProtectsLiveOwnerAndBootJournalRetainsStableWorkerIdentity) {
-    std::string id, incarnation, sequence; uint64_t generation = 0;
-    { lemo::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server");
-      id = server.worker_id(); incarnation = server.incarnation(); const auto inventory = server.inventory_value();
-      sequence = inventory.boot_sequence_id; generation = inventory.boot_generation;
-      EXPECT_FALSE(id.empty());
-    EXPECT_FALSE(incarnation.empty());
-      EXPECT_THROW((lemo::WorkerServer({"127.0.0.1", 0}, "127.0.0.1", root / "server")), std::exception); }
-    lemo::WorkerServer restarted({"127.0.0.1", 0}, "127.0.0.1", root / "server");
-    EXPECT_EQ(restarted.worker_id(), id);
+TEST_F(WorkerHost, RootLockProtectsLiveOwnerAndNoIdentityIsRestoredFromDisk) {
+    const auto dir = root / "server";
+    std::string id, incarnation;
+    {
+        lemo::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", dir);
+        id = server.worker_id();
+        incarnation = server.incarnation();
+        EXPECT_FALSE(id.empty());
+        EXPECT_FALSE(incarnation.empty());
+        EXPECT_THROW((lemo::WorkerServer({"127.0.0.1", 0}, "127.0.0.1", dir)), std::exception);
+    }
+    EXPECT_FALSE(fs::exists(dir / "worker.id"));
+    EXPECT_FALSE(fs::exists(dir / "worker-incarnation"));
+    EXPECT_FALSE(fs::exists(dir / "tmp" / ("session-" + incarnation)));
+    lemo::WorkerServer restarted({"127.0.0.1", 0}, "127.0.0.1", dir);
+    EXPECT_NE(restarted.worker_id(), id);
     EXPECT_NE(restarted.incarnation(), incarnation);
-    const auto inventory = restarted.inventory_value();
-    EXPECT_EQ(inventory.previous_incarnation, incarnation);
-    EXPECT_EQ(inventory.boot_sequence_id, sequence);
-    EXPECT_EQ(inventory.boot_generation, generation + 1);
+    EXPECT_TRUE(restarted.inventory_value().previous_incarnation.empty());
 }
 }
 int main(int argc, char **argv) { lemo::test::initialize_googletest(argc, argv); return RUN_ALL_TESTS(); }

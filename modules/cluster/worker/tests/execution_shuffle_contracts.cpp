@@ -72,7 +72,7 @@ void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::files
         require(std::chrono::steady_clock::now()<deadline,"async-close fixture did not exit execution");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    const auto tasks=root/"worker"/("session-"+worker.incarnation())/"tasks",saved=root/"saved-tasks";
+    const auto tasks=root/"worker"/ "tmp" / ("session-" +worker.incarnation())/"tasks",saved=root/"saved-tasks";
     fs::create_directory_symlink("tasks",saved);exchange_paths(tasks,saved);
     require(!client.close_query(worker.incarnation(),"delete-failure"),"failed deletion was acknowledged as closed");
     const auto close_many=[&] {

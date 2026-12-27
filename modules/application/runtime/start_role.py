@@ -90,8 +90,8 @@ def launch_spec(role, config, release=RELEASE):
 
 def supervise_common(instance, release=RELEASE):
     """Run distinct metadata/Master processes within one control resource budget."""
-    metadata = normalize_fields('metadata', json.loads((instance / 'conf/metadata.conf').read_text()))
-    master = normalize_fields('master', json.loads((instance / 'conf/master.conf').read_text()))
+    metadata = normalize_fields('metadata', json.loads((instance / 'metadata' / 'conf/metadata.conf').read_text()))
+    master = normalize_fields('master', json.loads((instance / 'master' / 'conf/master.conf').read_text()))
     launch_spec('metadata', metadata, release)
     launch_spec('master', master, release)
     if master['master_metadata_endpoint'] != metadata['metadata_listen_endpoint']:
@@ -107,7 +107,7 @@ def supervise_common(instance, release=RELEASE):
             previous[signum] = signal.signal(signum, stop)
         launcher = release / 'modules/application/runtime/start_role.py'
         def start(role):
-            child = subprocess.Popen([sys.executable, str(launcher), role, '--instance-dir', str(instance)])
+            child = subprocess.Popen([sys.executable, str(launcher), role, '--instance-dir', str(instance / role)])
             children.append(child)
             return child
         catalog = start('metadata')
@@ -160,8 +160,12 @@ def main():
         argv, environment = launch_spec(args.role, config)
         config = normalize_fields(args.role, config)
         # Publish only the role fields, never arbitrary environment settings.
-        snapshot = args.instance_dir / (args.role + '.startup.json')
-        with NamedTemporaryFile(mode='w', dir=args.instance_dir, prefix='.startup-', delete=False) as stream:
+        runtime = args.instance_dir / 'tmp'
+        if runtime.is_symlink():
+            raise ValueError('unsafe instance tmp directory')
+        runtime.mkdir(mode=0o700,exist_ok=True)
+        snapshot = runtime / (args.role + '.startup.json')
+        with NamedTemporaryFile(mode='w', dir=runtime, prefix='.startup-', delete=False) as stream:
             temporary = Path(stream.name)
             try:
                 json.dump({key: config[key] for key in ROLE_FIELDS[args.role] if key in config}, stream)

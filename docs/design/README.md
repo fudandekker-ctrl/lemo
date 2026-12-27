@@ -66,6 +66,10 @@ Lemo 数据源采用一套 Read / Write 能力合同，不承担 Spark V1/V2 连
 
 ## 角色和状态权威
 
+cluster 的本地状态目标是每个角色只依赖独立配置启动，仅 Catalog 持久保存业务元信息，表文件和最终结果放在远端。历史记录须有容量或期限，临时数据随使用者退役并在重启时回收。验收要求用空白本地盘替换非 Catalog 进程后，保留已提交的表、权限及有效期内的结果，未完成事务和孤立对象能收尾。允许在途查询和会话失效。
+
+接入 Catalog 的 cluster 由 Catalog 保存[读写交接](managed-tables.md#事务权威与写入交接)、[远端结果记录](../reference/result-storage.md)和 Worker 稳定身份。Master 和 Worker 以同一公布地址和配置换盘，资源覆盖值随会话失效。读取保护解除仍需要旧实例退出证据。[PG 登录角色、授权、映射和 DDL 回执](frontend.md#cluster-目录恢复)从 Catalog 投影到新 PGDATA。独立角色配置和临时目录见[部署说明](../guides/deployment/script.md#实例配置与启动入口)。
+
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
@@ -105,7 +109,7 @@ flowchart LR
 
 图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。业务表输入只由 Worker 按固定 URI/范围直接读取存储；master 不提供源文件下载服务。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。正常远端结果由 Worker 使用 DuckDB 适配解码为有界批次，master 只转发批次并维护游标；显式本地文件交付仍可使用本地读取适配，不因此取得重新规划或重算业务 SQL 的职责；frontend 不链接 DuckDB。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
 
-普通 SELECT 的结果保留支持 local/cluster 存储策略：local 在生产 Worker 本地保留；cluster 由生产 Worker 在完整写入 S3/HDFS 后发布独立结果租约。两者复用相同的选中分区、消费顺序及有界批次协议，不改变 master 的计算职责；远端结果存储不迁移 Shuffle、broadcast 或 spill，也不是业务表提交。配置、本地暂存及进程代清理边界见[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)。
+所有用户 SELECT 由生产 Worker 将选中分区写入 S3/HDFS，远端确认后发布结果租约。Master 维护消费顺序，通过游标转发有界批次。Shuffle、broadcast 和 spill 按计算生命周期管理。
 
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路

@@ -47,7 +47,7 @@ lemo cluster-import-files MASTER PRINCIPAL TARGET OPERATION PARTITIONS [--preser
 
 `OPERATION` 使用至多80字节的字母、数字或连字符，接纳前校验，失败/Unknown 时保持原身份。`TARGET` 是已映射的内表来源（例如 `managed:business:orders`），不是文件注册名。输入为绝对本地路径、`file:///` 路径、HDFS 或 S3 URI，同一请求不混合存储 scheme。文件必须在所有可能执行该作业的 Worker 上可读，列名及逻辑类型与固定目标完全一致；不做自动类型猜测或隐式目标转换。输入允许为空的有类型 Parquet 文件，允许重复文件出现以保留重复数据；请求最多10000个文件出现，仍受原请求大小限制。调用方负责整个作业期间输入内容不可变，导入不获得外部数据的快照保证。
 
-Master 为该次作业建立只读文件来源，沿现有扫描、Worker 表 Writer、完整 Attempt 选择和 metastore 事务提交生成内表文件。输入不登记为 Master 表，也不成为内表快照直接引用的数据；成功后原始种子文件可按其自身所有权清理。命令等待终态并输出提交位置与行数，随后释放 Query。失败或提交未知保留原 operation 与现有 `metadata-writes/OPERATION` 恢复材料，按本文写入恢复流程处理，不换 operation 重试。该命令仅使用已有获准 frontend principal；没有新增独立绕过权限的初始化通道。
+Master 为该次作业建立只读文件来源，沿现有扫描、Worker 表 Writer、完整 Attempt 选择和 metastore 事务提交生成内表文件。输入不登记为 Master 表，也不成为内表快照直接引用的数据；成功后原始种子文件可按其自身所有权清理。命令等待终态并输出提交位置与行数，随后释放 Query。失败或提交未知保留原 operation 与交接记录，按本文写入恢复流程处理，不换 operation 重试。该命令仅使用已有获准 frontend principal；没有新增独立绕过权限的初始化通道。
 
 `--preserve-file` 是受限的单文件追加模式：一次操作只接收一个完整文件，目标必须无分区。输入已经具有与固定内表物理 Schema 一致的字段 ID 和类型；不使用名称猜测修补缺失 ID。Worker 重证原生片段为完整、有序、无过滤的逐列复制，复制封闭字节后仍由 DuckDB 扫描验证并产生行数，再交原有候选发布、选择及事务验收。SHA-256、row group、统计缺失及压缩布局都保留；不能用它跳过表达式、过滤、列重排或分区写入。副本属于内表，原输入不取得内表 GC 身份。普通导入仍使用 Parquet Writer。
 
@@ -132,23 +132,23 @@ SHOW lemo.session_last_write_operation;
 
 ### PG 写入的持久交接与恢复
 
-派发写入任务前，Master 先在 `<master-root>/metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求，再按同一 operation/query 调用 TM 的 BeginWrite。本地已有请求文件不能证明 TM 已登记写入。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
+派发写入任务前，Master 先将不可变请求交给 Catalog，再按同一 operation/query 调用 TM 的 BeginWrite。保存请求不能证明 TM 已登记写入。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
 
-Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 和受限 S3 的普通数据文件按对象身份和 footer 验收，本地仓库还会重新计算完整文件的 SHA-256。各后端的[验收范围](../../design/managed-tables.md#写入封存与回执)不同。本地仓库要求各 Worker 可访问同一文件系统路径。
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，同步保存描述（cluster 交给 Catalog，local 写入 `metadata-selected.txt`），再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 和受限 S3 的普通数据文件按对象身份和 footer 验收，本地仓库还会重新计算完整文件的 SHA-256。各后端的[验收范围](../../design/managed-tables.md#写入封存与回执)不同。本地仓库要求各 Worker 可访问同一文件系统路径。
 
 一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
-断连或收到 `08007` 后保留原 operation 和恢复目录。使用过显式 PG 操作 ID 时，先[只读查询写入回执](#pg-断连后查询写入回执)。已有提交回执就按该结果处理。查不到登记时，先核实原请求是否仍在途中，避免重复执行 SQL。
+断连或收到 `08007` 后保留原 operation 和恢复记录。使用过显式 PG 操作 ID 时，先[只读查询写入回执](#pg-断连后查询写入回执)。已有提交回执就按该结果处理。查不到登记时，先核实原请求是否仍在途中，避免重复执行 SQL。
 
 Begin 已确认、尚未进入 Publication 时，如果执行失败或取消，Master 等待本地执行退出并核实参与执行的 Worker 已关闭查询，再按原 operation 自动放弃。放弃回复未知时有界重试一次。未确认退出或放弃时，保留恢复记录。进入 Publication 后，取消或服务退出都不能证明提交已回滚。提交回复未知时，适配器按原身份重试一次 Commit，仍无法确认时返回 `08007`。明确的提交版本冲突返回 `40001`。
 
-管理员按目的选择下表中的一条命令，**不要依次执行**。将 `HOST:PORT` 替换为原元信息服务地址，将示例路径替换为 Master 错误消息中的完整恢复目录。
+管理员按目的选择下表中的一条命令，**不要依次执行**。将 `HOST:PORT` 替换为原元信息服务地址，用 `catalog:OPERATION` 指定 Master 错误消息中的原操作 ID。
 
 | 命令示例 | 前提与影响 |
 |---|---|
-| `./build/test-runner/lemo metadata-resume-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **继续原提交**。必须能读取原请求与完整的 `metadata-selected.txt`。先重放 Begin 并查状态，仅在 `preparing` 时封存清单，再按原身份提交或确认已有回执。缺少清单时拒绝，不重算 SQL |
-| `./build/test-runner/lemo metadata-abort-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **放弃未提交的写入**。要求 TM 已登记该操作。读取原请求，无需选中清单。TM 对账后尝试放弃并登记待回收对象。已提交操作不能放弃 |
-| `./build/test-runner/lemo metadata-reclaim-job HOST:PORT /absolute/master/metadata-writes/OPERATION` | **放弃并立即尝试回收**。同样会尝试放弃原写入，随后对已记录大小和摘要的对象检查读取保护、核对内容并尝试删除。即使回收报错，写入也可能已被放弃 |
+| `./build/test-runner/lemo metadata-resume-job HOST:PORT catalog:OPERATION` | **继续原提交**。未完成的写入须有原请求与完整选中清单。重放 Begin 并查状态，仅在 `preparing` 时封存清单。cluster 终态清单压缩后只允许确认已提交的原回执，其他缺清单请求拒绝，不重算 SQL |
+| `./build/test-runner/lemo metadata-abort-job HOST:PORT catalog:OPERATION` | **放弃未提交的写入**。要求 TM 已登记该操作。读取原请求，无需选中清单。TM 对账后尝试放弃并登记待回收对象。已提交操作不能放弃 |
+| `./build/test-runner/lemo metadata-reclaim-job HOST:PORT catalog:OPERATION` | **放弃并立即尝试回收**。同样会尝试放弃原写入，随后对已记录大小和摘要的对象检查读取保护、核对内容并尝试删除。即使回收报错，写入也可能已被放弃 |
 
 [恢复入口](../../../modules/query/integration/src/write/metadata_execution.cpp)按原操作目录加锁。不要改写清单、迁移到其他 Catalog 或按目录扫描删除文件。未确认关闭的 Attempt 仍需保留证据，普通 SELECT 的结果租约不授予表文件所有权。Master 重启不会自动接续查询或完成写入。服务端对账与清理规则见[提交状态核对](../../design/managed-tables.md#managed-write-reconciliation)。
 
@@ -166,7 +166,7 @@ TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Wo
 lemo cluster-rewrite-files MASTER PRINCIPAL SOURCE OPERATION [--partition BIGINT] FILE FILE [FILE ...]
 ```
 
-`SOURCE` 是 Master 注册的受管表名。无分区表可指定同一固定快照内的文件。受管 identity 和 day 布局可指定同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。多字段规格要求全部分区值一致，不能只核对首字段。仅单列 BIGINT identity 可用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的 `<master-root>/metadata-writes/<operation>` 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
+`SOURCE` 是 Master 注册的受管表名。无分区表可指定同一固定快照内的文件。受管 identity 和 day 布局可指定同一分区内的文件，包括 NULL 分区。TM 从固定基准中的文件归属推导分区，拒绝跨分区输入，并校验新文件仍属于原分区。多字段规格要求全部分区值一致，不能只核对首字段。仅单列 BIGINT identity 可用 `--partition BIGINT` 附加数字范围约束。传入当前快照中 2 到 32 个不同 Parquet 文件的原始路径，合计最多 64 MiB。命令以一个 Worker 任务写出一个新文件，返回提交的 metadata URI 与写入行数。输入被并发替换时返回 `40001`。若提交结果未知，使用原操作的恢复参数 执行 `metadata-resume-job`。每个新操作使用独立操作 ID。
 
 分区表可先预览，再执行固定文件组：
 
@@ -192,7 +192,7 @@ lemo metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 `--master-auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--master-auto-rewrite-interval-ms` 默认 10000 毫秒。`--master-auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏，实际 HDFS 瞬时速率由任务与存储共同决定。
 
-一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
+每个 Master 最多跟踪一组。提交前持久化 `auto-rewrite.pending`，cluster 保存在 Catalog，local 保存在 Master 目录，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
 
 ### PG 单表 COW UPDATE
 
@@ -218,7 +218,7 @@ SELECT pg_catalog.lemo_write_receipt('f61207ecdff040c8a243d570152d91ee')::jsonb;
 
 返回的 `state` 为 `committed` 时，`receipt` 包含原操作 ID、表身份、提交的 metadata 位置、行数和 catalog revision。INSERT 返回选中输出的总行数，COW DELETE 返回实际删除数，COW UPDATE 返回命中数。行数与 revision 在 JSON 中使用十进制字符串。未改变表头的操作返回原 revision。零行分区覆盖可能清空旧数据，不能只按输出行数判断表头是否变化。状态 `preparing`、`ready` 和 `committing` 表示 TM 已登记操作且尚无提交结论，`aborted` 表示 TM 已确认放弃。`unknown` 表示当前身份下查不到登记，原请求仍可能尚未到达 TM，不能据此重发 SQL。查询不会变更事务状态，且不会下载文件或读取当前表头。
 
-显式 ID 与 PG 实例系统标识、数据库 OID、有效角色 OID 一起派生为 TM 操作身份。其他获准访问 Master 的有效角色使用同一个客户端 ID 时查询到 `unknown`。未获准的角色会收到授权错误。已登记 ID 不能用于新写入。该入口需要支持此协议的 PG frontend、Master 和 TM；升级已有 frontend 后由 `pg_frontend.py start` 注册函数。普通写入仍可省略 SET，沿用 backend 自生成的操作 ID 和管理员恢复入口。
+接入 Catalog 的 cluster 使用[PG 目录来源及稳定角色编号](../../design/frontend.md#cluster-目录恢复)和显式 ID 派生 TM 操作身份。local 继续使用 PG 系统标识、数据库 OID 和有效角色 OID。其他获准访问 Master 的有效角色使用同一个客户端 ID 时查询到 `unknown`。未获准的角色会收到授权错误。已登记 ID 不能用于新写入。该入口需要支持此协议的 PG frontend、Master 和 TM；升级已有 frontend 后由 `pg_frontend.py start` 注册函数。普通写入仍可省略 SET，沿用 backend 自生成的操作 ID 和管理员恢复入口。
 
 ### HDFS 内表 warehouse
 
@@ -236,11 +236,11 @@ export LEMO_STORAGE_HDFS_USER=writer
 
 HDFS warehouse 与 Master、Worker 的扫描使用同一个 `LEMO_STORAGE_HDFS_READ_BACKEND`。默认 `libhdfspp` 路径用 Hadoop 3.4.2 C++ SDK 查询状态、读取、确认关闭与非递归删除，用固定原生 writer 进行独占创建并等待关闭。通过 `python3 scripts/run_tests.py --tests metadata_runtime --with-hdfspp --with-hdfs-writer --prepare-only` 准备带原生 warehouse 的 TM，runner 单独为 TM 的工具链和 Protobuf 准备 SDK。显式选择 `webhdfs` 时用 `LEMO_STORAGE_HDFS_WEB_ENDPOINT` 指定 HTTP endpoint。两种方式使用同一个逻辑 warehouse URI。
 
-Catalog SQLite、操作回执和读取保护仍在本地 ROOT，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `warehouse.txt`；重启可省略该变量并沿用原位置，显式指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；当前支持 Simple user。
+Catalog SQLite、操作回执和读取保护在本地 `ROOT/data/`，标准 metadata JSON、Avro manifest/list 及 Parquet 在 HDFS。warehouse URI 写入不可变 `data/warehouse.txt`。重启须提供相同的 `LEMO_METADATA_WAREHOUSE_URI`，缺失或指定不同位置会拒绝启动。旧服务 ROOT 不接受通过新增配置静默迁移；HDFS 前缀必须由该服务独占，不能由多个 Catalog 实例或其他写入者共享。一个服务只映射一个 authority；当前支持 Simple user。
 
 TM 的 HDFS 身份须能在 warehouse 前缀直接创建并读回 `.lemo-gc-namespace-*` 标记。首次封存带 inode 的文件时建立标记。保留本地 ROOT 的 `hdfs-gc-namespace` 及原 HDFS 标记，并将服务恢复到原 HDFS 命名空间。标记缺失或不匹配时，带绑定的 Seal、Commit 或回收会暂停，避免把另一命名空间的 inode 当成本地对象。
 
-Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的 `warehouse-cache` 只暂存原生库所需的 metadata/Avro，不为提交暂存完整 Parquet；缓存路径不会写入标准元信息。
+Worker 配置同一 HDFS namespace 和所需写入身份，直接 CREATE 表的候选数据文件，也直接读取计划中的规范 `hdfs://` 文件。Master 无需数据路径可见性；TM 仅读取状态和 footer 并发布格式元信息。TM 的[临时缓存](../../design/managed-tables.md#远端仓库的本地缓存)用于原生库所需的 metadata/Avro 和位置删除文件校验。普通数据文件不为提交暂存完整 Parquet，缓存路径不会写入标准元信息。
 
 启用未分区内表的原生 HDFS 写入时，在 Master 设置 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native`。Master 与 Worker 使用同版本，参与派发的 Worker 统一使用编入原生 HDFS writer 的构建，并设置同一 warehouse 的 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`。分区表沿用 Worker 侧的 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native` 设置。
 
@@ -336,7 +336,7 @@ append 允许在基准读快照之后追加，由上游处理其提交冲突。�
 
 管理命令使用 `metadata-rpc ENDPOINT 'begin-read "CATALOG" "NAMESPACE" "TABLE" "TRANSACTION_ID" REVISION "EXPECTED_TABLE_ID"'`，结束时使用 `commit-read` 或 `abort-read`，参数仍为同一表和 transaction ID，不带 revision。描述接口不开始事务。
 
-resident 执行适配在 master root 的 `metadata-reads` 中先持久保存读取身份，再向 TM 获取固定来源。派发前登记实际 query ID 与 Worker endpoint/incarnation；本地执行和全部 Worker 确认退出后自动结束事务。收尾失败进入持久 pending，Master 重启沿原身份恢复；draining、成员消失、Worker 身份变化或超时均不能解除保护。日志损坏或元信息 endpoint 变化时拒绝恢复。停服留下的 pending 可在下次启动继续处理。
+resident 执行适配在 Catalog 的 `data/read-scopes/` 中先持久保存读取身份，再向 TM 获取固定来源。派发前登记实际 query ID 与 Worker endpoint/incarnation；本地执行和全部 Worker 确认退出后自动结束事务。收尾失败进入持久 pending，Master 重启沿原身份恢复；draining、成员消失、Worker 身份变化或超时均不能解除保护。日志损坏或元信息 endpoint 变化时拒绝恢复。停服留下的 pending 可在下次启动继续处理。
 
 获取失败使用 `CancelReadAcquisition`：未知身份也持久写入 aborted 围栏，阻止迟到 Begin；已有 committed 终态不能取消。管理命令为 `metadata-rpc ENDPOINT 'cancel-read "CATALOG" "NAMESPACE" "TABLE" "TRANSACTION_ID"'`，仅可在确定读取已退出后使用。原 `abort-read` 对未知身份仍拒绝。
 

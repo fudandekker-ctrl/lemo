@@ -29,7 +29,7 @@ public:
     using Target = std::function<MetadataTable(const std::string &)>;
     QueryWritePreparer(ScopedQueryCompiler, std::shared_ptr<NativePlanningRuntime>, Authorize,
         std::optional<Endpoint>, bool iceberg_metadata,
-        std::filesystem::path metadata_writes, Target);
+        Target);
     PreparedClusterWrite operator()(const StatementPlan &, uint32_t partitions, const std::string &principal,
         const std::string &operation, bool pg_receipt, const PlanningCheck &, PlanningJobExecutor &) const;
 private:

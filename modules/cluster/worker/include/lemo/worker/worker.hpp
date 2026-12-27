@@ -9,6 +9,7 @@
 #include <utility>
 
 namespace lemo {
+struct ResultJournal;
 class DuckDBInstance;
 class DuckDBExecutor;
 struct MaterializedShuffleBlock;
@@ -20,13 +21,15 @@ struct ResultDescriptor;
 class WorkerNode {
 public:
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
-    WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
+    WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources,
+               const std::filesystem::path &candidate_journal = {}, const std::string &result_root = {});
     std::shared_ptr<DuckDBExecutor> open_task();
     std::shared_ptr<ResultCursor> open_result(const std::string &file, const ResultDescriptor &descriptor,
         uint64_t bytes, const std::string &sha256);
     void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr,
         std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {}, const LogContext &log_context = {},
         bool consolidated = false, std::vector<MaterializedShuffleBlock> *blocks = nullptr,const UploadIntent &upload_intent = {});
+    void restore_result_journal(std::shared_ptr<ResultJournal>);
     void reap_remote_results();
     void stop_remote_results();
     bool remote_results_pending() const;
