@@ -80,6 +80,10 @@ DuckDB 通过原只读文件系统按偏移读取。完全落在保留区内的�
 
 依据：实际核对 DuckDB 2.0.0 的 `common/file_system.hpp`、`common/virtual_file_system.cpp` 注册/打开/句柄所有权，以及 `extension/parquet/parquet_reader.cpp::ShouldAndCanPrefetch`；沿用本项目输出文件系统的数据库生命周期注册方式。对照 Spark 3.5.2 的 `ParquetFileFormat`、Parquet 1.13.1 `HadoopInputFile`/`ParquetFileReader`，Hadoop 3.3.4 `DFSInputStream`/`BlockReaderFactory` 和 `TestDFSInputStream`，以及 Doris 4.1.3 (`7126cf65`) `HdfsFileReader`、`FileHandleCache`、`vparquet_reader.cpp`、`buffered_reader.cpp` 和合并读取/预取关闭测试。采用原生随机访问接口、已打开句柄持有状态和读取生命周期隔离；不迁移其计算引擎、Hadoop/JVM 依赖、块协议、缓存策略或故障恢复机制。上游测试只阅读，未运行。实现、验证和性能证据分别报告，不能由接口迁移推导加速。
 
+WebHDFS 扫描的 OPEN 响应由 libcurl 分次写入调用方提供的范围。每次回调先检查剩余容量，最终确认 HTTP 200 和精确长度后才累计成功字节。响应超长、短读、取消或传输失败时必须丢弃缓冲区内容。参考固定 DuckDB httpfs `77392a72077a85897db2519fae11e2c0da972b8a` 的 `HTTPRangeRequestContext` 和 `test/unittest/http/range_read_test.cpp`，保留 WebHDFS 自身的状态码、重定向与失败处理。
+
+`storage_hdfs_contract` 的 `RawParquetPrefetchTradesRangeCountForGapBytes` 用同一份原始 Parquet 投影首尾列，比较 4 KiB 和 1 MiB 合并间距下的 Range 数与字节数。这两个间距只用于测试。生产扫描沿用 DuckDB 2.0.0 的预取决策，参见 `parquet_reader.cpp`、`CachingFileHandle::TryGetNetworkThroughput` 和 `parquet_prefetch_cost_model.test`。
+
 ## HTTP 转接接口退役
 
 旧 `HdfsRangeBridge` C++ 接口及本机 HTTP HEAD/Range 服务已删除，不再提供头文件或兼容别名。仓库外使用者应改用 `HdfsReadSession` 或 `HdfsFileIO`，在同一执行实例注册原生文件系统，并持有会话至读取结束。旧回环 HTTP URL 原本就是进程内临时句柄，不是持久身份，不提供 URL 迁移或磁盘文件清理。
@@ -199,7 +203,7 @@ LEMO_STORAGE_HDFS_USER=bench
 
 RPC 端点与逻辑 authority 分离，当前只接受显式 numeric IPv4:port，以免把 SDK 同步 DNS 解析伪装成可取消 I/O；不支持此路径的 DNS、HA 自动切换、Kerberos 或安全集群。Table/FileIO 的元数据和数据读取也使用所选后端；WebHDFS 读取及兼容结果上传仍需原有 `LEMO_STORAGE_HDFS_WEB_ENDPOINT`，原生结果写入按独立配置选择。这个选择不改变 local/cluster 模式、Shuffle 和临时结果的归属。
 
-每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄。定点读取使用 SDK 的 PositionRead，顺序读取游标仍由句柄锁保护。原生后端直接填充调用方缓冲区，不再为每个范围申请临时字符串并复制；WebHDFS 后备路径保留原有字符串读取和连接互斥。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
+每个 Task 私有 FileSystem、两个 I/O 工作线程、NameNode 连接及文件句柄；不跨 Task 共享 SDK 实例，因为上游 FileSystem 析构会停止其 IoService。适配层通过 SDK 的 IoService 接口持有两个线程，在最终销毁 FileSystem 之前停止并 join；上游 Stop 只设置停止信号，不能当作线程已退出。连接在安装 Task 停止处理器之后按需建立。每个精确 URI 复用已打开句柄。定点读取使用 SDK 的 PositionRead，顺序读取游标仍由句柄锁保护。原生和 WebHDFS 扫描后端都直接填充调用方缓冲区。WebHDFS 保留连接互斥，独立的字符串读取接口仍供需要自有字节的调用者使用。只有精确读取及后置身份校验成功后调用方才能消费缓冲区，失败时缓冲区可能已有部分字节，不能当作成功结果。上游 PositionRead 可能在块边界返回部分数据，适配层循环补足精确长度，拒绝零进展、短读和越界。沿用注册/打开/读取前后长度、毫秒 mtime、fileId 校验，不新增数据缓存或跳过身份检查。计时包含等待及必要连接/打开成本，不能当作纯网络耗时；状态/Range 计数表示适配层逻辑调用次数，不等于底层 RPC、HTTP 重定向或跨块传输次数。
 
 原生 HDFS 每个扫描会话固定只允许 1 个 Range 进入 DataNode 读取，同一会话内的所有文件共享这个名额，跨块续读沿用同一名额。不同 Task 仍可并行读取。两个 I/O 线程负责处理 SDK 回调，不决定在途读取数。DuckDB 负责 Parquet 列裁剪、行组选择和预取范围合并，Lemo 不动态调整扫描会话的读取上限。仓库元数据操作和 WebHDFS 不受此限制。
 

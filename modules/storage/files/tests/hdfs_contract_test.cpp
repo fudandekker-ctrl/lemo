@@ -63,6 +63,8 @@ class HdfsRange : public HdfsContract,public testing::WithParamInterface<RangeCa
 TEST_P(HdfsRange, InvalidRangeDoesNotDispatch) {
     WebHdfsReader reader("http://namenode:9870","warehouse");
     EXPECT_THROW(reader.read_range(uri,GetParam().offset,GetParam().length),std::invalid_argument);
+    char byte{};
+    EXPECT_THROW(reader.read_range_into(uri, GetParam().offset, &byte, GetParam().length), std::invalid_argument);
     EXPECT_TRUE(http::requests.empty());
 }
 INSTANTIATE_TEST_SUITE_P(RangeLimits,HdfsRange,testing::Values(
@@ -74,14 +76,54 @@ TEST_P(HdfsReadFailure, FailedOrShortRangeNeverCountsSuccessfulBytes) {
     WebHdfsReader reader("http://namenode:9870","warehouse");
     const auto &value=GetParam();http::responses.push_back({value.status,value.body,{},value.code});
     EXPECT_THROW(reader.read_range(uri,0,3),std::exception);
-    EXPECT_EQ(reader.stats().range_requests,1u);
-    EXPECT_EQ(reader.stats().failed_requests,1u);
+    http::responses.push_back({value.status,value.body,{},value.code});
+    char guarded[] = "[...]";
+    try {
+        reader.read_range_into(uri, 0, guarded + 1, 3);
+        FAIL() << "unexpected successful range read";
+    } catch (const HdfsObjectNotFound &) {
+        EXPECT_EQ(value.status, 404);
+    } catch (const std::exception &error) {
+        EXPECT_NE(value.status, 404);
+        if (value.status == 403)
+            EXPECT_STREQ(error.what(), "WebHDFS: unexpected HTTP status 403");
+    }
+    EXPECT_EQ(guarded[0], '[');
+    EXPECT_EQ(guarded[4], ']');
+    EXPECT_EQ(reader.stats().range_requests,2u);
+    EXPECT_EQ(reader.stats().failed_requests,2u);
     EXPECT_EQ(reader.stats().range_bytes,0u);
 }
 INSTANTIATE_TEST_SUITE_P(ReadFailures,HdfsReadFailure,testing::Values(
-    ReadCase{"Short",200,"ab",CURLE_OK},ReadCase{"Long",200,"abcd",CURLE_OK},ReadCase{"Absent",404,"",CURLE_OK},
-    ReadCase{"Forbidden",403,"secret server detail",CURLE_OK},ReadCase{"Transport",0,"",CURLE_COULDNT_CONNECT}),
+    ReadCase{"Short",200,"ab",CURLE_OK},ReadCase{"Long",200,"abcd",CURLE_OK},ReadCase{"Absent",404,"404",CURLE_OK},
+    ReadCase{"Forbidden",403,"err",CURLE_OK},ReadCase{"Transport",0,"",CURLE_COULDNT_CONNECT}),
     [](const testing::TestParamInfo<ReadCase> &value){return value.param.name;});
+TEST_F(HdfsContract, RangeCallbacksFillCallerBufferBeforeCompletionAndRespectRemainingCapacity) {
+    auto backend = web_hdfs_backend(WebHdfsReader("http://namenode:9870", "warehouse"));
+    EXPECT_THROW(backend->read_range(uri, 0, nullptr, 3), std::invalid_argument);
+    EXPECT_TRUE(http::requests.empty());
+    char guarded[] = "[...]";
+    http::responses.push_back({200, "c", {}, CURLE_OK, [&] {
+        auto &options = http::requests.back().options;
+        char part[] = "ab";
+        ASSERT_EQ(options.write(part, 1, 2, options.data.at(CURLOPT_WRITEDATA)), 2u);
+        EXPECT_STREQ(guarded, "[ab.]");
+    }});
+    backend->read_range(uri, 5, guarded + 1, 3);
+    EXPECT_STREQ(guarded, "[abc]");
+    EXPECT_NE(http::requests.back().url.find("op=OPEN&offset=5&length=3"), std::string::npos);
+    http::responses.push_back({200, "yz", {}, CURLE_OK, [&] {
+        auto &options = http::requests.back().options;
+        char part[] = "xx";
+        ASSERT_EQ(options.write(part, 2, 1, options.data.at(CURLOPT_WRITEDATA)), 2u);
+    }});
+    EXPECT_THROW(backend->read_range(uri, 0, guarded + 1, 3), std::runtime_error);
+    EXPECT_STREQ(guarded, "[xxc]");
+    http::responses.push_back({200, "abc", {}, CURLE_OK, [&] { backend->request_stop(); }});
+    EXPECT_THROW(backend->read_range(uri, 0, guarded + 1, 3), Cancelled);
+    EXPECT_EQ(backend->stats().range_bytes, 3u);
+    EXPECT_EQ(backend->stats().failed_requests, 2u);
+}
 TEST_F(HdfsContract, MissingStatusCanReturnBoundedErrorBodyForCallerValidation) {
     WebHdfsReader reader("http://namenode:9870","warehouse");
     http::responses.push_back({404,"missing document"});std::string missing;
@@ -349,6 +391,55 @@ TEST_F(HdfsContract, FingerprintRechecksRegisteredIdentityBeforeReadingAndReturn
     EXPECT_THROW(session.fingerprint(uri, 3, [] {}), std::runtime_error);
     EXPECT_EQ(session.stats().range_requests, 1u);
     EXPECT_EQ(session.stats().status_requests, 4u);
+}
+TEST_F(HdfsContract, RawParquetPrefetchTradesRangeCountForGapBytes) {
+    DuckDBExecutor executor((root_ / "spill").string());
+    executor.query("SET threads=1");
+    executor.query("SET enable_external_file_cache=false");
+    const auto file = root_ / "projected.parquet";
+    executor.query("COPY (SELECT i, hash(i) AS gap, hash(i + 1) AS v FROM range(32768) t(i)) TO " +
+                   sql_string(file.string()) + " (FORMAT PARQUET, COMPRESSION 'uncompressed')");
+    auto data = read(file);
+    auto identity = file_status(data.size());
+    // Serve DuckDB's chosen byte ranges from one immutable file, without a
+    // result digest, cached handle or scripted sequence of expected reads.
+    auto serve = [&] {
+        auto &request = http::requests.back();
+        auto &options = request.options;
+        auto output = options.data.at(CURLOPT_WRITEDATA);
+        if (request.url.find("op=GETFILESTATUS") != std::string::npos) {
+            ASSERT_EQ(options.write(identity.data(), 1, identity.size(), output), identity.size());
+            return;
+        }
+        const auto pos = request.url.find("op=OPEN&offset=");
+        ASSERT_NE(pos, std::string::npos);
+        unsigned long long offset, length;
+        ASSERT_EQ(std::sscanf(request.url.c_str() + pos, "op=OPEN&offset=%llu&length=%llu", &offset, &length), 2);
+        ASSERT_LE(offset, data.size());
+        ASSERT_LE(length, data.size() - offset);
+        ASSERT_EQ(options.write(data.data() + offset, 1, length, output), length);
+    };
+    auto scan = [&](unsigned gap) {
+        executor.query("SET parquet_prefetch_column_gap=" + std::to_string(gap));
+        HdfsReadSession session("http://namenode:9870", "warehouse");
+        session.configure(executor);
+        for (unsigned i = 0; i < 64; ++i) http::responses.push_back({200, {}, {}, CURLE_OK, serve});
+        const auto path = session.location(uri);
+        const auto rows = executor.query("SELECT CASE WHEN v = hash(i + 1) THEN i ELSE error('bad value') END "
+                                         "FROM read_parquet(" + sql_string(path) + ")");
+        http::responses.clear();
+        EXPECT_EQ(rows.rows, 32768u);
+        EXPECT_EQ(session.stats().failed_requests, 0u);
+        return session.stats();
+    };
+    const auto separate = scan(4096);
+    const auto merged = scan(1048576);
+    RecordProperty("separate_requests", std::to_string(separate.range_requests));
+    RecordProperty("merged_requests", std::to_string(merged.range_requests));
+    RecordProperty("separate_bytes", std::to_string(separate.range_bytes));
+    RecordProperty("merged_bytes", std::to_string(merged.range_bytes));
+    EXPECT_LT(merged.range_requests, separate.range_requests);
+    EXPECT_GT(merged.range_bytes, separate.range_bytes);
 }
 TEST_F(HdfsContract, DuckDBScansVerifiedParquetWithoutAnotherDataRequest) {
     DuckDBExecutor executor((root_ / "spill").string());

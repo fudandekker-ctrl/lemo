@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 #include "lemo/common/detail/sha256.hpp"
@@ -43,12 +44,19 @@ std::string encode(const std::string &value, bool path) {
 struct Response {
     std::string bytes;
     size_t limit;
+    char *destination = nullptr;
+    size_t written = 0;
     static size_t append(char *data, size_t size, size_t count, void *opaque) noexcept {
         auto &self = *static_cast<Response *>(opaque);
         if (size && count > SIZE_MAX / size) return 0;
         const auto length = size * count;
-        if (length > self.limit - self.bytes.size()) return 0;
-        try { self.bytes.append(data, length); } catch (...) { return 0; }
+        if (length > self.limit - self.written) return 0;
+        if (self.destination) {
+            if (length) std::memcpy(self.destination + self.written, data, length);
+        } else {
+            try { self.bytes.append(data, length); } catch (...) { return 0; }
+        }
+        self.written += length;
         return length;
     }
 };
@@ -67,11 +75,10 @@ struct Curl {
 int progress(void *state, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
     return static_cast<const std::atomic<bool> *>(state)->load() ? 1 : 0;
 }
-std::string get(Curl &request, const std::string &url, size_t limit, bool secure, const std::atomic<bool> &stopped,
-                std::string *not_found_body) {
+void get(Curl &request, const std::string &url, Response &response, bool secure, const std::atomic<bool> &stopped,
+         std::string *not_found_body) {
     if (stopped.load()) throw Cancelled();
     curl_easy_reset(request.handle); // Reset request options, retain this session's connection cache.
-    Response response{{}, limit};
     request.set(CURLOPT_URL, url.c_str());
     request.set(CURLOPT_NOPROGRESS, 0L);
     request.set(CURLOPT_XFERINFOFUNCTION, &progress);
@@ -96,10 +103,10 @@ std::string get(Curl &request, const std::string &url, size_t limit, bool secure
     if (status == 404) {
         if (!not_found_body) throw HdfsObjectNotFound();
         *not_found_body = std::move(response.bytes);
-        return {};
+        response.bytes.clear();
+        return;
     }
     if (status != 200) throw std::runtime_error("WebHDFS: unexpected HTTP status " + std::to_string(status));
-    return response.bytes;
 }
 }
 struct WebHdfsReader::ReadSession {
@@ -148,7 +155,7 @@ HdfsReadStats WebHdfsReader::stats() const noexcept {
         counters_->status_ns.load(), counters_->range_ns.load(), counters_->range_bytes.load()};
 }
 std::string WebHdfsReader::measured_get(const std::string &location, uint64_t length, bool range,
-                                        std::string *not_found_body) const {
+                                        std::string *not_found_body, void *buffer) const {
     auto &count = range ? counters_->range_requests : counters_->status_requests;
     auto &elapsed = range ? counters_->range_ns : counters_->status_ns;
     ++count;
@@ -164,13 +171,13 @@ std::string WebHdfsReader::measured_get(const std::string &location, uint64_t le
             if (stopped_->load()) throw Cancelled();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        auto data = get(session_->request, location, static_cast<size_t>(length), endpoint_.rfind("https://", 0) == 0,
-                        *stopped_, not_found_body);
+        Response response{{}, static_cast<size_t>(length), static_cast<char *>(buffer)};
+        get(session_->request, location, response, endpoint_.rfind("https://", 0) == 0, *stopped_, not_found_body);
         if (range) {
-            require(data.size() == length, "short range read");
-            counters_->range_bytes.fetch_add(data.size());
+            require(response.written == length, "short range read");
+            counters_->range_bytes.fetch_add(response.written);
         }
-        return data;
+        return std::move(response.bytes);
     } catch (...) { ++counters_->failed_requests; throw; }
 }
 std::string WebHdfsReader::status_json(const std::string &uri, std::string *not_found_body) const {
@@ -182,11 +189,17 @@ std::string WebHdfsReader::listing_json(const std::string &uri) const {
 std::string WebHdfsReader::located_blocks_json(const std::string &uri) const {
     return measured_get(url(uri,"GET_BLOCK_LOCATIONS")+"&offset=0&length=1",1048576,false);
 }
-std::string WebHdfsReader::read_range(const std::string &uri, uint64_t offset, uint64_t length) const {
+std::string WebHdfsReader::range_url(const std::string &uri, uint64_t offset, uint64_t length) const {
     require(length > 0 && length <= 8388608 && offset <= INT64_MAX && length <= static_cast<uint64_t>(INT64_MAX) - offset,
         "invalid range (max 8 MiB)");
-    return measured_get(url(uri, "OPEN") + "&offset=" + std::to_string(offset) + "&length=" + std::to_string(length),
-        length, true);
+    return url(uri, "OPEN") + "&offset=" + std::to_string(offset) + "&length=" + std::to_string(length);
+}
+std::string WebHdfsReader::read_range(const std::string &uri, uint64_t offset, uint64_t length) const {
+    return measured_get(range_url(uri, offset, length), length, true);
+}
+void WebHdfsReader::read_range_into(const std::string &uri, uint64_t offset, void *buffer, uint64_t length) const {
+    require(buffer != nullptr, "missing HDFS read buffer");
+    measured_get(range_url(uri, offset, length), length, true, nullptr, buffer);
 }
 namespace {
 struct WriteResponse {

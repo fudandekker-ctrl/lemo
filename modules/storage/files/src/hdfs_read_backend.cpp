@@ -2,7 +2,6 @@
 #include "hdfs_read_backend.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
 #include <cstdlib>
-#include <cstring>
 namespace lemo {
 namespace {
 std::string setting(const char *name) { auto value = lemo::get_environment(name); return value ? value : ""; }
@@ -11,9 +10,7 @@ public:
     explicit WebBackend(WebHdfsReader reader) : reader_(std::move(reader)) {}
     hdfs_detail::Status stat(const std::string &uri) override { return hdfs_detail::stat(reader_, uri); }
     void read_range(const std::string &uri, uint64_t offset, void *buffer, uint64_t length) override {
-        if (!buffer && length) throw std::invalid_argument("missing HDFS read buffer");
-        const auto data = reader_.read_range(uri, offset, length);
-        if (!data.empty()) std::memcpy(buffer, data.data(), data.size());
+        reader_.read_range_into(uri, offset, buffer, length);
     }
     void request_stop() noexcept override { reader_.request_stop(); }
     HdfsReadStats stats() const noexcept override { return reader_.stats(); }

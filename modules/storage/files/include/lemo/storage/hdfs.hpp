@@ -38,6 +38,8 @@ public:
     std::string located_blocks_json(const std::string &uri) const;
     // Exact nonempty range, max 8 MiB; rejects short reads and non-200 status.
     std::string read_range(const std::string &uri, uint64_t offset, uint64_t length) const;
+    // Synchronous exact read. Discard the caller-owned buffer on failure.
+    void read_range_into(const std::string &uri, uint64_t offset, void *buffer, uint64_t length) const;
     // Private query-result namespace only. CREATE never overwrites an existing
     // file; DELETE is exact and nonrecursive. Not a table commit protocol.
     // dispatched covers the DataNode CREATE, not the NameNode redirect lookup.
@@ -55,9 +57,10 @@ private:
     };
     std::shared_ptr<Counters> counters_ = std::make_shared<Counters>();
     std::string measured_get(const std::string &url, uint64_t length, bool range,
-                             std::string *not_found_body = nullptr) const;
+                             std::string *not_found_body = nullptr, void *buffer = nullptr) const;
     std::string endpoint_, authority_, user_;
     std::shared_ptr<std::atomic<bool>> stopped_ = std::make_shared<std::atomic<bool>>(false);
     std::string url(const std::string &uri, const std::string &operation) const;
+    std::string range_url(const std::string &uri, uint64_t offset, uint64_t length) const;
 };
 } // namespace lemo
