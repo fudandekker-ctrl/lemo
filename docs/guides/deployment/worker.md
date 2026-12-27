@@ -143,7 +143,7 @@ RSS 达到上限的 90% 或采样失败会暂停新任务，回落至 80% 及以
 
 Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。Attempt 诊断写入 `logs/worker.log`，清理积压等事件还需查看进程日志，见[运行日志参考](../../reference/runtime-observability.md#排查入口)。
 
-Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
+Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 设置每个 Worker 的远端输入、本地文件校验快照及本地 Spill 读页的共享内存上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。远端输入优先，可回收本地复用的字节。本地复用失败或被回收时读取原块，远端输入超额或分配失败时落盘。磁盘副本继续受 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
 
 `LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
 

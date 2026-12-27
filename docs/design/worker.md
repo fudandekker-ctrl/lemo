@@ -522,7 +522,7 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，lemo 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
 
-普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 默认256MiB，0禁用；所有任务及共享广播合计；普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。
+普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。本地校验快照、Spill 读页和远端输入共享 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES`，默认256MiB，0禁用；所有任务及共享广播合计；远端申请优先，本地复用超额或被回收时继续读取原块，远端普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](execution/shuffle.md)维护。
 
 ### Shuffle 等待的取消交接
 

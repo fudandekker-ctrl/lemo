@@ -104,7 +104,8 @@ struct ShuffleReadRequest {
 // Borrow only this Worker's selected immutable artifact; validate its receipt
 // (or compute one for legacy callers). Miss/fallback retains the fetch path.
 std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
-    const ShuffleReadRequest &request,const CancellationContext &check_cancelled);
+    const ShuffleReadRequest &request,const CancellationContext &check_cancelled,
+    const std::shared_ptr<worker_detail::ShuffleInputStore> &memory = {});
 using LocalShuffleInputResolver=std::function<std::shared_ptr<worker_detail::ShuffleInputBlock>(
     const ShuffleReadRequest &,const CancellationContext &)>;
 struct BroadcastInputLease {

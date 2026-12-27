@@ -62,7 +62,8 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path) {
     return fingerprint_local_file(path, {});
 }
 static FileFingerprint fingerprint_file(const std::filesystem::path &path, uint64_t offset,
-                                       std::optional<uint64_t> length, const std::function<void()> &check_cancelled) {
+                                       std::optional<uint64_t> length, const std::function<void()> &check_cancelled,
+                                       const std::function<void(std::string_view)> &observe = {}) {
     if (check_cancelled) check_cancelled();
     require(path.string().find('\0') == std::string::npos, "invalid fingerprint path");
     File file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
@@ -89,6 +90,7 @@ static FileFingerprint fingerprint_file(const std::filesystem::path &path, uint6
         bytes += static_cast<uint64_t>(count);
         require(bytes <= expected, "file grew during fingerprint");
         digest.update(buffer.data(), static_cast<size_t>(count));
+        if (observe) observe(std::string_view(buffer.data(), static_cast<size_t>(count)));
     }
     if (!(::fstat(file.fd, &after) == 0 && ::lstat(path.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
         unchanged(before, after) && unchanged(after, named) && bytes == expected))
@@ -101,11 +103,12 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
     return fingerprint_file(path, 0, {}, check_cancelled);
 }
 FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uint64_t offset, uint64_t bytes,
-                                         const std::function<void()> &check_cancelled) {
-    return fingerprint_file(path, offset, bytes, check_cancelled);
+                                         const std::function<void()> &check_cancelled,
+                                         const std::function<void(std::string_view)> &observe) {
+    return fingerprint_file(path, offset, bytes, check_cancelled, observe);
 }
 FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,const std::vector<FileSegment> &parts,
-        const std::function<void()> &check) {
+        const std::function<void()> &check, const std::function<void(std::string_view)> &observe) {
     if(check)check();
     require(path.string().find('\0')==std::string::npos,"invalid fingerprint path");
     File file{::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
@@ -123,6 +126,7 @@ FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,con
             while(count<0 && errno==EINTR);
             require(count>0,"short segmented fingerprint read");
             digest.append(buffer.data(),static_cast<size_t>(count));remaining-=static_cast<uint64_t>(count);
+            if (observe) observe(std::string_view(buffer.data(), static_cast<size_t>(count)));
         }
     }
     require(::fstat(file.fd,&after)==0 && ::lstat(path.c_str(),&named)==0 && S_ISREG(named.st_mode) &&

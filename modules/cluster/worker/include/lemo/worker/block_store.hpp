@@ -17,6 +17,8 @@ public:
     std::shared_ptr<BlockSinkFactory> scoped(const std::filesystem::path &directory);
     uint64_t memory_used() const;
     uint64_t disk_used() const;
+    // Cumulative bytes returned by spill pread, including page alignment.
+    uint64_t disk_read_bytes() const;
     // Maintenance never changes output identity or validity.
     void request_spill();
     void wait_idle();

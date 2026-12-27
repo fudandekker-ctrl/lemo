@@ -1939,7 +1939,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 
 | 入口 | 层次与唯一责任 | 夹具与原入口关系 |
 |---|---|---|
-| `worker_input_budget` | IT：输入预算、按 owner 接纳、取消等待、清理失败保留配额及真实 Shuffle 读取交接 | 默认入口包含生产 ShuffleReader、NetworkServer 与文件/内存交接；`worker_multi_fetch_cost`、`worker_shuffle_busy`、`worker_shuffle_io_retry` 同属 IT。直接状态机与资源配置 UT 由 `worker_task_runtime`、`worker_resource_configuration` 单独负责 |
+| `worker_input_budget` | IT：输入预算、按 owner 接纳、取消等待、清理失败保留配额及真实 Shuffle 读取交接 | `LocalBorrowReusesVerifiedLogicalBytesWithinBudget` 覆盖连续段、离散段、校验失败、取消、额度与读者释放。`LocalSpillReusesOneVerifiedPagePerBorrow` 对照重叠读取的 `pread` 字节数，检查跨页、并发、损坏及回退。`RemoteAdmissionReclaimsLocalSnapshotsBeforeStaging` 检查远端块超过磁盘暂存上限时回收本地快照，路径被等长文件替换后仍从已打开的原文件跨段读取。默认入口包含生产 ShuffleReader、NetworkServer 与文件/内存交接；`worker_multi_fetch_cost`、`worker_shuffle_busy`、`worker_shuffle_io_retry` 同属 IT。直接状态机与资源配置 UT 由 `worker_task_runtime`、`worker_resource_configuration` 单独负责 |
 | `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |

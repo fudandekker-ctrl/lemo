@@ -3,6 +3,7 @@
 #include "lemo/protocol/remote_task.hpp"
 #include "lemo/transport/server.hpp"
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
 #include <map>
@@ -33,6 +34,18 @@ private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };
 
+// Only a copy can pin optional bytes. File ownership and reader leases
+// remain independent so remote admission can always reclaim this memory.
+class LocalInputSnapshot {
+public:
+    bool read(void *out, uint64_t offset, uint64_t count) const;
+    bool write(const char *data, uint64_t offset, uint64_t count);
+private:
+    friend class ShuffleInputStore;
+    mutable std::mutex mutex_;
+    std::shared_ptr<char[]> data_;
+    uint64_t size_ = 0;
+};
 struct ShuffleInputBlock {
     // Copies are logical routes to the same verified physical payload.
     std::shared_ptr<const void> physical_identity=std::make_shared<const char>(0);
@@ -41,6 +54,7 @@ struct ShuffleInputBlock {
     LocalArtifact local;
     std::shared_ptr<void> memory_lease;
     std::shared_ptr<char[]> memory;
+    std::shared_ptr<LocalInputSnapshot> snapshot;
     CancellationContext check_cancelled;
     std::function<void(void *,int64_t,uint64_t)> read_at; // Window-backed logical handle; no persistent physical FD.
     std::function<void()> await_ready; // Complete selected-block validation before opening.
@@ -52,12 +66,16 @@ class ShuffleInputStore {
 public:
     ShuffleInputStore(uint64_t capacity,std::string identity);
     std::shared_ptr<ShuffleInputBlock> allocate(uint64_t bytes);
+    std::shared_ptr<LocalInputSnapshot> try_snapshot(uint64_t bytes);
     std::string register_block(const std::shared_ptr<ShuffleInputBlock> &block);
     void erase(const std::string &path);
     std::shared_ptr<ShuffleInputBlock> find(const std::string &path);
     uint64_t used() const;
     const std::string &prefix() const {return prefix_;}
 private:
+    std::shared_ptr<ShuffleInputBlock> allocate_bytes(uint64_t bytes);
+    std::mutex admission_;
+    std::deque<std::weak_ptr<LocalInputSnapshot>> snapshots_;
     struct Budget {mutable std::mutex mutex;uint64_t capacity=0,used=0;};
     std::shared_ptr<Budget> budget_;
     std::string prefix_;
@@ -65,6 +83,8 @@ private:
     uint64_t next_=0;
     std::map<std::string,std::weak_ptr<ShuffleInputBlock>> blocks_;
 };
+// Attach a reader to this borrow only. The producer does not retain input memory.
+void bind_local_buffer_reader(ShuffleInputBlock &block, const std::shared_ptr<ShuffleInputStore> &store);
 class ShuffleTaskInputs {
 public:
     std::vector<PreparedScanKeyDomain> scan_keys;

@@ -125,6 +125,8 @@ StageOutputTracker 在同一串行控制回合先准备布局差量：核对 Exc
 
 正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 本地块借用或远端内存/磁盘获取、长度与选中摘要核对 → 原生片段消费。远端 Shuffle 优先预留 Worker 共享内存缓冲；块过大、额度不足或分配失败时落盘，磁盘路径先写临时文件再改名。完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。
 
+同 Worker 借用普通文件或容器段时，Worker 在[传输层核验](../../reference/protocols/transport.md)首次取得逻辑字节时，尝试从 `ShuffleInputStore` 预留整块容量，按逻辑顺序暂存。本次借用的长度、发布回执和选中摘要均通过后，DuckDB 才能读取快照。未提供发布回执的旧文件在 Worker 自行计算摘要时也可暂存。额度不足或分配失败时仍验证原文件并按原路径打开，校验失败或取消时释放临时占用。有回执的受管内存块直接使用原句柄。原 artifact 读者租约随借用保留，普通新借用仍须重新验证。 这沿用 Spark 4.0.1 [fetchLocalBlocks](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala#L538-L567) 成功保留本地块、失败回报原输入的边界。对照 [DiskStoreSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/DiskStoreSuite.scala#L31-L55) 检查不同读取路径的内容一致性，Lemo 保留自身的选中摘要和内存额度。
+
 备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。[传输重试](#shuffle-retry-budgets)结束后仍无法读取时，Worker 保留输入索引上报 FetchFailed。Shuffle 层不能自行选择另一个 Attempt。已完成的下游能否保留，取决于 [DAG 核对的生产者依赖和输出端口](../../reference/spark-scheduler.md#native-fetch-recovery)。
 
 AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputTracker 按[增量布局采用](#aqe-layout-adoption)准备并采用变化注册。异常安装边界继续由[master AQE 设计](../master.md#adaptive-plan-evolution)维护。
@@ -195,7 +197,7 @@ Worker 在接收边界生成当前 Task 的实际文件句柄集合，逻辑 Tas
 <a id="shuffle-partition-boundaries"></a>
 普通 Exchange 读取按三类本地介质绑定：同 Worker 原输出借用、远端已验证内存缓冲、远端磁盘副本。只按当前 Worker 的完整 endpoint 和本进程 artifact 表识别本地，不按同主机推断跨进程路径；artifact 读者保护覆盖整文件和容器段。Worker 内部只读文件适配器按逻辑块范围提供随机读取，不将本地路径/偏移增加到远端协议。
 
-远端内存缓冲由 Worker 唯一 `ShuffleInputStore` 管理，`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 默认256MiB，0关闭。完整块大小先预留，下载中与已驻留数据同额计账；超大块、总剩余额度不足或分配失败时直接选择磁盘，不等待内存、不依赖 OOM 后重试。缓冲在最后一个真实读者退出后销毁并归还额度；任务注册表只持弱路由，不延长 payload 生命周期。这是任务输入缓冲，不新增跨查询结果复用或活跃缓冲后台迁移；远端块并发预取，文件打开只等待对应完整块验证成功；原生绑定如需逐文件 footer/类型预检，仍可能等待多个块，不保证任意计划都实现下载与计算重叠。
+远端内存缓冲、本地文件校验快照和本地 Spill 读页由 Worker 唯一 `ShuffleInputStore` 管理，`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 默认256MiB，0关闭。本地快照与读页按申请顺序登记，最多 4096 项，到达上限先清理已释放的登记。远端输入申请可回收本地快照和读页，包含已借用的广播块。回收与内存复制互斥，不等待文件读取或校验。普通文件读者保留原租约和打开时的文件句柄。快照命中时不再读取文件内容，回收后通过该句柄按原区间或段表读取，避免路径替换导致同一读者混用不同文件。Spill 回收后重新按页验证。远端请求按完整块大小先预留，下载中与已驻留数据同额计账；超大块、总剩余额度不足或分配失败时直接选择磁盘，不等待内存、不依赖 OOM 后重试。缓冲在最后一个真实读者退出后销毁并归还额度；任务注册表只持弱路由，不延长 payload 生命周期。这是任务输入缓冲，不新增跨查询结果复用或活跃缓冲后台迁移；远端块并发预取，文件打开只等待对应完整块验证成功；原生绑定如需逐文件 footer/类型预检，仍可能等待多个块，不保证任意计划都实现下载与计算重叠。
 
 同进程借用复用闭合 Writer 随字节写出生成的 SHA256 回执；artifact 原子登记同时记录设备、inode、大小、mtime/ctime（纳秒）。借用时检查身份稳定及选中摘要一致；文件登记戳未变化时不再次扫描 payload。ctime 单独变化时（例如结果保留硬链接的创建或删除），按[传输契约](../../reference/protocols/transport.md)在读者保护下、传输锁外核验已发布区间摘要，成功后更新登记戳。没有回执的通用/历史发布仍计算摘要，不凭路径或长度假定内容相同；变更、撤销和错误保持原 fallback/FetchFailed。回执仅适用于本 Worker 私有且已闭合、之后只读的文件，不是对外部可变文件或介质静默损坏的重新校验。
 
@@ -264,7 +266,9 @@ Worker 可选 `ShuffleBlockStore` 用64KiB页先预留后分配，封存后可�
 按需回收参考 Spark 4.0.1 的 [MemoryStore.evictBlocksToFreeSpace](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/memory/MemoryStore.scala#L440-L524) 和 [MemoryStoreSuite 的 SPARK-22083](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/MemoryStoreSuite.scala#L409-L518)。Spark 按目标选择可取得写锁的块并在异常时释放锁。这里沿用不可变读快照和独立页预算，按实际归还量停止，失败时继续保留可读的内存块。上游用例只做源码核对。
 
 <a id="local-artifact-stamp-resolution"></a>
-前台内存不足时，尚未封存的输出可以转入独立有界磁盘预算；复制和写出可能阻塞，磁盘额度不足则失败，不能把“后台”解释为永不背压。append失败后禁止seal，部分输出销毁；删除失败保留磁盘收费并重试。生产spill位于原Attempt私有目录，原清理确认仍覆盖其物理文件；各Attempt共享Worker级store预算和维护线程。块释放的文件清理在Worker状态锁外执行。封存的磁盘块不永久占用FD，读取短暂打开，并在读取前后核验封存的设备/inode与长度。写入时按原有64KiB逻辑页增量计算SHA256，封存时完成尾页摘要；预期摘要只随块对象保存在Worker内存，不增加磁盘头、旁文件或wire字段。直接落盘与后台迁移使用相同写入/封存路径。每次读取在私有64KiB缓冲中取得请求触及的完整页，核对写入摘要后才从该快照复制请求区间，不重新读取未验证字节；同尺寸改写即使mtime被恢复、ctime同粒度不变，也不能绕过内容校验。文件替换/截断仍拒绝；不把mtime/ctime相同作为内容证明。小范围读取只验证触及页，不逐次重扫整个块，也不承诺发现从未读取的坏页。校验失败关闭本次读描述符，持有块的调用方仍负责其生命周期和额度；最后读者退出再按原删除/重试规则回收。每页增加64字节SHA256文本摘要（另有容器容量和对象开销），每个并发磁盘读取使用64KiB临时缓冲；这些元数据/缓冲不改变原载荷账本，也不构成RSS硬预算或性能收益证明。持有块对象保护其文件直到读取退出。停机先停止维护及新写入，已经取得的不可变句柄继续保护其内容。维护异常围栏新写，已有输出保持最后的可读驻留。
+前台内存不足时，尚未封存的输出可以转入独立有界磁盘预算；复制和写出可能阻塞，磁盘额度不足则失败，不能把“后台”解释为永不背压。append失败后禁止seal，部分输出销毁；删除失败保留磁盘收费并重试。生产spill位于原Attempt私有目录，原清理确认仍覆盖其物理文件；各Attempt共享Worker级store预算和维护线程。块释放的文件清理在Worker状态锁外执行。封存的磁盘块不永久占用FD，读取短暂打开，并在读取前后核验封存的设备/inode与长度。写入时按原有64KiB逻辑页增量计算SHA256，封存时完成尾页摘要；预期摘要只随块对象保存在Worker内存，不增加磁盘头、旁文件或wire字段。直接落盘与后台迁移使用相同写入/封存路径。每次从磁盘取数时在私有64KiB缓冲中取得请求触及的完整页，核对写入摘要后才从该快照复制请求区间，不重新读取未验证字节；同尺寸改写即使mtime被恢复、ctime同粒度不变，也不能绕过内容校验。文件替换/截断仍拒绝；不把mtime/ctime相同作为内容证明。小范围读取只验证触及页，不逐次重扫整个块，也不承诺发现从未读取的坏页。校验失败关闭本次读描述符，持有块的调用方仍负责其生命周期和额度；最后读者退出再按原删除/重试规则回收。每页增加64字节SHA256文本摘要（另有容器容量和对象开销），每个并发磁盘读取使用64KiB临时缓冲；这些元数据/缓冲不改变原载荷账本，也不构成RSS硬预算或性能收益证明。持有块对象保护其文件直到读取退出。停机先停止维护及新写入，已经取得的不可变句柄继续保护其内容。维护异常围栏新写，已有输出保持最后的可读驻留。
+
+同 Worker 的本地读者可将部分读取所触及的完整校验页保存在输入内存额度内，每个借用最多一页（64 KiB，末页按实际长度申请）。跨页请求逐页处理，只在未命中时读取并验证磁盘内容。复用仅返回此前核验过的字节，仍检查文件身份和长度，mtime 或 ctime 变化时跳过复用。若时间戳未体现外部改写，命中仍返回原快照，不保证立即发现磁盘变化。并发未命中可以重复取页。额度耗尽时继续按页校验，远端发送和原始块读取不使用此缓存。新借用不共享读页，同一广播借用及其逻辑读者可共享。被远端输入回收或最后一个读者释放时归还额度。`disk_read_bytes()` 累计本 Store 的 Spill `pread` 返回字节，含页对齐开销，不计作物理设备读量。
 
 受管spill完整性对照固定Spark v4.0.1（提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DiskBlockObjectWriter.setChecksum/initialize/commitAndGet/revertPartialWritesAndClose` 与 `ShuffleChecksumHelper.calculateChecksumForPartition/diagnoseCorruption`：写侧累计预期校验，重读实际字节区分磁盘与网络损坏；并核对 `DiskBlockObjectWriterSuite` 的正常提交、回滚、幂等关闭，以及 `DiskStoreSuite` 的不同读取方式字节一致性断言。Spark的该helper按分区重读用于诊断，并非每次本地随机读取的校验器；lemo将写/读字节校验原则适配到既有64KiB页，使用已有SHA256基础库，在返回请求数据前校验触及页。没有迁入Spark校验旁文件、CRC/Adler算法、JVM或重试权威；校验元数据不进入master输出选择或持久恢复。未核对专门checksum诊断Suite，未运行上游测试，未声称迁移完整Spark损坏诊断机制。`worker_output_contract`覆盖直接/后台spill、跨append/跨页/尾页读取、恢复mtime后的邻接字节改写、替换、截断、校验失败释放及原删除失败重试。
 
@@ -310,7 +314,7 @@ Consolidated 的发布顺序为：
 
 1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。批次写出与内存约束见[Writer 架构](#shuffle-writer-evolution)。
 2. 全部端口完成异步写和 footer 后，验收各逻辑段连续覆盖、物理段无重叠/缺口、容器最终长度及摘要回执，再发布整个候选目录；不生成再复制独立桶文件。
-3. 文件服务按原对象 key 原子登记全部逻辑文件；远端 Download 按段发送同一个完整 Parquet 流，同 Worker 的文件适配器把逻辑随机读映射到物理段。读者持有整个不可变索引和原 artifact 租约，撤销/失败回退保持原合同；结果保留按段提取独立文件后再交接。
+3. 文件服务按原对象 key 原子登记全部逻辑文件；远端 Download 按段发送同一个完整 Parquet 流，同 Worker 优先复用本次核验的字节，未保留或被回收后由文件适配器把逻辑随机读映射到物理段。读者持有整个不可变索引和原 artifact 租约，撤销/失败回退保持原合同；结果保留按段提取独立文件后再交接。
 
 固定 DuckDB v2.0.0 `ParquetWriter::FlushRowGroup/Finalize` 以逻辑文件偏移维护页和 footer；保留该实现，不改 Parquet 编码和引擎内存治理。固定 Spark v4.0.1 `IndexShuffleBlockResolver.getBlockData` 的逻辑块/物理位置分离提供身份依据，但其单一连续区间不能直接支持多个原生 Parquet 流穿插写出，因此本适配只扩展为物理段索引，不迁移 Spark sorter 或记录序列化。项目验证覆盖 finish 前写出、段跨界读取、摘要、完整发布、结果保留及失败清理；未执行上游测试。
 

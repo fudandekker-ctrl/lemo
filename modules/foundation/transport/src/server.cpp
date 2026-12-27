@@ -478,7 +478,7 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
     return drained;
 }
 std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
-        const std::function<void()> &check_cancelled) {
+        const std::function<void()> &check_cancelled, const std::function<void(std::string_view)> &observe) {
     if(check_cancelled)check_cancelled();
     require(valid_key(key),"invalid local artifact key");
     // The lease must outlive the lock on exceptional paths: its release may lock
@@ -507,8 +507,8 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
         // Hold the original reader while checking the published logical bytes.
         // The publication stamp stays fixed. Link/unlink may change ctime
         // between reads, but all stamp fields must be stable during this scan.
-        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
-            fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
+        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled,observe) :
+            fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled,observe);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,
             "immutable local artifact changed after publication");
     }

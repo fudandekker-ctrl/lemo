@@ -1287,7 +1287,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if(read.broadcast && !blocks.empty()) {
                     object.version=broadcast_version(cache_request,object);
                     try {cached=broadcast_cache->acquire(cache_request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
-                        [this](const auto &request,const auto &check) {return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;});}
+                        [this](const auto &request,const auto &check) {return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check,shuffle_inputs):nullptr;});}
                     catch(const ShuffleFetchFailure &error) {throw SharedFetchFailure(read.input,blocks.at(error.input).identity,error.what());}
                 }
                 for(size_t ordinal=0;ordinal<blocks.size();++ordinal) {
@@ -1310,7 +1310,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         borrowed->memory_lease=lease.hold;broadcast_leases.push_back(lease);
                     } else if (local_shuffle_reads) {
                         try {
-                            borrowed = borrow_local_shuffle_input(transport, request, check_cancel);
+                            borrowed = borrow_local_shuffle_input(transport, request, check_cancel, shuffle_inputs);
                         } catch (const ShuffleFetchFailure &error) {
                             throw SharedFetchFailure(read.input, block.identity, error.what());
                         }
@@ -1350,7 +1350,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 const auto digest=entry->execution->request.input_sha256.find(index);
                 require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
                 if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
-                    auto block=borrow_local_shuffle_input(transport,{index,source,{},digest->second},check_cancel);
+                    auto block=borrow_local_shuffle_input(transport,{index,source,{},digest->second},check_cancel, shuffle_inputs);
                     if(block) {
                         block->check_cancelled=check_input;
                         block->read_failed=[weak_inputs,index](const std::string &message) {
@@ -1410,7 +1410,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             {
                 auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
                     [this](const auto &request,const auto &check) {
-                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check, shuffle_inputs):nullptr;
                     });
                 for(size_t object_index=0;object_index<objects.size();++object_index) {
                     const auto &object=entry->execution->request.broadcasts[object_index];auto &lease=objects[object_index];
@@ -1425,6 +1425,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                             input->physical_identity=backing->physical_identity;
                             input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
                             input->read_at=backing->read_at;
+                            input->snapshot=backing->snapshot;
                             input->memory_lease=block.hold;input->check_cancelled=check_input;
                             input->read_failed=[weak_inputs,index](const std::string &message) {
                                 if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
@@ -1585,7 +1586,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 worker_detail::prepare_optional_scan_inputs(entry->execution->request,*broadcast_cache,read_budget,
                     runtime_inputs,check_cancel,*entry->log_context,
                     [this](const auto &request,const auto &check) {
-                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check, shuffle_inputs):nullptr;
                     });
             {
                 summary.last_phase = "fragment_execution";

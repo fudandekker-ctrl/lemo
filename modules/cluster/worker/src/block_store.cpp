@@ -1,4 +1,5 @@
 #include "lemo/worker/block_store.hpp"
+#include "shuffle_inputs.hpp"
 #include "lemo/common/query_trace.h"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/async_log.hpp"
@@ -38,6 +39,7 @@ struct StoreTrace {
     void add(uint64_t &counter,uint64_t begin) {if(enabled)counter+=now()-begin;}
 };
 struct Budget {
+    std::atomic<uint64_t> read_bytes{0};
     mutable std::mutex mutex;
     uint64_t capacity=0,used=0;
     std::map<fs::path,uint64_t> pending_delete;
@@ -92,6 +94,29 @@ void write_all(int fd,const void *source,uint64_t bytes) {
         data+=count;bytes-=static_cast<uint64_t>(count);
     }
 }
+// One verified partial page per local borrow. Never publish the page on
+// the producer or hold this lock during disk I/O.
+struct SpillReadPage {
+    explicit SpillReadPage(std::shared_ptr<worker_detail::ShuffleInputStore> store) : store(std::move(store)) {}
+    std::shared_ptr<worker_detail::ShuffleInputStore> store;
+    std::mutex mutex;
+    std::shared_ptr<worker_detail::LocalInputSnapshot> page;
+    uint64_t index = 0;
+
+    bool copy(uint64_t wanted, uint64_t within, char *out, uint64_t count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return page && index == wanted && page->read(out, within, count);
+    }
+    void remember(uint64_t wanted, const char *data, uint64_t size) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!page || !page->write(data, 0, size)) {
+            page.reset();
+            page = store->try_snapshot(size);
+            if (!page || !page->write(data, 0, size)) return;
+        }
+        index = wanted;
+    }
+};
 struct Disk {
     fs::path path;
     std::shared_ptr<Budget> budget;
@@ -148,40 +173,58 @@ struct Disk {
         if(::close(writer)!=0)throw std::runtime_error("cannot close Shuffle spill writer");
         sealed=true;
     }
-    void check_stamp(int reader) const {
+    bool check_stamp(int reader) const {
         struct stat current{};
         if(::fstat(reader,&current)!=0)throw std::runtime_error("cannot inspect Shuffle spill reader");
         if(!S_ISREG(current.st_mode) || current.st_dev!=stamp.st_dev || current.st_ino!=stamp.st_ino ||
             current.st_size!=stamp.st_size)
             throw std::runtime_error("immutable Shuffle spill identity or size changed");
+#ifdef __APPLE__
+        const auto before = stamp.st_ctimespec, now = current.st_ctimespec;
+        const auto written = stamp.st_mtimespec, modified = current.st_mtimespec;
+#else
+        const auto before = stamp.st_ctim, now = current.st_ctim;
+        const auto written = stamp.st_mtim, modified = current.st_mtim;
+#endif
+        return before.tv_sec == now.tv_sec && before.tv_nsec == now.tv_nsec &&
+               written.tv_sec == modified.tv_sec && written.tv_nsec == modified.tv_nsec;
     }
-    void read(uint64_t offset,void *destination,uint64_t bytes) const {
+    void read(uint64_t offset,void *destination,uint64_t bytes, SpillReadPage *reuse) const {
         if(!sealed)throw std::logic_error("unsealed Shuffle spill read");
         const int reader=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
         if(reader<0)throw std::runtime_error("cannot open Shuffle spill reader");
         struct Close {int fd;~Close(){::close(fd);}} close{reader};
-        check_stamp(reader);
+        // A changed timestamp disables reuse, never validation of fresh bytes.
+        if (!check_stamp(reader)) reuse = nullptr;
         auto data=static_cast<char *>(destination);
         std::array<char,page_bytes> page;
         while(bytes) {
             const auto index=offset/page_bytes;
             const auto page_offset=index*page_bytes;
             const auto page_size=std::min<uint64_t>(page_bytes,charged-page_offset);
+            const auto within=offset-page_offset;
+            const auto count=std::min<uint64_t>(bytes,page_size-within);
+            if (reuse && reuse->copy(index, within, data, count)) {
+                offset += count;
+                data += count;
+                bytes -= count;
+                continue;
+            }
             uint64_t loaded=0;
             while(loaded<page_size) {
-                const auto count=::pread(reader,page.data()+loaded,static_cast<size_t>(page_size-loaded),
+                const auto nread=::pread(reader,page.data()+loaded,static_cast<size_t>(page_size-loaded),
                     static_cast<off_t>(page_offset+loaded));
-                if(count<0 && errno==EINTR)continue;
-                if(count<=0)throw std::runtime_error("Shuffle spill missing or truncated");
-                loaded+=static_cast<uint64_t>(count);
+                if(nread<0 && errno==EINTR)continue;
+                if(nread<=0)throw std::runtime_error("Shuffle spill missing or truncated");
+                loaded+=static_cast<uint64_t>(nread);
+                budget->read_bytes.fetch_add(static_cast<uint64_t>(nread), std::memory_order_relaxed);
             }
             const auto actual=fingerprint_bytes(std::string_view(page.data(),static_cast<size_t>(page_size))).sha256;
             const auto &expected=page_hashes.at(static_cast<size_t>(index));
             if(!std::equal(actual.begin(),actual.end(),expected.begin()))
                 throw std::runtime_error("Shuffle spill checksum differs");
             // Copy from the verified snapshot, never reread unverified bytes.
-            const auto within=offset-page_offset;
-            const auto count=std::min<uint64_t>(bytes,page_size-within);
+            if (reuse && count < page_size) reuse->remember(index, page.data(), page_size);
             std::memcpy(data,page.data()+within,static_cast<size_t>(count));
             offset+=count;data+=count;bytes-=count;
         }
@@ -195,11 +238,14 @@ public:
     uint64_t size() const override {return bytes_;}
     const fs::path &directory() const {return directory_;}
     void read(uint64_t offset,void *destination,uint64_t bytes) const override {
+        read_local(offset, destination, bytes, nullptr);
+    }
+    void read_local(uint64_t offset, void *destination, uint64_t bytes, SpillReadPage *reuse) const {
         if(offset>bytes_ || bytes>bytes_-offset || (bytes && !destination))
             throw std::out_of_range("Shuffle block read outside logical payload");
         std::shared_ptr<Memory> memory;std::shared_ptr<Disk> disk;
         {std::lock_guard<std::mutex> lock(mutex_);memory=memory_;disk=disk_;}
-        if(disk){disk->read(offset,destination,bytes);return;}
+        if(disk){disk->read(offset,destination,bytes,reuse);return;}
         auto output=static_cast<char *>(destination);
         while(bytes) {
             const auto index=static_cast<size_t>(offset/page_bytes);
@@ -232,6 +278,20 @@ private:
     const uint64_t bytes_;
     const fs::path directory_;
 };
+}
+void worker_detail::bind_local_buffer_reader(ShuffleInputBlock &block, const std::shared_ptr<ShuffleInputStore> &store) {
+    const auto buffer = block.local.buffer;
+    const auto *stored = dynamic_cast<const StoredBuffer *>(buffer.get());
+    std::shared_ptr<SpillReadPage> reuse;
+    if (stored && store) {
+        try { reuse = std::make_shared<SpillReadPage>(store); }
+        catch (const std::bad_alloc &) { /* The original verified reader still works. */ }
+    }
+    block.read_at = [buffer, stored, reuse](void *destination, int64_t bytes, uint64_t offset) {
+        if (bytes < 0) throw std::invalid_argument("negative managed Shuffle read");
+        if (reuse) stored->read_local(offset, destination, static_cast<uint64_t>(bytes), reuse.get());
+        else buffer->read(offset, destination, static_cast<uint64_t>(bytes));
+    };
 }
 struct ShuffleBlockStore::Impl {
     fs::path root;
@@ -420,6 +480,7 @@ std::shared_ptr<BlockSinkFactory> ShuffleBlockStore::scoped(const fs::path &dire
 }
 uint64_t ShuffleBlockStore::memory_used() const{return impl_->memory->size();}
 uint64_t ShuffleBlockStore::disk_used() const{return impl_->disk->size();}
+uint64_t ShuffleBlockStore::disk_read_bytes() const{return impl_->disk->read_bytes.load(std::memory_order_relaxed);}
 void ShuffleBlockStore::request_spill(){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->request_locked(0);}
 void ShuffleBlockStore::wait_idle(){std::unique_lock<std::mutex> lock(impl_->mutex);impl_->changed.wait(lock,[&]{return !impl_->spill_target && !impl_->working;});}
 } // namespace lemo

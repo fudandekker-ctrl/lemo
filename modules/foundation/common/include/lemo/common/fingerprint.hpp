@@ -47,8 +47,11 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
                                       const std::function<void()> &check_cancelled);
 // Hash one exact immutable segment, with the same stability/cancellation checks.
+// An optional observer can stage the logical bytes in read order. The view
+// expires on return and the staged data is untrusted until receipt validation.
 FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uint64_t offset, uint64_t bytes,
-                                         const std::function<void()> &check_cancelled = {});
+                                         const std::function<void()> &check_cancelled = {},
+                                         const std::function<void(std::string_view)> &observe = {});
 FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,const std::vector<FileSegment> &segments,
-    const std::function<void()> &check_cancelled = {});
+    const std::function<void()> &check_cancelled = {}, const std::function<void(std::string_view)> &observe = {});
 } // namespace lemo
