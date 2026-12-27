@@ -661,7 +661,9 @@ macro(lemo_register_integration_tests_part_088)
       prepared_join_tree_zero_limit prepared_join_tree_plan_reuse prepared_join_tree_revoke_execute prepared_join_tree_revoke_explain
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-join-trees)
     set_tests_properties(pg_native_query_join_trees_prepared PROPERTIES TIMEOUT 180)
-    add_test(NAME pg_native_query_inner_join_lineage COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" pg_native_query_inner_join_lineage -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-inner-join-lineage)
+    lemo_add_e2e_workflows(pg_native_query_inner_join_lineage --subcases
+      inner_partition_lineage fixed_probe_hash_writers fixed_probe_pruned_writer
+      -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-inner-join-lineage)
     set_tests_properties(pg_native_query_inner_join_lineage PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_set_operations --subcases
       intersect_distinct_null_rows chained_except_distinct ordered_except_all intersect_nonempty intersect_empty_left

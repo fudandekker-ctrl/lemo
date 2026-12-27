@@ -154,6 +154,7 @@ def main():
         'native-query-joins',
         'native-query-join-keys',
         'native-query-join-trees',
+        'native-query-inner-join-lineage',
         'native-query-parameters',
         'native-query-range',
         'native-query-aggregate-execution',
@@ -2255,9 +2256,17 @@ print(json.dumps(result))
                     from pg_native_query_join_keys import run_join_keys
                     run_join_keys(subcase=args.subcase, distributed_explain=distributed_explain, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query, query_errors=lambda sql: client.query(sql)[1])
                 elif args.case=='native-query-inner-join-lineage':
-                    from pg_native_query_join_trees import run_inner_partition_lineage
-                    run_inner_partition_lineage(distributed_explain=distributed_explain, native_expected=native_expected,
-                                                numeric_bag=numeric_bag, query=query)
+                    from pg_native_query_join_trees import run_inner_partition_lineage, run_fixed_probe
+                    if args.subcase in (None, 'inner_partition_lineage'):
+                        run_inner_partition_lineage(distributed_explain=distributed_explain, native_expected=native_expected,
+                                                    numeric_bag=numeric_bag, query=query)
+                    elif args.subcase in ('fixed_probe_hash_writers', 'fixed_probe_pruned_writer'):
+                        run_fixed_probe(pruned=args.subcase == 'fixed_probe_pruned_writer',
+                                        native_expected=native_expected, numeric_bag=numeric_bag, query=query,
+                                        root=root, db=db, literal=literal, execute_native=execute_native,
+                                        observed_native_plan=observed_native_plan)
+                    else:
+                        raise ValueError(f'Unknown Inner Join lineage case: {args.subcase}')
                 elif args.case=='native-query-join-trees':
                     from pg_native_query_join_trees import run_join_trees
                     run_join_trees(subcase=args.subcase, assert_composition=assert_composition, distributed_explain=distributed_explain, failed=failed, literal=literal, native_expected=native_expected, native_ordered_expected=native_ordered_expected, numeric_bag=numeric_bag, query=query)

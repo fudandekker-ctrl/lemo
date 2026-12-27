@@ -40,6 +40,7 @@
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -581,6 +582,73 @@ TEST(SparkDataSourceV2Scan, BroadcastFilterRejectsCollation) {
 
 TEST(SparkDataSourceV2Scan, BroadcastFilterRespectsDisabledReuse) {
     verify_broadcast_filter(d::LogicalType::VARCHAR, "Books", "Books", false, false);
+}
+
+auto probe_writer(e::SparkPlan::Ptr stream, c::Expression::Ptr key = {}) {
+    using Plan = e::SparkPlan;
+    if (!key) key = stream->output()[0];
+    const auto build = build_scan(make<State>());
+    const auto join = make<e::joins::BroadcastHashJoinExec>(Plan::Expressions{key},
+        Plan::Expressions{build->output()[0]}, make<c::Inner>(), c::BuildRight, std::nullopt, stream, build);
+    return make<e::exchange::ShuffleExchangeExec>(
+        make<c::HashPartitioning>(Plan::Expressions{stream->output()[1]}, 3), join);
+}
+
+TEST(SparkDataSourceV2Scan, HashWritersShareOnlyEquivalentFixedProbes) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        using Plan = e::SparkPlan;
+        using Join = e::joins::BroadcastHashJoinExec;
+        const auto state = make<State>();
+        const auto first = build_scan(state);
+        const auto second = make<v::BatchScanExec>(relation(state)->output(), first->scan(),
+            Plan::Expressions{}, std::nullopt, first->table());
+        const auto plan = make<e::UnionExec>(Plan::Children{probe_writer(first), probe_writer(build_scan(state)),
+            probe_writer(make<e::FilterExec>(make<c::IsNotNull>(second->output()[0]), second)), probe_writer(second)});
+        const auto join_at = [](Plan::Ptr root, size_t i) {
+            auto input = root->children()[i]->children()[0];
+            if (auto project = cast<e::ProjectExec>(input)) input = project->child();
+            return cast<Join>(input);
+        };
+        e::NativeBatchPreparationOptions options;
+        options.exchange_reuse = false;
+        const auto separate = e::prepare_native_batch_plan(plan, options);
+        ASSERT_TRUE(join_at(separate, 0) && join_at(separate, 3));
+        EXPECT_NE(join_at(separate, 0)->left(), join_at(separate, 3)->left());
+        options.exchange_reuse = true;
+        const auto shared = e::prepare_native_batch_plan(plan, options);
+        for (size_t i = 0; i < 4; ++i) ASSERT_TRUE(join_at(shared, i));
+        const auto a = join_at(shared, 0), b = join_at(shared, 3);
+        EXPECT_NE(a->left(), join_at(shared, 1)->left());
+        EXPECT_NE(a->left(), join_at(shared, 2)->left());
+        EXPECT_EQ(a->left(), b->left());
+        EXPECT_NE(a->right(), b->right());
+        EXPECT_TRUE(b->left_keys()[0]->fast_equals(*a->left()->output()[0]));
+        const auto out = shared->children()[3]->output();
+        const auto expected = plan->children()[3]->output();
+        ASSERT_EQ(out.size(), expected.size());
+        for (size_t i = 0; i < out.size(); ++i) EXPECT_TRUE(out[i]->fast_equals(*expected[i]));
+    });
+}
+
+TEST(SparkDataSourceV2Scan, ProbeReuseDoesNotRepairRenamedKeys) {
+    lemo::test::initialize_planner_conf();
+    lemo::test::physical::owner_run([] {
+        using Plan = e::SparkPlan;
+        const auto state = make<State>();
+        const auto first = build_scan(state);
+        const auto second = make<v::BatchScanExec>(relation(state)->output(), first->scan(),
+            Plan::Expressions{}, std::nullopt, first->table());
+        const auto renamed = second->output()[0]->with_name("unbound_key");
+        const auto plan = make<e::UnionExec>(Plan::Children{probe_writer(first), probe_writer(second, renamed)});
+        e::NativeBatchPreparationOptions options;
+        options.exchange_reuse = true;
+        const auto result = e::prepare_native_batch_plan(plan, options);
+        const auto join = cast<e::joins::BroadcastHashJoinExec>(result->children()[1]->children()[0]);
+        ASSERT_TRUE(join);
+        EXPECT_TRUE(join->left_keys()[0]->fast_equals(*renamed));
+        EXPECT_EQ(join->left()->output()[0]->expr_id(), second->output()[0]->expr_id());
+    });
 }
 
 TEST(SparkDataSourceV2Scan, BroadcastReuseKeepsOneFixedBatchAndLocalOutputs) {

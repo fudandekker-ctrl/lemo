@@ -1349,6 +1349,12 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 普通固定扫描构建端的 FilterExec 还可接受单独或由 AND 连接的 `直接列 = 非 NULL 字符串字面量`。列、字面量和原生比较绑定的输入类型均须为无类型别名、无排序规则的 VARCHAR，且绑定须与操作数匹配。完整规范化计划比较沿用 DuckDB 2.0.0 的 BoundConstantExpression::Equals 中的 SameRepresentation 检查，要求字节和长度一致，包括内嵌零字节之后的内容。投影、半连接输入和标量子查询不适用这项放宽。边界见 [BroadcastFilterRequiresIdenticalPlainStringBytes](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
+**同一固定输入供给两个广播连接**
+
+原生物理准备在 Exchange 复用开启时，尝试让两个 requirements Hash Shuffle 写入端的 Inner BroadcastHashJoin 共享同一探测端。连接与写入之间允许一层投影。要求探测键为单个直接列，无额外连接条件，两侧均来自固定扫描及安全投影、过滤，探测计划规范化相等，逐列类型、排序规则、类型注解与可空性一致。保留各自的广播输入，按列位置重绑探测键，并在连接之上恢复各自输出属性。含 Range Shuffle 的计划仍跳过本轮规则。聚合与下游 Shuffle 的分区要求保持原样。
+
+匹配沿用 [Spark 4.0.1 的规范化键与原生产者](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)。探测端共享是 Lemo 的扩展，参考 [DuckDB 2.0.0 的公共子计划列重绑](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/common_subplan_optimizer.cpp)。只有同一求值域内的实际 RDD 满足[多输出区域的分区、依赖约束](../design/planning/compilation.md)时，两个写入端才能合成一个 Task。各输出仍有独立端口，失败后整个 Task 一起重试。跨作业不缓存扫描结果。
+
 首个实际 BroadcastExchange 保留在树上。后续 ReusedExchangeExec 按位置保留消费者的输出身份，并核对类型、排序规则、可空性和类型注解。关闭复用或资格不符时独立构建。准备校验逐边检查视图仅作为允许的构建端，拒绝未标记或丢失生产者的广播视图。与 Spark 通用包装的差异在于原生 RDD 快照还须分离隐藏的物理生产者。[区域发现](../../modules/query/integration/src/native_rdd_execution_regions.cpp) 只为指向同一实际构建 RDD 的复用视图使用已访问的构建范围。[计算图](../../modules/query/integration/src/rdd_graph/computations.cpp) 沿用原广播输出和读取端口，独立空输入包装不合并。物化、失败及重试仍归已有 Stage 和 Task，未引入跨请求缓存。具名用例见 [BroadcastReuseKeepsOneFixedBatchAndLocalOutputs](../../modules/query/execution/tests/data_source_v2_scan_test.cpp)。
 
 原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。

@@ -2063,6 +2063,34 @@ std::set<uint32_t> selected_range_actions(const ExecutionPlan &plan) {
         result.insert(stage.id);
     return result;
 }
+// The first output node carries the Stage id. Its siblings can have
+// additional external parents, so filtering the node order by id alone
+// can put a multi-output Stage before one of its own inputs.
+std::vector<uint32_t> execution_stage_order(const ExecutionPlanValidation &proof,
+        const std::vector<uint32_t> &proof_order) {
+    std::vector<uint32_t> order;
+    for (auto id : proof_order) if (proof.stages.count(id)) order.push_back(id);
+    require(order.size() == proof.stages.size(), "region proof lost a Stage");
+    if (std::none_of(proof.stages.begin(), proof.stages.end(), [](const auto &entry) {
+            return entry.second->output_nodes.size() > 1;
+        })) return order;
+
+    std::vector<uint32_t> result;
+    std::map<uint32_t, unsigned> colors;
+    const auto visit = [&](const auto &self, uint32_t id, unsigned depth) -> void {
+        auto &color = colors[id];
+        require(depth < 256 && color != 1, "cyclic/deep execution Stage DAG");
+        if (color == 2) return;
+        color = 1;
+        for (const auto &task : proof.stages.at(id)->original.tasks)
+            for (const auto &input : task.inputs)
+                if (input.producer) self(self, input.producer->stage_id, depth + 1);
+        color = 2;
+        result.push_back(id);
+    };
+    for (auto id : order) visit(visit, id, 0);
+    return result;
+}
 } // namespace
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     validate_plan_header(plan);
@@ -2073,10 +2101,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             "region Shuffle read groups differ from computation/input domains");
     }
     validation_detail::GraphView graph(plan);populate_validation_view(graph,*checked,&plan);
-    const auto proof_order=validate_typed_impl(graph,{},selected_range_actions(plan));std::vector<uint32_t> order;
+    const auto proof_order=validate_typed_impl(graph,{},selected_range_actions(plan));
     validate_general_range_inputs(plan,*checked);
-    for(auto id:proof_order)if(checked->stages.count(id))order.push_back(id);
-    require(order.size()==plan.stages.size(),"region proof lost a Stage");return order;
+    return execution_stage_order(*checked, proof_order);
 }
 bool execution_plan_matches_validation(const ExecutionPlan &plan,
         const std::shared_ptr<const ExecutionPlanValidation> &proof) {
@@ -2144,13 +2171,11 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
         StartupTrace timing("master", "plan_validation.semantic");
         return validate_typed_impl(graph,reused,selected_range_actions(plan));
     }();
-    std::vector<uint32_t> order;
     {
         StartupTrace timing("master", "plan_validation.range");
         validate_general_range_inputs(plan,*checked,reused);
     }
-    for(auto id:proof_order)if(originals.count(id))order.push_back(id);
-    require(order.size()==plan.stages.size(),"region proof lost a Stage");
+    auto order = execution_stage_order(*checked, proof_order);
     reuse={reused.size(),graph.stages.size()-reused.size()};result=std::move(checked);return order;
 }
 const PlanTask *ExecutionPlanSnapshot::find_task(uint32_t stage,uint32_t task) const {

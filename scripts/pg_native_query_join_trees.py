@@ -1,5 +1,6 @@
 """Native PG join trees scenarios, independent of other scenario sessions."""
 import re
+import shlex
 from decimal import Decimal
 
 def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric_bag, query):
@@ -87,6 +88,44 @@ def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric
     actual, left, right = check_branches(body)
     assert len(left) == len(right) == 2 and len(left & right) == 1, (left, right)
     print(f'PASS inlined CTE on opposite join sides shares one input, {len(actual)} rows match DuckDB', flush=True)
+
+
+def run_fixed_probe(*, pruned, native_expected, numeric_bag, query, root, db, literal, execute_native, observed_native_plan):
+    # Keep the two small builds under the broadcast threshold and the
+    # fact branches above it so they meet at a shuffled join.
+    from plan_description import input_summaries, stage_sections
+
+    def probe_branch(price):
+        return ('SELECT a.user_id,a.amount,d.amount AS price FROM business.orders a '
+                'JOIN business.native_values d ON a.user_id=d.user_id '
+                f'WHERE d.amount={price}')
+    ids = 'l.user_id' if pruned else 'l.user_id,r.user_id'
+    body = (f'SELECT {ids},l.price,r.price FROM ({probe_branch(10)}) l '
+            f'JOIN ({probe_branch(11)}) r ON l.amount=r.amount')
+    bound = root / 'fixed-probe.bound'
+    bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
+    options = ['--native-query', bound, '--query_partitions', '5',
+               '--auto-broadcast-threshold-bytes', '1024', '--query-cbo-join-reorder-enabled', 'off']
+    output = execute_native(root / 'fixed-probe', options)
+    plan = observed_native_plan(options, output)
+    (root / 'fixed-probe.plan').write_text(plan)
+    result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
+                  if line.startswith('result='))
+    rows = db.execute('SELECT * FROM read_parquet(' + literal(result) + ')').fetchall()
+    expected = [(1, 10, 11)] if pruned else [(1, 1, 10, 11)]
+    assert numeric_bag(rows) == numeric_bag(native_expected(body).elements()) == numeric_bag(expected), rows
+    sections = {section.split()[0]: section for section in stage_sections(plan)}
+    stages = {stage: list(input_summaries(section)) for stage, section in sections.items()}
+    reads = [port for ports in stages.values() for port in ports if port['kind'] == '2']
+    assert len(reads) == 2 and len({r['exchange'] for r in reads}) == 2, reads
+    assert {r['output_port'] for r in reads} == {'0', '1'}, reads
+    writer, = {r['producer_stage_id'] for r in reads}
+    keys = re.findall(r'(?m)^exchange [0-9]+ output_port [0-9]+ kind 0 .* keys ([0-9]+)$', sections[writer])
+    assert sorted(keys) == (['1', '2'] if pruned else ['2', '2']), sections[writer]
+    builds = {r['producer_stage_id'] for r in stages[writer] if r['kind'] == '3'}
+    assert len(builds) == 2 and all(list(stages).index(b) < list(stages).index(writer) for b in builds), stages
+    assert sum(int(r['source_records']) for r in stages[writer]) == 1, stages
+    print('PASS two Hash writers use one fixed probe and both distinct broadcast inputs', flush=True)
 
 
 def run_join_trees(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query, subcase=None):
