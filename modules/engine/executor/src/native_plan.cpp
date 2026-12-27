@@ -207,13 +207,30 @@ struct FetchTiming {
     using Clock = std::chrono::steady_clock;
     Clock::duration elapsed{};
     uint64_t calls = 0;
+    Clock::time_point longest_begin{};
+    Clock::duration longest{};
+    uint64_t longest_call = 0;
+
+    void observe(Clock::time_point start, Clock::duration duration) noexcept {
+        elapsed += duration;
+        ++calls;
+        if (calls == 1 || duration > longest) {
+            longest_begin = start;
+            longest = duration;
+            longest_call = calls;
+        }
+    }
 
     void emit(const QueryStats &stats) const noexcept {
         capture_log([&] {
             LogRecord record("worker", "native_plan", "DEBUG", "native_fetch_timing");
             record.field("trace_parent", current_rpc_trace_parent())
                 .field("fetch_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()))
-                .field("fetch_calls", calls).field("batches", stats.batches);
+                .field("fetch_calls", calls).field("batches", stats.batches)
+                .field("longest_fetch_call", longest_call)
+                .field("longest_fetch_begin_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    longest_begin.time_since_epoch()).count()))
+                .field("longest_fetch_ns", uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(longest).count()));
             emit_log(std::cerr, std::move(record));
         });
     }
@@ -277,10 +294,7 @@ public:
         try {
             const auto start = timing ? FetchTiming::Clock::now() : FetchTiming::Clock::time_point{};
             chunk = result_->Fetch();
-            if (timing) {
-                timing->elapsed += FetchTiming::Clock::now() - start;
-                ++timing->calls;
-            }
+            if (timing) timing->observe(start, FetchTiming::Clock::now() - start);
         }
         catch (const duckdb::Exception &error) {
             fail(error.what(), DuckDBQueryPhase::Fetch, native_error_type(duckdb::ErrorData(error).Type()));

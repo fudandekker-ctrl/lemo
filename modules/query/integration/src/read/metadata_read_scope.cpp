@@ -244,7 +244,9 @@ public:
     void finish(bool success) noexcept override {
         try {
             std::optional<StartupTrace> timing;
+            timing.emplace("master", "read_scope.finish_lock");
             std::unique_lock<std::mutex> guard(mutex);
+            timing.reset();
             if(state.desired!=-1 || requested_end!=-1)return;
             requested_end=success?1:0;
             // No successful save means no acquisition RPC or execution handoff.

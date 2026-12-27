@@ -58,6 +58,12 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 `fragment_execution_timing` 只保存活动并集时长、任务启动次数及首次启动与末次停止的单调时钟读数。仅当所有选中片段都有完整记录、各自首尾在 Submit 开始至查询结束内且片段间任务首尾区间互不重叠时，才汇总请求的 `duckdb_task_active_ns` 和 `duckdb_task_starts`，用完整请求减去并集得到 `outside_duckdb_tasks_ns`。已有请求关联有效但任务活动不可核实时单列 `duckdb_activity_unavailable`，不影响其他窗口。此口径仍包含任务内部的 I/O、等待和调度，无法覆盖未通知此连接的工作，也受追踪本身影响。不可当作纯 SQL CPU 时间或与其他窗口直接相加。
 
+完整 trace 还在 `fragment_execution_timing` 中记录同一连接最外层任务数从零重新变为正之前的空档。每段从最后一个任务停止至下一个启动，不含首次启动前和末次停止后。总时长为 `duckdb_between_tasks_ns`，最长一段的单调时钟起点和时长为 `duckdb_longest_gap_begin_ns` 和 `duckdb_longest_gap_ns`，并列取最早一段，没有正长度空档时两者为零。任务内进入 append 会暂停原活动计时，不结束任务。任务之间的 append 可能落入空档。缺少完整回调时不输出活动明细。
+
+如有扫描会话计数，在最长空档两端取差，`gap_range_requests`、`gap_status_requests` 表示期间计数新增的请求，`gap_range_bytes` 为新增的范围读取字节，`gap_range_read_counter_ns` 是底层读取耗时计数的增量。并发请求可以跨越边界，计数独立读取，不能将差值视作空档中的 I/O 墙钟。按同一 Worker 和唯一 trace_parent 对齐 `native_fetch_timing`，`longest_fetch_call` 从 1 开始并包含 EOF，`longest_fetch_begin_ns` 和 `longest_fetch_ns` 给出最长 Fetch 区间。DuckDB 2.0.0 的 QueryResultStream::Fetch 可以驱动任务或等待结果，空档与 Fetch、扫描、其他连接重合不能单独证明调度等待。
+
+Master 成功结果路径中，`result.complete_adaptive` 包含最终交付与 `result.advance_final_plan`，后者通过执行查询 ID 关联规划线程。`result.release_action` 从结果动作成功返回后开始，覆盖动作和工厂局部变量退出作用域，不能等同于最终资源销毁。`result.finish_read` 包含读作用域结束，`read_scope.finish_lock` 计量取锁，`read_scope.save_finish` 计量保存。`planning_heap_shutdown` 仅对新建的私有规划堆在退出后按捕获的 trace_parent 发出，记录同一单调时钟下的关闭和最终显式回收起止及回收前对象数。共享堆、分配触发的回收和其他显式收集不在此记录中。先核实区间包含关系，再归因耗时，不能叠加嵌套区间。
+
 在常驻 PG 夹具中，可用下列命令单独采集 Worker 任务活动，避免详细追踪的 RPC 记录和调用栈符号化开销。保持同一构建和输入，另跑关闭该开关的完整请求，交替顺序核对观测扰动。
 
 ```bash

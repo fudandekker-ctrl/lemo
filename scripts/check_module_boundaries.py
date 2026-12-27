@@ -170,6 +170,7 @@ def owner(path):
     # remaining independent of the Catalyst-dependent execution module.
     for module, basename in (("planning_owner", "planning_owner_executor"),
                              ("planning_heap", "planning_heap"),
+                             ("planning_heap", "planning_heap_trace"),
                              ("planning_heap", "planning_member_view")):
         if relative.as_posix() in ("include/lemo/execution/" + basename + ".hpp",
                                    "src/execution/" + basename + ".cpp"):

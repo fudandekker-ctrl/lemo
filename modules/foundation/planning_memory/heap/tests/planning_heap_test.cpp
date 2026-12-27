@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 // Real cppgc host contract; no LogicalPlan/PhysicalPlan migration is claimed.
 #include "lemo/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap_trace.hpp"
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -1243,6 +1244,31 @@ void dispatcher_invocation_queues_after_collection() {
     host.close();
 }
 } // namespace
+
+TEST(PlanningHeap, ShutdownTimingFollowsFinalCollectionOnce) {
+    static std::atomic<unsigned> records{0};
+    records = 0;
+    auto facts = std::make_shared<Facts>();
+    PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        heap_detail::observe_current_heap_shutdown("query", [](const std::string &label,
+                const heap_detail::ShutdownTiming &timing) noexcept {
+            if (label == "query" && timing.begin_steady_ns <= timing.collect_begin_steady_ns &&
+                timing.collect_begin_steady_ns <= timing.collect_end_steady_ns &&
+                timing.collect_end_steady_ns <= timing.end_steady_ns && timing.objects_before_collection == 1)
+                ++records;
+        });
+    });
+    host.collect();
+    auto root = host.make_root<Node>(facts, 7);
+    rejects([&] { host.close(); });
+    EXPECT_EQ(records.load(), 0u);
+    root.reset();
+    host.close();
+    host.close();
+    EXPECT_EQ(records.load(), 1u);
+    EXPECT_EQ(facts->destroyed.load(), 1u);
+}
 
 TEST(PlanningHeap, ConcurrentProcessHosts) {
     concurrent_process_hosts();

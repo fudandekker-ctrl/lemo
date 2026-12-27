@@ -321,7 +321,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 
 `lemo_planning_owner` 单独拥有 foundation/planning_memory/owner 下的 `execution/planning_owner_executor.hpp` 与对应实现，仅依赖标准库与 Threads；`lemo_spark_execution` 链接该基础库，保留原调用入口。该模块不依赖 Catalyst、RDD 或执行算子，公共 include 的旧命名空间不改变基础设施归属。
 
-`lemo_planning_heap` 的头与实现，以及独立通用 `execution/planning_member_view.hpp`，按精确文件归 `planning_heap`，仅允许依赖 `lemo_planning_owner` 及外部 standalone cppgc。它不通过 `lemo_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`lemo_spark_read_application` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
+`lemo_planning_heap` 的头与实现，以及独立通用 `execution/planning_member_view.hpp` 和内部观测头 `execution/planning_heap_trace.hpp`，按精确文件归 `planning_heap`，仅允许依赖 `lemo_planning_owner` 及外部 standalone cppgc。它不通过 `lemo_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`lemo_spark_read_application` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
 
 ## 可选执行准备模块
 

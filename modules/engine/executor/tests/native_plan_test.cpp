@@ -529,6 +529,19 @@ TEST(NativePlan, SynchronousFetchTraceRequiresCompleteDrain) {
     ASSERT_EQ(summaries.size(), 2u);
     EXPECT_NE(summaries[0].find("\"fetch_calls\":" + std::to_string(full.batches + 1) + ","), std::string::npos);
     EXPECT_NE(summaries[1].find("\"fetch_calls\":1,"), std::string::npos);
+    EXPECT_NE(summaries[1].find("\"longest_fetch_call\":1,"), std::string::npos);
+    for (const auto &summary : summaries) {
+        const auto field = [&](const std::string &name) {
+            const auto token = "\"" + name + "\":";
+            const auto start = summary.find(token);
+            if (start == std::string::npos) throw std::runtime_error("missing " + name);
+            return std::stoull(summary.substr(start + token.size()));
+        };
+        EXPECT_GE(field("longest_fetch_call"), 1u);
+        EXPECT_LE(field("longest_fetch_call"), field("fetch_calls"));
+        EXPECT_LE(field("longest_fetch_ns"), field("fetch_ns"));
+        if (field("fetch_calls") == 1) EXPECT_EQ(field("longest_fetch_ns"), field("fetch_ns"));
+    }
 }
 
 int main(int argc, char **argv) {

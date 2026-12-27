@@ -1,5 +1,6 @@
 #include "native_exchange_statistics.hpp"
 #include "lemo/common/startup_trace.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
@@ -1010,12 +1011,17 @@ public:
             definition.adaptive_controller.reset();
             phase = "execute";
             auto value = execute_native_result_handler(coordinator, std::move(definition), delivery, input->owner);
+            StartupTrace complete_timing("master", "result.complete_adaptive", UINT64_MAX, coordinator.query_id().c_str());
             phase = "publish";
             result.producer.success(value); settled = true;
             phase = "complete";
+            auto parent = current_rpc_trace_parent();
+            if (parent.empty()) capture_log([&] { parent = new_rpc_trace_parent(); });
             turn([&](e::PlanningOwnerAccess &access) {
                 access.borrow(result.submission)->deliver_ready();
                 const auto controller = access.borrow(input->controller);
+                RpcTraceContext trace(std::move(parent));
+                StartupTrace advance_timing("master", "result.advance_final_plan", UINT64_MAX, coordinator.query_id().c_str());
                 const auto progress = controller->advance_final_plan_update();
                 require_prepared(progress.result && progress.result->same_instance(value) && controller->is_final_plan(),
                     "prepared Result did not complete its original AQE action");

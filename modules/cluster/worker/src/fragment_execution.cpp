@@ -27,6 +27,7 @@
 #include "lemo/native_planning/task.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/worker/duckdb_shuffle_writer.hpp"
+#include "lemo/storage/storage.hpp"
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -290,28 +291,49 @@ namespace d = duckdb;
 // thread. Never keep a Worker or a connection in the registered callback.
 class ActivityObserver final : public d::ClientContextState {
 public:
+    void watch(const std::shared_ptr<StorageScanSession> &storage) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        scan_ = storage;
+    }
     void OnTaskStart(d::ClientContext &) noexcept override { observe(TaskActivity::Event::Start); }
     void OnTaskStop(d::ClientContext &) noexcept override { observe(TaskActivity::Event::Stop); }
     void observe(TaskActivity::Event event) noexcept {
         try {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto now = std::chrono::steady_clock::now().time_since_epoch();
-            activity_.observe(std::this_thread::get_id(), event,
+            const auto edge = activity_.observe(std::this_thread::get_id(), event,
                 std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+            if (edge != TaskActivity::GapEdge::None) {
+                if (const auto scan = scan_.lock()) {
+                    if (edge == TaskActivity::GapEdge::Begin) gap_start_ = scan->read_stats();
+                    else {
+                        longest_start_ = gap_start_;
+                        longest_end_ = scan->read_stats();
+                    }
+                }
+            }
         } catch (...) {
             failed_ = true;
         }
     }
-    std::optional<TaskActivity::Summary> summary() {
+    struct Observation {
+        TaskActivity::Summary tasks;
+        std::optional<ScanReadStats> before, after;
+    };
+    std::optional<Observation> summary() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (failed_) return {};
-        return activity_.summary();
+        auto tasks = activity_.summary();
+        if (!tasks) return {};
+        return Observation{*tasks, longest_start_, longest_end_};
     }
 
 private:
     std::atomic<bool> failed_{false};
     std::mutex mutex_;
     TaskActivity activity_;
+    std::weak_ptr<StorageScanSession> scan_;
+    std::optional<ScanReadStats> gap_start_, longest_start_, longest_end_;
 };
 
 struct ActivityRegistration {
@@ -842,7 +864,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
         *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
     std::unique_ptr<NativeRangeSampleState> range_sample;
-    DuckDBPlan plan{[fallback_fragment = computation ? std::optional<NativeTaskFragment>{} : std::optional<NativeTaskFragment>{fragment}, inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,&activity,measure_activity,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fallback_fragment = computation ? std::optional<NativeTaskFragment>{} : std::optional<NativeTaskFragment>{fragment}, inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,&activity,measure_activity,trace,&storage,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
         const auto bind_begin = now();
         const auto &fragment = computation ? computation->fragment() : *fallback_fragment;
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
@@ -891,6 +913,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
             bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
             capture_log([&] { activity.emplace().attach(connection); });
             if (activity && !activity->observer) activity.reset();
+            if (trace && activity && storage) capture_log([&] { activity->observer->watch(storage); });
         }
         return root;
 
@@ -954,7 +977,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
         executor.check_stopped();append(port.port,*metadata);
     }
     const auto query_end = now();
-    std::optional<TaskActivity::Summary> measured;
+    std::optional<ActivityObserver::Observation> measured;
     if (activity) {
         capture_log([&] { measured = activity->observer->summary(); });
         activity.reset();
@@ -979,8 +1002,21 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, std::vector<TaskI
     if (measure_activity) capture_log([&] {
         LogRecord record("worker", "task_execution", "DEBUG", trace ? "fragment_execution_timing" : "worker_task_activity");
         if (measured) {
-            record.field("duckdb_task_first_ns", measured->first_ns).field("duckdb_task_last_ns", measured->last_ns)
-                .field("duckdb_task_active_ns", measured->active_ns).field("duckdb_task_starts", measured->starts);
+            const auto &tasks = measured->tasks;
+            record.field("duckdb_task_first_ns", tasks.first_ns).field("duckdb_task_last_ns", tasks.last_ns)
+                .field("duckdb_task_active_ns", tasks.active_ns).field("duckdb_task_starts", tasks.starts);
+            if (trace) {
+                record.field("duckdb_between_tasks_ns", tasks.between_tasks_ns)
+                    .field("duckdb_longest_gap_begin_ns", tasks.longest_gap_begin_ns)
+                    .field("duckdb_longest_gap_ns", tasks.longest_gap_ns);
+                if (measured->before && measured->after) {
+                    const auto &a = *measured->before, &b = *measured->after;
+                    record.field("gap_range_requests", b.range_requests - a.range_requests)
+                        .field("gap_range_bytes", b.range_bytes - a.range_bytes)
+                        .field("gap_range_read_counter_ns", b.range_read_ns - a.range_read_ns)
+                        .field("gap_status_requests", b.status_requests - a.status_requests);
+                }
+            }
         }
         record.context(task_log_context(spec.identity)).field("message", "")
             .field("query_begin_steady_ns", ns(query_begin, Clock::time_point{}))

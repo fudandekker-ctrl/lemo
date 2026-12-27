@@ -5,6 +5,7 @@
 #include "native_read_adaptive_preparations.hpp"
 #include "range_compilation_reuse.hpp"
 #include "lemo/execution/adaptive/adaptive_planning_trace.hpp"
+#include "lemo/execution/planning_heap_trace.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "native_preparation_result_read.hpp"
@@ -193,6 +194,17 @@ void emit_adaptive_planning_trace(const execution::adaptive::AdaptivePlanningTra
             .field("begin_unix_ns", value.begin_unix_ns).field("duration_ns", value.duration_ns)
             .field("completed", uint64_t(value.completed));
         if (value.rule) record.field("rule", value.rule);
+    });
+}
+void emit_heap_shutdown(const std::string &parent, const execution::heap_detail::ShutdownTiming &value) noexcept {
+    capture_log([&] {
+        LogRecord record("master", "native_read", "DEBUG", "planning_heap_shutdown");
+        record.field("trace_parent", parent).field("begin_steady_ns", value.begin_steady_ns)
+            .field("collect_begin_steady_ns", value.collect_begin_steady_ns)
+            .field("collect_end_steady_ns", value.collect_end_steady_ns)
+            .field("end_steady_ns", value.end_steady_ns)
+            .field("objects_before_collection", value.objects_before_collection);
+        emit_log(std::clog, std::move(record));
     });
 }
 struct NativeRuleTraceScope {
@@ -1735,6 +1747,9 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
         if (!planning_heap_) {
             StartupTrace timing("master", "spark_read.roots_setup");
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                if (!trace_parent.empty()) capture_log([&] {
+                    e::heap_detail::observe_current_heap_shutdown(trace_parent, emit_heap_shutdown);
+                });
                 query_roots.catalog = access.export_root(make_bound_native_read_catalog(access));
                 query_roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
                 query_roots.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));

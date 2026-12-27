@@ -2165,11 +2165,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
             const auto attempted_definition = definition.plan;
             const auto execute_read = [&](QueryExecutionDefinition definition) {
+                // Destruction order measures the existing action and factory release.
+                std::optional<StartupTrace> release;
                 auto result_factory = std::move(definition.result_action_factory);
                 if (!result_factory) return execution->execute_result(std::move(definition), delivery);
                 auto action = result_factory->create();
                 require(bool(action), "Result action factory returned null");
-                return action->execute(*execution, std::move(definition), delivery);
+                auto value = action->execute(*execution, std::move(definition), delivery);
+                release.emplace("master", "result.release_action");
+                return value;
             };
             auto delivered = [&] {
                 try { return execute_read(std::move(definition)); }
@@ -2253,7 +2257,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 return execute_read(std::move(replacement));
             }();
 
-            if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
+            if (lifecycle_guard.lifecycle) {
+                StartupTrace finish("master", "result.finish_read");
+                lifecycle_guard.lifecycle->finish(true);
+            }
             if (q->internal_read) {
                 check_cancelled();
                 require(!delivered.sealed_empty && !delivered.artifact.empty(), "empty maintenance result");

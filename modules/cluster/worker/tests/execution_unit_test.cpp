@@ -49,6 +49,33 @@ TEST(WorkerTaskActivity, UnionsNestedAndConcurrentTasksOutsideEachThreadsWriter)
     EXPECT_EQ(result->last_ns, 35u);
     EXPECT_EQ(result->starts, 4u);
     EXPECT_EQ(result->active_ns, 14u); // [10,12), [13,20), [30,35)
+    EXPECT_EQ(result->between_tasks_ns, 10u);
+    EXPECT_EQ(result->longest_gap_begin_ns, 20u);
+    EXPECT_EQ(result->longest_gap_ns, 10u);
+}
+
+TEST(WorkerTaskActivity, ClosesOnlyGapsBetweenOutermostTasks) {
+    TaskActivity clock;
+    const auto thread = std::this_thread::get_id();
+    using Edge = TaskActivity::GapEdge;
+    EXPECT_EQ(clock.observe(thread, Event::Start, 0), Edge::None);
+    clock.observe(thread, Event::Start, 2);
+    EXPECT_EQ(clock.observe(thread, Event::Stop, 5), Edge::None);
+    EXPECT_EQ(clock.observe(thread, Event::Stop, 9), Edge::Begin);
+    EXPECT_EQ(clock.observe(thread, Event::Start, 12), Edge::NewLongest);
+    clock.observe(thread, Event::Stop, 13);
+    EXPECT_EQ(clock.observe(thread, Event::Start, 21), Edge::NewLongest);
+    clock.observe(thread, Event::Stop, 23);
+    EXPECT_EQ(clock.observe(thread, Event::Start, 31), Edge::None);
+    clock.observe(thread, Event::Stop, 32);
+    clock.observe(thread, Event::EnterWriter, 50);
+    clock.observe(thread, Event::LeaveWriter, 55);
+    const auto result = clock.summary();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->between_tasks_ns, 19u);
+    EXPECT_EQ(result->longest_gap_begin_ns, 13u);
+    EXPECT_EQ(result->longest_gap_ns, 8u);
+    EXPECT_EQ(result->active_ns, 13u);
 }
 
 TEST(WorkerTaskActivity, RejectsMissingUnbalancedOrReversedEvents) {

@@ -1,12 +1,14 @@
 // Standalone cppgc 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
 // Real Heap/Persistent/Member semantics; no legacy shared ownership graph bridge.
 #include "lemo/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap_trace.hpp"
 #include <cppgc/default-platform.h>
 #include <cppgc/heap.h>
 #include <cppgc/heap-state.h>
 #include <cppgc/persistent.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <limits>
 #include <map>
@@ -79,6 +81,8 @@ struct HeapState {
     ObjectIndex object_index;
     bool collecting = false;
     bool native_cleanup = false;
+    ShutdownObserver shutdown_observer = nullptr;
+    std::string shutdown_label;
     void assert_owner() const {
         if (owner != std::this_thread::get_id()) throw std::logic_error("planning heap access requires owner thread");
     }
@@ -123,6 +127,14 @@ public:
         // Executor calls this only after every admitted callable/capture has
         // unwound. No managed pointer or user Borrow remains on this stack.
         if (state.owner != std::this_thread::get_id()) std::terminate();
+        const auto observer = state.shutdown_observer;
+        auto label = std::move(state.shutdown_label);
+        const auto timestamp = [observer]() -> uint64_t {
+            if (!observer) return 0;
+            using namespace std::chrono;
+            return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+        };
+        const auto begin = timestamp();
         // Services are internal roots only. Once all admitted work/external
         // roots/leases have gone, retire their keys and registry entries before
         // the final full collection. They never retain Control themselves.
@@ -134,12 +146,16 @@ public:
         }
         state.services.clear();
         if (!state.roots.empty()) std::terminate();
+        const auto objects = state.live_objects;
+        const auto collect_begin = timestamp();
         state.collect();
+        const auto collect_end = timestamp();
         if (state.live_objects != 0 || state.objects != nullptr || !state.object_index.empty()) std::terminate();
         auto runtime = state.runtime;
         state.heap.reset();
         slot_->reset();
         --runtime->heaps;
+        if (observer) observer(label, {begin, collect_begin, collect_end, timestamp(), objects});
     }
 private:
     const std::shared_ptr<std::unique_ptr<HeapState>> slot_;
@@ -670,6 +686,11 @@ bool owns(const std::shared_ptr<AccessFrame> &frame, const PlanningHeapObject *o
 }
 std::shared_ptr<AccessFrame> current_access_frame() {
     return checked_current_frame();
+}
+void observe_current_heap_shutdown(std::string label, ShutdownObserver observer) {
+    auto frame = checked_current_frame();
+    frame->state->shutdown_label = std::move(label);
+    frame->state->shutdown_observer = observer;
 }
 PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
                              bool (*matches)(PlanningHeapObject *, const void *)) {

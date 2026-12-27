@@ -5,6 +5,8 @@
 #include "file_backed_aqe_fixture.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/common/cancelled.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include <array>
 #include <chrono>
 #include <future>
@@ -75,6 +77,7 @@
 #include <atomic>
 #include <functional>
 #include <iostream>
+#include <sstream>
 #include <map>
 #include <set>
 #include <memory>
@@ -1002,6 +1005,25 @@ const PlanStage &single_sort_result(const CompiledQuery &query, const PreparedJo
     return *result;
 }
 void prepared_source_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
+    const std::string parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    std::ostringstream planning_log, timings, direct_log, direct_timings;
+    struct DirectTrace {
+        int previous = lemo_query_trace_exchange(1);
+        ~DirectTrace() { lemo_query_trace_exchange(previous); }
+    };
+    struct TraceCapture {
+        std::streambuf *previous_log, *previous_timing;
+        TraceCapture(std::ostream &log, std::ostream &timing) {
+            drain_logging();
+            previous_log = std::clog.rdbuf(log.rdbuf());
+            previous_timing = std::cerr.rdbuf(timing.rdbuf());
+        }
+        ~TraceCapture() {
+            drain_logging();
+            std::clog.rdbuf(previous_log);
+            std::cerr.rdbuf(previous_timing);
+        }
+    };
     const auto file=directory.path/"prepared-source.parquet";
     d::DuckDB db;d::Connection oracle(db);
     auto written=oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,1::BIGINT),(1,2),(1,2),(2,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
@@ -1010,6 +1032,20 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
     const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
     // Default, AQE off, coalescing off, final-stage optimization off, running cancellation.
     for(int mode:{0,1,2,3,4}) {
+        // Only the caller has the request parent. The private planning thread
+        // must not depend on a process-wide trace setting.
+        std::optional<TraceCapture> capture;
+        std::optional<RpcTraceContext> trace;
+        std::optional<DirectTrace> direct;
+        if (mode == 0) {
+            capture.emplace(planning_log, timings);
+            trace.emplace(parent);
+        } else if (mode == 3) {
+            // A direct caller can enable tracing without an inbound RPC.
+            capture.emplace(direct_log, direct_timings);
+            direct.emplace();
+            check(current_rpc_trace_parent().empty(), "direct trace fixture unexpectedly has an RPC parent");
+        }
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(LEMO_TEST_SEMANTIC_CALL_SITE(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -1058,6 +1094,19 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         check((jobs.prefix_calls>0)==(mode!=1),"AQE disabled path acquired source preparation actions");
         if(mode==0 || mode==3)check(jobs.proof_checks==3,"coalesced grouping fixture did not exercise its malformed-domain controls");
     }
+    const auto has_record = [&](const std::string &text, const std::string &field) {
+        std::istringstream stream(text);
+        for (std::string line; std::getline(stream, line);)
+            if (line.find(field) != line.npos && line.find("\"trace_parent\":\"" + parent + "\"") != line.npos)
+                return true;
+        return false;
+    };
+    check(has_record(planning_log.str(), "\"event\":\"planning_heap_shutdown\""),
+        "private planning heap lost the request parent at shutdown");
+    check(has_record(timings.str(), "\"phase\":\"result.advance_final_plan\""),
+        "final AQE owner turn lost the request parent");
+    check(direct_timings.str().find("\"phase\":\"result.advance_final_plan\"") != std::string::npos,
+        "direct caller without an RPC parent lost the final AQE owner timing");
 }
 class PreparedSingleInput final : public c::Rule<c::LogicalPlan> {
     using GCArgs=std::tuple<cppgc::Member<const c::LogicalPlan>>;

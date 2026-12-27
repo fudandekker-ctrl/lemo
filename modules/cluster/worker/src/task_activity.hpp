@@ -13,29 +13,47 @@ namespace lemo::worker_detail {
 class TaskActivity {
 public:
     enum class Event { Start, Stop, EnterWriter, LeaveWriter };
+    enum class GapEdge { None, Begin, NewLongest };
     struct Summary {
         uint64_t first_ns = 0, last_ns = 0, active_ns = 0, starts = 0;
+        uint64_t between_tasks_ns = 0, longest_gap_begin_ns = 0, longest_gap_ns = 0;
     };
 
-    void observe(std::thread::id thread, Event event, uint64_t now) {
+    GapEdge observe(std::thread::id thread, Event event, uint64_t now) {
         if (now < previous_ns_) {
             invalid_ = true;
-            return;
+            return GapEdge::None;
         }
         if (running_) summary_.active_ns += now - previous_ns_;
         previous_ns_ = now;
 
         auto &state = threads_[thread];
         const bool was_running = state.running();
+        auto edge = GapEdge::None;
         switch (event) {
         case Event::Start:
             if (!summary_.starts) summary_.first_ns = now;
+            else if (!open_tasks_) {
+                // A gap is closed only by a new task. Writer callbacks between
+                // tasks do not turn this interval into a scheduler wait.
+                const auto gap = now - summary_.last_ns;
+                summary_.between_tasks_ns += gap;
+                if (gap > summary_.longest_gap_ns) {
+                    summary_.longest_gap_ns = gap;
+                    summary_.longest_gap_begin_ns = summary_.last_ns;
+                    edge = GapEdge::NewLongest;
+                }
+            }
+            ++open_tasks_;
             ++summary_.starts;
             ++state.tasks;
             break;
         case Event::Stop:
             if (!state.tasks) invalid_ = true;
-            else --state.tasks;
+            else {
+                --state.tasks;
+                if (!--open_tasks_) edge = GapEdge::Begin;
+            }
             summary_.last_ns = now;
             break;
         case Event::EnterWriter:
@@ -49,6 +67,7 @@ public:
         if (!was_running && state.running()) ++running_;
         if (was_running && !state.running()) --running_;
         if (!state.tasks && !state.writers) threads_.erase(thread);
+        return edge;
     }
 
     std::optional<Summary> summary() const {
@@ -63,6 +82,7 @@ private:
     };
     std::map<std::thread::id, Depth> threads_;
     std::size_t running_ = 0;
+    std::size_t open_tasks_ = 0;
     uint64_t previous_ns_ = 0;
     bool invalid_ = false;
     Summary summary_;
