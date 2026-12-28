@@ -27,7 +27,10 @@ d::ExpressionType value_window_type(c::NativeValueWindowKind kind) {
     if (kind == c::NativeValueWindowKind::LastValue) return d::ExpressionType::WINDOW_LAST_VALUE;
     return d::ExpressionType::WINDOW_NTH_VALUE;
 }
-d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
+d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
+        const d::LogicalType &type, int32_t offset, bool ignore,
+        c::NativeValueWindowKind kind = c::NativeValueWindowKind::NthValue,
+        const d::LogicalType *fallback = nullptr) {
     d::unique_ptr<d::BoundWindowExpression> result;
     connection.context->RunFunctionInTransaction([&]{
         auto &entry=d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,d::QualifiedName(d::Identifier("system"),d::Identifier("main"),d::Identifier(kind==c::NativeValueWindowKind::Lead?"lead":kind==c::NativeValueWindowKind::Lag?"lag":kind==c::NativeValueWindowKind::LastValue?"last_value":"nth_value")));
@@ -35,8 +38,12 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundReferenceExpression>(type,0));
         if(kind!=c::NativeValueWindowKind::LastValue)
             arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset)));
-        if(kind==c::NativeValueWindowKind::Lead || kind==c::NativeValueWindowKind::Lag)
-            arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value(type)));
+        if (kind == c::NativeValueWindowKind::Lead || kind == c::NativeValueWindowKind::Lag) {
+            if (fallback)
+                arguments.emplace_back(d::Identifier(), d::make_uniq<d::BoundReferenceExpression>(*fallback, 2));
+            else
+                arguments.emplace_back(d::Identifier(), d::make_uniq<d::BoundConstantExpression>(d::Value(type)));
+        }
         d::vector<d::LogicalType> orders,arg_orders;d::ErrorData error;
         result=d::FunctionBinder(*connection.context).BindWindowFunction(entry,std::move(arguments),error,orders,arg_orders);
         if(!result)error.Throw();if(!result)throw std::logic_error("native NthValue binding returned no window");
@@ -133,6 +140,14 @@ private:
     const Fields fields_;
     std::shared_ptr<d::Connection> connection() const { return fields_.get<0>().get().get(); }
 };
+}
+d::LogicalType bind_native_lead_lag_default_type(d::Connection &connection, c::NativeValueWindowKind kind,
+        const d::LogicalType &input, const d::LogicalType &fallback) {
+    if (kind != c::NativeValueWindowKind::Lead && kind != c::NativeValueWindowKind::Lag)
+        throw std::invalid_argument("native navigation default requires Lead or Lag");
+    auto bound = bind_template(connection, input, 1, false, kind, &fallback);
+    validate_native_lead_lag_window(*bound);
+    return bound->GetChildren()[2]->GetReturnType();
 }
 d::unique_ptr<d::BoundWindowExpression> bind_native_last_value_window(d::Connection &connection,const d::LogicalType &type,bool ignore) {
     return bind_template(connection,type,0,ignore,c::NativeValueWindowKind::LastValue);

@@ -21,6 +21,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include <duckdb/common/types/decimal.hpp>
 namespace lemo {
 namespace c = catalyst;
 c::DecimalAggregateKind NativeDecimalAggregateBackend::qualify(const c::AggregateExpression &expression, bool window) const {
@@ -49,7 +50,7 @@ c::PlanningBorrow<const c::AggregateFunction> NativeDecimalAggregateBackend::bin
 }
 c::PlanningBorrow<const c::MakeDecimal> NativeDecimalAggregateBackend::bind_decimal(
         const c::PlanningBorrow<const c::MakeDecimal> &expression) const {
-    if (!expression || expression->precision() != 38 || expression->null_on_overflow())
+    if (!expression || expression->precision() != duckdb::Decimal::MAX_WIDTH_DECIMAL || expression->null_on_overflow())
         throw std::invalid_argument("native decimal Sum requires checked Decimal(38) finalization");
     return bind_native_make_decimal(connection(), expression);
 }

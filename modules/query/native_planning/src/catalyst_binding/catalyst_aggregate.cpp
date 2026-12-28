@@ -4,8 +4,7 @@
 #include <duckdb/common/types/hugeint.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
-#include <duckdb/catalog/catalog.hpp>
-#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/common/types/decimal.hpp>
 #include "lemo/plan/native_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include <duckdb/function/function_binder.hpp>
@@ -36,12 +35,6 @@
 namespace lemo {
 namespace {
 namespace d = duckdb; namespace c = catalyst;
-d::AggregateFunction system_aggregate(d::ClientContext &context, const std::string &name,
-        const d::vector<d::LogicalType> &types) {
-    auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,
-        d::QualifiedName("system", "main", d::Identifier(name)));
-    return *entry.functions.GetFunctionByArguments(context, types);
-}
 bool same_facts(const NativeAggregateProperties &a, const NativeAggregateProperties &b) {
     if (!a.expression.type.EqualsIncludingCollation(b.expression.type) || a.argument_types.size() != b.argument_types.size() ||
         a.expression.consistent != b.expression.consistent || a.expression.volatile_expression != b.expression.volatile_expression ||
@@ -113,112 +106,44 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
             normalized = d::ExpressionBinder::ExchangeNullType(normalized);
             arguments[0] = d::BoundCastExpression::AddDefaultCastToType(std::move(arguments[0]), normalized);
         }
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {normalized});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (name == "var_samp" || name == "var_samp_nan" || name == "stddev_samp" || name == "stddev_samp_nan" ||
-        name == "kurtosis_pop" || name == "kurtosis_pop_nan" || name == "product" || name == "skewness_pop" || name == "skewness_pop_nan") {
+    } else if (name == "var_samp" || name == "var_samp_nan" || name == "stddev_samp" || name == "stddev_samp_nan" ||
+               name == "kurtosis_pop" || name == "kurtosis_pop_nan" || name == "product" || name == "skewness_pop" ||
+               name == "skewness_pop_nan") {
         if (types.size() != 1 || !types[0].native_type.IsNumeric())
             throw std::invalid_argument(name == "product" ? "native Product requires one prepared numeric value" :
                 "native moment aggregate requires one prepared numeric value");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (name == "covar_samp" || name == "covar_samp_nan" || name == "corr" || name == "corr_null") {
+    } else if (name == "covar_samp" || name == "covar_samp_nan" || name == "corr" || name == "corr_null") {
         if (types.size() != 2 || !types[0].native_type.IsNumeric() || !types[1].native_type.IsNumeric())
             throw std::invalid_argument("native paired statistic requires two prepared numeric values");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (name == "avg") {
+    } else if (name == "avg") {
         if (types.size() != 1) throw std::invalid_argument("native Average requires one prepared value");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (name == "min" || name == "max" || name == "bool_and" || name == "bool_or") {
+    } else if (name == "min" || name == "max" || name == "bool_and" || name == "bool_or") {
         if (types.size() != 1) throw std::invalid_argument("native Min/Max/Boolean aggregate requires one value");
-        const auto kind = text_extremum(name, types);
-        const std::string physical = kind ? udf::select(udf::lookup(text_extrema, *kind), types.size(),
-            binding_detail::udf_facts(connection), text_providers) : name;
-        d::vector<d::LogicalType> signature{types[0].native_type};
-        if (native_extremum_by_aggregate(physical)) {
-            // As in DuckDB BindMinMax, both expressions refer to slot zero.
-            // Export and combine the winning original value together with its key.
-            arguments.push_back(binding_detail::binary_key_template(connection, types[0].native_type,
-                ComparisonKeyUse::Ordering));
-            signature.push_back(d::LogicalType::BLOB);
-        }
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            if (name == "min" || name == "max") {
-                auto builtin = system_aggregate(*connection.context, physical, signature);
-                result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-            } else {
-                if (types[0].native_type.id() != d::LogicalTypeId::BOOLEAN &&
-                    types[0].native_type.id() != d::LogicalTypeId::SQLNULL)
-                    throw std::invalid_argument("native Boolean aggregate requires its prepared Boolean value");
-                auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::BOOLEAN});
-                result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        if (const auto kind = text_extremum(name, types)) {
+            const std::string physical = udf::select(udf::lookup(text_extrema, *kind), types.size(),
+                binding_detail::udf_facts(connection), text_providers);
+            if (native_extremum_by_aggregate(physical)) {
+                // As in DuckDB BindMinMax, both expressions refer to slot zero.
+                arguments.push_back(binding_detail::binary_key_template(connection, types[0].native_type,
+                    ComparisonKeyUse::Ordering));
+                return bind_native_aggregate(connection, "main", physical, std::move(arguments));
             }
-        });
-        return result;
-    }
-    if (name == "first" || name == "any_value") {
+        }
+        if ((name == "bool_and" || name == "bool_or") && types[0].native_type.id() != d::LogicalTypeId::BOOLEAN &&
+                types[0].native_type.id() != d::LogicalTypeId::SQLNULL)
+            throw std::invalid_argument("native Boolean aggregate requires its prepared Boolean value");
+    } else if (name == "first" || name == "any_value") {
         if (types.size() != 1) throw std::invalid_argument("native First requires one prepared value");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (native_extremum_by_aggregate(name)) {
+    } else if (native_extremum_by_aggregate(name)) {
         if (types.size() != 2) throw std::invalid_argument("native MinBy/MaxBy requires a value and ordering");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type, types[1].native_type});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
-    }
-    if (native_bitwise_aggregate(name)) {
-        if(types.size()!=1 || !types[0].native_type.IsIntegral())
+    } else if (native_bitwise_aggregate(name)) {
+        if (types.size() != 1 || !types[0].native_type.IsIntegral())
             throw std::invalid_argument("native bit aggregate requires one prepared integral operand");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
-            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
-        });
-        return result;
-    }
-    if (native_regression_aggregate(name)) {
-        if(arguments.size()!=2)throw std::invalid_argument("native regression aggregate requires its (y, x) pair");
-        for(const auto &type:types)
-            if(!type.native_type.IsNumeric())
+    } else if (native_regression_aggregate(name)) {
+        if (arguments.size() != 2) throw std::invalid_argument("native regression aggregate requires its (y, x) pair");
+        for (const auto &type : types)
+            if (!type.native_type.IsNumeric())
                 throw std::invalid_argument("native regression aggregate requires prepared numeric operands");
-        // Resolve through the system catalog so a same-name UDAF cannot shadow the builtin.
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
-            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
-        });
-        return result;
     }
     if (name == "count" && arguments.size() > 1) {
         // Spark Count.scala counts a row only when every argument is present.
@@ -238,15 +163,13 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     }
     if (name == "last") {
         if (arguments.size() != 1) throw std::invalid_argument("native Last requires one prepared value");
-        d::unique_ptr<d::BoundAggregateExpression> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto builtin = system_aggregate(*connection.context, last_ignore_nulls ? "last_non_null" : "last",
-                {types[0].native_type});
-            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-        });
-        return result;
+        if (last_ignore_nulls)
+            return bind_native_aggregate(connection, "main", "last_non_null", std::move(arguments));
+    } else if (last_ignore_nulls) {
+        throw std::invalid_argument("native Last NULL policy belongs only to Last");
     }
-    if (last_ignore_nulls) throw std::invalid_argument("native Last NULL policy belongs only to Last");
+    // Resolve the actual slots in system.main, including implicit casts and
+    // bind data. Initial binding and restoration must see the same inputs.
     return bind_native_aggregate(connection, "main", name, std::move(arguments));
 }
 void require_count_kernel(const d::BoundAggregateExpression &expression, NativeCountRole role) {
@@ -281,26 +204,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &conn
     });
     return result;
 }
-d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connection &connection,
-        const std::string &name,const std::vector<c::AnnotatedType> &types,
-        const std::optional<d::LogicalType> &raw_sum_type) {
-    if(name=="sum")return bind_sum_template(connection,types,raw_sum_type);
-    d::vector<d::unique_ptr<d::Expression>> arguments;
-    d::vector<d::LogicalType> inputs;
-    for(size_t i=0;i<types.size();++i) {
-        inputs.push_back(types[i].native_type);
-        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[i].native_type,i));
-    }
-    d::unique_ptr<d::BoundAggregateExpression> result;
-    connection.context->RunFunctionInTransaction([&] {
-        const auto signature = name == "avg" ? inputs :
-            d::vector<d::LogicalType>(inputs.size(), d::LogicalType::DOUBLE);
-        auto builtin = system_aggregate(*connection.context, name, signature);
-        result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
-    });
-    return result;
-}
-bool same_sum_kernel(const d::BoundAggregateExpression &actual, const d::BoundAggregateExpression &expected) {
+bool same_aggregate_kernel(const d::BoundAggregateExpression &actual, const d::BoundAggregateExpression &expected) {
     if (!(actual.Function().GetCallbacks() == expected.Function().GetCallbacks()) ||
         !(actual.Function().GetProperties() == expected.Function().GetProperties()) ||
         !actual.GetReturnType().EqualsIncludingCollation(expected.GetReturnType()) ||
@@ -495,17 +399,20 @@ public:
         return binding_detail::describe_catalog(*kind, argument_types().size(), fields_.get<6>().get().sql_dialect,
             stats_logical, stats_physical, fields_.get<14>(), NativeScalarKernel::Aggregate);
     }
+    d::unique_ptr<d::BoundAggregateExpression> rebind(d::Connection &connection) const {
+        if (const auto raw = raw_sum_type()) return bind_sum_template(connection, argument_types(), raw);
+        return bind_template(connection, name(), argument_types(), last_ignore_nulls());
+    }
     d::unique_ptr<d::BoundAggregateExpression> restore(d::Connection &connection, bool state) const {
         const auto &kind = fields_.get<13>();
         if (kind && name() != statistic_provider(*kind, argument_types().size(),
                 binding_detail::udf_facts(connection, fields_.get<14>())))
             throw std::invalid_argument("Native aggregate binding environment changed; rebind aggregate");
-        auto rebound = raw_sum_type() ? bind_sum_template(connection, argument_types(), raw_sum_type()) :
-            bind_template(connection, fields_.get<0>(), fields_.get<1>().get(), last_ignore_nulls());
+        auto rebound = rebind(connection);
         require_count_kernel(*rebound, fields_.get<8>());
         if (builtin_sum()) {
             const auto expected = bind_sum_template(connection, argument_types(), raw_sum_type());
-            if (!same_sum_kernel(*rebound, *expected))
+            if (!same_aggregate_kernel(*rebound, *expected))
                 throw std::invalid_argument("Native Sum binding no longer matches the fixed intrinsic");
         }
         const auto rebound_facts = native_aggregate_properties(*rebound);
@@ -647,7 +554,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     auto expression = bind_template(connection, name, arguments, last_ignore_nulls);
     const bool decimal_sum_candidate = name == "sum" && policy == ResultPolicy::BoundType && arguments.size() == 1 &&
         arguments[0].native_type.id() == d::LogicalTypeId::DECIMAL && !arguments[0].native_type.HasAlias() && !arguments[0].annotations;
-    const bool builtin_sum = decimal_sum_candidate && same_sum_kernel(*expression, *bind_sum_template(connection, arguments));
+    const bool builtin_sum = decimal_sum_candidate && same_aggregate_kernel(*expression, *bind_sum_template(connection, arguments));
     const auto facts = native_aggregate_properties(*expression);
     NativeCountRole count_role = NativeCountRole::None;
     if (policy == ResultPolicy::Count) {
@@ -744,11 +651,10 @@ bool native_regression_combinable(d::Connection &connection,const c::AggregateFu
     if(!native || !native->binding_matches_input() || native->children().size()!=2)return false;
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
     if(!definition || !native_regression_aggregate(definition->name()))return false;
-    // Restoration rebinds the exact pinned regression callable, not a name
-    // lookup. Source linearRegression.scala merges these partial states even
+    // Restoration checks the bound signature and both snapshots. Source
+    // linearRegression.scala merges these partial states even
     // though floating accumulation need not be bitwise order-independent.
-    const auto actual=definition->restore(connection,false);
-    (void)definition->restore(connection,true);
+    const auto actual = definition->restore_pair(connection).first;
     return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
         actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
 }
@@ -767,10 +673,9 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     // Source Sum/Average/Product/CentralMomentAgg/Covariance/PearsonCorrelation all
     // merge partial states. Preserve native floating order metadata and prove
     // the actual fixed implementation, including decimal scale/casts/bind data.
-    const auto actual=definition->restore(connection,false);
-    const auto expected=bind_statistical_template(connection,name,definition->argument_types(),definition->raw_sum_type());
-    if(!same_sum_kernel(*actual,*expected))return false;
-    (void)definition->restore(connection,true);
+    const auto actual = definition->restore_pair(connection).first;
+    const auto expected = definition->rebind(connection);
+    if(!same_aggregate_kernel(*actual,*expected))return false;
     return actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
 }
 bool native_source_combinable_aggregate(d::Connection &connection,const c::AggregateFunction &function) {
@@ -785,11 +690,10 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
         const auto &args = definition->argument_types();
         if (native->children().size() != 1 || args.size() != 1 || args[0].annotations ||
             !args[0].native_type.EqualsIncludingCollation(d::LogicalType::BIGINT)) return false;
-        const auto actual = definition->restore(connection, false);
-        const auto expected = bind_template(connection, definition->name(), args);
-        if (!same_sum_kernel(*actual, *expected)) return false;
+        const auto actual = definition->restore_pair(connection).first;
+        const auto expected = definition->rebind(connection);
+        if (!same_aggregate_kernel(*actual, *expected)) return false;
         const auto &kernel = actual->Function();
-        (void)definition->restore(connection, true);
         return kernel.HasStateCombineCallback() && kernel.HasGetStateTypeCallback() &&
             kernel.HasExportAggregateStateCallback() && kernel.HasImportAggregateStateCallback();
     }
@@ -797,10 +701,9 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
         if (native->children().size() != 1) return false;
         // Authenticate the fixed non-NULL list kernel and its typed native
         // state, rather than treating an order-dependent UDAF as combinable.
-        const auto actual = definition->restore(connection, false);
-        const auto expected = bind_template(connection, definition->name(), definition->argument_types());
-        if (!same_sum_kernel(*actual, *expected)) return false;
-        (void)definition->restore(connection, true);
+        const auto actual = definition->restore_pair(connection).first;
+        const auto expected = definition->rebind(connection);
+        if (!same_aggregate_kernel(*actual, *expected)) return false;
         return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
             actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
     }
@@ -822,8 +725,7 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     // MinBy/MaxBy retain the winning value and ordering in
     // the native state, including a NULL value. Ties follow native selection,
     // as in the existing MinBy adapter. Integral bit states share this gate.
-    const auto actual=definition->restore(connection,false);
-    (void)definition->restore(connection,true);
+    const auto actual = definition->restore_pair(connection).first;
     return (!keyed || actual->GetChildren().size() == 2) &&
         !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
         actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
@@ -864,7 +766,7 @@ std::optional<bool> native_last_ignore_nulls(d::Connection &connection,const c::
     const bool ignore=definition->last_ignore_nulls();
     const auto actual=definition->restore(connection,false);
     const auto expected=bind_template(connection,"last",definition->argument_types(),ignore);
-    const bool qualified=same_sum_kernel(*actual,*expected) && actual->Equals(*expected);
+    const bool qualified=same_aggregate_kernel(*actual,*expected) && actual->Equals(*expected);
     return qualified?std::optional<bool>(ignore):std::nullopt;
 }
 bool native_boolean_first(duckdb::Connection &connection,const catalyst::AggregateFunction &function) {
@@ -1144,30 +1046,39 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ku
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);
 }
-bool native_decimal_sum_qualified(d::Connection &connection, const c::AggregateFunction &function) {
+namespace {
+// Spark's DecimalAggregates bounds the eligible precision. DuckDB's
+// BindDecimalSum chooses the accumulator from the physical decimal input.
+std::optional<d::LogicalType> decimal_sum_storage(d::Connection &connection, const c::AggregateFunction &function) {
     auto access = c::CurrentAccess::get();
     const auto *native = dynamic_cast<const c::NativeAggregateFunction *>(&function);
-    if (!native || !native->binding_matches_input() || native->children().size() != 1) return false;
+    if (!native || !native->binding_matches_input() || native->children().size() != 1) return {};
     const auto definition = access.cast<const Definition>(native->definition());
-    if (!definition || !definition->builtin_sum() || definition->raw_sum_type()) return false;
+    if (!definition || !definition->builtin_sum() || definition->raw_sum_type()) return {};
     const auto input = native->children()[0];
     const auto type = input->data_type();
     if (type.HasAlias() || input->type_annotations() || type.id() != d::LogicalTypeId::DECIMAL ||
-        d::DecimalType::GetWidth(type) > 8 ||
-        !native->data_type().EqualsIncludingCollation(d::LogicalType::DECIMAL(38, d::DecimalType::GetScale(type))) ||
-        native->type_annotations()) return false;
+        d::DecimalType::GetWidth(type) > 8 || native->type_annotations() ||
+        !native->data_type().EqualsIncludingCollation(d::LogicalType::DECIMAL(
+            d::Decimal::MAX_WIDTH_DECIMAL, d::DecimalType::GetScale(type)))) return {};
     // A once-qualified definition changing environment is a real bind error.
     (void)definition->restore(connection, false);
-    return true;
+    switch (type.InternalType()) {
+    case d::PhysicalType::INT16: return d::LogicalType(d::LogicalType::SMALLINT);
+    case d::PhysicalType::INT32: return d::LogicalType(d::LogicalType::INTEGER);
+    default: return {};
+    }
+}
+} // namespace
+bool native_decimal_sum_qualified(d::Connection &connection, const c::AggregateFunction &function) {
+    return decimal_sum_storage(connection, function).has_value();
 }
 c::PlanningBorrow<const c::NativeAggregateFunction> bind_native_unscaled_decimal_sum(d::Connection &connection,
         const c::PlanningBorrow<const c::UnscaledValue> &input, const c::AggregateFunction &original) {
-    if (!native_decimal_sum_qualified(connection, original) || !input || !input->binding_matches_input() ||
-        original.children().size() != 1 || input->child() != original.children()[0])
+    const auto raw = decimal_sum_storage(connection, original);
+    if (!raw || !input || !input->binding_matches_input() || input->child() != original.children()[0])
         throw std::invalid_argument("unscaled Sum requires its qualified original decimal input");
     (void)restore_native_unscaled_value(connection, *input);
-    const auto precision = d::DecimalType::GetWidth(input->child()->data_type());
-    const auto raw = precision <= 4 ? d::LogicalType::SMALLINT : d::LogicalType::INTEGER;
     std::vector<c::AnnotatedType> arguments{c::AnnotatedType(d::LogicalType::BIGINT)};
     auto expression = bind_sum_template(connection, arguments, raw);
     const auto facts = native_aggregate_properties(*expression);
@@ -1178,7 +1089,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_native_unscaled_decimal
     auto access = c::CurrentAccess::get();
     const auto definition = c::NodeFactory<Definition>::make(access, std::string("sum"), std::move(arguments), result, true,
         c::PlanningBorrow<const c::Literal>{}, facts, std::move(snapshot), std::move(state_snapshot), NativeCountRole::None, true,
-        std::optional<d::LogicalType>(raw));
+        raw);
     return c::NodeFactory<c::NativeAggregateFunction>::make(access, c::Expression::Children{input}, definition);
 }
 catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_grouping(duckdb::Connection &connection,

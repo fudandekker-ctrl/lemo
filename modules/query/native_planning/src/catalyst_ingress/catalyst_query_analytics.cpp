@@ -59,6 +59,18 @@ void check_numeric_slot(const NativeQuery *query, LogicalType type, const d::Log
                 "Catalyst ingress NUMERIC slot disagrees with its declared precision");
 }
 
+c::PlanningBorrow<const c::AggregateExpression> bind_complete_aggregate(d::Connection &connection,
+        const std::string &name, c::Expression::Children arguments, bool distinct,
+        std::optional<c::Expression::Ptr> filter = {}) {
+    if (filter)
+        require((*filter)->data_type() == d::LogicalType::BOOLEAN,
+            "Catalyst ingress aggregate FILTER must be BOOLEAN");
+    auto access = execution::CurrentAccess::get();
+    auto function = bind_native_catalyst_aggregate(connection, name, std::move(arguments));
+    return c::NodeFactory<c::AggregateExpression>::make(access, function, c::AggregateMode::Complete,
+        distinct, std::move(filter));
+}
+
 bool is_native_aggregate(const std::string &name) {
     static const std::set<std::string> functions{
         "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_samp_nan", "stddev_pop",
@@ -475,12 +487,6 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         } else if(controlled) {
             c::Expression::Children arguments;
             for(const auto &argument:call.arguments)arguments.push_back(scalar(argument,input));
-            if (navigation && arguments.size()==3) {
-                const auto fallback=access.cast<const c::Literal>(arguments[2]);
-                if (fallback && fallback->value().IsNull())
-                    arguments[2]=c::NodeFactory<c::Literal>::make(access,d::Value(arguments[0]->data_type()),
-                        arguments[0]->type_annotations());
-            }
             const auto control=tile?arguments[0]:arguments.size()>1?arguments[1]:
                 c::Expression::Ptr(c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1)));
             const auto count=c::IntegerLiteral::unapply(*control);
@@ -488,10 +494,41 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             // during PG adaptation. Invalid/NULL controls remain runtime facts.
             const bool fixed=count && ((tile || call.function=="nth_value")?*count>0:
                 (call.function!="lag" || *count!=INT32_MIN));
+            const bool fixed_navigation = fixed && navigation && !navigation_frame;
+            if (navigation && arguments.size()==3) {
+                const auto fallback=access.cast<const c::Literal>(arguments[2]);
+                const auto value_type = arguments[0]->data_type();
+                const auto default_type = arguments[2]->data_type();
+                if (fallback && fallback->value().IsNull()) {
+                    arguments[2] = c::NodeFactory<c::Literal>::make(access, d::Value(value_type),
+                        arguments[0]->type_annotations());
+                } else if (dialect() == NativeQueryDialect::Postgres174V1 &&
+                        !value_type.EqualsIncludingCollation(default_type) &&
+                        value_type.IsNumeric() && default_type.IsNumeric()) {
+                    // PG NUMERIC arguments can acquire different scales or physical
+                    // types during binding. Keep the cast in the default branch.
+                    require(!value_type.HasAlias() && !value_type.HasExtensionInfo() && !arguments[0]->type_annotations() &&
+                            !default_type.HasAlias() && !default_type.HasExtensionInfo() && !arguments[2]->type_annotations(),
+                        "Catalyst ingress navigation requires plain numeric arguments");
+                    const auto kind = call.function == "lead" ? c::NativeValueWindowKind::Lead : c::NativeValueWindowKind::Lag;
+                    const auto target = bind_native_lead_lag_default_type(connection_, kind, value_type, default_type);
+                    const auto converted = align_scalar_result(arguments[2], c::AnnotatedType(target),
+                        CatalystExpressionCompiler(connection_, c::AttributeSeq(input)));
+                    if (!fixed_navigation) {
+                        // PhysicalWindow evaluates the default vector before looking up
+                        // targets. Only the fixed kernel has a lazy presence CASE.
+                        const auto cast = access.cast<const c::Cast>(converted);
+                        require(cast && cast->binding_matches_input() && cast->native_binding()->safe_numeric_widening &&
+                                cast->deterministic() && !arguments[2]->throwable(),
+                            "Catalyst ingress runtime navigation requires a safe default widening");
+                    }
+                    arguments[2] = converted;
+                }
+            }
             if(tile) {
                 function=bind_native_ranking_window(connection_,c::NodeFactory<c::NTile>::make(access,control),!fixed);
                 cast_ntile=true;
-            } else if(fixed && navigation && !navigation_frame) {
+            } else if (fixed_navigation) {
                 const c::Expression::Ptr value=arguments.size()>2?arguments[2]:c::Expression::Ptr{};
                 execution::PlanningBorrow<const c::LeadLag> raw;
                 if(call.function=="lead")raw=c::NodeFactory<c::Lead>::make(access,arguments[0],control,value,false);
@@ -520,13 +557,9 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 // Window would evaluate them even for rejected input rows.
                 arguments.push_back(call.filter?expression:extract_argument(expression));
             }
-            const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
             std::optional<c::Expression::Ptr> filter;
-            if(call.filter) {
-                filter=scalar(call.filter,input);
-                require((*filter)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress Window FILTER must be BOOLEAN");
-            }
-            function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,std::move(filter));
+            if (call.filter) filter = scalar(call.filter, input);
+            function = bind_complete_aggregate(connection_, call.function, std::move(arguments), false, std::move(filter));
         }
         // Only ranking has the PG prosupport ROWS/RANGE equivalence. For an
         // aggregate, retain RANGE peers; with no ORDER all rows are peers.
@@ -727,27 +760,17 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     }
     // Bind the entire aggregate list first so grouped AVG can reuse a
     // compatible SUM or COUNT regardless of the output order.
-    const auto bind_aggregate = [&](const std::string &name, c::Expression::Children arguments,
-                                    bool distinct, std::optional<c::Expression::Ptr> filter = {}) {
-        auto function = bind_native_catalyst_aggregate(connection_,name,std::move(arguments));
-        return c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
-            distinct,std::move(filter));
-    };
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
     for (const auto &call : block.aggregates) {
         require(is_native_aggregate(call.function), "Catalyst ingress requires a canonical native aggregate instruction");
         c::Expression::Children arguments;
         for (const auto &argument : call.arguments) arguments.push_back(scalar(argument,input));
         std::optional<c::Expression::Ptr> filter;
-        if (call.filter) {
-            filter = scalar(call.filter,input);
-            require((*filter)->data_type() == d::LogicalType::BOOLEAN,
-                "Catalyst ingress aggregate FILTER must be BOOLEAN");
-        }
-        calls.push_back(bind_aggregate(call.function,std::move(arguments),call.distinct,std::move(filter)));
+        if (call.filter) filter = scalar(call.filter, input);
+        calls.push_back(bind_complete_aggregate(connection_, call.function, std::move(arguments),
+            call.distinct, std::move(filter)));
         check_numeric_slot(query_, call.type, calls.back()->data_type());
     }
-    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     const bool rewrite_avg = !d::Optimizer::OptimizerDisabled(*connection_.context,
         d::OptimizerType::AGGREGATE_FUNCTION_REWRITER);
     const bool reuse_aggregates = !d::Optimizer::OptimizerDisabled(*connection_.context,
@@ -760,18 +783,19 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
         if (rewrite_avg && block.aggregates[i].function == "avg" && !calls[i]->is_distinct() && !calls[i]->filter() &&
             arguments.size() == 1 && arguments[0]->deterministic() &&
             arguments[0]->data_type().id() == d::LogicalTypeId::DECIMAL &&
-            calls[i]->data_type() == d::LogicalType::DOUBLE && block.grouping_sets.empty()) {
-            const auto sum = bind_aggregate("sum",{arguments[0]},false);
-            const auto count = bind_aggregate("count",{arguments[0]},false);
+            block.grouping_sets.empty()) {
+            const auto sum = bind_complete_aggregate(connection_, "sum", {arguments[0]}, false);
+            const auto count = bind_complete_aggregate(connection_, "count", {arguments[0]}, false);
             const bool reuse = reuse_aggregates && std::any_of(calls.begin(),calls.end(),[&](const auto &other) {
                 return sum->semantic_equals(*other) || count->semantic_equals(*other);
             });
             if (groups.empty() || reuse) {
-                const auto to_double = [&](const c::Expression::Ptr &value) {
-                    return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::DOUBLE));
-                };
-                expression = bind_native_binary_arithmetic(connection_,
-                    c::NodeFactory<c::Divide>::make(access,to_double(sum),to_double(count),native_division_mode(connection_)));
+                const auto division = bind_native_sql_arithmetic(connection_,
+                    c::NodeFactory<c::Divide>::make(access, sum, count, native_division_mode(connection_)));
+                if (division->resolved() &&
+                        c::AnnotatedType(division->data_type(), division->type_annotations()) ==
+                        c::AnnotatedType(calls[i]->data_type(), calls[i]->type_annotations()))
+                    expression = division;
             }
         }
         auto alias = c::NodeFactory<c::Alias>::make(access,expression,

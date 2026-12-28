@@ -2212,6 +2212,69 @@ void navigation_constant_frame_lp_ingress(d::Connection &connection) {
         rejects([&] { (void)build_catalyst_query(connection, unsafe); }, "frozen integral literal");
     }
 }
+void pg_navigation_default_binding(d::Connection &owner) {
+    using T = LogicalTypeId;
+    const TableDefinition source({}, {{1, "v", {T::Decimal, 9, 2}, true}, {2, "ctrl", {T::Integer}, true},
+        {3, "narrow", {T::Decimal, 6, 1}, true}, {4, "wide", {T::Decimal, 12, 3}, true}});
+    d::Connection connection(*owner.context->db);
+    auto query = test::scan_query_fixture("navigation_default", source);
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    configure_native_query_dialect(connection, query);
+    const auto value = test::query_column(query, 1, "v");
+    const auto narrow = test::query_column(query, 1, "narrow");
+    const auto wide = test::query_column(query, 1, "wide");
+    const auto expected = d::LogicalType::DECIMAL(9, 2);
+    for (const auto *name : {"lead", "lag"}) for (bool dynamic : {false, true}) {
+        SCOPED_TRACE(name);
+        SCOPED_TRACE(dynamic);
+        NativeQueryWindow call;
+        call.function = name;
+        call.type = pg_numeric_family;
+        call.arguments = {value, dynamic ? test::query_column(query, 1, "ctrl") : integer_control(1),
+            dynamic ? narrow : wide};
+        call.order = {{value, false, false}};
+        query.native_blocks[0].windows = {call};
+        auto marker = std::make_shared<BoundExpression>(*window_slot(1));
+        marker->type = call.type;
+        test::query_outputs(query, {{"v", cast_expression(marker, {T::Decimal, 9, 2})}});
+        const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::Window> window;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if (const auto found = planning_cast<const c::Window>(node)) window = found;
+        });
+        ASSERT_TRUE(window && plan->resolved());
+        const auto alias = planning_cast<const c::Alias>(window->window_expressions().at(0));
+        ASSERT_TRUE(alias);
+        const auto expression = planning_cast<const c::WindowExpression>(alias->child());
+        ASSERT_TRUE(expression);
+        const auto function = expression->window_function();
+        EXPECT_EQ(function->data_type(), expected);
+        ASSERT_EQ(function->children().size(), 3U);
+        const auto conversion = planning_cast<const c::Cast>(function->children()[2]);
+        ASSERT_TRUE(conversion && conversion->binding_matches_input());
+        EXPECT_EQ(conversion->data_type(), expected);
+        EXPECT_EQ(conversion->child()->data_type(), dynamic ? d::LogicalType::DECIMAL(6, 1) : d::LogicalType::DECIMAL(12, 3));
+        ASSERT_TRUE(planning_cast<const c::AttributeReference>(conversion->child()));
+        const c::AttributeSeq input(window->child()->output());
+        if (dynamic) {
+            ASSERT_TRUE(planning_cast<const c::BoundValueWindow>(function));
+            const auto native = compile_native_runtime_value_window(connection, *expression, input);
+            EXPECT_EQ(native->GetChildren().at(2)->GetReturnType(), expected);
+            EXPECT_FALSE(native->GetChildren().at(2)->IsFoldable());
+            query.native_blocks[0].windows[0].arguments[2] = wide;
+            rejects([&] { (void)build_catalyst_query(connection, query); }, "safe default widening");
+        } else {
+            const auto fixed = planning_cast<const c::LeadLag>(function);
+            ASSERT_TRUE(fixed && fixed->default_value() == conversion);
+            const auto native = compile_native_lead_lag_kernel(connection, *expression, input);
+            const auto &arg = *native->GetChildren().at(2);
+            EXPECT_EQ(arg.GetReturnType(), expected);
+            ASSERT_EQ(arg.GetExpressionClass(), d::ExpressionClass::BOUND_CONSTANT);
+            EXPECT_TRUE(arg.Cast<d::BoundConstantExpression>().GetValue().IsNull());
+        }
+    }
+}
+
 void controlled_value_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"v",{LogicalTypeId::BigInt},true},{31,"control",{LogicalTypeId::Integer},true}});
     for(const auto &name:{"nth_value","lead","lag","ntile"})for(unsigned profile=0;profile<8;++profile) {
@@ -8355,6 +8418,45 @@ void nested_outer_scope_ingress(d::Connection &connection) {
 }
 // DuckDB integer_literal_binding.test and ConstantExpression::FromValue.
 // Compare both operand domains before optimization and the restored value.
+void pg_decimal_avg_binding(d::Connection &owner) {
+    using T = LogicalTypeId;
+    d::Connection connection(*owner.context->db);
+    auto query = test::scan_query_fixture("avg_inputs", TableDefinition({}, {{1, "v", {T::Decimal, 9, 2}, true}}));
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    configure_native_query_dialect(connection, query);
+    auto &block = query.native_blocks[0];
+    block.aggregation = true;
+    const auto value = test::query_column(query, 1, "v");
+    test::query_outputs(query, {{"v", cast_expression(test::aggregate_reference(pg_numeric_family, 1), {T::Double})}});
+    for (bool distinct : {false, true}) {
+        SCOPED_TRACE(distinct);
+        block.aggregates = {{"avg", pg_numeric_family, {value}, distinct, {}}};
+        const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+        ASSERT_TRUE(plan->resolved());
+        execution::PlanningBorrow<const c::Divide> division;
+        bool retained_avg = false;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            for (const auto &root : node->expressions()) root->foreach([&](const c::Expression::Ptr &expression) {
+                if (const auto found = planning_cast<const c::Divide>(expression)) division = found;
+                if (const auto agg = planning_cast<const c::NativeAggregateFunction>(expression))
+                    retained_avg |= agg->definition()->name() == "avg";
+            });
+        });
+        EXPECT_EQ(retained_avg, distinct);
+        ASSERT_EQ(bool(division), !distinct);
+        if (distinct) continue;
+        ASSERT_TRUE(division->binding_matches_input());
+        const auto sum = planning_cast<const c::Cast>(division->left());
+        const auto count = planning_cast<const c::Cast>(division->right());
+        ASSERT_TRUE(sum && count && sum->binding_matches_input() && count->binding_matches_input());
+        EXPECT_EQ(sum->child()->data_type(), d::LogicalType::DECIMAL(38, 2));
+        EXPECT_EQ(count->child()->data_type(), d::LogicalType::BIGINT);
+        EXPECT_EQ(sum->data_type(), d::LogicalType::DOUBLE);
+        EXPECT_EQ(count->data_type(), d::LogicalType::DOUBLE);
+        EXPECT_EQ(restore_native_binary_arithmetic(connection, *division)->GetReturnType(), d::LogicalType::DOUBLE);
+    }
+}
+
 void pg_arithmetic_binding(d::Connection &owner) {
     using E = ExpressionKind;
     using T = LogicalTypeId;
@@ -10721,6 +10823,8 @@ void register_scalar_contract_cases() {
 void register_ingress_cases() {
     register_scalar_contract_cases();
     register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
+    register_ingress("type_pg_navigation_default_binding", run_on_owner<pg_navigation_default_binding>);
+    register_ingress("type_pg_decimal_avg_binding", run_on_owner<pg_decimal_avg_binding>);
     register_ingress("type_pg_arithmetic_binding", run_on_owner<pg_arithmetic_binding>);
     register_ingress("type_pg_conditional_binding", run_on_owner<pg_conditional_binding>);
     register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);

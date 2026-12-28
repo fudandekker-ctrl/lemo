@@ -488,7 +488,7 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connectio
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
     const bool sql = inputs == BinaryInputs::Sql;
     const bool pg = sql && binding_dialect(connection) == SqlDialect::Postgres;
-    const bool infer_division = expression->kind() == c::BinaryArithmeticKind::Divide && pg;
+    const bool infer_division = expression->kind() == c::BinaryArithmeticKind::Divide && sql;
     const bool bitwise = c::is_bitwise_arithmetic(expression->kind());
     if (bitwise && expression->eval_mode() != c::EvalMode::Legacy)
         throw std::invalid_argument("binary bitwise arithmetic requires its fixed LEGACY mode");
