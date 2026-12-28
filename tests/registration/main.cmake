@@ -290,11 +290,11 @@ macro(lemo_register_integration_tests_part_088)
       untyped_null_derived_rows null_smallint null_integer null_bigint null_numeric
       null_real null_double null_boolean null_text null_bytea
       null_uuid null_date null_time null_timestamp null_timestamptz
-      decimal_narrow_then_wide decimal_wide_then_narrow mixed_columns_common_types aliased_columns_common_types
+      decimal_narrow_then_wide decimal_wide_then_narrow mixed_columns_common_types aliased_columns_common_types values_column_coercion
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_types PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_values_protocol --subcases
-      values_division_binding values_division_parameters
+      values_division_binding values_division_parameters values_column_parameters
       integer_division_result_oid prepared_numeric_reuse describe_generic_and_custom_plan native_values_plan
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_protocol PROPERTIES TIMEOUT 120)

@@ -88,6 +88,43 @@ void lemo_pg_check_function_permissions(List *functions) {
         if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
     }
 }
+static bool native_numeric_oid(Oid type) {
+    return type == INT2OID || type == INT4OID || type == INT8OID ||
+        type == NUMERICOID || type == FLOAT4OID || type == FLOAT8OID;
+}
+
+/* PG 17.4 transformValuesClause calls coerce_to_common_type once per
+ * cell. Undo only that outer coercion, before SQL inlining can expose
+ * a function body's own return cast. Original ACLs are already captured.
+ * DuckDB binds the column, then native_prepare_values_rte installs its
+ * final declaration. Leave typed constants, typmods and inner casts alone. */
+static void native_values_operands(RangeTblEntry *rte) {
+    ListCell *rowcell;
+    foreach(rowcell, rte->values_lists) {
+        List *row = lfirst(rowcell);
+        ListCell *cell, *column;
+        forboth(cell, row, column, rte->coltypes) {
+            Node *value = lfirst(cell);
+            if (!IsA(value, FuncExpr)) continue;
+            FuncExpr *cast = (FuncExpr *)value;
+            Oid target = lfirst_oid(column);
+            if (cast->funcformat != COERCE_IMPLICIT_CAST || cast->location != -1 ||
+                cast->funcresulttype != target || list_length(cast->args) != 1)
+                continue;
+            Node *operand = linitial(cast->args);
+            Oid source = exprType(operand);
+            if (source == target ||
+                !((native_numeric_oid(source) && native_numeric_oid(target)) ||
+                  (source == DATEOID && target == TIMESTAMPOID)))
+                continue;
+            Oid function = InvalidOid;
+            if (find_coercion_pathway(target, source, COERCION_IMPLICIT, &function) == COERCION_PATH_FUNC &&
+                function == cast->funcid && get_func_namespace(function) == PG_CATALOG_NAMESPACE)
+                lfirst(cell) = operand;
+        }
+    }
+}
+
 /* PG expands table-free immutable SQL expressions; the owned adapter then
  * handles the resulting tree exactly like caller-written expressions. */
 typedef struct SqlInlineContext {List **checks;List *active;unsigned depth;} SqlInlineContext;
@@ -99,6 +136,11 @@ static Node *expand_sql_functions(Node *node,void *opaque) {
     if(IsA(node,Query)){
         Query *query=(Query *)node;SqlInlineContext nested=*context;
         nested.checks=&query->externalFunctionChecks;++nested.depth;
+        ListCell *cell;
+        foreach(cell, query->rtable) {
+            RangeTblEntry *rte = lfirst(cell);
+            if (rte->rtekind == RTE_VALUES) native_values_operands(rte);
+        }
         query=query_tree_mutator(query,expand_sql_functions,&nested,QTW_DONT_COPY_QUERY);
         if(context->checks!=nested.checks)*context->checks=list_concat_unique_oid(*context->checks,list_copy(query->externalFunctionChecks));
         return (Node *)query;
@@ -730,8 +772,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             out->kind=LEMO_PG_CAST;children(out,f->args,context,depth);return out;
         }
         if(f->funcformat==COERCE_EXPLICIT_CALL || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE ||
-            (source!=INT2OID && source!=INT4OID && source!=INT8OID && source!=NUMERICOID && source!=FLOAT4OID && source!=FLOAT8OID) ||
-            (f->funcresulttype!=INT2OID && f->funcresulttype!=INT4OID && f->funcresulttype!=INT8OID && f->funcresulttype!=NUMERICOID && f->funcresulttype!=FLOAT4OID && f->funcresulttype!=FLOAT8OID) ||
+            !native_numeric_oid(source) || !native_numeric_oid(f->funcresulttype) ||
             (list_length(f->args)!=1 && !(f->funcresulttype==NUMERICOID && list_length(f->args)==2)))lemo_pg_unsupported(psprintf("function or explicit cast unsupported: %s source=%u target=%u args=%d form=%d",get_func_name(f->funcid),source,f->funcresulttype,list_length(f->args),f->funcformat));
         out->kind=(f->funcformat==COERCE_IMPLICIT_CAST && f->funcresulttype==NUMERICOID && typmod<0)?LEMO_PG_NUMERIC_WIDEN:LEMO_PG_CAST;
         if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ){out->precision=((typmod-VARHDRSZ)>>16)&65535;out->scale=(typmod-VARHDRSZ)&2047;}

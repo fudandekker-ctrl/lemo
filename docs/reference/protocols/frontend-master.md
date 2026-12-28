@@ -400,7 +400,13 @@ Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多�
 不根据 PG nominal 类型给中间结果加提示 CAST。数值 `/` 按 DuckDB 重载返回 FLOAT 或 DOUBLE。
 普通 VALUES、单元格内的 SELECT 和外层投影按各自作用域使用相同的除法重载。
 例如 `VALUES (3/2),(2)` 的列为 DOUBLE，第一行是 `1.5`。除零沿用当前会话的执行策略。
-PG 17.4 的 `transformValuesClause` 已经插入的列转换仍保留。
+PG 17.4 的 `transformValuesClause` 会按 PG 初始推导的列类型调用 `coerce_to_common_type`。
+[PG Adapter](../../../modules/frontend/postgres/src/pg/plan_adapter.c)先记录原始函数权限，再在展开 SQL 函数之前检查每个 VALUES 单元格的根节点。
+只有无源码位置、单参数的隐式转换函数，目标与原列 OID 一致、源与目标不同、且通过 PG 目录核实为内置隐式转换时，才取出原操作数。
+范围限于已支持的数值类型之间及 DATE 到 TIMESTAMP。显式 CAST、内部运算的转换、typmod、PG 已定型的常量和参数声明保留。
+DuckDB 2.0.0 的 `Binder::Bind(ExpressionListRef &)` 先绑定各行表达式，再按列调用 `MaxLogicalType`、`NormalizeType` 并落实转换。
+例如 `VALUES (3/2),(4::bigint)` 得到 DOUBLE 列和 `1.5`、`4`，显式写成 `VALUES ((3/2)::bigint),(4::bigint)` 仍返回 BIGINT。
+PG 在解析阶段已经拒绝的类型组合无法进入这一步。
 TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的 CAST 也仍保留。
 旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
 Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。

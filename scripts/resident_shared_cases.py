@@ -1387,6 +1387,8 @@ SHARED_RESIDENT_READ_CASES = {
         'incompatible_derived_values',
         'incompatible_values',
         'integer_bigint',
+        'values_column_coercion',
+        'values_column_parameters',
         'values_division_binding',
         'values_division_parameters',
         'integer_division_result_oid',

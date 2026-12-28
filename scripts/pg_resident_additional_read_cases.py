@@ -2452,7 +2452,8 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         'null_real', 'null_double', 'null_boolean', 'null_text',
         'null_bytea', 'null_uuid', 'null_date', 'null_time',
         'null_timestamp', 'null_timestamptz', 'decimal_narrow_then_wide', 'decimal_wide_then_narrow',
-        'mixed_columns_common_types', 'aliased_columns_common_types', 'values_division_binding', 'values_division_parameters',
+        'mixed_columns_common_types', 'aliased_columns_common_types', 'values_column_coercion',
+        'values_division_binding', 'values_division_parameters', 'values_column_parameters',
         'integer_division_result_oid', 'prepared_numeric_reuse',
         'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal', 'exact_fraction_38',
         'conditional_result_binding',
@@ -2740,6 +2741,28 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         )
         assert query('VALUES (1)') == [['1']]
         evidence.append({'sql': sql, 'rows': 0, 'sqlstate': state})
+    if args.subcase in (None, 'values_column_coercion'):
+        # PG preselects BIGINT and REAL from the nominal integer quotient.
+        # Only a user CAST may narrow the actual DOUBLE before column binding.
+        for sql in (
+            'VALUES (3/2), (4::bigint) ORDER BY 1',
+            'VALUES (4::bigint), (3/2) ORDER BY 1',
+            'SELECT n FROM (VALUES (16777217/1), (2::real)) AS v(n) ORDER BY n',
+            'VALUES ((SELECT 3)/2), (4::bigint) ORDER BY 1',
+            'WITH v(n) AS (VALUES (NULL::bigint), (3/2)) SELECT n FROM v ORDER BY n NULLS LAST',
+        ):
+            _, types = native_values_check(sql)
+            assert types == [(701, -1)], (sql, types)
+        _, types = native_values_check(
+            'VALUES (CAST(3/2 AS bigint), (3/2)::real, (3/2)::numeric(8,2)), '
+            '(4::bigint, 4::real, 4::numeric(8,2)) ORDER BY 1')
+        assert types == [(20, -1), (700, -1), (1700, (8 << 16) + 6)], types
+        # The outer BIGINT-to-REAL coercion surrounds a user cast.
+        _, types = native_values_check('VALUES ((3/2)::bigint), (4::real) ORDER BY 1')
+        assert types == [(700, -1)], types
+        _, types = native_values_check(
+            "VALUES (DATE '2024-02-29'), (TIMESTAMP '2024-03-01 12:30:00') ORDER BY 1")
+        assert types == [(1114, -1)], types
     if args.subcase in (None, 'values_division_binding'):
         _, types = native_values_check(
             'VALUES (3/2, (3/2)+1, CAST(3/2 AS numeric(8,2)), 3::numeric(8,2)/2), '
@@ -2755,9 +2778,14 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         assert not rows and len(errors) == 1 and errors[0]['C'] == 'XX000', (rows, errors)
         assert 'division by zero' in errors[0]['M'].lower(), errors
         native_values_check('VALUES (3/2)')
-    if args.subcase in (None, 'values_division_parameters'):
-        statement = b'values_division\0'
-        sql = b'SELECT n FROM (VALUES ($1::integer/2)) AS v(n)'
+    for case_id, sql in (
+        ('values_division_parameters', b'SELECT n FROM (VALUES ($1::integer/2)) AS v(n)'),
+        ('values_column_parameters',
+         b'SELECT n FROM (VALUES (0,$1::integer/2),(1,4::bigint)) AS v(i,n) WHERE i=0'),
+    ):
+        if args.subcase not in (None, case_id):
+            continue
+        statement = case_id.encode() + b'\0'
         client.socket.sendall(packet(b'P', statement + sql + b'\0' + struct.pack('!HI', 1, 23)) +
                               packet(b'D', b'S' + statement) + packet(b'S'))
         _, errors, description, _ = client.read_until(b'Z')
