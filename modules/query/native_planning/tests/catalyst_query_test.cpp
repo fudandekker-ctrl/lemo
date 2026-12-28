@@ -8174,6 +8174,16 @@ void pg_computation_result_types(d::Connection &owner) {
     test::query_outputs(query, {{"v", cast_expression(window_slot, {LogicalTypeId::Varchar})}});
     rejects([&]{ build_catalyst_query(connection, query); }, "NUMERIC slot has a nonnumeric bound result");
 
+    block.windows.front().function = "sum";
+    block.windows.front().arguments = {integer_expression(1)};
+    BoundExpression conditional{ExpressionKind::Case, pg_numeric_family, true};
+    auto truth = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::BooleanLiteral, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 1});
+    conditional.children = {truth, window_slot, integer_expression(0)};
+    check(build(conditional)->resolved(), "window CASE uses the observed numeric family");
+    conditional.type = {LogicalTypeId::BigInt};
+    rejects([&]{ build(conditional); }, "scalar type disagrees with PG descriptor");
+
     block.windows.clear();
     block.aggregation = true;
     block.aggregates = {{"max", target, {decimal_expression("1.25")}, false, {}}};

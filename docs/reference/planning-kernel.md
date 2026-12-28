@@ -20,7 +20,9 @@
 
 PG 完整关系分析和[执行描述](protocols/bound-plan.md#查询编码)保留块、来源、聚合和窗口槽位及词法引用。无 typmod 的 NUMERIC 计算结果用 `pg_numeric_family` 表示。只有分析模板允许派生字段和待推导 VALUES 列也携带类型族。来源、实际 CAST 和执行字段仍需具体类型。DuckDB 用实参绑定聚合及窗口，依据 VALUES 各行决定列共同类型，在原作用域绑定子查询。
 
-[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)根据绑定结果核对待推导的数值计算，保留实际 DECIMAL 精度和整数 SUM 的 HUGEINT。已声明的标量计算精度仍须匹配。值窗口按实际输入绑定，首个参数对外公开的 typmod 不作为窗口自身的精度声明。整数 SUM 的受检公开转换与最终结果校验独立生效。依据为 DuckDB 2.0.0 的 `FunctionBinder::BindScalarFunction`、`bind_case_expression.cpp` 和 `sum.cpp::BindDecimalSum`，分别使用原生重载、条件分支共同类型和聚合签名。PG 17.4 的 `nodeFuncs.c::exprTypmod` 区分声明与缺失的 typmod。
+[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)根据绑定结果核对待推导的数值计算，保留实际 DECIMAL 精度和整数 SUM 的 HUGEINT。已声明的标量计算精度仍须匹配。值窗口按实际输入绑定，首个参数对外公开的 typmod 不作为窗口自身的精度声明。PG 17.4 的 `exprTypmod` 还会从同型分支继承 typmod，CASE、COALESCE 和 LEAST/GREATEST 的计算节点省略这种继承精度，字段和显式 CAST 仍保留声明。整数 SUM 的受检公开转换与最终结果校验独立生效。依据为 DuckDB 2.0.0 的 `FunctionBinder::BindScalarFunction`、`bind_case_expression.cpp` 和 `sum.cpp::BindDecimalSum`，分别使用原生重载、条件分支共同类型和聚合签名。PG 17.4 的 `nodeFuncs.c::exprTypmod` 区分声明与缺失的 typmod。
+
+[PG 导出](../../modules/frontend/postgres/src/pg/plan_adapter.c)按 Binder 逐表达式返回的 HUGEINT 装配无固定精度的 NUMERIC 计算描述。算术不再根据操作数是否直接调用 SUM 决定类型，LP 对 PG 的 CASE 也不依据窗口分支放行 BIGINT 声明。公开转换按[类型合同](../design/types.md)核对 PG 17.4 `pg_proc.dat` 登记的整数 SUM 重载及输出位置。源自该转换的派生列声明只供 PG 描述使用，外层计算保留 DuckDB 2.0.0 `sum.cpp` 的实际返回类型。受检转换的越界语义参见 DuckDB `test/sql/aggregate/aggregates/test_sum.test`。
 
 PG 已观察表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。普通 [VALUES 单元格](protocols/frontend-master.md)沿用原有运算符签名，子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
 

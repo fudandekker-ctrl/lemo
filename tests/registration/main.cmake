@@ -1599,7 +1599,11 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_resident_value_text PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_resident_value_aggregates --subcases
       basic_aggregates unsupported_regression_operations aggregate_modifiers ordered_aggregate_rejection
-      typed_aggregates wide_sum_absolute_value window_over_wide_sum non_numeric_aggregates distinct_distributed_aggregates filtered_and_distinct_aggregates
+      typed_aggregates wide_sum_absolute_value window_over_wide_sum
+      nested_sum_arithmetic window_sum_case_arithmetic derived_sum_slots set_sum_slots
+      derived_sum_case mixed_sum_set_rejection scalar_subquery_sum_slot wide_sum_intermediate
+      correlated_outer_sum_slot correlated_join_sum_slot
+      non_numeric_aggregates distinct_distributed_aggregates filtered_and_distinct_aggregates
       distinct_tuple_rejection
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-values)
     set_tests_properties(pg_resident_value_aggregates PROPERTIES TIMEOUT 300)

@@ -255,9 +255,9 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
         const auto sign = access.cast<const c::Signum>(result);
         if (sign && sign->binding_matches_input()) return result;
     }
-    // A CASE over a PG BIGINT window can consume a native HUGEINT slot.
+    // Only unmarked/non-PG descriptors still use BIGINT for this window CASE.
     // Require that exact bound input, not just a wider result.
-    if (value->kind == ExpressionKind::Case && declared == d::LogicalType::BIGINT &&
+    if (!pg && value->kind == ExpressionKind::Case && declared == d::LogicalType::BIGINT &&
             actual == d::LogicalType::HUGEINT) {
         for (const auto &branch : value->children) {
             if (branch->kind != ExpressionKind::Scalar || branch->name != "__lemo_native_window" ||
