@@ -265,7 +265,7 @@ def run_correlated_quantified(*, args, check, evidence, root):
         'equal_any', 'not_equal_any', 'less_any', 'less_equal_any',
         'greater_all', 'greater_equal_all', 'equal_all', 'not_equal_all',
         'in', 'not_in', 'filter_in', 'filter_not_less_all',
-        'filter_unknown_any', 'table_correlated_any_all',
+        'filter_unknown_any', 'table_correlated_any_all', 'literal_quantified_targets',
     ):
         raise ValueError(f'unknown {args.case} subcase: {args.subcase}')
     left='(VALUES (1,1),(1,2),(1,CAST(NULL AS INTEGER)),(2,1),(3,CAST(NULL AS INTEGER)),(4,4),(CAST(NULL AS INTEGER),1)) a(k,v)'
@@ -294,6 +294,10 @@ def run_correlated_quantified(*, args, check, evidence, root):
         if args.subcase not in (None, case_id):
             continue
         check('SELECT a.k,a.v FROM '+left+' '+suffix+' ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+    if args.subcase in (None, 'literal_quantified_targets'):
+        for op in ('IN', 'NOT IN', '= ALL', '<> ANY', '< ANY', '>= ALL'):
+            check(f'SELECT a.k,a.v,1 {op} (SELECT b.v::SMALLINT FROM {right} WHERE b.k=a.k) '
+                  f'FROM {left} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
     if args.subcase in (None, 'table_correlated_any_all'):
         check('SELECT a.id,a.id=ANY(SELECT b.id FROM business.items b WHERE b.active=a.active AND b.id<3),a.id<ALL(SELECT b.id FROM business.items b WHERE b.active=a.active AND b.id<3) FROM business.items a ORDER BY a.id')
     (root/'correlated-quantified-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'strict single-column comparisons over pure correlated relations; per-key NULL and empty input'},indent=2)+'\n')

@@ -178,6 +178,15 @@ d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, Pa
 }
 } // namespace
 
+d::LogicalType native_query_detail::bind_literal_type(d::Connection &connection, const d::Value &value) {
+    // FromValue can introduce a Cast to preserve a declaration such as 7::BIGINT.
+    // Only a literal that survives binding may participate as a literal type.
+    ParsedScalarBatch batch;
+    batch.roots.push_back({0, d::ConstantExpression::FromValue(value)});
+    const auto bound = bind_batch(connection, std::move(batch));
+    return d::ExpressionBinder::GetExpressionReturnType(*bound.front());
+}
+
 duckdb::LogicalType native_query_detail::bind_common_operand_type(d::Connection &connection, const BoundExpression &call,
         const d::vector<d::unique_ptr<d::Expression>> &values) {
     ParsedScalarBatch batch;

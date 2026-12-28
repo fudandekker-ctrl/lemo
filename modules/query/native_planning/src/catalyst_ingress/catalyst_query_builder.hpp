@@ -91,6 +91,7 @@ private:
     c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
     c::LogicalPlan::Ptr materialized_input(const NativeQuery &,uint32_t);
     c::LogicalPlan::Ptr wrap_ctes(c::LogicalPlan::Ptr);
+    c::AnnotatedType quantified_left_type(const c::Expression::Ptr &);
     c::Expression::Ptr quantified_extremum(const Expression &,bool,c::LogicalPlan::Ptr,
         const c::LogicalPlan::Attributes &);
     c::LogicalPlan::Ptr values(const NativeQueryInput &input);

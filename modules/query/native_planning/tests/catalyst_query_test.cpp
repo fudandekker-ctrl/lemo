@@ -84,6 +84,10 @@
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb.hpp>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression_binder.hpp>
+#include <duckdb/planner/expression/bound_subquery_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -3927,6 +3931,105 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             rejects([&]{(void)build_catalyst_query(connection,make_query(all,left));},"direct quantified comparison requires");
     }
 }
+void pg_quantified_binding(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 2;
+    configure_native_query_dialect(connection, query);
+    using E = ExpressionKind;
+    using T = LogicalTypeId;
+    const auto build = [&](Expression left, Expression right, const std::string &op, bool all) {
+        NativeQueryBlock rhs, root;
+        rhs.parent = 2;
+        rhs.projections = {{"v", right}};
+        rhs.output_schema = {{1, "v", right->type, right->nullable}};
+        BoundExpression slot{E::Scalar, right->type, true};
+        slot.name = "__lemo_native_subquery_column";
+        slot.integer = 1;
+        BoundExpression test{E::Compare, {T::Boolean}, true};
+        test.name = op;
+        test.children = {left, std::make_shared<const BoundExpression>(slot)};
+        root.subqueries = {{all ? NativeQuerySubqueryKind::All : NativeQuerySubqueryKind::Any,
+                            1, std::make_shared<const BoundExpression>(test)}};
+        slot.name = "__lemo_native_subquery";
+        slot.type = {T::Boolean};
+        root.projections = {{"result", std::make_shared<const BoundExpression>(slot)}};
+        root.output_schema = {{1, "result", {T::Boolean}, true}};
+        query.native_blocks = {rhs, root};
+        return build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+    };
+    const auto verify = [&](Expression left, const std::string &lhs, Expression right, const std::string &rhs,
+                            const std::string &op, bool all) {
+        const auto sql = lhs + " " + op + (all ? " ALL (SELECT " : " ANY (SELECT ") + rhs + ")";
+        SCOPED_TRACE(sql);
+        // Read the comparison target before DuckDB lowers ANY to a join or extremum.
+        d::LogicalType expected;
+        connection.context->RunFunctionInTransaction([&] {
+            auto parsed = d::Parser(*connection.context).ParseExpressionList(sql);
+            auto binder = d::Binder::CreateBinder(*connection.context);
+            d::ExpressionBinder scalar(*binder, *connection.context);
+            const auto bound = scalar.Bind(parsed.at(0));
+            const auto &any = all ? *bound->Cast<d::BoundOperatorExpression>().GetChildren().at(0) : *bound;
+            expected = any.Cast<d::BoundSubqueryExpression>().GetChildTargets().at(0);
+        });
+        const auto plan = build(left, right, op, all);
+        const auto summary = planning_cast<const c::WithCTE>(plan);
+        ASSERT_EQ(bool(summary), op == "<");
+        const auto project = planning_cast<const c::Project>(summary ? summary->plan() : plan);
+        ASSERT_TRUE(project && project->project_list().size() == 1);
+        auto value = planning_cast<const c::Alias>(project->project_list()[0])->child();
+        if (all) value = planning_cast<const c::Not>(value)->child();
+        if (summary) {
+            const auto branches = planning_cast<const c::CaseWhen>(value);
+            ASSERT_TRUE(branches && branches->branches().size() == 5);
+            value = branches->branches()[3].first;
+        } else {
+            const auto in = planning_cast<const c::InSubquery>(value);
+            ASSERT_TRUE(in && in->binding_matches_input());
+            if (op == (all ? "<>" : "=")) {
+                EXPECT_EQ(in->values()[0]->data_type().ToString(), expected.ToString());
+                EXPECT_EQ(in->query()->child_outputs()[0]->data_type().ToString(), expected.ToString());
+                return;
+            }
+            const auto projection = planning_cast<const c::Project>(in->query()->plan());
+            const auto row = planning_cast<const c::Alias>(projection->project_list()[0])->child();
+            value = planning_cast<const c::Not>(row)->child();
+        }
+        const auto comparison = planning_cast<const c::BinaryComparison>(value);
+        ASSERT_TRUE(comparison && comparison->binding_matches_input());
+        if (!summary) {
+            const auto literal = planning_cast<const c::Literal>(comparison->left());
+            ASSERT_TRUE(literal && !literal->value().IsNull());
+            EXPECT_EQ(literal->value().GetValue<int64_t>(), left->integer);
+        }
+        EXPECT_EQ(comparison->left()->data_type().ToString(), expected.ToString());
+        EXPECT_EQ(comparison->right()->data_type().ToString(), expected.ToString());
+    };
+    const auto small = cast_expression(integer_expression(8), {T::SmallInt});
+    const auto text = std::make_shared<const BoundExpression>(BoundExpression{
+        E::TextLiteral, {T::Varchar}, false, 0, 0, {}, "7"});
+    rejects([&] { build(cast_expression(integer_control(7), {T::Varchar}), small, "=", false); },
+            "no native common comparison type");
+    // Parsing a string can throw and must not be moved below a possibly empty RHS.
+    rejects([&] { build(text, small, "<>", false); }, "direct quantified comparison requires");
+    BoundExpression sum{E::Add, {T::Integer}, false};
+    sum.children = {integer_control(3), integer_control(4)};
+    verify(std::make_shared<const BoundExpression>(sum), "(3+4)", small, "8::SMALLINT", "=", false);
+    verify(integer_control(40000), "40000", small, "8::SMALLINT", "=", false);
+    verify(integer_control(40000), "40000", small, "8::SMALLINT", "<>", false);
+    verify(integer_expression(7), "7::BIGINT", small, "8::SMALLINT", "=", false);
+    verify(cast_expression(integer_expression(7), {T::Integer}), "7::INTEGER", small, "8::SMALLINT", "=", false);
+    verify(integer_control(7), "7", decimal_expression("8.25"), "8.25", "=", false);
+    for (bool all : {false, true}) {
+        verify(integer_control(7), "7", small, "8::SMALLINT", all ? "<>" : "=", all);
+        verify(integer_control(7), "7", small, "8::SMALLINT", "<", all);
+        verify(integer_control(7), "7", small, "8::SMALLINT", all ? "=" : "<>", all);
+    }
+    verify(text, "'7'", small, "8::SMALLINT", "=", false);
+}
+
 void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression node{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};node.name=value;
@@ -10480,6 +10583,7 @@ void register_ingress_cases() {
     register_ingress("type_pg_comparison_binding", run_on_owner<pg_comparison_binding>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);
     register_ingress("type_duckdb_set_common_types", run_on_owner<duckdb_set_common_types>);
+    register_ingress("type_pg_quantified_binding", run_on_owner<pg_quantified_binding>);
     register_ingress("type_duckdb_subquery_comparison_coercion", run_on_owner<duckdb_subquery_comparison_coercion>);
     register_ingress("type_quantified_predicate_lp_ingress", run_on_owner<quantified_predicate_lp_ingress>);
     register_ingress("type_ordered_quantified_lp_ingress", run_on_owner<ordered_quantified_lp_ingress>);

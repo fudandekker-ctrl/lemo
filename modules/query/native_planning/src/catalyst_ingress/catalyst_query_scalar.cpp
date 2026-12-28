@@ -58,6 +58,16 @@
 
 namespace lemo::catalyst_ingress_detail {
 
+c::AnnotatedType Builder::quantified_left_type(const c::Expression::Ptr &left) {
+    // DuckDB binds ANY with the LHS expression type and the concrete RHS
+    // column type. A computed operand (including a Cast) stays a typed slot.
+    if (query_ && query_->dialect == NativeQueryDialect::Postgres174V1 && !left->type_annotations()) {
+        if (const auto literal = execution::CurrentAccess::get().cast<const c::Literal>(left))
+            return c::AnnotatedType(native_query_detail::bind_literal_type(connection_, literal->value()));
+    }
+    return c::AnnotatedType(left->data_type(), left->type_annotations());
+}
+
 c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,c::LogicalPlan::Ptr rhs,
         const c::LogicalPlan::Attributes &visible) {
     auto access=execution::CurrentAccess::get();
@@ -75,8 +85,7 @@ c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,
     const auto right=rhs->output().at(0);
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
     const auto target=compiler.find_subquery_comparison_type(
-        c::AnnotatedType(left->data_type(),left->type_annotations()),
-        c::AnnotatedType(right->data_type(),right->type_annotations()));
+        quantified_left_type(left), c::AnnotatedType(right->data_type(),right->type_annotations()));
     require(target.has_value(),"Catalyst ingress ordered quantified operands have no native comparison type");
     for(const auto &type:{left->data_type(),right->data_type(),target->native_type}) {
         require(type.IsComplete() && !type.HasAlias() && !type.IsNested(),
@@ -628,6 +637,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             // still need owner staging.
             bool total_direct=false;c::Expression::Ptr direct_left;
             std::optional<c::AnnotatedType> direct_target;
+            d::LogicalType direct_left_type;
             if(direct && (ordered_direct || direct->name=="=" || direct->name=="<>")) {
                 const auto left=scalar(direct->children[0],visible);
                 const auto right=plan->output().at(0);
@@ -641,8 +651,10 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                     (right->data_type().id()!=d::LogicalTypeId::VARCHAR || d::StringType::GetCollation(right->data_type()).empty()) &&
                     ((type.id()!=d::LogicalTypeId::VARCHAR && right->data_type().id()!=d::LogicalTypeId::VARCHAR) ||
                         d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())) {
+                    const auto binding = quantified_left_type(left);
+                    direct_left_type = binding.native_type;
                     const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).find_subquery_comparison_type(
-                        c::AnnotatedType(type),c::AnnotatedType(right->data_type()));
+                        binding,c::AnnotatedType(right->data_type()));
                     const bool plain_target=target && !target->annotations && target->native_type.IsComplete() &&
                         !target->native_type.HasAlias() && !target->native_type.IsNested();
                     if(plain_target && leaf)total_direct=true;
@@ -680,18 +692,33 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 // domain, with at most the one native conversion around each
                 // original operand. Prove each inserted cast before relocating
                 // the owner LHS or evaluating an RHS row predicate.
-                const auto total_operand=[&](const c::Expression::Ptr &actual,const c::Expression::Ptr &original) {
-                    if(!direct_target || !(c::AnnotatedType(actual->data_type(),actual->type_annotations())==*direct_target))return false;
-                    if(actual->fast_equals(*original))return true;
-                    const auto cast=access.cast<const c::Cast>(actual);
-                    if(!cast || !cast->child()->fast_equals(*original))return false;
-                    const auto native=CatalystExpressionCompiler(connection_,c::AttributeSeq(predicate_scope)).compile(actual);
-                    const auto facts=native_expression_properties(*native);
-                    return facts.consistent && !facts.volatile_expression && !facts.can_throw;
+                const auto prepare_operand = [&](const c::Expression::Ptr &actual,
+                        const c::Expression::Ptr &original) -> c::Expression::Ptr {
+                    if (!direct_target || !(c::AnnotatedType(actual->data_type(), actual->type_annotations()) == *direct_target))
+                        return {};
+                    if (actual->fast_equals(*original)) return actual;
+                    const auto cast = access.cast<const c::Cast>(actual);
+                    if (!cast || !cast->child()->fast_equals(*original)) return {};
+                    const auto native = CatalystExpressionCompiler(connection_, c::AttributeSeq(predicate_scope)).compile(actual);
+                    const auto facts = native_expression_properties(*native);
+                    if (!facts.consistent || facts.volatile_expression) return {};
+                    if (!facts.can_throw) return actual;
+                    // A narrowing column cast can throw. Only DuckDB's proof for
+                    // this exact integer literal lets us materialize a constant
+                    // before relocation. No fallible cast moves into the RHS.
+                    if (original != direct_left || direct_left_type.id() != d::LogicalTypeId::INTEGER_LITERAL ||
+                        !actual->data_type().IsIntegral() || !d::IntegerLiteral::FitsInType(direct_left_type, actual->data_type()))
+                        return {};
+                    return c::NodeFactory<c::Literal>::make(access, evaluate_native_constant(connection_, *native));
                 };
-                require(comparison && direct_left && total_operand(comparison->left(),direct_left) &&
-                    total_operand(comparison->right(),rhs_output.at(0)),
-                    "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+                require(comparison && direct_left, "Catalyst ingress direct quantifier lost its comparison");
+                const auto lhs = prepare_operand(comparison->left(), direct_left);
+                const auto rhs = prepare_operand(comparison->right(), rhs_output.at(0));
+                require(lhs && rhs, "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+                if (lhs != comparison->left()) {
+                    const auto prepared = comparison->with_new_children({lhs, rhs});
+                    predicate = direct->name == "<>" ? predicate->with_new_children({prepared}) : prepared;
+                }
             }
             // Owner fields remain captures of this new Project, not local
             // inputs of the RHS plan. Existing ancestor OuterReferences and
@@ -726,8 +753,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             auto left=scalar(test->children[0],visible);
             auto right=rhs_builder.scalar(test->children[1],plan->output());
             const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).find_subquery_comparison_type(
-                c::AnnotatedType(left->data_type(),left->type_annotations()),
-                c::AnnotatedType(right->data_type(),right->type_annotations()));
+                quantified_left_type(left), c::AnnotatedType(right->data_type(),right->type_annotations()));
             require(target.has_value(),"Catalyst ingress IN operands have no native common comparison type");
             const auto coerce=[&](c::Expression::Ptr expression,const c::LogicalPlan::Attributes &scope) {
                 if (c::AnnotatedType(expression->data_type(),expression->type_annotations())==*target) return expression;

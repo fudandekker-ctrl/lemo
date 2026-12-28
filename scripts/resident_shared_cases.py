@@ -423,6 +423,7 @@ SHARED_RESIDENT_READ_CASES = {
         'not_equal_any',
         'not_in',
         'table_correlated_any_all',
+        'literal_quantified_targets',
     }),
     'correlated-slice': frozenset({
         'zero_limit_column_acl',
