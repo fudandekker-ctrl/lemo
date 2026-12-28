@@ -126,6 +126,8 @@ private:
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_common_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Children align_conditional_results(const BoundExpression &call, const c::Expression &owner,
+        c::Expression::Children values, const c::LogicalPlan::Attributes &visible);
     c::Expression::Children align_scalar_results(c::Expression::Children children, const c::AnnotatedType &target,
         const c::LogicalPlan::Attributes &visible);
     struct OuterScope { Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };

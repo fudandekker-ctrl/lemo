@@ -207,6 +207,16 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
 }
 } // namespace
 
+d::unique_ptr<d::ParsedExpression> conditional_call(const BoundExpression &call,
+        d::vector<d::unique_ptr<d::ParsedExpression>> arguments) {
+    using E = ExpressionKind;
+    require(call.children.size() == arguments.size() && arguments.size() >= 2 &&
+            ((call.kind == E::Case && arguments.size() % 2 == 1) || call.kind == E::Coalesce ||
+             (call.kind == E::Scalar && native_scalar_contract(call.name, arguments.size()).family == ScalarFamily::Extremum)),
+            "invalid native conditional call");
+    return scalar_call(call.kind, call.name, nullptr, std::move(arguments), true, false);
+}
+
 bool is_numeric_marker(const BoundExpression &value) {
     return value.kind == ExpressionKind::Scalar &&
         (value.name == "__lemo_native_analysis_numeric" || value.name == "__lemo_native_range_numeric");

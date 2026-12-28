@@ -271,6 +271,21 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     });
 }
 
+c::Expression::Children Builder::align_conditional_results(const BoundExpression &call, const c::Expression &owner,
+        c::Expression::Children values, const c::LogicalPlan::Attributes &visible) {
+    if (query_ && query_->dialect == NativeQueryDialect::Postgres174V1) {
+        const auto target = bind_pg_conditional_type(connection_, call, values);
+        return align_scalar_results(std::move(values), target, visible);
+    }
+    const bool is_case = call.kind == ExpressionKind::Case;
+    const auto target = is_case ? find_native_conditional_common_type(connection_, values, true)
+                                : find_native_function_argument_common_type(connection_, owner, values);
+    require(target.has_value(), is_case ? "Catalyst ingress CASE branches have no native common result type" :
+            call.kind == ExpressionKind::Coalesce ? "Catalyst ingress COALESCE operands have no native common result type" :
+            "Catalyst ingress extremum operands have no native common type");
+    return align_scalar_results(std::move(values), *target, visible);
+}
+
 c::Expression::Children Builder::align_scalar_results(c::Expression::Children children,
     const c::AnnotatedType &target, const c::LogicalPlan::Attributes &visible) {
     auto access = execution::CurrentAccess::get();
@@ -440,9 +455,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
             c::Expression::Children results;
             for(const auto &branch:branches)results.push_back(branch.second);
             results.push_back(fallback);
-            const auto target=find_native_conditional_common_type(connection_,results,true);
-            require(target.has_value(),"Catalyst ingress CASE branches have no native common result type");
-            results=align_scalar_results(std::move(results), *target, visible);
+            results = align_conditional_results(*value, *result, std::move(results), visible);
             for(size_t i=0;i<branches.size();++i)branches[i].second=results[i];
             result=c::NodeFactory<c::CaseWhen>::make(access,branches,results.back());
         }
@@ -837,12 +850,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             c::Expression::Ptr(c::NodeFactory<c::Least>::make(access,children));
         const c::AnnotatedType first(children[0]->data_type(),children[0]->type_annotations());
         const bool aligned=std::all_of(children.begin(),children.end(),[&](const auto &child){return c::AnnotatedType(child->data_type(),child->type_annotations())==first;});
-        const auto target=aligned?std::optional<c::AnnotatedType>(first):find_native_function_argument_common_type(connection_,*node,children);
-        require(target.has_value(),"Catalyst ingress extremum operands have no native common type");
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-        for(auto &child:children)if(!(c::AnnotatedType(child->data_type(),child->type_annotations())==*target)) {
-            consume_entries(1);child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,target->native_type)->with_target_annotations(target->annotations));
-        }
+        if (!aligned) children = align_conditional_results(*value, *node, std::move(children), visible);
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
@@ -1006,9 +1014,8 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         for(const auto &child:value->children)children.push_back(scalar(child,visible));
         auto result=c::NodeFactory<c::Coalesce>::make(access,children);
         if(result->check_input_data_types().is_failure()) {
-            const auto target=find_native_function_argument_common_type(connection_,*result,children);
-            require(target.has_value(),"Catalyst ingress COALESCE operands have no native common result type");
-            result=c::NodeFactory<c::Coalesce>::make(access,align_scalar_results(std::move(children), *target, visible));
+            children = align_conditional_results(*value, *result, std::move(children), visible);
+            result = c::NodeFactory<c::Coalesce>::make(access, std::move(children));
         }
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress COALESCE result types are not aligned");
         return result;

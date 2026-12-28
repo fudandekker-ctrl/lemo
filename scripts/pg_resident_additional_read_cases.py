@@ -2454,6 +2454,7 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         'null_timestamp', 'null_timestamptz', 'decimal_narrow_then_wide', 'decimal_wide_then_narrow',
         'mixed_columns_common_types', 'aliased_columns_common_types', 'integer_division_result_oid', 'prepared_numeric_reuse',
         'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal', 'exact_fraction_38',
+        'conditional_result_binding',
         'division', 'implicit_cte', 'aggregate', 'window',
         'empty_filter', 'null_only_numeric', 'left_join', 'union_all',
         'derived_duplicate_aliases', 'cte_duplicate_aliases', 'row_width', 'derived_row_width',
@@ -2482,6 +2483,12 @@ def run_native_values(*, args, client, db, file, literal, query, root):
             _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
         evidence.append({'sql':sql,'rows':len(rows),'fields':types})
         return rows,types
+    if args.subcase in (None, 'conditional_result_binding'):
+        _, types = native_values_check(
+            "SELECT CASE WHEN i=1 THEN 7::bigint WHEN i=2 THEN n ELSE 3::integer END, "
+            "coalesce(n, 7::bigint), least(n, 7::bigint, 3::integer), greatest(n, 7::bigint, 3::integer) "
+            "FROM (VALUES (1,NULL::smallint),(2,9::smallint),(3,1::smallint)) AS v(i,n) ORDER BY i")
+        assert types == [(20, -1)] * 4, types
     if args.subcase in (None, 'exact_fraction_38'):
         fraction = '0.12345678901234567890123456789012345678'
         _, types = native_values_check(

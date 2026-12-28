@@ -1,5 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "lemo/native_planning/catalyst_conversion_failure.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/duckdb/semantic.hpp"
@@ -295,6 +296,21 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
 }
+c::AnnotatedType bind_pg_conditional_type(d::Connection &connection, const BoundExpression &call,
+        const c::Expression::Children &values) {
+    d::vector<d::unique_ptr<d::Expression>> probes;
+    for (const auto &value : values) {
+        const auto &type = value->data_type();
+        require_qualified(c::AnnotatedType(type, value->type_annotations()));
+        if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
+            throw c::UnsupportedAnalysisPath("native conditional collation requires qualified provider");
+        probes.push_back(coercion_binding_probe(connection, value));
+    }
+    const c::AnnotatedType target(native_query_detail::bind_conditional(connection, call, probes));
+    require_qualified(target);
+    return target;
+}
+
 bool can_implicitly_cast_native_operand(d::Connection &connection,const c::Expression::Ptr &expression,
         const d::LogicalType &target) {
     require_qualified(c::AnnotatedType(expression->data_type(),expression->type_annotations()));

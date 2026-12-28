@@ -8116,6 +8116,63 @@ void nested_outer_scope_ingress(d::Connection &connection) {
     scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
     check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
 }
+void pg_conditional_binding(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.native_blocks.emplace_back();
+    configure_native_query_dialect(connection, query);
+    using E = ExpressionKind;
+    using T = LogicalTypeId;
+    const auto truth = std::make_shared<const BoundExpression>(BoundExpression{
+        E::BooleanLiteral, {T::Boolean}, false, 0, 0, {}, {}, 1});
+    const auto small = cast_expression(integer_expression(9), {T::SmallInt});
+    const auto text = std::make_shared<const BoundExpression>(BoundExpression{
+        E::TextLiteral, {T::Varchar}, false, 0, 0, {}, "bad"});
+    const auto invalid = cast_expression(text, {T::SmallInt});
+    for (const std::string name : {"case", "coalesce", "least", "greatest"}) {
+        SCOPED_TRACE(name);
+        const bool branch = name == "case";
+        const auto build = [&](Expression left, Expression right) {
+            BoundExpression call{branch ? E::Case : name == "coalesce" ? E::Coalesce : E::Scalar, {T::BigInt}, true};
+            if (call.kind == E::Scalar) call.name = name;
+            if (branch) call.children.push_back(truth);
+            call.children.push_back(left);
+            call.children.push_back(right);
+            test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(std::move(call))}});
+            const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+            const auto project = planning_cast<const c::Project>(plan);
+            return planning_cast<const c::Alias>(project->project_list()[0])->child();
+        };
+        // The small value still carries its declared BIGINT type in the parsed projection.
+        const auto result = build(integer_expression(7), small);
+        auto reference = connection.Query(branch ? "SELECT CASE WHEN true THEN 7::BIGINT ELSE 9::SMALLINT END"
+                                                : "SELECT " + name + "(7::BIGINT, 9::SMALLINT)");
+        check(!reference->HasError(), "PG conditional DuckDB oracle");
+        const auto expected = reference->Fetch()->GetValue(0, 0);
+        const auto evaluate = [&](const c::Expression::Ptr &expr) {
+            return CatalystExpressionCompiler(connection, c::AttributeSeq({})).evaluate_constant(expr);
+        };
+        const auto actual = evaluate(result);
+        check(actual.type() == expected.type() && actual == expected, "PG conditional type and value");
+        const auto cast = planning_cast<const c::Cast>(result->children().back());
+        check(cast && cast->binding_matches_input() && cast->data_type() == expected.type() &&
+              cast->child()->data_type() == d::LogicalType::SMALLINT, "implicit cast retains the declared child");
+        if (branch || name == "coalesce")
+            check(evaluate(build(integer_expression(7), invalid)) == d::Value::BIGINT(7), "unchosen cast stays lazy");
+
+        // An explicit VARCHAR cast loses the string literal privilege. The
+        // failed binder must not affect the next use of this connection.
+        const auto varchar = std::make_shared<const BoundExpression>(BoundExpression{
+            E::Cast, {T::Varchar}, false, 0, 0, {}, {}, 0, {text}});
+        rejects([&] { build(varchar, integer_expression(7)); }, "explicit cast is required");
+        check(evaluate(build(small, integer_expression(7))).type() == expected.type(),
+              "conditional binding recovers and accepts reversed operands");
+    }
+}
+
 void pg_computation_result_types(d::Connection &owner) {
     d::Connection connection(*owner.context->db);
     NativeQuery query;
@@ -10271,6 +10328,7 @@ void register_scalar_contract_cases() {
 void register_ingress_cases() {
     register_scalar_contract_cases();
     register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
+    register_ingress("type_pg_conditional_binding", run_on_owner<pg_conditional_binding>);
     register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);

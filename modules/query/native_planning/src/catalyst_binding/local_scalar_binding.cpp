@@ -6,6 +6,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/parsed_expression_iterator.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -144,10 +146,12 @@ ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const st
     return batch;
 }
 
-d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, ParsedScalarBatch batch) {
+d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, ParsedScalarBatch batch,
+        const BoundExpression *extremum = nullptr) {
     check_native_binding_environment(connection);
     d::vector<d::unique_ptr<d::Expression>> results;
     connection.context->RunFunctionInTransaction([&] {
+        if (extremum) native_query_detail::check_extremum_builtin(connection, *extremum);
         auto binder = d::Binder::CreateBinder(*connection.context);
         const auto table = binder->GenerateTableIndex();
         if (!batch.types.empty()) binder->bind_context.AddGenericBinding(table, batch.alias, batch.names, batch.types);
@@ -172,6 +176,46 @@ d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, Pa
     return results;
 }
 } // namespace
+
+duckdb::LogicalType native_query_detail::bind_conditional(d::Connection &connection, const BoundExpression &call,
+        const d::vector<d::unique_ptr<d::Expression>> &values) {
+    ParsedScalarBatch batch;
+    const auto slot = [&](const d::LogicalType &type) {
+        batch.names.emplace_back("slot_" + std::to_string(batch.types.size()));
+        batch.types.push_back(type);
+        return d::make_uniq<d::ColumnRefExpression>(d::vector<d::Identifier>{batch.alias, batch.names.back()});
+    };
+    // CASE tests have already bound as BOOLEAN. Bind only their slots, never
+    // re-evaluate a predicate or an unchosen result while selecting casts.
+    const bool is_case = call.kind == ExpressionKind::Case;
+    d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (is_case && i + 1 < values.size()) arguments.push_back(slot(d::LogicalType::BOOLEAN));
+        const auto &operand = *values[i];
+        if (const auto *literal = dynamic_cast<const d::BoundConstantExpression *>(&operand)) {
+            // FromValue preserves any cast needed for a declared BIGINT etc.
+            arguments.push_back(d::ConstantExpression::FromValue(literal->GetValue()));
+        } else {
+            arguments.push_back(slot(operand.GetReturnType()));
+        }
+    }
+    auto parsed = conditional_call(call, std::move(arguments));
+    qualify_builtins(*parsed);
+    batch.roots.push_back({0, std::move(parsed)});
+    const auto bound = bind_batch(connection, std::move(batch), call.kind == ExpressionKind::Scalar ? &call : nullptr);
+    const auto &root = *bound.front();
+    // Publish a single Catalyst target only when DuckDB inserted conversions
+    // to that exact type for every value operand.
+    size_t position = 0;
+    d::ExpressionIterator::EnumerateChildren(root, [&](const d::Expression &child) {
+        const bool predicate = is_case && position % 2 == 0 && position + 1 < call.children.size();
+        ++position;
+        if (!child.GetReturnType().EqualsIncludingCollation(predicate ? d::LogicalType::BOOLEAN : root.GetReturnType()))
+            throw std::invalid_argument("native conditional operand type disagrees with its binding");
+    });
+    if (position != call.children.size()) throw std::invalid_argument("native conditional binding changed arity");
+    return root.GetReturnType();
+}
 
 duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> bind_local_scalar_batch(
         duckdb::Connection &connection, const std::vector<LogicalSchema> &inputs,
