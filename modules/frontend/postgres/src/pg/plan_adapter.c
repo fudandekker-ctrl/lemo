@@ -1992,13 +1992,6 @@ static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
     foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;
 }
-static bool native_has_binder_values(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);ListCell *cell;
-    foreach(cell,scope->query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_VALUES)return true;}
-    foreach(cell,scope->ctes)if(native_has_binder_values(lfirst(cell),seen))return true;
-    for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_has_binder_values(scope->children[i],seen))return true;
-    foreach(cell,scope->native_sublinks)if(native_has_binder_values(((NativeSubLinkScope *)lfirst(cell))->scope,seen))return true;return false;
-}
 static bool native_refresh_sublink(Node *node,void *opaque){
     QueryScope *scope=opaque;if(!node || IsA(node,Query))return false;
     if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;ListCell *cell;foreach(cell,scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);if(item->link->subselect==link->subselect){item->link=link;break;}}return native_refresh_sublink(link->testexpr,opaque);}
@@ -2013,14 +2006,44 @@ static void native_scope_parents(QueryScope *scope,NativeComposeBuild *build,Lis
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_scope_parents(scope->children[i],build,seen);
     foreach(cell,scope->native_sublinks)native_scope_parents(((NativeSubLinkScope *)lfirst(cell))->scope,build,seen);
 }
+/* Both adapters consume the same scope graph. Resolve recursive references
+ * and lexical parents after all block IDs have been assigned. */
+static uint32 native_compose_scope(QueryScope *scope, NativeComposeBuild *build) {
+    uint32 root = native_scope_value(scope, build);
+    native_bind_recursive_inputs(build);
+    List *seen = NIL;
+    if (native_needs_lexical_graph(scope, &seen)) {
+        seen = NIL;
+        native_scope_parents(scope, build, &seen);
+    }
+    return root;
+}
+
+/* The caller owns the bindings and blocks until the synchronous ABI call returns. */
+static LemoPgQuery native_query_view(PlanContext *context, const LemoPgNativeBlock *blocks,
+                                     uint32 count, uint32 root) {
+    LemoPgQuery query = {0};
+    query.sources = context->sources;
+    query.bindings = context->sources ? context->bindings : NULL;
+    query.native_blocks = count;
+    query.native_root = root;
+    query.native_block = blocks;
+    return query;
+}
+
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);
     if (context->validating && !seeds) seeds = planning_bindings(query, relations);
     get_bindings(relations,seeds,context);
-    NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
-    LemoPgError error;void *result=lemo_pg_adapt_native_query(&out,&error);if(!result)lemo_pg_abi_error(&error);return result;
+    NativeComposeBuild build = {0};
+    build.context = context;
+    uint32 root = native_compose_scope(scope, &build);
+    LemoPgQuery out = native_query_view(context, build.blocks, build.count, root);
+    LemoPgError error;
+    void *result = lemo_pg_adapt_native_query(&out, &error);
+    if (!result) lemo_pg_abi_error(&error);
+    return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response. */
 typedef struct NativeApplyContext {ParseState *pstate;QueryScope *scope;List *observations;} NativeApplyContext;
@@ -2214,10 +2237,7 @@ static void *native_describe_values(RangeTblEntry *r, PlanContext *context) {
     block.outputs = input.fields;
     block.schema = input.schema;
     block.target = targets;
-    LemoPgQuery query = {0};
-    query.native_blocks = query.native_root = 1;
-    query.native_block = &block;
-    query.native_binder_values = 1;
+    LemoPgQuery query = native_query_view(context, &block, 1, 1);
     return lemo_pg_describe_native(&query);
 }
 
@@ -2447,16 +2467,13 @@ static void *native_describe_scope(QueryScope *scope, PlanContext *context, Lemo
         native_project_description(scope, relations, context);
     }
     context->validating=true;context->analysis.native_analysis=true;context->analysis.observation_scope=observe?observed_scope:NULL;
-    seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root = native_scope_value(scope, &build);
-    native_bind_recursive_inputs(&build);
     seen = NIL;
-    if (native_needs_lexical_graph(scope, &seen)) {
-        seen = NIL;
-        native_scope_parents(scope, &build, &seen);
-    }
+    native_reset_scope_ids(scope, &seen);
+    NativeComposeBuild build = {0};
+    build.context = context;
+    uint32 root = native_compose_scope(scope, &build);
     if (cte_body) root = native_cte_description_root(&build, root);
-    LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    LemoPgQuery query = native_query_view(context, build.blocks, build.count, root);
     if (observe && observed_scope == lexical_root)
         remember_analysis_bindings(lexical_root->query, relations, context);
     void *result=lemo_pg_describe_native(&query);

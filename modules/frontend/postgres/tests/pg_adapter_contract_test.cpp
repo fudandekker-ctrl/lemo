@@ -33,7 +33,6 @@ TEST(PgAdapterContract, ObservedDecimalAndExplicitCastRemainDistinct) {
     fixture.block.outputs = 1;
     fixture.block.schema = &field;
     fixture.block.target = &target;
-    fixture.query.native_binder_types = 1;
     auto plan = fixture.adapt();
     ASSERT_TRUE(plan) << fixture.error.message;
     auto query = lemo::decode_native_query(lemo_pg_plan_wire(plan.get()));

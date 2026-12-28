@@ -121,13 +121,14 @@ typedef struct LemoPgNativeBlock {
     uint32_t additional_project_sets;
     const LemoPgNativeProjectSet *additional_project_set;
 } LemoPgNativeBlock;
+/* Both adapter entry points consume the same scoped graph. VALUES carries
+ * its cell expressions in LemoPgNativeInput. Only analysis may request
+ * inference for columns without a numeric typmod. */
 typedef struct LemoPgQuery {
     uint32_t sources;
     const char **bindings; /* source_binding wire; repeated entries allow self Join */
     uint32_t native_blocks,native_root;
     const LemoPgNativeBlock *native_block;
-    uint32_t native_binder_values; /* Query21 VALUES types come from native cells, not schema hints. */
-    uint32_t native_binder_types; /* Source-only public Describe uses v19 Binder types. */
 } LemoPgQuery;
 typedef struct LemoPgGroupingSet { uint32_t count; const uint32_t *keys; } LemoPgGroupingSet;
 struct LemoPgCalendarOffset {
