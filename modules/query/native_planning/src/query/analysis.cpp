@@ -66,8 +66,15 @@ NativeInferredType inferred(uint32_t id,const d::LogicalType &type) {
     catch(const UnsupportedTypeEncoding &) {}
     return result;
 }
-std::set<uint32_t> requested_ids(const NativeQuery &query) {
+std::set<uint32_t> requested_ids(const NativeAnalysisRequest &request) {
+    const auto &query = request.query;
     std::set<uint32_t> ids;
+    const auto projection_ids = [&](const auto &self, const AnalysisExpression &e) -> void {
+        if (e.kind == ExpressionKind::Scalar && e.name == "__lemo_native_analysis_expression")
+            ids.insert(static_cast<uint32_t>(e.integer));
+        for (const auto &child : e.children) self(self, child);
+    };
+    for (const auto &p : request.projections) projection_ids(projection_ids, p.expression);
     std::function<void(const Expression &)> visit=[&](const Expression &value) {
         if(!value)return;
         if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_analysis_expression")ids.insert(static_cast<uint32_t>(value->integer));
@@ -112,7 +119,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
         const std::shared_ptr<NativePlanningRuntime> &runtime) {
     StartupTrace timing("master","analysis.total");
     validate_native_analysis(request);
-    const auto expected=requested_ids(request.query);
+    const auto expected=requested_ids(request);
     auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
     d::Connection connection(runtime ? runtime->database() : *private_database);
     configure_native_query_dialect(connection, request.query);
@@ -141,12 +148,17 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
     }
     { StartupTrace phase("master","analysis.bind_sources"); (void)native_query_detail::bind_sources(connection,request.query,fixed); }
     NativeAnalysisResult result;
-    if (auto roots = native_query_detail::bind_analysis_projection(connection, request.query)) {
+    auto roots = request.projections.empty()
+        ? native_query_detail::bind_analysis_projection(connection, request.query)
+        : std::make_optional(native_query_detail::bind_analysis_projection(connection, request));
+    if (roots) {
         const auto &fields = request.query.native_blocks.front().output_schema;
-        require(roots->size() == fields.size(), "native local analysis output signature");
-        for (size_t i = 0; i < fields.size(); ++i) {
+        require(roots->size() == (request.projections.empty() ? fields.size() : request.projections.size()),
+                "native local analysis output signature");
+        for (size_t i = 0; i < roots->size(); ++i) {
             no_observer((*roots)[i]);
-            result.fields.push_back({fields[i].name, inferred(0, (*roots)[i]->GetReturnType())});
+            const auto &name = request.projections.empty() ? fields[i].name : request.projections[i].name;
+            result.fields.push_back({name, inferred(0, (*roots)[i]->GetReturnType())});
         }
     } else {
         auto statement=d::make_uniq<d::SelectStatement>();statement->node=[&] { StartupTrace phase("master","analysis.build_ast");

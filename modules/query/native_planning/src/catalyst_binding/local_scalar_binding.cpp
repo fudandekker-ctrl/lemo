@@ -69,16 +69,9 @@ bool local_scalar(const Expression &value, size_t depth, size_t &entries, bool a
         if (analysis && (value->name == "__lemo_native_analysis_expression" ||
                          value->name == "__lemo_native_analysis_numeric")) break;
         if (value->name.rfind("__lemo_", 0) == 0) return false;
-        switch (native_scalar_contract(value->name, count).family) {
-        case ScalarFamily::Absolute:
-            break;
-        case ScalarFamily::NumericIntegral: case ScalarFamily::Round:
-        case ScalarFamily::Truncate: case ScalarFamily::Modulo:
-            if (!analysis) return false;
-            break;
-        default:
-            return false;
-        }
+        if (analysis) {
+            if (!analysis_projection_function(value->name, count)) return false;
+        } else if (native_scalar_contract(value->name, count).family != ScalarFamily::Absolute) return false;
         break;
     default:
         return false;
@@ -114,7 +107,8 @@ struct ParsedScalarBatch {
     std::vector<Root> roots;
 };
 
-ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const std::vector<Expression> &roots) {
+ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const std::vector<Expression> &roots,
+                              const std::vector<AnalysisProjection> &projections = {}) {
     if (roots.size() > 100000 || inputs.size() > 10000)
         throw std::invalid_argument("local scalar batch limits");
     ParsedScalarBatch batch;
@@ -156,6 +150,11 @@ ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const st
             parsed = native_query_detail::expression(root, false, nullptr, nullptr, true, &scope);
             qualify_builtins(*parsed);
         }
+    }
+    for (const auto &p : projections) {
+        auto parsed = native_query_detail::projection_expression(p.expression, scope);
+        qualify_builtins(*parsed);
+        batch.roots.push_back({batch.roots.size(), std::move(parsed)});
     }
     return batch;
 }
@@ -202,21 +201,11 @@ duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> bind_local_scalar_batch(
 std::optional<duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>>
 native_query_detail::bind_analysis_projection(
         duckdb::Connection &connection, const NativeQuery &query) {
-    if (!query.native_analysis_only || query.dialect != NativeQueryDialect::Postgres174V1 ||
-        query.native_blocks.size() != 1) return {};
+    if (!analysis_projection_scope(query)) return {};
     const auto &block = query.native_blocks.front();
-    if (block.kind != NativeQueryKind::Select || block.projections.empty() || block.inputs.size() > 1 ||
-        block.filter || block.having || block.aggregation || !block.groups.empty() || !block.grouping_sets.empty() ||
-        !block.aggregates.empty() || !block.windows.empty() || block.distinct || !block.distinct_on.empty() ||
-        !block.order.empty() || block.has_slice || block.project_set || !block.subqueries.empty() ||
-        block.is_cte_definition() || block.recursive) return {};
+    if (block.projections.empty()) return {};
     std::vector<LogicalSchema> inputs;
-    if (!block.inputs.empty()) {
-        const auto &source = block.inputs.front();
-        if (source.kind != NativeQueryInputKind::Existing || !source.source || source.sample ||
-            source.lateral || block.joins.size() != 1 || block.joins.front().condition) return {};
-        inputs.push_back(source.schema);
-    }
+    if (!block.inputs.empty()) inputs.push_back(block.inputs.front().schema);
     std::vector<Expression> roots;
     size_t entries = 0;
     for (const auto &projection : block.projections) {
@@ -224,5 +213,13 @@ native_query_detail::bind_analysis_projection(
         roots.push_back(projection.expression);
     }
     return bind_batch(connection, parse_batch(inputs, roots));
+}
+
+duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>
+native_query_detail::bind_analysis_projection(duckdb::Connection &connection, const NativeAnalysisRequest &request) {
+    const auto &block = request.query.native_blocks.front();
+    std::vector<LogicalSchema> inputs;
+    if (!block.inputs.empty()) inputs.push_back(block.inputs.front().schema);
+    return bind_batch(connection, parse_batch(inputs, {}, request.projections));
 }
 } // namespace lemo

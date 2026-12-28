@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/native_analysis.hpp"
 #include <duckdb/parser/parsed_expression.hpp>
 #include <functional>
 #include <optional>
@@ -16,8 +16,11 @@ bool native_unary_minus(const Expression &value);
 std::optional<d::vector<d::unique_ptr<d::Expression>>> bind_analysis_projection(
     d::Connection &, const NativeQuery &);
 
+d::vector<d::unique_ptr<d::Expression>> bind_analysis_projection(d::Connection &, const NativeAnalysisRequest &);
+
 struct NativeExpressionScope {
     std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> special;
 };
+d::unique_ptr<d::ParsedExpression> projection_expression(const AnalysisExpression &, const NativeExpressionScope &);
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr,bool binder_types=false,const NativeExpressionScope *scope=nullptr);
 }

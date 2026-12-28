@@ -407,7 +407,7 @@ V2 connector 的可选统计值快照归原 Catalyst connector/read 描述；Dat
 引擎类型名和可选的公共 `LogicalType` 都是值，不链接 DuckDB 或角色实现。
 `native_planning/semantic.hpp` 仅兼容 include；表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)、局部函数/聚合/转换绑定及[LocalRelation 原生列数据](planning-kernel.md#native-local-relation-data)归独立 lemo_duckdb_semantics，不依赖 Catalyst。早期小型 LP 原型已退役，当前入口见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `lemo_native_query_analysis`，
-复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
+复用内部 `query_internal.hpp` 的来源绑定，按投影范围使用 DuckDB ExpressionBinder 或完整查询 Planner 取得类型；
 实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
 `master/query/query_service.cpp` 的 `describe_native` 仅分派到单独注入的 Describe resolver；
 CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 PG/frontend。
@@ -417,7 +417,7 @@ CLI 组合层授权/固定来源后调用桥接库，未把 DuckDB 依赖引入 
 OID/typmod/coercion、派生 Var 与缓存结果签名；不在 frontend 复制通用类型推导。
 Query18 分析与生产共用 builder 的 Binder 定型规则，内部 LogicalExpressionGet 跨 Worker
 能力用格式14/Task21 隔离，原有调度/输出权威不变。
-详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析-v1)和[VALUES 交接](protocols/frontend-master.md#原生-values-与-pg-类型交接)。
+详细合同见[原生分析协议](protocols/frontend-master.md#共享原生类型分析)和[VALUES 交接](protocols/frontend-master.md#原生-values-与-pg-类型交接)。
 Query19/Composition11 的 DISTINCT ON 键及版本校验归 plan，CROSS/comma 和 USING/NATURAL/alias
 适配归 frontend；桥接库构造既有 DistinctModifier/JoinRef，Worker 不新增算子/协议。
 完整域与普通 HashDistinct 资格保持分离，见[关系语法协议](protocols/frontend-master.md#原生关系语法与-distinct-on)。

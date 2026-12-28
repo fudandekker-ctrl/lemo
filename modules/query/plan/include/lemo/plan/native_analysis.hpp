@@ -15,9 +15,29 @@ inline void validate_native_analysis_numeric(const std::string &value) {
     auto scale=dot==std::string::npos?0:value.size()-dot-1;
     if(integer_digits+scale>38 || scale>38)throw std::invalid_argument("analysis numeric literal exceeds exact DECIMAL domain");
 }
+// A computation has no result declaration. Only input leaves and explicit
+// CASTs have a type before the DuckDB binder runs.
+struct AnalysisExpression {
+    ExpressionKind kind;
+    std::optional<LogicalType> declaration{};
+    std::string name{};
+    int64_t integer = 0;
+    uint32_t relation_id = 0, column_id = 0;
+    std::vector<AnalysisExpression> children{};
+};
+struct AnalysisProjection {
+    uint32_t id;
+    std::string name;
+    AnalysisExpression expression;
+};
+bool analysis_projection_scope(const NativeQuery &query);
+bool analysis_projection_function(const std::string &name, size_t arity);
+
 // Metadata-only request. Its distinct wire magic is never an executable plan.
 struct NativeAnalysisRequest {
     NativeQuery query;
+    // When nonempty the single SELECT block supplies only its input scope.
+    std::vector<AnalysisProjection> projections{};
 };
 struct NativeInferredType {
     uint32_t id = 0;

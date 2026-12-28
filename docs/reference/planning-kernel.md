@@ -12,13 +12,13 @@
 
 上层适配库 `lemo_catalyst_duckdb` 提供[局部标量批量绑定](../../modules/query/native_planning/include/lemo/native_planning/local_scalar_binding.hpp)。[实现](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp) 按输入序号和字段 ID 建立作用域，将同批投影转换为 DuckDB 2.0.0 的 `ParsedExpression`，再交给同一个 `Binder` 和 `ExpressionBinder`。绑定阶段只接收原生语法树、输入槽位信息和重复根的位置，不接收 NativeQuery 里的计算结果类型。列、字面量、带类型的 NULL 和显式 CAST 保留输入声明，计算节点的类型提示不约束返回类型。绑定结果包含原生重载、转换与局部列槽位。相同不可变根对象在同一批内只绑定一次，返回独立副本，不跨批缓存。
 
-[PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。局部分析、完整绑定和 LP 用[同一规则](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)识别 PG 表示一元负号的非整数零值标记，交给 DuckDB 的一元负号重载，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
+[PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。待推导投影直接传递一元负号。使用具体类型的完整模板和 LP 用[同一规则](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)识别 PG 表示一元负号的非整数零值标记，交给 DuckDB 的一元负号重载，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
 
 [PG 前端](../../modules/frontend/postgres/src/pg/plan_adapter.c) 用 PostgreSQL 17.4 的隐式同类型 `RelabelType` 保存普通运算符和函数已观察到的 NUMERIC typmod，导出到原有精度和标度字段。显式 CAST 保留独立节点。
 
-[PG Adapter](../../modules/frontend/postgres/src/pg_adapter.cpp) 在组装单个标量节点时区分缺失的 NUMERIC typmod 与明确的 `NUMERIC(38,0)`，不在本地推导运算结果。分析观察器沿用子表达式的类型，给定的类型族和精度、标度必须与子表达式相符。分析 SELECT 的输出类型直接取自导出的投影，执行请求的字段仍须提供具体类型。
+[PG Adapter](../../modules/frontend/postgres/src/pg_adapter.cpp) 在组装单个标量节点时区分缺失的 NUMERIC typmod 与明确的 `NUMERIC(38,0)`，不在本地推导运算结果。分析观察器核对子表达式的声明，记录观察 ID。满足局部绑定条件的 PG 投影通过[分析请求](protocols/frontend-master.md#共享原生类型分析)传递字段身份和表达式树。运算和函数没有预填的计算类型，master 直接构造 DuckDB ParsedExpression，按绑定结果返回输出类型和观察类型。输入声明、字面量精度及 CAST 目标独立保留。
 
-现有 v1 分析请求要求每个节点有具体类型。导出到公共表达式时，缺少精度的 NUMERIC 计算节点仍使用 `DECIMAL(38,0)` 提示，仅凭这对精度和标度无法还原声明是否缺失。[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp) 按已绑定的原生计算定义核对 DECIMAL 差异。整数 SUM 的 HUGEINT 公共映射与最终输出签名校验继续独立生效。
+完整关系模板和执行请求仍使用有具体类型的公共表达式。缺少精度的 NUMERIC 计算节点在这两处仍可能使用 `DECIMAL(38,0)` 提示。[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp) 按已绑定的原生计算定义核对 DECIMAL 差异。整数 SUM 的 HUGEINT 公共映射与最终输出签名校验继续独立生效。
 
 PG 已观察表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。普通 [VALUES 单元格](protocols/frontend-master.md)沿用原有运算符签名，子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
 

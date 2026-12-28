@@ -98,6 +98,67 @@ Expression operation(E kind, std::vector<Expression> children, std::string name 
     return std::make_shared<const BoundExpression>(std::move(op));
 }
 
+TEST(NativeAnalysisContract, DeferredProjectionBindsNativeOverloadsAndRejectsInvalidDeclarations) {
+    NativeAnalysisRequest request;
+    auto &query = request.query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    query.native_blocks.emplace_back();
+    const LogicalType fixed{T::Decimal, 38, 0};
+    const AnalysisExpression x{E::DecimalLiteral, LogicalType{T::Decimal, 2, 1}, "0.1"};
+    const AnalysisExpression y{E::DecimalLiteral, LogicalType{T::Decimal, 3, 1}, "10.0"};
+    const AnalysisExpression product{E::Multiply, {}, {}, 0, 0, 0, {x, y}};
+    const AnalysisExpression observed{E::Scalar, {}, "__lemo_native_analysis_expression", 7, 0, 0, {product}};
+    const AnalysisExpression literal{E::Scalar, {}, "__lemo_native_analysis_numeric", 0, 0, 0,
+                                      {{E::TextLiteral, LogicalType{T::Varchar}, "1.250"}}};
+    request.projections = {{1, "product", observed}, {2, "cast", {E::Cast, fixed, {}, 0, 0, 0, {observed}}},
+                           {3, "negated", {E::Subtract, {}, {}, 0, 0, 0, {literal}}},
+                           {4, "quotient", {E::Divide, {}, {}, 0, 0, 0, {product, y}}},
+                           {5, "common", {E::Coalesce, {}, {}, 0, 0, 0, {{E::Null, x.declaration}, y}}},
+                           {6, "abs", {E::Scalar, {}, "abs", 0, 0, 0, {literal}}}};
+    const auto wire = encode_native_analysis(request);
+    const auto decoded = decode_native_analysis(wire);
+    EXPECT_EQ(encode_native_analysis(decoded), wire);
+    auto corrupted = wire;
+    const auto node = corrupted.find("node " + std::to_string(unsigned(E::Multiply)) + " 0 ");
+    ASSERT_NE(node, std::string::npos);
+    corrupted.replace(corrupted.find(" 0 ", node), 3, " 1 1 38 0 ");
+    EXPECT_THROW(decode_native_analysis(corrupted), std::invalid_argument);
+    EXPECT_ANY_THROW(decode_native_analysis(wire.substr(0, wire.size() - 4)));
+    const auto result = analyze_native_query(decoded, {});
+    ASSERT_EQ(result.fields.size(), 6u);
+    ASSERT_EQ(result.expressions.size(), 1u);
+    expect_decimal(result.expressions.front(), 7, 5, 2);
+    expect_decimal(result.fields[0].type, 0, 5, 2);
+    expect_decimal(result.fields[1].type, 0, 38, 0);
+    expect_decimal(result.fields[2].type, 0, 4, 3);
+    EXPECT_EQ(result.fields[3].type.kernel_type, "DOUBLE");
+    expect_decimal(result.fields[4].type, 0, 3, 1);
+    expect_decimal(result.fields[5].type, 0, 4, 3);
+
+    auto bad = request;
+    bad.projections[0].expression.children[0].declaration = fixed;
+    EXPECT_THROW(encode_native_analysis(bad), std::invalid_argument);
+    bad = request;
+    bad.projections[1].expression.declaration.reset();
+    EXPECT_THROW(encode_native_analysis(bad), std::invalid_argument);
+    bad = request;
+    bad.projections[0].expression.children = {x};
+    EXPECT_THROW(encode_native_analysis(bad), std::invalid_argument);
+    bad = request;
+    bad.projections[0].expression.integer = 8;
+    EXPECT_THROW(encode_native_analysis(bad), std::invalid_argument);
+    bad = request;
+    bad.query.native_blocks.front().distinct = true;
+    EXPECT_THROW(encode_native_analysis(bad), std::invalid_argument);
+    bad = request;
+    bad.projections[0].expression = {E::Add, {}, {}, 0, 0, 0, {x, {E::Null, LogicalType{T::Varchar}}}};
+    EXPECT_THROW(analyze_native_query(bad, {}), d::Exception);
+    EXPECT_EQ(encode_native_analysis_result(analyze_native_query(request, {})), encode_native_analysis_result(result));
+}
+
 TEST(NativeAnalysisContract, LocalProjectionRetainsObserversAndMatchesRelationalBinding) {
     NativeAnalysisRequest request;
     auto &query = request.query;
@@ -148,7 +209,26 @@ TEST(NativeAnalysisContract, LocalProjectionRequiresASingleResolvedScope) {
     ASSERT_TRUE(roots);
     ASSERT_EQ(roots->size(), 1U);
     EXPECT_TRUE(roots->front()->GetReturnType() == d::LogicalType::DECIMAL(10, 2));
-    block.filter = operation(E::Compare, {x, x}, "=");
+    NativeAnalysisRequest deferred{query};
+    auto &context = deferred.query.native_blocks.front();
+    context.projections.clear();
+    context.output_schema.clear();
+    const AnalysisExpression column{E::Column, schema.front().type, "amount", 0, 1, 11};
+    deferred.projections = {{1, "v", {E::Add, {}, {}, 0, 0, 0, {column, column}}}};
+    const auto batch = decode_native_analysis(encode_native_analysis(deferred));
+    const TableCatalog fixed{{"money", TableDefinition({}, schema)}};
+    const auto inferred = analyze_native_query(batch, fixed);
+    ASSERT_EQ(inferred.fields.size(), 1u);
+    expect_decimal(inferred.fields[0].type, 0, 10, 2);
+    EXPECT_ANY_THROW(analyze_native_query(batch, {}));
+    auto stale = fixed;
+    stale.at("money").schema[0].type = {T::Decimal, 10, 2};
+    EXPECT_ANY_THROW(analyze_native_query(batch, stale));
+    deferred.projections[0].expression.children[0].column_id = 1;
+    EXPECT_THROW(encode_native_analysis(deferred), std::invalid_argument);
+    block.filter = std::make_shared<const BoundExpression>(BoundExpression{
+        E::Compare, {T::Boolean}, true, 0, 0, {}, "=", 0, {x, x}});
+    EXPECT_EQ(encode_native_analysis_result(inferred), encode_native_analysis_result(analyze_native_query({query}, fixed)));
     EXPECT_FALSE(local());
     block.filter.reset();
     block.projections.front().expression = operation(E::Scalar, {x}, "sqrt");

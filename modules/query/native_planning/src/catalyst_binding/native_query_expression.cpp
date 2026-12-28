@@ -93,25 +93,135 @@ bool native_unary_minus(const Expression &value) {
     return type.IsNumeric() && !type.IsIntegral();
 }
 
+namespace {
+d::unique_ptr<d::ParsedExpression> numeric_literal(const std::string &lexeme) {
+    if(lexeme.empty())return d::ConstantExpression::Null();
+    // Literal kind alone does not force DECIMAL: NumberToValue examines
+    // the text. A decimal point with scale zero preserves whole NUMERIC
+    // values (including 38 digits) without adding a fractional digit.
+    return d::ConstantExpression::FromLiteral(d::Literal::Number(lexeme.find('.')==std::string::npos?lexeme+".":lexeme));
+}
+d::unique_ptr<d::ParsedExpression> observe_expression(int64_t id, d::unique_ptr<d::ParsedExpression> child) {
+    d::vector<d::unique_ptr<d::ParsedExpression>> children;
+    children.push_back(d::ConstantExpression::FromValue(d::Value::BIGINT(id)));
+    children.push_back(std::move(child));
+    return d::make_uniq<d::FunctionExpression>(d::Identifier("__lemo_observe_type"),std::move(children));
+}
+d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::string &function_name,
+        const LogicalType *type, d::vector<d::unique_ptr<d::ParsedExpression>> args, bool binder_types, bool blob_argument) {
+    using E = ExpressionKind;
+    require(type || (binder_types && kind != E::Cast), "missing declared type");
+    if(kind==E::Add || kind==E::Subtract || kind==E::Multiply || kind==E::Divide) {
+        const auto integer=[](LogicalTypeId kind) {
+            return kind==LogicalTypeId::TinyInt || kind==LogicalTypeId::SmallInt || kind==LogicalTypeId::Integer || kind==LogicalTypeId::BigInt ||
+                kind==LogicalTypeId::UTinyInt || kind==LogicalTypeId::USmallInt || kind==LogicalTypeId::UInteger || kind==LogicalTypeId::UBigInt;
+        };
+        const char *name=kind==E::Add?"+":kind==E::Subtract?"-":kind==E::Multiply?"*":
+            binder_types?"/":integer(type->kind)?"//":"/";
+        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args),nullptr,nullptr,false,true);
+        // PG's nominal NUMERIC result can lack a fixed typmod. Keep DuckDB's
+        // bound intermediate precision; only a real outer CAST may narrow it.
+        return result;
+    }
+    if(kind==E::Coalesce)
+        return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,std::move(args));
+    if(kind==E::Case) {
+        auto result=d::make_uniq<d::CaseExpression>();
+        for(size_t i=0;i+1<args.size();i+=2)result->CaseChecksMutable().push_back({std::move(args[i]),std::move(args[i+1])});
+        result->ElseMutable()=std::move(args.back());return result;
+    }
+    if(kind==E::Scalar) {
+        if(function_name=="__lemo_native_grouping") {
+            auto grouping=d::make_uniq<d::OperatorExpression>(d::ExpressionType::GROUPING_FUNCTION,std::move(args));
+            return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(grouping));
+        }
+        if(function_name=="count_star" || function_name=="count" || function_name=="sum" || function_name=="min" || function_name=="max" || function_name=="avg")
+            return d::make_uniq<d::FunctionExpression>(d::Identifier(function_name),std::move(args));
+        const auto contract=native_scalar_contract(function_name,args.size());
+        if (const auto *pattern = numeric_text_validation_pattern(function_name)) {
+            args.push_back(d::ConstantExpression::FromValue(d::Value(pattern)));
+            return d::make_uniq<d::FunctionExpression>(d::Identifier("regexp_full_match"), std::move(args));
+        }
+        if(contract.family==ScalarFamily::BooleanNot)
+            return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
+        if(contract.family==ScalarFamily::Membership)
+            return d::make_uniq<d::OperatorExpression>(function_name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN,std::move(args));
+        if(contract.family==ScalarFamily::NullSafeEquality)
+            return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
+        if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
+            args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
+        if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
+            args.push_back(d::ConstantExpression::FromValue(d::Value(d::LogicalType::VARCHAR)));
+        if(contract.family==ScalarFamily::TextPad && args.size()==2)
+            args.push_back(d::ConstantExpression::FromValue(d::Value(" ")));
+        // The public PG alias has one value; DuckDB round_even requires an
+        // explicit INTEGER precision even for rounding to a whole number.
+        if(function_name=="round_even")
+            args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
+        // Native case conversion uses DuckDB Unicode semantics; the legacy
+        // contract's translate name belongs to its ASCII compatibility adapter.
+        auto name=contract.family==ScalarFamily::TextCase?function_name:contract.native_name;
+        // PG length(bytea) and octet_length(bytea) count bytes. DuckDB's
+        // length has no BLOB overload; use the same native kernel as Length.
+        if(contract.family==ScalarFamily::TextMeasure && blob_argument &&
+                (function_name=="length" || function_name=="octet_length"))name="octet_length";
+        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
+        if(binder_types) {
+            // These public aliases retain their established INTEGER result ABI;
+            // polymorphic value functions use their actual native return type.
+            if (function_name == "strpos")
+                return d::make_uniq<d::CastExpression>(binding_detail::position_signature.exposed_result(), std::move(result));
+            if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)
+                return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
+            return result;
+        }
+        if(type->kind==LogicalTypeId::Decimal)return result;
+        return d::make_uniq<d::CastExpression>(value_type(*type),std::move(result));
+    }
+    if(kind==E::Cast) {
+        require(args.size()==1,"native cast arity");
+        if (function_name == "__lemo_bigint_to_text") {
+            require(*type == LogicalType{LogicalTypeId::Varchar}, "native BIGINT to TEXT result type");
+            const d::Identifier name("__lemo_bigint_to_text");
+            auto function = d::make_uniq<d::FunctionExpression>(name, std::move(args));
+            function->SetQualifiedName(d::QualifiedName("system", "main", name));
+            return function;
+        }
+        const auto target=decode_duckdb_type(*type);
+        return d::make_uniq<d::CastExpression>(target,std::move(args[0]));
+    }
+    if(kind==E::And || kind==E::Or)
+        return d::make_uniq<d::ConjunctionExpression>(kind==E::And?d::ExpressionType::CONJUNCTION_AND:d::ExpressionType::CONJUNCTION_OR,std::move(args));
+    if(kind==E::IsNull || kind==E::IsNotNull) {
+        require(args.size()==1,"native null-test arity");
+        return d::make_uniq<d::OperatorExpression>(kind==E::IsNull?d::ExpressionType::OPERATOR_IS_NULL:d::ExpressionType::OPERATOR_IS_NOT_NULL,std::move(args));
+    }
+    if(kind==E::Compare) {
+        require(args.size()==2,"native comparison arity");d::ExpressionType type;
+        if(function_name=="=")type=d::ExpressionType::COMPARE_EQUAL;
+        else if(function_name=="<>" || function_name=="!=")type=d::ExpressionType::COMPARE_NOTEQUAL;
+        else if(function_name=="<")type=d::ExpressionType::COMPARE_LESSTHAN;
+        else if(function_name==">")type=d::ExpressionType::COMPARE_GREATERTHAN;
+        else if(function_name=="<=")type=d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
+        else if(function_name==">=")type=d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+        else throw std::invalid_argument("unsupported native comparison");
+        return d::make_uniq<d::ComparisonExpression>(type,std::move(args[0]),std::move(args[1]));
+    }
+    throw std::invalid_argument("unsupported native Query expression kind="+std::to_string(unsigned(kind))+" name="+function_name);
+}
+} // namespace
+
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified,const std::vector<NativeQueryWindow> *windows,const std::vector<NativeQueryAggregate> *aggregates,bool binder_types,const NativeExpressionScope *scope) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
     if(scope && !(unqualified && value->kind==E::Column)){auto special=scope->special(value);if(special)return special;}
     if(value->kind==E::Scalar && value->name=="__lemo_native_analysis_numeric") {
         require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native analysis numeric signature");
-        const auto &lexeme=value->children[0]->name;
-        if(lexeme.empty())return d::ConstantExpression::Null();
-        // Literal kind alone does not force DECIMAL: NumberToValue examines
-        // the text. A decimal point with scale zero preserves whole NUMERIC
-        // values (including 38 digits) without adding a fractional digit.
-        return d::ConstantExpression::FromLiteral(d::Literal::Number(lexeme.find('.')==std::string::npos?lexeme+".":lexeme));
+        return numeric_literal(value->children[0]->name);
     }
     if(value->kind==E::Scalar && value->name=="__lemo_native_analysis_expression") {
         require(value->integer>0 && value->children.size()==1,"native analysis observer signature");
-        d::vector<d::unique_ptr<d::ParsedExpression>> children;
-        children.push_back(d::ConstantExpression::FromValue(d::Value::BIGINT(value->integer)));
-        children.push_back(expression(value->children[0],unqualified,windows,aggregates,binder_types,scope));
-        return d::make_uniq<d::FunctionExpression>(d::Identifier("__lemo_observe_type"),std::move(children));
+        return observe_expression(value->integer, expression(value->children[0],unqualified,windows,aggregates,binder_types,scope));
     }
     if(value->kind==E::Scalar && value->name=="__lemo_native_range_numeric") {
         require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native RANGE numeric literal");
@@ -198,104 +308,27 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     const size_t first_arg = native_unary_minus(value) ? 1 : 0;
     for (size_t i = first_arg; i < value->children.size(); ++i)
         args.push_back(expression(value->children[i],unqualified,windows,aggregates,binder_types,scope));
-    if(value->kind==E::Add || value->kind==E::Subtract || value->kind==E::Multiply || value->kind==E::Divide) {
-        const auto integer=[](LogicalTypeId kind) {
-            return kind==LogicalTypeId::TinyInt || kind==LogicalTypeId::SmallInt || kind==LogicalTypeId::Integer || kind==LogicalTypeId::BigInt ||
-                kind==LogicalTypeId::UTinyInt || kind==LogicalTypeId::USmallInt || kind==LogicalTypeId::UInteger || kind==LogicalTypeId::UBigInt;
-        };
-        const char *name=value->kind==E::Add?"+":value->kind==E::Subtract?"-":value->kind==E::Multiply?"*":
-            binder_types?"/":integer(value->type.kind)?"//":"/";
-        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args),nullptr,nullptr,false,true);
-        // PG's nominal NUMERIC result can lack a fixed typmod. Keep DuckDB's
-        // bound intermediate precision; only a real outer CAST may narrow it.
-        return result;
+    const bool blob = value->children.size() == 1 && value->children.front()->type.kind == LogicalTypeId::Blob;
+    return scalar_call(value->kind, value->name, &value->type, std::move(args), binder_types, blob);
+}
+
+// Called only after the projection validator has checked the entire batch.
+// Only leaves enter the concrete descriptor converter. Computations go
+// straight to DuckDB parsed expressions, with no imposed result type.
+d::unique_ptr<d::ParsedExpression> projection_expression(const AnalysisExpression &e, const NativeExpressionScope &scope) {
+    using E = ExpressionKind;
+    if (e.kind == E::Scalar && e.name == "__lemo_native_analysis_numeric")
+        return numeric_literal(e.children.front().name);
+    if (e.kind == E::Scalar && e.name == "__lemo_native_analysis_expression")
+        return observe_expression(e.integer, projection_expression(e.children.front(), scope));
+    if (e.children.empty()) {
+        auto leaf = std::make_shared<const BoundExpression>(BoundExpression{
+            e.kind, e.declaration.value(), true, e.relation_id, e.column_id, {}, e.name, e.integer, {}});
+        return expression(leaf, false, nullptr, nullptr, true, &scope);
     }
-    if(value->kind==E::Coalesce)
-        return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,std::move(args));
-    if(value->kind==E::Case) {
-        auto result=d::make_uniq<d::CaseExpression>();
-        for(size_t i=0;i+1<args.size();i+=2)result->CaseChecksMutable().push_back({std::move(args[i]),std::move(args[i+1])});
-        result->ElseMutable()=std::move(args.back());return result;
-    }
-    if(value->kind==E::Scalar) {
-        if(value->name=="__lemo_native_grouping") {
-            auto grouping=d::make_uniq<d::OperatorExpression>(d::ExpressionType::GROUPING_FUNCTION,std::move(args));
-            return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(grouping));
-        }
-        if(value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg")
-            return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
-        const auto contract=native_scalar_contract(value->name,args.size());
-        if (const auto *pattern = numeric_text_validation_pattern(value->name)) {
-            args.push_back(d::ConstantExpression::FromValue(d::Value(pattern)));
-            return d::make_uniq<d::FunctionExpression>(d::Identifier("regexp_full_match"), std::move(args));
-        }
-        if(contract.family==ScalarFamily::BooleanNot)
-            return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
-        if(contract.family==ScalarFamily::Membership)
-            return d::make_uniq<d::OperatorExpression>(value->name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN,std::move(args));
-        if(contract.family==ScalarFamily::NullSafeEquality)
-            return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
-        if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
-            args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
-        if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
-            args.push_back(d::ConstantExpression::FromValue(d::Value(d::LogicalType::VARCHAR)));
-        if(contract.family==ScalarFamily::TextPad && args.size()==2)
-            args.push_back(d::ConstantExpression::FromValue(d::Value(" ")));
-        // The public PG alias has one value; DuckDB round_even requires an
-        // explicit INTEGER precision even for rounding to a whole number.
-        if(value->name=="round_even")
-            args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
-        // Native case conversion uses DuckDB Unicode semantics; the legacy
-        // contract's translate name belongs to its ASCII compatibility adapter.
-        auto name=contract.family==ScalarFamily::TextCase?value->name:contract.native_name;
-        // PG length(bytea) and octet_length(bytea) count bytes. DuckDB's
-        // length has no BLOB overload; use the same native kernel as Length.
-        if(contract.family==ScalarFamily::TextMeasure && value->children.size()==1 &&
-                value->children[0]->type.kind==LogicalTypeId::Blob &&
-                (value->name=="length" || value->name=="octet_length"))name="octet_length";
-        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
-        if(binder_types) {
-            // These public aliases retain their established INTEGER result ABI;
-            // polymorphic value functions use their actual native return type.
-            if (value->name == "strpos")
-                return d::make_uniq<d::CastExpression>(binding_detail::position_signature.exposed_result(), std::move(result));
-            if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)
-                return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(result));
-            return result;
-        }
-        if(value->type.kind==LogicalTypeId::Decimal)return result;
-        return d::make_uniq<d::CastExpression>(value_type(value->type),std::move(result));
-    }
-    if(value->kind==E::Cast) {
-        require(args.size()==1,"native cast arity");
-        if (value->name == "__lemo_bigint_to_text") {
-            require(value->type == LogicalType{LogicalTypeId::Varchar}, "native BIGINT to TEXT result type");
-            const d::Identifier name("__lemo_bigint_to_text");
-            auto function = d::make_uniq<d::FunctionExpression>(name, std::move(args));
-            function->SetQualifiedName(d::QualifiedName("system", "main", name));
-            return function;
-        }
-        const auto type=decode_duckdb_type(value->type);
-        return d::make_uniq<d::CastExpression>(type,std::move(args[0]));
-    }
-    if(value->kind==E::And || value->kind==E::Or)
-        return d::make_uniq<d::ConjunctionExpression>(value->kind==E::And?d::ExpressionType::CONJUNCTION_AND:d::ExpressionType::CONJUNCTION_OR,std::move(args));
-    if(value->kind==E::IsNull || value->kind==E::IsNotNull) {
-        require(args.size()==1,"native null-test arity");
-        return d::make_uniq<d::OperatorExpression>(value->kind==E::IsNull?d::ExpressionType::OPERATOR_IS_NULL:d::ExpressionType::OPERATOR_IS_NOT_NULL,std::move(args));
-    }
-    if(value->kind==E::Compare) {
-        require(args.size()==2,"native comparison arity");d::ExpressionType type;
-        if(value->name=="=")type=d::ExpressionType::COMPARE_EQUAL;
-        else if(value->name=="<>" || value->name=="!=")type=d::ExpressionType::COMPARE_NOTEQUAL;
-        else if(value->name=="<")type=d::ExpressionType::COMPARE_LESSTHAN;
-        else if(value->name==">")type=d::ExpressionType::COMPARE_GREATERTHAN;
-        else if(value->name=="<=")type=d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
-        else if(value->name==">=")type=d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-        else throw std::invalid_argument("unsupported native comparison");
-        return d::make_uniq<d::ComparisonExpression>(type,std::move(args[0]),std::move(args[1]));
-    }
-    throw std::invalid_argument("unsupported native Query expression kind="+std::to_string(unsigned(value->kind))+" name="+value->name);
+    d::vector<d::unique_ptr<d::ParsedExpression>> args;
+    for (const auto &child : e.children) args.push_back(projection_expression(child, scope));
+    return scalar_call(e.kind, e.name, e.declaration ? &*e.declaration : nullptr, std::move(args), true, false);
 }
 BoundSampleControls bind_sample_controls(d::Connection &connection,const NativeQuerySample &sample) {
     require(bool(sample.percentage),"native BERNOULLI percentage is missing");

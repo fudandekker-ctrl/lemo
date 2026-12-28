@@ -66,6 +66,21 @@ Expression observed_expression(const LemoPgExpr &observer, Expression child) {
     return std::make_shared<const BoundExpression>(BoundExpression{
         ExpressionKind::Scalar, child->type, true, 0, 0, {}, observer.value, observer.slot, {child}});
 }
+ExpressionKind arithmetic_kind(const LemoPgExpr &e) {
+    const auto op = text(e.value);
+    require(op == "+" || op == "-" || op == "*" || op == "/", "unsupported native arithmetic operator");
+    require(e.children == 2 || ((op == "+" || op == "-") && e.children == 1), "native arithmetic arity");
+    return op == "+" ? ExpressionKind::Add : op == "-" ? ExpressionKind::Subtract :
+           op == "*" ? ExpressionKind::Multiply : ExpressionKind::Divide;
+}
+
+// Typed inputs can include a concrete conversion from the PG storage domain.
+AnalysisExpression declared_input(const Expression &e) {
+    AnalysisExpression input{e->kind, e->type, e->name, e->integer, e->relation_id, e->column_id};
+    for (const auto &child : e->children) input.children.push_back(declared_input(child));
+    return input;
+}
+
 struct Adapter {
     const LemoPgQuery &q;
     std::vector<SourceBinding> seeds;
@@ -81,6 +96,9 @@ struct Adapter {
     void visit(const LemoPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
     Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
+        return visited_expression(e, depth);
+    }
+    Expression visited_expression(const LemoPgExpr *e, unsigned depth) {
         if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__lemo_native_series_value")){
             require(q.native_blocks && native_block_index && e->slot && !e->relation && !e->children,"native ProjectSet marker ABI");
             const auto &block=q.native_block[native_block_index-1];
@@ -208,17 +226,99 @@ struct Adapter {
         case LEMO_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
         case LEMO_PG_CASE:value.kind=ExpressionKind::Case;break;
         case LEMO_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
-        case LEMO_PG_ARITHMETIC:{const auto op=text(e->value);
-            require(op=="+" || op=="-" || op=="*" || op=="/","unsupported native arithmetic operator");
-            require(value.children.size()==2 || ((op=="+" || op=="-") && value.children.size()==1),"native arithmetic arity");
-            value.kind=op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:
-                op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide;
-            if(value.children.size()==1 && op=="+")return value.children[0];
-            break;}
+        case LEMO_PG_ARITHMETIC:
+            value.kind = arithmetic_kind(*e);
+            if (value.children.size() == 1 && value.kind == ExpressionKind::Add) return value.children.front();
+            break;
         default:throw std::invalid_argument("unsupported native Query value expression");
         }
         return std::move(value).into_composition();
     }
+    // Pick the descriptor before binding. Unsupported shapes stay in the
+    // complete relational request. Invalid declarations never trigger a retry.
+    std::optional<AnalysisExpression> projection_node(const LemoPgExpr *e, unsigned depth = 0) {
+        visit(e, depth);
+        using E = ExpressionKind;
+        const auto declared = pg_declaration(e->type, e->precision, e->scale);
+        AnalysisExpression node{E::Null};
+        switch (e->kind) {
+        case LEMO_PG_COLUMN: case LEMO_PG_NULL: case LEMO_PG_INTEGER: case LEMO_PG_DECIMAL:
+        case LEMO_PG_DOUBLE: case LEMO_PG_BOOLEAN: case LEMO_PG_TEXT: case LEMO_PG_DATE:
+            require(!e->children, "native projection leaf arity");
+            if (!declared && e->kind != LEMO_PG_COLUMN && e->kind != LEMO_PG_DECIMAL) return {};
+            return declared_input(visited_expression(e, depth));
+        case LEMO_PG_CAST:
+            if (!declared || (e->value && *e->value)) return {};
+            require(e->children == 1 && e->args[0], "native projection CAST operand");
+            if (declared->kind == LogicalTypeId::Decimal && e->args[0]->kind == LEMO_PG_DECIMAL) {
+                return declared_input(visited_expression(e, depth));
+            }
+            node.kind = E::Cast;
+            node.declaration = declared;
+            break;
+        case LEMO_PG_NUMERIC_WIDEN:
+            require(e->children == 1, "native numeric cast arity");
+            return projection_node(e->args[0], depth + 1);
+        case LEMO_PG_COMPARE:
+            require(e->children == 2, "native projection comparison arity");
+            node.kind = E::Compare;
+            node.name = text(e->value);
+            break;
+        case LEMO_PG_CASE: node.kind = E::Case; break;
+        case LEMO_PG_COALESCE: node.kind = E::Coalesce; break;
+        case LEMO_PG_ARITHMETIC:
+            node.kind = arithmetic_kind(*e);
+            if (e->children == 1 && node.kind == E::Add) return projection_node(e->args[0], depth + 1);
+            break;
+        case LEMO_PG_SCALAR:
+            node.kind = E::Scalar;
+            node.name = text(e->value);
+            if (node.name == "__lemo_native_analysis_expression") {
+                require(e->slot && e->children == 1 && e->args[0], "native projection observer signature");
+                const auto &raw = *e->args[0];
+                auto child = projection_node(&raw, depth + 1);
+                if (!child) return {};
+                const auto hint = child->declaration ? child->declaration :
+                    pg_declaration(raw.type, raw.precision, raw.scale);
+                require(e->type == (hint ? unsigned(hint->kind) : raw.type) && (!declared || declared == hint),
+                        "native analysis observer signature/context");
+                node.integer = e->slot;
+                node.children.push_back(std::move(*child));
+                return node;
+            } else if (node.name == "__lemo_native_analysis_numeric") {
+                require(e->type == 1 && e->precision == 38 && !e->scale && e->children == 1 && e->args[0] &&
+                        e->args[0]->kind == LEMO_PG_TEXT && e->args[0]->type == 3, "native analysis numeric ABI signature");
+            } else if (!analysis_projection_function(node.name, e->children)) return {};
+            break;
+        default: return {};
+        }
+        for (uint32_t i = 0; i < e->children; ++i) {
+            auto child = projection_node(e->args[i], depth + 1);
+            if (!child) return {};
+            node.children.push_back(std::move(*child));
+        }
+        return node;
+    }
+
+    bool projection_batch(const LemoPgNativeBlock &b, std::vector<AnalysisProjection> &batch) {
+        require(b.schema, "missing analysis projection schema");
+        const auto start = entries;
+        for (uint32_t i = 0; i < b.outputs; ++i) {
+            const auto &field = b.schema[i];
+            (void)pg_declaration(field.type, field.precision, field.scale);
+            auto name = text(b.target[i].name);
+            require(name == text(field.name), "analysis projection name");
+            auto root = projection_node(b.target[i].expression);
+            if (!root) {
+                entries = start;
+                batch.clear();
+                return false;
+            }
+            batch.push_back({field.id, std::move(name), std::move(*root)});
+        }
+        return true;
+    }
+
     LogicalSchema composition_schema(const LemoPgField *fields, uint32_t count, bool allow_empty = false,
                                      const std::vector<BoundProjection> *projections = nullptr) {
         require((allow_empty || count) && count<=10000 && (!count || fields),"native scoped Schema dimensions");LogicalSchema schema;
@@ -236,7 +336,7 @@ struct Adapter {
         require((g.type==0 || g.type==5) && g.ordinality<=1 && g.start && g.end && g.step,"native generator ABI dimensions");
         return {LogicalType{static_cast<LogicalTypeId>(g.type)},native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
     }
-    NativeQuery composition_build() {
+    NativeQuery composition_build(std::vector<AnalysisProjection> *batch = nullptr) {
         require(q.native_binder_values<=1 && q.native_binder_types<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
         NativeQuery result;
@@ -273,9 +373,6 @@ struct Adapter {
             if(b.filter)out.filter=native_expression(b.filter);if(b.having)out.having=native_expression(b.having);
             for(uint32_t i=0;i<b.groups;++i)out.groups.push_back(native_expression(b.group[i]));
             for(uint32_t i=0;i<b.orders;++i)out.order.push_back({native_expression(b.order[i].expression),bool(b.order[i].descending),bool(b.order[i].nulls_first)});
-            if(!b.kind)for(uint32_t i=0;i<b.outputs;++i)out.projections.push_back({text(b.target[i].name),native_expression(b.target[i].expression)});
-            if (analyze_projections)
-                out.output_schema = composition_schema(b.schema, b.outputs, true, &out.projections);
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
@@ -316,8 +413,18 @@ struct Adapter {
 
             if(b.limit_expression)out.limit_expression=native_expression(b.limit_expression);if(b.offset_expression)out.offset_expression=native_expression(b.offset_expression);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
+            if (!b.kind) {
+                if (batch && q.native_blocks == 1 && b.outputs && analysis_projection_scope(result) &&
+                    projection_batch(b, *batch)) continue;
+                auto &block = result.native_blocks.back();
+                for (uint32_t i = 0; i < b.outputs; ++i)
+                    block.projections.push_back({text(b.target[i].name), native_expression(b.target[i].expression)});
+                if (analyze_projections)
+                    block.output_schema = composition_schema(b.schema, b.outputs, true, &block.projections);
+            }
         }
-        if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if (!analysis_only) validate_native_query(result);
+        return result;
     }
 
 
@@ -385,7 +492,13 @@ void *lemo_pg_adapt_native_query(const LemoPgQuery *q,LemoPgError *error){return
     return lemo::handle(lemo::Adapter(*q).composition_build());
 });}
 void *lemo_pg_adapt_native_analysis(const LemoPgQuery *q,LemoPgError *error){return lemo::guard(error,[&]()->void *{
-    lemo::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<lemo::PlanHandle>();result->plan=lemo::Adapter(*q,true).composition_build();result->wire=lemo::encode_native_analysis({result->plan});return result.release();
+    lemo::require(q && q->native_blocks, "native analysis requires scoped query");
+    lemo::NativeAnalysisRequest request;
+    request.query = lemo::Adapter(*q, true).composition_build(&request.projections);
+    auto result = std::make_unique<lemo::PlanHandle>();
+    result->wire = lemo::encode_native_analysis(request);
+    result->plan = std::move(request.query);
+    return result.release();
 });}
 void *lemo_pg_native_analysis_result(const char *wire,LemoPgError *error){return lemo::guard(error,[&]()->void *{
     lemo::require(wire && std::strlen(wire)<=512*1024,"native analysis result wire limit");return new lemo::NativeAnalysisResult(lemo::decode_native_analysis_result(wire));
