@@ -213,10 +213,15 @@ d::unique_ptr<d::ParsedExpression> common_operand_call(const BoundExpression &ca
     require(call.children.size() == arguments.size() && arguments.size() >= 2, "invalid common operand arity");
     if (call.kind == E::Scalar) {
         const auto family = native_scalar_contract(call.name, arguments.size()).family;
-        require(family == ScalarFamily::Extremum || family == ScalarFamily::Membership, "invalid common operand function");
+        // DuckDB's NULLIF macro compares a=b but returns the original a.
+        // Bind only the comparison here, without merging the CASE results.
+        if (family == ScalarFamily::NullIf)
+            return scalar_call(E::Compare, "=", nullptr, std::move(arguments), true, false);
+        require(family == ScalarFamily::Extremum || family == ScalarFamily::Membership ||
+                family == ScalarFamily::NullSafeEquality, "invalid common operand function");
     } else {
-        require(call.kind == E::Coalesce || (call.kind == E::Case && arguments.size() % 2 == 1),
-                "invalid native conditional call");
+        require(call.kind == E::Compare || call.kind == E::Coalesce ||
+                (call.kind == E::Case && arguments.size() % 2 == 1), "invalid common operand call");
     }
     return scalar_call(call.kind, call.name, nullptr, std::move(arguments), true, false);
 }

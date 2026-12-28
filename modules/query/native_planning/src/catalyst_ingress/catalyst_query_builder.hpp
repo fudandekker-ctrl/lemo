@@ -119,7 +119,7 @@ private:
         const std::optional<CalendarOffset> &, c::NativeFrameDirection &);
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
-    void coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+    void coerce_comparison_inputs(const BoundExpression &call, c::Expression::Ptr &left, c::Expression::Ptr &right,
             d::ExpressionType operation, const c::LogicalPlan::Attributes &visible);
     bool same_group_descriptor(const Expression &left,const Expression &right);
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible);

@@ -84,6 +84,8 @@
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
@@ -7126,6 +7128,17 @@ void repeat_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),integer_expression(1)})));},"plain VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),cast_expression(integer_expression(1),{LogicalTypeId::Double})})));},"integral count");
 }
+d::unique_ptr<d::LogicalOperator> unoptimized_query_plan(d::Connection &connection, const std::string &sql) {
+    auto statements = connection.ExtractStatements(sql);
+    d::unique_ptr<d::LogicalOperator> plan;
+    connection.context->RunFunctionInTransaction([&] {
+        d::Planner planner(*connection.context);
+        planner.CreatePlan(std::move(statements.at(0)));
+        plan = std::move(planner.plan);
+    });
+    return plan;
+}
+
 void pg_in_list_binding(d::Connection &owner) {
     d::Connection connection(*owner.context->db);
     NativeQuery query;
@@ -7151,13 +7164,7 @@ void pg_in_list_binding(d::Connection &owner) {
             const auto sql = "SELECT " + lhs + (negate ? " NOT IN (" : " IN (") + rhs + ")";
             SCOPED_TRACE(sql);
             // Compare the actual operator inputs before SQL constant folding.
-            auto statements = connection.ExtractStatements(sql);
-            d::unique_ptr<d::LogicalOperator> oracle;
-            connection.context->RunFunctionInTransaction([&] {
-                d::Planner planner(*connection.context);
-                planner.CreatePlan(std::move(statements.at(0)));
-                oracle = std::move(planner.plan);
-            });
+            auto oracle = unoptimized_query_plan(connection, sql);
             const auto &projection = oracle->Cast<d::LogicalProjection>();
             // DuckDB's SQL parser spells NOT IN as NOT(IN(...)).
             const auto &root = projection.expressions.at(0)->Cast<d::BoundOperatorExpression>();
@@ -8383,6 +8390,74 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,arithmetic_query);},"scalar type disagrees with PG descriptor");
 
 }
+void pg_comparison_binding(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.native_blocks.emplace_back();
+    configure_native_query_dialect(connection, query);
+    using E = ExpressionKind;
+    using T = LogicalTypeId;
+    const auto build = [&](const std::string &op, Expression lhs, Expression rhs) {
+        const bool scalar = op == "null_if" || op == "distinct_from";
+        BoundExpression call{scalar ? E::Scalar : E::Compare, {T::Boolean}, op != "distinct_from"};
+        if (op == "null_if") call.type = lhs->type;
+        call.name = op;
+        call.children = {lhs, rhs};
+        test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(std::move(call))}});
+        const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    const auto verify = [&](const std::string &op, Expression lhs, Expression rhs, const std::string &sql) {
+        SCOPED_TRACE(sql);
+        const auto plan = unoptimized_query_plan(connection, sql);
+        const auto &root = *plan->Cast<d::LogicalProjection>().expressions.at(0);
+        const auto &condition = op == "null_if" ? *root.Cast<d::BoundCaseExpression>().CaseChecks().at(0).when_expr : root;
+        ASSERT_TRUE(d::BoundComparisonExpression::IsComparison(condition));
+        const auto &comparison = condition.Cast<d::BoundFunctionExpression>();
+        const auto result = build(op, lhs, rhs);
+        size_t count = 0;
+        result->foreach([&](const c::Expression::Ptr &node) {
+            const auto predicate = planning_cast<const c::BinaryComparison>(node);
+            if (!predicate) return;
+            ++count;
+            EXPECT_TRUE(predicate->binding_matches_input());
+            EXPECT_EQ(predicate->left()->data_type().ToString(),
+                      d::BoundComparisonExpression::Left(comparison).GetReturnType().ToString());
+            EXPECT_EQ(predicate->right()->data_type().ToString(),
+                      d::BoundComparisonExpression::Right(comparison).GetReturnType().ToString());
+        });
+        EXPECT_EQ(count, 1u);
+        const auto actual = CatalystExpressionCompiler(connection, c::AttributeSeq({})).evaluate_constant(result);
+        auto reference = connection.Query(sql);
+        ASSERT_FALSE(reference->HasError());
+        const auto expected = reference->Fetch()->GetValue(0, 0);
+        EXPECT_TRUE(actual.type() == expected.type());
+        EXPECT_EQ(actual.IsNull(), expected.IsNull());
+        if (!expected.IsNull()) EXPECT_TRUE(actual == expected);
+    };
+    const auto small = cast_expression(integer_expression(8), {T::SmallInt});
+    for (const std::string op : {"=", "<>", "<", "<=", ">", ">="})
+        verify(op, integer_control(7), small, "SELECT 7 " + op + " 8::SMALLINT");
+    verify("distinct_from", small, integer_control(8), "SELECT 8::SMALLINT IS DISTINCT FROM 8");
+    verify("null_if", integer_control(7), small, "SELECT nullif(7, 8::SMALLINT)");
+    verify("null_if", integer_control(8), small, "SELECT nullif(8, 8::SMALLINT)");
+    verify("<", integer_control(40000), small, "SELECT 40000 < 8::SMALLINT");
+    verify("<", cast_expression(integer_expression(7), {T::Integer}), small, "SELECT 7::INTEGER < 8::SMALLINT");
+    BoundExpression sum{E::Add, {T::Integer}, false};
+    sum.children = {integer_control(3), integer_control(4)};
+    verify("<", std::make_shared<const BoundExpression>(sum), small, "SELECT (3+4) < 8::SMALLINT");
+    verify("distinct_from", null_expression({T::SmallInt}), integer_control(8),
+           "SELECT NULL::SMALLINT IS DISTINCT FROM 8");
+    ASSERT_TRUE(connection.Query("SELECT 2::VARCHAR < 8::SMALLINT")->HasError());
+    rejects([&] { build("<", cast_expression(integer_control(2), {T::Varchar}), small); }, "explicit cast");
+    const auto text = std::make_shared<const BoundExpression>(BoundExpression{
+        E::TextLiteral, {T::Varchar}, false, 0, 0, {}, "2"});
+    verify("<", text, small, "SELECT '2' < 8::SMALLINT");
+}
+
 // Preserve heterogeneous operands exactly as the PG producer does. The older
 // comparison_expression fixture already inserts casts and cannot expose this
 // adapter boundary regression.
@@ -10402,6 +10477,7 @@ void register_ingress_cases() {
     register_ingress("type_pg_conditional_binding", run_on_owner<pg_conditional_binding>);
     register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
+    register_ingress("type_pg_comparison_binding", run_on_owner<pg_comparison_binding>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);
     register_ingress("type_duckdb_set_common_types", run_on_owner<duckdb_set_common_types>);
     register_ingress("type_duckdb_subquery_comparison_coercion", run_on_owner<duckdb_subquery_comparison_coercion>);

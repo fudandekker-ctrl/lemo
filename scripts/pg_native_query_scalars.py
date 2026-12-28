@@ -147,6 +147,10 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
             ('padding_and_repeat', ('SELECT user_id,lpad('+scalar_text+",10,'xy') AS left_pad,rpad("+scalar_text+",10,'xy') AS right_pad,repeat("+scalar_text+',2) AS repeated'+scalar_from,'text')),
             ('decimal_rounding', ('SELECT user_id,CAST(round('+scalar_decimal+',1) AS NUMERIC(18,2)) AS rounded,CAST(floor('+scalar_decimal+') AS NUMERIC(18,2)) AS down,CAST(ceil('+scalar_decimal+') AS NUMERIC(18,2)) AS up,CAST(trunc('+scalar_decimal+',1) AS NUMERIC(18,2)) AS truncated,CAST(sign('+scalar_decimal+') AS BIGINT) AS signum'+scalar_from,'numeric')),
             ('membership_and_distinct', ('SELECT user_id,amount IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS member,amount NOT IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS absent,amount IS DISTINCT FROM 1::BIGINT AS distinct_value'+scalar_from,'text')),
+            ('comparison_operand_binding', (
+                'SELECT user_id,amount::SMALLINT <= 10 AS ordered,'
+                'amount::SMALLINT IS DISTINCT FROM 10 AS different,'
+                'NULLIF(amount::SMALLINT,10) AS nullable'+scalar_from,'comparison')),
             ('nullif_and_extrema', ('SELECT user_id,NULLIF(amount,1::BIGINT) AS nullable,greatest(amount,2::BIGINT,NULL::BIGINT) AS biggest,least(amount,2::BIGINT,NULL::BIGINT) AS smallest'+scalar_from,'numeric')),
             ('date_fields', ('SELECT user_id,CAST(EXTRACT(DAY FROM '+scalar_date+') AS BIGINT) AS day,CAST(EXTRACT(YEAR FROM '+scalar_date+') AS BIGINT) AS year'+scalar_from,'numeric')),
             ('timestamp_epoch_and_seconds', ('SELECT user_id,EXTRACT(EPOCH FROM '+scalar_timestamp+') AS epoch,EXTRACT(SECOND FROM '+scalar_timestamp+') AS second'+scalar_from,'temporal')),
@@ -154,6 +158,15 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
             ('conditional_text', ('SELECT user_id,CASE WHEN amount IN (1::BIGINT,2::BIGINT) THEN upper(COALESCE('+scalar_text+",'empty')) ELSE lower(COALESCE("+scalar_text+",'fallback')) END AS chosen"+scalar_from,'text')),
             ('like_null_semantics', ('SELECT user_id,('+scalar_text+" LIKE '%bC%') AS matched,("+scalar_text+" NOT LIKE '%z%') AS unmatched"+scalar_from,'text')),
         )
+        def result_oids(description):
+            offset = 2
+            oids = []
+            for _ in range(struct.unpack_from('!H', description)[0]):
+                offset = description.index(b'\0', offset) + 1
+                oids.append(struct.unpack_from('!I', description, offset + 6)[0])
+                offset += 18
+            return oids
+
         def native_scalar_numeric_bag(rows):
             return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
         explained = {
@@ -183,19 +196,18 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
                     match=next((i for i,wanted in enumerate(unmatched) if all(a==b if column!=2 else (a is None and b is None) or (a is not None and b is not None and math.isclose(float(a),float(b),rel_tol=1e-12,abs_tol=1e-12)) for column,(a,b) in enumerate(zip(row,wanted)))),None)
                     assert match is not None,(native_scalar_sql,row,unmatched);unmatched.pop(match)
                 assert not unmatched,unmatched
-                at=2;oids=[]
-                for _ in range(struct.unpack_from('!H',native_scalar_desc)[0]):
-                    at=native_scalar_desc.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',native_scalar_desc,at+6)[0]);at+=18
+                oids = result_oids(native_scalar_desc)
                 assert oids[2]==701,oids
             elif native_scalar_mode in ('numeric','temporal'):
                 assert native_scalar_numeric_bag(native_scalar_actual)==native_scalar_numeric_bag(native_scalar_expected.elements()),(native_scalar_sql,native_scalar_actual,native_scalar_expected)
                 if native_scalar_mode=='temporal':
-                    at=2;oids=[]
-                    for _ in range(struct.unpack_from('!H',native_scalar_desc)[0]):
-                        at=native_scalar_desc.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',native_scalar_desc,at+6)[0]);at+=18
+                    oids = result_oids(native_scalar_desc)
                     assert oids[1:]==[701,20],(native_scalar_sql,oids)
             else:
                 assert Counter(map(tuple,native_scalar_actual))==native_scalar_expected,(native_scalar_sql,native_scalar_actual,native_scalar_expected)
+                if native_scalar_mode == 'comparison':
+                    oids = result_oids(native_scalar_desc)
+                    assert oids[1:] == [16, 16, 21], (native_scalar_sql, oids)  # bool, bool, int2
 
     def check_prepared_scalar_parameters():
         native_scalar_parameter="SELECT upper($1) AS upper_value,substring($1 FROM $2 FOR 2) AS sub,repeat($1,$3) AS repeated,amount*$2::BIGINT AS product,amount / NULLIF($3::BIGINT,0::BIGINT) AS quotient,NULLIF($1,'') AS nullable FROM business.native_values WHERE user_id=1"

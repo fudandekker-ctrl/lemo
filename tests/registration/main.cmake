@@ -580,7 +580,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_distributed_aggregates_consumers PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_native_query_scalars --subcases
       joined_numeric_expressions floating_round_to_even numeric_overflow_and_session_recovery integer_arithmetic double_division_as_numeric
-      decimal_rounding nullif_and_extrema date_fields
+      decimal_rounding comparison_operand_binding nullif_and_extrema date_fields
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_text --subcases

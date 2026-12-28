@@ -147,16 +147,17 @@ c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,
     return result;
 }
 
-void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+void Builder::coerce_comparison_inputs(const BoundExpression &call, c::Expression::Ptr &left, c::Expression::Ptr &right,
         d::ExpressionType operation, const c::LogicalPlan::Attributes &visible) {
-    // PG has admitted the operator and retained its typed operands. DuckDB
-    // owns the comparison domain; materialize its required conversions in
-    // the permanent LP before publishing native comparison facts.
     d::LogicalType common;
-    connection_.context->RunFunctionInTransaction([&] {
-        common = d::BoundComparisonExpression::BindComparison(*connection_.context,
-            left->data_type(), right->data_type(), operation);
-    });
+    if (query_ && query_->dialect == NativeQueryDialect::Postgres174V1) {
+        common = bind_pg_common_operand_type(connection_, call, {left, right}).native_type;
+    } else {
+        connection_.context->RunFunctionInTransaction([&] {
+            common = d::BoundComparisonExpression::BindComparison(*connection_.context,
+                left->data_type(), right->data_type(), operation);
+        });
+    }
     auto access = execution::CurrentAccess::get();
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
     const auto convert = [&](c::Expression::Ptr value) -> c::Expression::Ptr {
@@ -473,7 +474,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         else if (value->name==">") operation=d::ExpressionType::COMPARE_GREATERTHAN;
         else if (value->name==">=") operation=d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
         else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
-        coerce_comparison_inputs(left,right,operation,visible);
+        coerce_comparison_inputs(*value,left,right,operation,visible);
         execution::PlanningBorrow<const c::BinaryComparison> result;
         if(value->name=="=" || value->name=="<>") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
         else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
@@ -1268,7 +1269,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(value->children.size()==2,"Catalyst ingress NULLIF arity");
         const auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
         auto comparison_left=left,comparison_right=right;
-        coerce_comparison_inputs(comparison_left,comparison_right,d::ExpressionType::COMPARE_EQUAL,visible);
+        coerce_comparison_inputs(*value,comparison_left,comparison_right,d::ExpressionType::COMPARE_EQUAL,visible);
         auto comparison=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(
             c::NodeFactory<c::EqualTo>::make(access,comparison_left,comparison_right));
         // Fixed DuckDB nullif macro: CASE WHEN a=b THEN NULL ELSE a END.
@@ -1284,7 +1285,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         consume_entries(1); // One bound description becomes Not(EqualNullSafe).
         auto left=scalar(value->children[0],visible);
         auto right=scalar(value->children[1],visible);
-        coerce_comparison_inputs(left,right,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,visible);
+        coerce_comparison_inputs(*value,left,right,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,visible);
         auto equality=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_equality(
             c::NodeFactory<c::EqualNullSafe>::make(access,left,right));
         return c::NodeFactory<c::Not>::make(access,equality);

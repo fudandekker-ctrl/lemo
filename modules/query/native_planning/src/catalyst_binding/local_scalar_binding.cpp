@@ -8,7 +8,7 @@
 #include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/parsed_expression_iterator.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -207,18 +207,16 @@ duckdb::LogicalType native_query_detail::bind_common_operand_type(d::Connection 
     batch.roots.push_back({0, std::move(parsed)});
     const auto bound = bind_batch(connection, std::move(batch), extremum ? &call : nullptr);
     const auto &root = *bound.front();
-    // IN returns BOOLEAN. Its comparison type is carried by the operands
-    // after DuckDB has applied the comparison-specific implicit casts.
+    // Comparisons and IN return BOOLEAN. Read their input type from the
+    // operands after binding and check that all implicit casts agree.
+    const bool comparison = d::BoundComparisonExpression::IsComparison(operation) ||
+        operation == d::ExpressionType::COMPARE_IN || operation == d::ExpressionType::COMPARE_NOT_IN;
     auto target = root.GetReturnType();
-    if (operation == d::ExpressionType::COMPARE_IN || operation == d::ExpressionType::COMPARE_NOT_IN) {
-        if (root.GetExpressionType() != operation || target != d::LogicalType::BOOLEAN)
-            throw std::invalid_argument("native IN binding changed operator or result type");
-        const auto &children = root.Cast<d::BoundOperatorExpression>().GetChildren();
-        if (children.empty()) throw std::invalid_argument("native IN binding lost its operands");
-        target = children.front()->GetReturnType();
-    }
+    if (comparison && (root.GetExpressionType() != operation || target != d::LogicalType::BOOLEAN))
+        throw std::invalid_argument("native comparison binding changed operator or result type");
     size_t position = 0;
     d::ExpressionIterator::EnumerateChildren(root, [&](const d::Expression &child) {
+        if (comparison && position == 0) target = child.GetReturnType();
         const bool predicate = is_case && position % 2 == 0 && position + 1 < call.children.size();
         ++position;
         if (!child.GetReturnType().EqualsIncludingCollation(predicate ? d::LogicalType::BOOLEAN : target))
