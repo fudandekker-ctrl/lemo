@@ -285,6 +285,45 @@ void grouping_lp_ingress(d::Connection &connection) {
     test::query_outputs(invalid,{{"bad",wrong}});
     rejects([&]{build_readable_query(connection,invalid);},"not its grouping key");
 }
+void pg_values_division_binding(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    configure_native_query_dialect(connection, query);
+    NativeQueryInput input;
+    input.kind = NativeQueryInputKind::Values;
+    input.alias = "v";
+    input.schema = {{1, "n", {LogicalTypeId::Double}, true}};
+    NativeQueryBlock block;
+    block.inputs = {input};
+    block.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}};
+    block.join_root = 1;
+    block.projections = {{"n", bind_column(1, "v", input.schema, "n")}};
+    block.output_schema = input.schema;
+    query.native_blocks = {block};
+    auto build = [&](LogicalTypeId hint) {
+        BoundExpression divide{ExpressionKind::Divide, {hint}, true};
+        divide.children = {integer_control(3), integer_control(2)};
+        query.native_blocks[0].inputs[0].rows = {{std::make_shared<const BoundExpression>(std::move(divide))}};
+        return build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+    };
+    // A cast to the final column type must not mask a stale operator signature.
+    rejects([&] { build(LogicalTypeId::Integer); }, "bound DOUBLE");
+    const auto plan = build(LogicalTypeId::Double);
+    const auto project = planning_cast<const c::Project>(plan);
+    ASSERT_TRUE(project);
+    const auto alias = planning_cast<const c::SubqueryAlias>(project->child());
+    ASSERT_TRUE(alias);
+    const auto table = planning_cast<const c::ResolvedInlineTable>(alias->child());
+    ASSERT_TRUE(table);
+    const auto bound = planning_cast<const c::Divide>(table->rows().at(0).at(0));
+    ASSERT_TRUE(bound && bound->binding_matches_input());
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    EXPECT_EQ(compiler.evaluate_constant(bound), d::Value::DOUBLE(1.5));
+}
+
 void values_lp_ingress(d::Connection &connection) {
     NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";
@@ -10580,6 +10619,7 @@ void register_ingress_cases() {
     register_ingress("type_pg_conditional_binding", run_on_owner<pg_conditional_binding>);
     register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
+    register_ingress("type_pg_values_division_binding", run_on_owner<pg_values_division_binding>);
     register_ingress("type_pg_comparison_binding", run_on_owner<pg_comparison_binding>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);
     register_ingress("type_duckdb_set_common_types", run_on_owner<duckdb_set_common_types>);

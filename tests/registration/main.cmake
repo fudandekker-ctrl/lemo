@@ -294,6 +294,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_types PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_values_protocol --subcases
+      values_division_binding values_division_parameters
       integer_division_result_oid prepared_numeric_reuse describe_generic_and_custom_plan native_values_plan
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_protocol PROPERTIES TIMEOUT 120)

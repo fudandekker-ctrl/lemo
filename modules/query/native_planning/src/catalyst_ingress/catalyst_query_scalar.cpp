@@ -370,9 +370,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         }
         if (offset_descriptor(value)) return column_offset(value,visible);
         auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
-        // Ordinary VALUES cells keep PG operator signatures until their
-        // column cast. Observed PG expressions are checked after binding.
-        if (value->kind == ExpressionKind::Divide && !in_values_cell_ && query_ &&
+        if (value->kind == ExpressionKind::Divide && query_ &&
                 query_->dialect == NativeQueryDialect::Postgres174V1)
             return bind_native_numeric_division(connection_, left, right);
         if (value->kind==ExpressionKind::Add && right->data_type()==d::LogicalType::DATE &&

@@ -2338,13 +2338,9 @@ def run_native_subqueries(*, args, client, db, file, literal, query, root):
                 assert not rows and len(errors) == 1 and errors[0]['C'] == '0A000' and (
                     'native optimizer attribute escapes its input scope' in errors[0]['M']), (statement, rows, errors)
         else:
-            reference = 'VALUES (3//2),(2) ORDER BY 1' if name == 'values_integer_division' else None
-            subquery_check(sql, reference)
+            subquery_check(sql)
             if name == 'values_integer_division':
-                # The cell retains PG integer division. The outer projection
-                # binds independently, even within the same query block.
-                subquery_check('SELECT n,3/2 FROM (VALUES (3/2),(2)) v(n) ORDER BY n',
-                               'SELECT n,3/2 FROM (VALUES (3//2),(2)) v(n) ORDER BY n')
+                subquery_check('SELECT n,3/2 FROM (VALUES (3/2),(2)) v(n) ORDER BY n')
     if args.subcase in (None, 'prepared_correlated_scalar', 'prepared_correlated_scalar_one', 'prepared_correlated_scalar_two'):
         query('PREPARE native_subquery_cached(bigint) AS SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<=$1) FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
         for case_id, value in (
@@ -2456,7 +2452,8 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         'null_real', 'null_double', 'null_boolean', 'null_text',
         'null_bytea', 'null_uuid', 'null_date', 'null_time',
         'null_timestamp', 'null_timestamptz', 'decimal_narrow_then_wide', 'decimal_wide_then_narrow',
-        'mixed_columns_common_types', 'aliased_columns_common_types', 'integer_division_result_oid', 'prepared_numeric_reuse',
+        'mixed_columns_common_types', 'aliased_columns_common_types', 'values_division_binding', 'values_division_parameters',
+        'integer_division_result_oid', 'prepared_numeric_reuse',
         'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal', 'exact_fraction_38',
         'conditional_result_binding',
         'division', 'implicit_cte', 'aggregate', 'window',
@@ -2743,6 +2740,43 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         )
         assert query('VALUES (1)') == [['1']]
         evidence.append({'sql': sql, 'rows': 0, 'sqlstate': state})
+    if args.subcase in (None, 'values_division_binding'):
+        _, types = native_values_check(
+            'VALUES (3/2, (3/2)+1, CAST(3/2 AS numeric(8,2)), 3::numeric(8,2)/2), '
+            '(-5/2, (NULL::integer/2)+1, NULL::numeric(8,2), NULL::numeric(8,2)/2) ORDER BY 1')
+        assert types == [(701, -1), (701, -1), (1700, (8 << 16) + 6), (701, -1)], types
+        _, types = native_values_check('VALUES (CASE WHEN FALSE THEN 1/0 ELSE 3/2 END, 3::real/2::real)')
+        assert types == [(701, -1), (700, -1)], types
+        _, types = native_values_check('VALUES ((SELECT 3)/2), (5/2) ORDER BY 1')
+        assert types == [(701, -1)], types
+        _, types = native_values_check('VALUES (NULLIF(3/2,1)), (NULLIF(2/2,1)) ORDER BY 1 NULLS LAST')
+        assert types == [(701, -1)], types
+        rows, errors, _, _ = client.query('VALUES (1/0)')
+        assert not rows and len(errors) == 1 and errors[0]['C'] == 'XX000', (rows, errors)
+        assert 'division by zero' in errors[0]['M'].lower(), errors
+        native_values_check('VALUES (3/2)')
+    if args.subcase in (None, 'values_division_parameters'):
+        statement = b'values_division\0'
+        sql = b'SELECT n FROM (VALUES ($1::integer/2)) AS v(n)'
+        client.socket.sendall(packet(b'P', statement + sql + b'\0' + struct.pack('!HI', 1, 23)) +
+                              packet(b'D', b'S' + statement) + packet(b'S'))
+        _, errors, description, _ = client.read_until(b'Z')
+        assert not errors and description, (sql, errors)
+        assert struct.unpack_from('!I', description, description.index(b'\0', 2) + 7)[0] == 701, description
+        try:
+            for mode in ('force_generic_plan', 'force_custom_plan'):
+                query('SET plan_cache_mode=' + mode)
+                for param, expected in ((b'3', '1.5'), (b'-5', '-2.5'), (None, None)):
+                    value = struct.pack('!i', -1) if param is None else struct.pack('!i', len(param)) + param
+                    bind = b'\0' + statement + struct.pack('!HH', 0, 1) + value + struct.pack('!H', 0)
+                    client.socket.sendall(packet(b'B', bind) + packet(b'D', b'P\0') +
+                                          packet(b'E', b'\0' + struct.pack('!I', 0)) + packet(b'S'))
+                    rows, errors, portal, _ = client.read_until(b'Z')
+                    assert not errors and portal == description, (mode, param, errors, description, portal)
+                    assert rows == [[expected]], (mode, param, rows)
+                    evidence.append({'sql': sql.decode(), 'mode': mode, 'rows': rows})
+        finally:
+            query('SET plan_cache_mode=auto')
     if args.subcase in (None, 'integer_division_result_oid'):
         _,types=native_values_check('SELECT n/2 AS quotient FROM (VALUES (1),(2)) v(n) ORDER BY 1')
         assert types[0][0]==701,types

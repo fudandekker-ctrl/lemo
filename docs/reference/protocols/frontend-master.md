@@ -275,7 +275,8 @@ C ABI 尾部新增布尔 `native_binder_values`；完整 scoped DAG 只要含任
 ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/typmod/coercion，
 再由生产计划核对声明 Schema，不使用另一套 common-type 推导。
 
-相关类型请求保留完整词法 root，只观察目标 VALUES 列：分析模板在 WHERE 放置
+普通 VALUES 用独立的单输入分析请求直接取得列类型。含 SubLink 或外引用时保留完整词法 root，
+通过列探针取得目标 VALUES 列类型。分析模板在 WHERE 放置
 `IS NULL(observer(column)) OR IS NOT NULL(observer(column))` 的恒真类型 probe，
 不添加结果列或改变输出宽度。该 probe 仅存在于 metadata 请求，不执行数据，也不把标量多行错误
 改成成功；缺失或无公开适配的观察结果明确拒绝。按观察的固定类型装配 PG coercion 后，
@@ -385,7 +386,8 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 普通无表 `SELECT 1` 保持 PG 本地分类，不因零来源分析能力改走业务执行。
 
 `lemo_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：
-先分析每个 VALUES input 的整袋共同类型，用合法 PG coercion 装配 coltypes/typmods/collations；
+先在同一次分析中取得每个 VALUES input 的列共同类型和单元格内的计算类型。
+按观察结果自底向上回填运算签名，再用 PG coercion 落实列边界和 coltypes/typmods/collations。
 再刷新派生 Var、CTE 和集合公共列，对当前 scope 的结构化表达式请求真实类型。
 观察结果用于按 PG API 重绑受影响运算符/函数、CASE 等表达式及 sort/group 元数据，
 最后落实公开结果的 OID/NUMERIC typmod 与声明边界。opaque 中间类型留在内核，
@@ -396,7 +398,9 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 
 Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
 不根据 PG nominal 类型给中间结果加提示 CAST。数值 `/` 按 DuckDB 重载返回 FLOAT 或 DOUBLE。
-普通 VALUES 只固定列签名，未单独观察的单元格内仍保留 PG 整数除法。单元格内的 SELECT 和外层投影按各自作用域绑定。
+普通 VALUES、单元格内的 SELECT 和外层投影按各自作用域使用相同的除法重载。
+例如 `VALUES (3/2),(2)` 的列为 DOUBLE，第一行是 `1.5`。除零沿用当前会话的执行策略。
+PG 17.4 的 `transformValuesClause` 已经插入的列转换仍保留。
 TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的 CAST 也仍保留。
 旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
 Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。

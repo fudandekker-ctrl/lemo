@@ -28,7 +28,7 @@ PG 的 CASE、COALESCE、LEAST 和 GREATEST 出现不同类型的结果分支或
 
 [PG 导出](../../modules/frontend/postgres/src/pg/plan_adapter.c)按 Binder 逐表达式返回的 HUGEINT 装配无固定精度的 NUMERIC 计算描述。算术不再根据操作数是否直接调用 SUM 决定类型，LP 对 PG 的 CASE 也不依据窗口分支放行 BIGINT 声明。公开转换按[类型合同](../design/types.md)核对 PG 17.4 `pg_proc.dat` 登记的整数 SUM 重载及输出位置。源自该转换的派生列声明只供 PG 描述使用，外层计算保留 DuckDB 2.0.0 `sum.cpp` 的实际返回类型。受检转换的越界语义参见 DuckDB `test/sql/aggregate/aggregates/test_sum.test`。
 
-PG 已观察表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。普通 [VALUES 单元格](protocols/frontend-master.md)沿用原有运算符签名，子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
+PG 表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。[VALUES 单元格](protocols/frontend-master.md#原生-values-与-pg-类型交接)内的运算在列转换前按同一规则绑定，整数 `3/2` 返回 DOUBLE 值 `1.5`。子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
 
 [绑定单测](../../modules/query/native_planning/tests/analysis_contract_test.cpp) 对照完整绑定和原生表达式恢复，[Task 集成用例](../../modules/engine/duckdb/tests/unary_arithmetic_test.cpp) 对照 DuckDB SQL、局部绑定和 Catalyst 到 Native Task 的类型、值及 NULL。[PG 用例](../../scripts/pg_resident_additional_read_cases.py) `pg_resident_decimal / observed_projection_typmod` 核对编译输出、Statement/Portal 描述及多次绑定的实际结果。`numeric_projection_binding` 对照 DuckDB SQL 核验局部投影和 DISTINCT 查询的返回值、OID 和 typmod。
 
