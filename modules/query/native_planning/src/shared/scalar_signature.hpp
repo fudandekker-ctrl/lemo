@@ -7,6 +7,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include "lemo/common/expression.hpp"
 #include <vector>
 
 namespace duckdb { class Connection; }
@@ -149,6 +151,26 @@ struct ScalarSignature {
         return native_result();
     }
 };
+
+// Native providers check native_result(). The parsed query and Catalyst
+// ingress apply the same public result conversion outside the kernel.
+inline constexpr ScalarSignature text_length_signature{{ScalarParameter::PlainText}, ScalarResult::BigIntAsInteger};
+inline constexpr ScalarSignature blob_length_signature{{ScalarParameter::PlainBlob}, ScalarResult::BigIntAsInteger};
+inline constexpr ScalarSignature ascii_signature{{ScalarParameter::PlainText}, ScalarResult::PlainInteger};
+
+struct TextMeasure {
+    const char *native_name;
+    const ScalarSignature &signature;
+};
+
+inline TextMeasure text_measure(const ScalarContract &contract, bool blob) {
+    const std::string_view name(contract.name);
+    if (!blob) return {contract.native_name, name == "ascii" ? ascii_signature : text_length_signature};
+    // bytea length counts bytes. DuckDB length and strlen take text.
+    if (name == "length" || name == "octet_length") return {"octet_length", blob_length_signature};
+    if (name == "bit_length") return {contract.native_name, blob_length_signature};
+    throw std::invalid_argument("text length requires VARCHAR or an admitted BLOB overload");
+}
 
 inline constexpr ScalarSignature position_signature{
     {ScalarParameter::PlainText, ScalarParameter::PlainText}, ScalarResult::BigIntAsInteger};

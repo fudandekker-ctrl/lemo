@@ -1,9 +1,11 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
+#include "../shared/native_query_expression.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/function/scalar/operator_functions.hpp>
 #include <duckdb/function/function_binder.hpp>
+#include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -479,13 +481,14 @@ c::EvalMode native_division_mode(d::Connection &connection) {
     return binding_policy(connection).spark_legacy_division() ? c::EvalMode::Legacy : c::EvalMode::Ansi;
 }
 namespace {
-enum class DivisionInputs { Prepared, Infer };
+enum class BinaryInputs { Prepared, Sql };
 c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connection &connection,
-    const c::PlanningBorrow<const c::BinaryArithmetic> &expression, DivisionInputs division_inputs) {
+    const c::PlanningBorrow<const c::BinaryArithmetic> &expression, BinaryInputs inputs) {
     auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
-    const bool infer_division = expression->kind() == c::BinaryArithmeticKind::Divide &&
-        division_inputs == DivisionInputs::Infer;
+    const bool sql = inputs == BinaryInputs::Sql;
+    const bool pg = sql && binding_dialect(connection) == SqlDialect::Postgres;
+    const bool infer_division = expression->kind() == c::BinaryArithmeticKind::Divide && pg;
     const bool bitwise = c::is_bitwise_arithmetic(expression->kind());
     if (bitwise && expression->eval_mode() != c::EvalMode::Legacy)
         throw std::invalid_argument("binary bitwise arithmetic requires its fixed LEGACY mode");
@@ -528,7 +531,6 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connectio
     std::vector<std::optional<d::Value>> literals;
     for (size_t i = 0; i < 2; ++i) {
         const auto &child = expression->children()[i];
-        original_types.emplace_back(child->data_type(), child->type_annotations());
         const auto *constant = dynamic_cast<const c::Literal *>(child.operator->());
         literals.push_back(constant && !bitwise ? std::optional<d::Value>(constant->value()) : std::nullopt);
         if (!infer_division && !expression->input_type().accepts_type(child->data_type()))
@@ -540,8 +542,15 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connectio
             throw std::invalid_argument("binary bitwise arithmetic requires qualified signed integer inputs");
         // Bitwise operations retain the operand width, including typed
         // literals. Their overload choice never depends on literal values.
-        if (constant && !bitwise) probes.push_back(d::make_uniq<d::BoundConstantExpression>(constant->value()));
-        else probes.push_back(d::make_uniq<d::BoundReferenceExpression>(child->data_type(), i));
+        if (!constant || bitwise) {
+            probes.push_back(d::make_uniq<d::BoundReferenceExpression>(child->data_type(), i));
+        } else if (pg && child->data_type().IsIntegral() && !constant->value().IsNull()) {
+            // Use the same literal class as the parsed projection. A typed
+            // BIGINT containing 7 must not select a narrower overload.
+            probes.push_back(native_query_detail::bind_literal(connection, constant->value()));
+        } else {
+            probes.push_back(d::make_uniq<d::BoundConstantExpression>(constant->value()));
+        }
         probe_snapshots.push_back(snapshot_native_expression(connection, *probes.back()));
     }
     auto selected = resolve_binary(connection, expression->kind(), std::move(probes));
@@ -564,8 +573,30 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connectio
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     std::vector<c::AnnotatedType> arguments;
     for (size_t i = 0; i < 2; ++i) {
-        const auto target = function.GetChildren()[i]->GetReturnType();
-        if (!children[i]->data_type().EqualsIncludingCollation(target)) children[i] = compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, children[i], target));
+        const auto &argument = *function.GetChildren()[i];
+        const auto &target = argument.GetReturnType();
+        const c::AnnotatedType source(children[i]->data_type(), children[i]->type_annotations());
+        const bool convert = !source.native_type.EqualsIncludingCollation(target);
+        // Preserve the original probe for restore. Match the Catalyst tree
+        // against the exact prepared literal so later folding cannot erase
+        // the proof of an implicit conversion. Never fold a user Cast here.
+        if (convert && sql && literals[i] && !source.annotations && argument.IsFoldable() &&
+                source.native_type.IsIntegral() && target.IsIntegral() &&
+                !source.native_type.HasAlias() && !source.native_type.HasExtensionInfo() &&
+                !target.HasAlias() && !target.HasExtensionInfo()) {
+            d::Value value;
+            connection.context->RunFunctionInTransaction([&] {
+                value = d::ExpressionExecutor::EvaluateScalar(*connection.context, argument);
+            });
+            if (!value.type().EqualsIncludingCollation(target))
+                throw std::invalid_argument("native integral literal conversion changed its bound type");
+            children[i] = c::NodeFactory<c::Literal>::make(access, value);
+            original_types.emplace_back(target);
+            literals[i] = std::move(value);
+        } else {
+            original_types.push_back(source);
+            if (convert) children[i] = compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, children[i], target));
+        }
         arguments.emplace_back(children[i]->data_type(), children[i]->type_annotations());
     }
     normalize_binary(*native, arguments);
@@ -582,14 +613,12 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connectio
 
 c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
     const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
-    return bind_binary_arithmetic(connection, expression, DivisionInputs::Prepared);
+    return bind_binary_arithmetic(connection, expression, BinaryInputs::Prepared);
 }
 
-c::PlanningBorrow<const c::BinaryArithmetic> bind_native_numeric_division(d::Connection &connection,
-        c::Expression::Ptr left, c::Expression::Ptr right) {
-    auto access = execution::CurrentAccess::get();
-    auto divide = c::NodeFactory<c::Divide>::make(access, std::move(left), std::move(right), native_division_mode(connection));
-    return bind_binary_arithmetic(connection, divide, DivisionInputs::Infer);
+c::PlanningBorrow<const c::BinaryArithmetic> bind_native_sql_arithmetic(d::Connection &connection,
+        const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
+    return bind_binary_arithmetic(connection, expression, BinaryInputs::Sql);
 }
 
 DivisionPolicy native_division_guard(const c::BinaryArithmetic &expression) {

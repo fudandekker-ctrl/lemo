@@ -17,6 +17,7 @@ std::optional<d::vector<d::unique_ptr<d::Expression>>> bind_analysis_projection(
 
 d::vector<d::unique_ptr<d::Expression>> bind_analysis_projection(d::Connection &, const NativeAnalysisRequest &);
 
+d::unique_ptr<d::Expression> bind_literal(d::Connection &, const d::Value &);
 d::LogicalType bind_literal_type(d::Connection &, const d::Value &);
 
 // Bind the common operand type of a conditional, comparison or IN list using

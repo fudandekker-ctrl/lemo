@@ -154,19 +154,19 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
         // explicit INTEGER precision even for rounding to a whole number.
         if(function_name=="round_even")
             args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
+        if (contract.family == ScalarFamily::TextMeasure) {
+            const auto measure = binding_detail::text_measure(contract, blob_argument);
+            auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));
+            if (measure.signature.native_result() != measure.signature.exposed_result())
+                return d::make_uniq<d::CastExpression>(measure.signature.exposed_result(), std::move(result));
+            return result;
+        }
         // Native case conversion uses DuckDB Unicode semantics; the legacy
         // contract's translate name belongs to its ASCII compatibility adapter.
         auto name=contract.family==ScalarFamily::TextCase?function_name:contract.native_name;
-        // PG length(bytea) and octet_length(bytea) count bytes. DuckDB's
-        // length has no BLOB overload; use the same native kernel as Length.
-        if(contract.family==ScalarFamily::TextMeasure && blob_argument &&
-                (function_name=="length" || function_name=="octet_length"))name="octet_length";
         auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
-        // PG text aliases expose INTEGER even when the native kernel returns BIGINT.
-        if (function_name == "strpos")
+        if (contract.family == ScalarFamily::TextPosition)
             return d::make_uniq<d::CastExpression>(binding_detail::position_signature.exposed_result(), std::move(result));
-        if (contract.family == ScalarFamily::TextMeasure || contract.family == ScalarFamily::TextPosition)
-            return d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER, std::move(result));
         return result;
     }
     if(kind==E::And || kind==E::Or)

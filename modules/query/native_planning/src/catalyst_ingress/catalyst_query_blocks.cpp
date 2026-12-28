@@ -810,7 +810,7 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
             require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
             const auto &descriptor=key.expression;
             const auto expression=scalar(descriptor,input);
-            const bool arithmetic=offset_descriptor(descriptor) && bool(access.cast<const c::BinaryArithmetic>(expression));
+            const bool arithmetic = c::is_bound_bigint_column_offset(*expression);
             c::Expression::Ptr ordering;
             // PG expands a sort target/alias back to its bound expression.
             // Match its actual definition, never its label or ordinal. As in
@@ -847,7 +847,11 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
                         const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):c::AttributePtr{};
                         if(reference && reference->semantic_equals(*value->left())) { selected=output[i];break; }
                     }
-                    ordering=selected?column_offset(descriptor,input,selected):expression;
+                    // Rebase only the attribute. The literal and native definition
+                    // already belong to the bound key, including its original probes.
+                    ordering = selected ? value->with_new_children({selected, value->right()}) : expression;
+                    require(c::is_bound_bigint_column_offset(*ordering),
+                        "Catalyst ingress ORDER BY changed its bound column offset");
                     missing|=!selected;
                 } else { ordering=expression;missing=true; }
             }

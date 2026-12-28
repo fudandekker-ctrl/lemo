@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 
+namespace lemo { class CatalystExpressionCompiler; }
 namespace lemo::catalyst { enum class NativeFrameDirection; }
 
 namespace lemo::catalyst_ingress_detail {
@@ -88,6 +89,9 @@ public:
     c::LogicalPlan::Ptr build(const NativeQuery &query);
 private:
     void consume_entries(size_t count);
+    NativeQueryDialect dialect() const {
+        return query_ ? query_->dialect : NativeQueryDialect::Unspecified;
+    }
     c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
     c::LogicalPlan::Ptr materialized_input(const NativeQuery &,uint32_t);
     c::LogicalPlan::Ptr wrap_ctes(c::LogicalPlan::Ptr);
@@ -111,9 +115,6 @@ private:
     c::LogicalPlan::Ptr recursive_set(const NativeQuery &,const NativeQueryBlock &);
     c::LogicalPlan::Ptr recursive_input(const NativeQueryInput &);
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
-    bool offset_descriptor(const Expression &value) const;
-    c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
-            c::AttributePtr replacement={});
     c::LogicalPlan::Ptr selection_terminal(const NativeQueryBlock &,execution::PlanningBorrow<const c::Project>);
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project);
     c::Expression::Ptr range_window_boundary(NativeWindowBoundary, const Expression &,
@@ -129,6 +130,10 @@ private:
     c::Expression::Ptr bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Children align_conditional_results(const BoundExpression &call, const c::Expression &owner,
         c::Expression::Children values, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr align_scalar_result(c::Expression::Ptr child, const c::AnnotatedType &target,
+        const CatalystExpressionCompiler &compiler);
+    c::Expression::Ptr implicit_integer(c::Expression::Ptr child, const c::LogicalPlan::Attributes &visible,
+        const char *message);
     c::Expression::Children align_scalar_results(c::Expression::Children children, const c::AnnotatedType &target,
         const c::LogicalPlan::Attributes &visible);
     struct OuterScope { Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };

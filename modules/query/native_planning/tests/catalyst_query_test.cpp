@@ -1102,6 +1102,16 @@ void arithmetic_terminal_order(d::Connection &connection) {
         check(sort && c::is_bound_bigint_column_offset(*sort->order().at(0)->child()) &&
             sort->order().at(0)->direction().is_ascending()==false && sort->order().at(0)->null_ordering().is_nulls_first() &&
             plan->output().size()==1,"logical sort retains checked expression and public schema");
+        const auto offset = planning_cast<const c::BinaryArithmetic>(sort->order().at(0)->child());
+        const auto delta = planning_cast<const c::Literal>(offset->right());
+        check(delta && delta->value() == d::Value::BIGINT(-1) &&
+            restore_native_binary_arithmetic(connection, *offset)->GetReturnType() == d::LogicalType::BIGINT,
+            "rebased and hidden sort offsets restore the selected native signature and signed constant");
+        if (!hidden) {
+            const auto selected = planning_cast<const c::AttributeReference>(offset->left());
+            check(selected && selected->expr_id() == sort->child()->output().at(0)->expr_id(),
+                "sort offset uses the projected key identity");
+        }
         if(int4) {
             auto invalid=std::make_shared<BoundExpression>(*arithmetic);
             auto literal=std::make_shared<BoundExpression>(*invalid->children[1]);
@@ -1317,6 +1327,8 @@ void typed_scalar_closure(d::Connection &connection) {
     for (auto kind : {ExpressionKind::Add,ExpressionKind::Subtract}) {
         auto input=query;test::query_outputs(input,{{"day",binary(kind,{LogicalTypeId::Date},day,int_day)}});
         check(admitted_scalar_query(connection,input)->resolved(),"DATE arithmetic uses the existing prepared day role");
+        test::query_outputs(input, {{"day", binary(kind, {LogicalTypeId::Date}, day, integer_expression(1))}});
+        rejects([&] { build_catalyst_query(connection, input); }, "requires a prepared day count");
     }
     auto literals=query;test::query_outputs(literals,{
         {"decimal",constant(ExpressionKind::DecimalLiteral,{LogicalTypeId::Decimal,2,1},"1.2")},
@@ -5473,6 +5485,11 @@ void chr_lp_ingress(d::Connection &connection) {
     const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(chr);
     check(compiled->GetReturnType()==d::LogicalType::VARCHAR,"dynamic CHR uses existing native compiler");
     auto wide=query;test::query_outputs(wide,{{"v",call({test::query_column(wide,1,"wide")})}});
+    auto small = test::scan_query_fixture("chr_unmarked", TableDefinition({}, {{1, "n", {LogicalTypeId::SmallInt}, true}}));
+    test::query_outputs(small, {{"v", call({test::query_column(small, 1, "n")})}});
+    const auto unmarked = planning_cast<const c::Chr>(value_of(admitted_scalar_query(connection, small)));
+    check(unmarked && unmarked->binding_matches_input() && unmarked->child()->data_type() == d::LogicalType::SMALLINT,
+        "unmarked CHR retains the original SMALLINT slot for native argument preparation");
     auto wide_reference=connection.Query("SELECT chr(n) FROM (VALUES(65::BIGINT)) t(n)");check(wide_reference->HasError(),"native typed BIGINT cannot implicitly narrow for CHR");
     rejects([&]{(void)admitted_scalar_query(connection,wide);},"chr");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(number(65),{LogicalTypeId::BigInt})})));},"chr");
@@ -8336,6 +8353,94 @@ void nested_outer_scope_ingress(d::Connection &connection) {
     scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
     check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
 }
+// DuckDB integer_literal_binding.test and ConstantExpression::FromValue.
+// Compare both operand domains before optimization and the restored value.
+void pg_arithmetic_binding(d::Connection &owner) {
+    using E = ExpressionKind;
+    using T = LogicalTypeId;
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.native_blocks.emplace_back();
+    d::Connection connection(*owner.context->db), recovered(*owner.context->db);
+    configure_native_query_dialect(connection, query);
+    freeze_native_binding_environment(connection);
+    adopt_native_binding_environment(recovered, capture_native_binding_environment(connection));
+    const auto build = [&](const BoundExpression &call) {
+        test::query_outputs(query, {{"result", std::make_shared<const BoundExpression>(call)}});
+        const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+        const auto project = planning_cast<const c::Project>(plan);
+        return planning_cast<const c::Alias>(project->project_list().at(0))->child();
+    };
+    const auto small = cast_expression(integer_expression(5), {T::SmallInt});
+    const auto wide = integer_expression(7);
+    const auto narrow = integer_control(7);
+    CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+    for (const auto kind : {E::Add, E::Subtract, E::Multiply, E::Scalar}) {
+        const std::string op = kind == E::Add ? "+" : kind == E::Subtract ? "-" : kind == E::Multiply ? "*" : "%";
+        for (const bool reversed : {false, true}) {
+            for (const bool typed : {false, true}) {
+                const std::string literal = typed ? "7::BIGINT" : "7";
+                const auto sql = "SELECT " + (reversed ? "5::SMALLINT" + op + literal : literal + op + "5::SMALLINT");
+                SCOPED_TRACE(sql);
+                const auto oracle = unoptimized_query_plan(connection, sql);
+                const auto &root = *oracle->Cast<d::LogicalProjection>().expressions.at(0);
+                const auto &arguments = root.Cast<d::BoundFunctionExpression>().GetChildren();
+                BoundExpression call{kind, {typed ? T::BigInt : T::SmallInt}, true};
+                if (kind == E::Scalar) call.name = "mod";
+                call.children = {typed ? wide : narrow, small};
+                if (reversed) std::swap(call.children[0], call.children[1]);
+                const auto result = planning_cast<const c::BinaryArithmetic>(build(call));
+                ASSERT_TRUE(result && result->binding_matches_input());
+                EXPECT_EQ(result->data_type(), root.GetReturnType());
+                EXPECT_EQ(result->left()->data_type(), arguments.at(0)->GetReturnType());
+                EXPECT_EQ(result->right()->data_type(), arguments.at(1)->GetReturnType());
+                const auto expected = connection.Query(sql);
+                ASSERT_FALSE(expected->HasError());
+                EXPECT_EQ(compiler.evaluate_constant(result), expected->Fetch()->GetValue(0, 0));
+                if (!typed) {
+                    const auto operand = reversed ? result->right() : result->left();
+                    const auto frozen = planning_cast<const c::Literal>(operand);
+                    ASSERT_TRUE(frozen && frozen->value() == d::Value::SMALLINT(7));
+                    const auto changed = planning_node<c::Literal>(d::Value::SMALLINT(8));
+                    auto children = c::Expression::Children{result->left(), result->right()};
+                    children[reversed ? 1 : 0] = changed;
+                    const auto stale = planning_cast<const c::BinaryArithmetic>(result->with_new_children(children));
+                    EXPECT_FALSE(stale->binding_matches_input());
+                }
+                call.type = {typed ? T::SmallInt : T::BigInt};
+                rejects([&] { (void)build(call); }, "scalar type disagrees with PG descriptor");
+            }
+        }
+    }
+    BoundExpression add{E::Add, {T::BigInt}, true};
+    add.children = {cast_expression(narrow, {T::BigInt}), small};
+    const auto explicit_cast = planning_cast<const c::Add>(build(add));
+    ASSERT_TRUE(explicit_cast && planning_cast<const c::Cast>(explicit_cast->left()));
+    EXPECT_EQ(compiler.evaluate_constant(explicit_cast), d::Value::BIGINT(12));
+
+    // A typed BIGINT cannot borrow an integer literal's narrowing privilege.
+    // Reject it before evaluating either the function or its argument.
+    BoundExpression chr{E::Scalar, {T::Varchar}, true};
+    chr.name = "chr";
+    chr.children = {wide};
+    rejects([&] { (void)build(chr); }, "cannot bind INTEGER");
+    chr.children = {cast_expression(wide, {T::Integer})};
+    EXPECT_EQ(compiler.evaluate_constant(build(chr)), d::Value(std::string(1, char(7))));
+    chr.children = {small};
+    const auto character = planning_cast<const c::Chr>(build(chr));
+    ASSERT_TRUE(character && planning_cast<const c::Cast>(character->child()));
+    EXPECT_EQ(character->child()->data_type(), d::LogicalType::INTEGER);
+
+    BoundExpression trunc{E::Scalar, {T::BigInt}, true};
+    trunc.name = "trunc";
+    trunc.children = {wide, wide};
+    rejects([&] { (void)build(trunc); }, "no native implicit INTEGER binding");
+    trunc.children = {wide, narrow};
+    EXPECT_EQ(compiler.evaluate_constant(build(trunc)), d::Value::BIGINT(7));
+}
+
 void pg_conditional_binding(d::Connection &owner) {
     d::Connection connection(*owner.context->db);
     NativeQuery query;
@@ -10616,6 +10721,7 @@ void register_scalar_contract_cases() {
 void register_ingress_cases() {
     register_scalar_contract_cases();
     register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
+    register_ingress("type_pg_arithmetic_binding", run_on_owner<pg_arithmetic_binding>);
     register_ingress("type_pg_conditional_binding", run_on_owner<pg_conditional_binding>);
     register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);

@@ -18,10 +18,11 @@ std::optional<std::vector<catalyst::AnnotatedType>> native_binary_arithmetic_inp
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> probes);
 execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_binary_arithmetic(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::BinaryArithmetic> &);
-// SQL / over resolved numeric operands. DuckDB selects the input casts and
-// result width. The prepared Catalyst API above still requires equal widths.
-execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_numeric_division(
-    duckdb::Connection &, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right);
+// Bind query arithmetic from the original operands, retaining the PG
+// declaration of typed literals. The prepared Catalyst entry above retains
+// explicit Cast nodes and equal-width division.
+execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_sql_arithmetic(
+    duckdb::Connection &, const execution::PlanningBorrow<const catalyst::BinaryArithmetic> &);
 // Restores the operation over value slots [left,right], including its TRY
 // boundary when selected. Compile actual operands outside that boundary.
 duckdb::unique_ptr<duckdb::Expression> restore_native_binary_arithmetic(

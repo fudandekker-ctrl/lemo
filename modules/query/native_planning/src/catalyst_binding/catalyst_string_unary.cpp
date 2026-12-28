@@ -28,21 +28,19 @@ constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
     {c::StringUnaryKind::Chr, "CHR", 1, 1},
 };
 using Kind = c::StringUnaryKind;
-constexpr ScalarSignature text_size{{P::PlainText}, R::PlainBigInt};
-constexpr ScalarSignature blob_size{{P::PlainBlob}, R::PlainBigInt};
-constexpr FixedScalar octets{"octet_length", {d::OctetLengthFun::GetFunctions, blob_size, strict_infallible}};
+constexpr FixedScalar octets{"octet_length", {d::OctetLengthFun::GetFunctions, blob_length_signature, strict_infallible}};
 constexpr udf::PhysicalUdf<Kind, FixedScalar> string_physical[] = {
-    {Kind::Length, {"length", {d::LengthFun::GetFunctions, text_size, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {"length", {d::LengthFun::GetFunctions, text_length_signature, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::Length; })}},
-    {Kind::Length, {"char_length", {d::LengthFun::GetFunctions, text_size, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {"char_length", {d::LengthFun::GetFunctions, text_length_signature, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::CharLength; })}},
     {Kind::Length, octets, {udf::Domain::Binary}},
     {Kind::OctetLength, octets},
-    {Kind::OctetLength, {"strlen", {single_function_family<d::StrlenFun::GetFunction>, text_size, strict_infallible}},
+    {Kind::OctetLength, {"strlen", {single_function_family<d::StrlenFun::GetFunction>, text_length_signature, strict_infallible}},
         {udf::Domain::Text}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, text_size, strict_infallible}}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, blob_size, strict_infallible}}, {udf::Domain::Binary}},
-    {Kind::Ascii, {"ascii", {single_function_family<d::ASCIIFun::GetFunction>, {{P::PlainText}, R::PlainInteger}, strict_infallible}}},
+    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, text_length_signature, strict_infallible}}},
+    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, blob_length_signature, strict_infallible}}, {udf::Domain::Binary}},
+    {Kind::Ascii, {"ascii", {single_function_family<d::ASCIIFun::GetFunction>, ascii_signature, strict_infallible}}},
     {Kind::Chr, {"chr", {single_function_family<d::ChrFun::GetFunction>, {{P::PlainInteger}, R::PlainText}, strict_fallible}}},
 };
 static_assert(udf::complete(string_logical, string_physical));

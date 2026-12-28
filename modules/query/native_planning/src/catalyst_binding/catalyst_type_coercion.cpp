@@ -4,6 +4,7 @@
 #include "lemo/native_planning/catalyst_conversion_failure.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/duckdb/semantic.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/common/error_data.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
@@ -315,7 +316,11 @@ bool can_implicitly_cast_native_operand(d::Connection &connection,const c::Expre
         const d::LogicalType &target) {
     require_qualified(c::AnnotatedType(expression->data_type(),expression->type_annotations()));
     require_qualified(c::AnnotatedType(target));
-    const auto source=conditional_binding_type(connection,expression);
+    const auto *literal = dynamic_cast<const c::Literal *>(expression.operator->());
+    const auto source = literal && literal->data_type().IsIntegral() && !literal->value().IsNull() &&
+            binding_dialect(connection) == SqlDialect::Postgres
+        ? native_query_detail::bind_literal_type(connection, literal->value())
+        : conditional_binding_type(connection, expression);
     bool accepted=false;
     connection.context->RunFunctionInTransaction([&] {
         accepted=d::CastFunctionSet::ImplicitCastCost(*connection.context,source,target)>=0;

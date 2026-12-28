@@ -178,13 +178,21 @@ d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, Pa
 }
 } // namespace
 
-d::LogicalType native_query_detail::bind_literal_type(d::Connection &connection, const d::Value &value) {
+d::unique_ptr<d::Expression> native_query_detail::bind_literal(d::Connection &connection, const d::Value &value) {
     // FromValue can introduce a Cast to preserve a declaration such as 7::BIGINT.
     // Only a literal that survives binding may participate as a literal type.
+    auto parsed = d::ConstantExpression::FromValue(value);
+    // LiteralOrCast has already proved an exact round trip in this case.
+    if (value.type().IsIntegral() && !value.IsNull() && parsed->GetExpressionClass() == d::ConstantExpression::TYPE)
+        return d::make_uniq<d::BoundConstantExpression>(value);
     ParsedScalarBatch batch;
-    batch.roots.push_back({0, d::ConstantExpression::FromValue(value)});
-    const auto bound = bind_batch(connection, std::move(batch));
-    return d::ExpressionBinder::GetExpressionReturnType(*bound.front());
+    batch.roots.push_back({0, std::move(parsed)});
+    auto bound = bind_batch(connection, std::move(batch));
+    return std::move(bound.front());
+}
+
+d::LogicalType native_query_detail::bind_literal_type(d::Connection &connection, const d::Value &value) {
+    return d::ExpressionBinder::GetExpressionReturnType(*bind_literal(connection, value));
 }
 
 duckdb::LogicalType native_query_detail::bind_common_operand_type(d::Connection &connection, const BoundExpression &call,
