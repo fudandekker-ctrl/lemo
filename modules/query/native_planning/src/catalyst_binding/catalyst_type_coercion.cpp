@@ -296,17 +296,17 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
 }
-c::AnnotatedType bind_pg_conditional_type(d::Connection &connection, const BoundExpression &call,
+c::AnnotatedType bind_pg_common_operand_type(d::Connection &connection, const BoundExpression &call,
         const c::Expression::Children &values) {
     d::vector<d::unique_ptr<d::Expression>> probes;
     for (const auto &value : values) {
         const auto &type = value->data_type();
         require_qualified(c::AnnotatedType(type, value->type_annotations()));
         if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
-            throw c::UnsupportedAnalysisPath("native conditional collation requires qualified provider");
+            throw c::UnsupportedAnalysisPath("native common operand collation requires qualified provider");
         probes.push_back(coercion_binding_probe(connection, value));
     }
-    const c::AnnotatedType target(native_query_detail::bind_conditional(connection, call, probes));
+    const c::AnnotatedType target(native_query_detail::bind_common_operand_type(connection, call, probes));
     require_qualified(target);
     return target;
 }

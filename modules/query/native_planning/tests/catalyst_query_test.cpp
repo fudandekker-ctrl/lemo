@@ -86,6 +86,9 @@
 #include <duckdb.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <iostream>
 #include <duckdb/main/settings.hpp>
@@ -7123,6 +7126,74 @@ void repeat_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({LogicalTypeId::Blob}),integer_expression(1)})));},"plain VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),cast_expression(integer_expression(1),{LogicalTypeId::Double})})));},"integral count");
 }
+void pg_in_list_binding(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.native_blocks.emplace_back();
+    configure_native_query_dialect(connection, query);
+    using E = ExpressionKind;
+    using T = LogicalTypeId;
+    for (bool negate : {false, true}) {
+        SCOPED_TRACE(negate);
+        const auto build = [&](std::vector<Expression> inputs) {
+            BoundExpression call{E::Scalar, {T::Boolean}, true};
+            call.name = negate ? "not_in" : "in";
+            call.children = std::move(inputs);
+            test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(std::move(call))}});
+            const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+            const auto project = planning_cast<const c::Project>(plan);
+            return planning_cast<const c::Alias>(project->project_list()[0])->child();
+        };
+        const auto verify = [&](std::vector<Expression> inputs, std::string lhs, std::string rhs) {
+            const auto sql = "SELECT " + lhs + (negate ? " NOT IN (" : " IN (") + rhs + ")";
+            SCOPED_TRACE(sql);
+            // Compare the actual operator inputs before SQL constant folding.
+            auto statements = connection.ExtractStatements(sql);
+            d::unique_ptr<d::LogicalOperator> oracle;
+            connection.context->RunFunctionInTransaction([&] {
+                d::Planner planner(*connection.context);
+                planner.CreatePlan(std::move(statements.at(0)));
+                oracle = std::move(planner.plan);
+            });
+            const auto &projection = oracle->Cast<d::LogicalProjection>();
+            // DuckDB's SQL parser spells NOT IN as NOT(IN(...)).
+            const auto &root = projection.expressions.at(0)->Cast<d::BoundOperatorExpression>();
+            if (negate) ASSERT_TRUE(root.GetExpressionType() == d::ExpressionType::OPERATOR_NOT);
+            const auto &op = negate ? root.GetChildren().at(0)->Cast<d::BoundOperatorExpression>() : root;
+            ASSERT_TRUE(op.GetExpressionType() == d::ExpressionType::COMPARE_IN);
+            const auto result = build(std::move(inputs));
+            if (negate) ASSERT_TRUE(planning_cast<const c::Not>(result));
+            const auto core = negate ? planning_cast<const c::Not>(result)->child() : result;
+            const auto in = planning_cast<const c::In>(core);
+            ASSERT_TRUE(in && in->binding_matches_input());
+            ASSERT_EQ(in->children().size(), op.GetChildren().size());
+            for (size_t i = 0; i < in->children().size(); ++i)
+                EXPECT_EQ(in->children()[i]->data_type().ToString(), op.GetChildren()[i]->GetReturnType().ToString());
+            const auto actual = CatalystExpressionCompiler(connection, c::AttributeSeq({})).evaluate_constant(result);
+            auto reference = connection.Query(sql);
+            ASSERT_FALSE(reference->HasError());
+            const auto expected = reference->Fetch()->GetValue(0, 0);
+            EXPECT_TRUE(actual.type() == d::LogicalType::BOOLEAN);
+            EXPECT_EQ(actual.IsNull(), expected.IsNull());
+            if (!expected.IsNull()) EXPECT_TRUE(actual == expected);
+        };
+        const auto small = cast_expression(integer_expression(8), {T::SmallInt});
+        const auto missing = null_expression({T::SmallInt});
+        verify({integer_expression(7), small, missing}, "7::BIGINT", "8::SMALLINT, NULL::SMALLINT");
+        verify({small, integer_expression(8), integer_expression(8)}, "8::SMALLINT", "8::BIGINT, 8::BIGINT");
+        verify({decimal_expression("1.25"), decimal_expression("1.250"), decimal_expression("1234.5")},
+               "1.25", "1.250, 1234.5");
+        const auto text = std::make_shared<const BoundExpression>(BoundExpression{
+            E::TextLiteral, {T::Varchar}, false, 0, 0, {}, "bad"});
+        const auto bad = cast_expression(text, {T::BigInt});
+        for (const auto &lhs : {integer_expression(7), null_expression({T::BigInt})})
+            rejects([&] { build({lhs, integer_expression(7), bad}); }, "total deterministic candidates");
+    }
+}
+
 void in_list_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false};literal.name=value;
@@ -10338,6 +10409,7 @@ void register_ingress_cases() {
     register_ingress("type_ordered_quantified_lp_ingress", run_on_owner<ordered_quantified_lp_ingress>);
     register_ingress("type_total_leaf_quantified_lp_ingress", run_on_owner<total_leaf_quantified_lp_ingress>);
     register_ingress("type_conditional_result_types", run_on_owner<conditional_result_types>);
+    register_ingress("type_pg_in_list_binding", run_on_owner<pg_in_list_binding>);
     register_ingress("type_in_list_lp_ingress", run_on_owner<in_list_lp_ingress>);
     register_ingress("type_repeat_lp_ingress", run_on_owner<repeat_lp_ingress>);
     register_ingress("type_instr_lp_ingress", run_on_owner<instr_lp_ingress>);

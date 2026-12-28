@@ -20,6 +20,19 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
                 "FROM business.native_values"
             )
             assert Counter(map(tuple, query(sql))) == native_expected(sql), sql
+        for case_id, operator in (('decimal_list_in', 'IN'), ('decimal_list_not_in', 'NOT IN')):
+            if not selected(case_id, 'constant_in_and_not_in'):
+                continue
+            # 10 matches, 11 must not match 11.001, and the NULL probe stays unknown.
+            sql = (
+                f"SELECT amount, amount::NUMERIC(8,2) {operator} "
+                "(10.0::NUMERIC(3,1), 11.001::NUMERIC(5,3)) FROM business.native_values"
+            )
+            rows = Counter(map(tuple, query(sql)))
+            assert rows == native_expected(sql), (sql, rows)
+            assert rows[('10', 't' if operator == 'IN' else 'f')] == 1, rows
+            assert rows[('11', 'f' if operator == 'IN' else 't')] == 1, rows
+            assert rows[(None, None)] == 1, rows
         for case_id, probe in (('overflowing_candidate', 'amount'), ('overflowing_candidate_null_probe', 'NULL::BIGINT')):
             if not selected(case_id, 'constant_in_and_not_in'):
                 continue

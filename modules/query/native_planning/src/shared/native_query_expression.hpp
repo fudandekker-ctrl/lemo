@@ -17,10 +17,11 @@ std::optional<d::vector<d::unique_ptr<d::Expression>>> bind_analysis_projection(
 
 d::vector<d::unique_ptr<d::Expression>> bind_analysis_projection(d::Connection &, const NativeAnalysisRequest &);
 
-// A conditional only needs the binding classes of its already planned operands.
-d::unique_ptr<d::ParsedExpression> conditional_call(const BoundExpression &,
+// Bind the common operand type of a conditional or an IN list using
+// the binding classes of already planned values.
+d::unique_ptr<d::ParsedExpression> common_operand_call(const BoundExpression &,
     d::vector<d::unique_ptr<d::ParsedExpression>> arguments);
-d::LogicalType bind_conditional(d::Connection &, const BoundExpression &,
+d::LogicalType bind_common_operand_type(d::Connection &, const BoundExpression &,
     const d::vector<d::unique_ptr<d::Expression>> &values);
 void check_extremum_builtin(d::Connection &, const BoundExpression &);
 

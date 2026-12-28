@@ -12,7 +12,7 @@
 #include <duckdb/main/connection.hpp>
 namespace lemo {
 struct BoundExpression;
-catalyst::AnnotatedType bind_pg_conditional_type(duckdb::Connection &, const BoundExpression &,
+catalyst::AnnotatedType bind_pg_common_operand_type(duckdb::Connection &, const BoundExpression &,
     const catalyst::Expression::Children &);
 // Shared type-only queries used by bound ingress and the existing coercion callbacks.
 std::optional<catalyst::AnnotatedType> find_native_conditional_common_type(duckdb::Connection &,

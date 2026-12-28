@@ -590,7 +590,8 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars_text PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_membership --subcases
-      computed_constant_in computed_constant_not_in overflowing_candidate overflowing_candidate_null_probe membership_and_distinct
+      computed_constant_in computed_constant_not_in decimal_list_in decimal_list_not_in
+      overflowing_candidate overflowing_candidate_null_probe membership_and_distinct
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars_membership PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_temporal --subcases

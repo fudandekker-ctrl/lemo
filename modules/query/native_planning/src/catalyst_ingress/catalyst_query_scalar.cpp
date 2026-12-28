@@ -274,7 +274,7 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
 c::Expression::Children Builder::align_conditional_results(const BoundExpression &call, const c::Expression &owner,
         c::Expression::Children values, const c::LogicalPlan::Attributes &visible) {
     if (query_ && query_->dialect == NativeQueryDialect::Postgres174V1) {
-        const auto target = bind_pg_conditional_type(connection_, call, values);
+        const auto target = bind_pg_common_operand_type(connection_, call, values);
         return align_scalar_results(std::move(values), target, visible);
     }
     const bool is_case = call.kind == ExpressionKind::Case;
@@ -800,7 +800,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(value->children.size()>=2 && value->children.size()<=10000,"Catalyst ingress IN list arity");
         c::Expression::Children children;
         for(const auto &child:value->children)children.push_back(scalar(child,visible));
-        const auto target=find_native_in_common_type(connection_,children);
+        const auto target = query_ && query_->dialect == NativeQueryDialect::Postgres174V1
+            ? std::optional<c::AnnotatedType>(bind_pg_common_operand_type(connection_, *value, children))
+            : find_native_in_common_type(connection_, children);
         require(target.has_value(),"Catalyst ingress IN operands have no native common type");
         children=align_scalar_results(std::move(children), *target, visible);
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));

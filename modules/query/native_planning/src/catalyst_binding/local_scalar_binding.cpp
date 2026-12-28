@@ -8,6 +8,7 @@
 #include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/parsed_expression_iterator.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -177,7 +178,7 @@ d::vector<d::unique_ptr<d::Expression>> bind_batch(d::Connection &connection, Pa
 }
 } // namespace
 
-duckdb::LogicalType native_query_detail::bind_conditional(d::Connection &connection, const BoundExpression &call,
+duckdb::LogicalType native_query_detail::bind_common_operand_type(d::Connection &connection, const BoundExpression &call,
         const d::vector<d::unique_ptr<d::Expression>> &values) {
     ParsedScalarBatch batch;
     const auto slot = [&](const d::LogicalType &type) {
@@ -199,22 +200,32 @@ duckdb::LogicalType native_query_detail::bind_conditional(d::Connection &connect
             arguments.push_back(slot(operand.GetReturnType()));
         }
     }
-    auto parsed = conditional_call(call, std::move(arguments));
+    auto parsed = common_operand_call(call, std::move(arguments));
     qualify_builtins(*parsed);
+    const auto operation = parsed->GetExpressionType();
+    const bool extremum = parsed->GetExpressionClass() == d::FunctionExpression::TYPE;
     batch.roots.push_back({0, std::move(parsed)});
-    const auto bound = bind_batch(connection, std::move(batch), call.kind == ExpressionKind::Scalar ? &call : nullptr);
+    const auto bound = bind_batch(connection, std::move(batch), extremum ? &call : nullptr);
     const auto &root = *bound.front();
-    // Publish a single Catalyst target only when DuckDB inserted conversions
-    // to that exact type for every value operand.
+    // IN returns BOOLEAN. Its comparison type is carried by the operands
+    // after DuckDB has applied the comparison-specific implicit casts.
+    auto target = root.GetReturnType();
+    if (operation == d::ExpressionType::COMPARE_IN || operation == d::ExpressionType::COMPARE_NOT_IN) {
+        if (root.GetExpressionType() != operation || target != d::LogicalType::BOOLEAN)
+            throw std::invalid_argument("native IN binding changed operator or result type");
+        const auto &children = root.Cast<d::BoundOperatorExpression>().GetChildren();
+        if (children.empty()) throw std::invalid_argument("native IN binding lost its operands");
+        target = children.front()->GetReturnType();
+    }
     size_t position = 0;
     d::ExpressionIterator::EnumerateChildren(root, [&](const d::Expression &child) {
         const bool predicate = is_case && position % 2 == 0 && position + 1 < call.children.size();
         ++position;
-        if (!child.GetReturnType().EqualsIncludingCollation(predicate ? d::LogicalType::BOOLEAN : root.GetReturnType()))
-            throw std::invalid_argument("native conditional operand type disagrees with its binding");
+        if (!child.GetReturnType().EqualsIncludingCollation(predicate ? d::LogicalType::BOOLEAN : target))
+            throw std::invalid_argument("native operand type disagrees with its binding");
     });
-    if (position != call.children.size()) throw std::invalid_argument("native conditional binding changed arity");
-    return root.GetReturnType();
+    if (position != call.children.size()) throw std::invalid_argument("native common operand binding changed arity");
+    return target;
 }
 
 duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> bind_local_scalar_batch(

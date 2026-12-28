@@ -2265,23 +2265,26 @@ PG 的 scalar_type_adaptation 用例核对列输入下 STRPOS 和 REPEAT 的 EXP
 位置列的 int4 类型、嵌套结果和 NULL。完整环境、类型及组合验收仍归 LP-BOUND-07/10。
 
 <a id="bound-in-list"></a>
-### IN / NOT IN 列表（LP-BOUND-62，部分接线，运行未验）
+### IN / NOT IN 列表（LP-BOUND-62，限定范围已验证）
 
-PG ScalarArrayOpExpr 已导出非空 in/not_in 列表，本项补 Builder 的缺失分支，
-不改变描述版本、PG parser 或 PP。空数组仍由 PG adapter 导出 Boolean；动态数组、
-NULL 数组、多维数组和其它 scalar-array 运算仍拒绝，IN 子查询沿原独立路径。
+PG 前端把 `ScalarArrayOpExpr` 的非空一维静态列表导出为 `in` 或 `not_in`，空数组直接导出布尔值。
+动态数组、NULL 数组、多维数组和其他 scalar-array 运算仍拒绝。IN 子查询沿用独立路径。
 
-使用标准 In(value,list)，NOT IN 包标准 Not；保候选顺序、重复项及三值逻辑。
-先复用 native IN coercion 的完整操作数共同类型查询，再逐项绑定显式 Cast，
-最后按实际类型绑定 In。该查询从既有 durable callback 原样提取，借用连接不转为
-持久 owner；不以通用比较或子查询二元类型规则替代列表的原生规则。
+PG [LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)将左值与全部候选按原序交给
+[局部标量绑定](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp)。
+与条件表达式共用字面量转换和已绑定计算的类型槽位。DuckDB 2.0.0 的
+`ExpressionBinder::ResolveCoalesceType` 对列表使用 `TryBindComparison` 并插入转换。
+IN 和 NOT IN 的结果是 BOOLEAN，比较类型取自绑定后的操作数，逐项核对类型和参数个数。
+例如 `7::BIGINT IN (8::SMALLINT, NULL::SMALLINT)` 保留 BIGINT 比较。
+LP 将转换应用到原有子表达式，以标准 In 和外层 Not 保留顺序、重复项及三值逻辑。
+非 PG 方言沿用原有列表类型合并回调。
 
 Spark 4.0.1 predicates.scala 的 In.eval 在 NULL 左值/首次命中后跳过候选；
 固定 DuckDB 2.0.0 execute_operator.cpp 则求值全部候选。既有 compiler 对有风险的
 候选使用 Spark 短路分支，本项仅准入实际编译结果 IsConsistent、非 IsVolatile、
 非 CanThrow 的候选，并要求原生比较绑定自身同样 total/deterministic，保证使用
-既有原生 eager IN 路径。可能失败的候选 Cast 即使位于命中或 NULL 左值之后也
-明确拒绝；不把这部分或一般易变表达式视为已覆盖。左值保实际表达式与一次求值。
+既有原生 eager IN 路径。可折叠的确定性候选若可能抛错，须先成功求出同类型的常量。
+无法证明安全的候选即使位于命中项或 NULL 左值之后也拒绝。左值保留实际表达式与一次求值。
 显式 collation/不合格类型继续服从既有原生资格门禁，不扩函数名或执行内核。
 
 本项实际检查的上游证据：Spark 4.0.1 固定提交
@@ -2292,10 +2295,11 @@ bind_operator_expression.cpp 的 ResolveCoalesceType、execute_operator.cpp 的 
 transformAExprIn（ScalarArrayOpExpr 与含 Var 候选的布尔树分支）。原生适配采用
 DuckDB 列表共同类型和三值结果；标准永久节点及 Spark 其它入口的短路语义保留。
 
-in_list_lp_ingress 断言源码覆盖 codec、标准节点、原生 eager 形状、NULL/匹配/NOT、
-重复值、文本、混合整数共同类型、实际列槽、左值 Cast 与候选失败拒绝。
-未编译、未执行任何测试；完整候选类型域、PG 混合 Var 分支、组合与执行验收
-仍归 LP-BOUND-07/10。
+[入口单测](../../modules/query/native_planning/tests/catalyst_query_test.cpp)的 `type_pg_in_list_binding`
+对照 DuckDB 优化前的 SQL 计划检查每个操作数及实际求值结果。`type_in_list_lp_ingress` 覆盖
+标准节点、重复值、文本、实际列槽和失败拒绝。[PG 回归](../../scripts/pg_native_query_scalars.py)
+覆盖不同标度的 DECIMAL、NULL、计算常量和溢出候选，预备语句覆盖变更参数及 NULL。
+完整候选类型域和含 Var 的混合分支仍归 LP-BOUND-07/10。
 
 <a id="bound-calendar-range"></a>
 ### 固定日历 RANGE 端点（LP-BOUND-61，源码已接，运行未验）
@@ -4469,7 +4473,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-64 | [STRPOS / StringInstr](#bound-instr) | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-63 | [文本 REPEAT / StringRepeat](#bound-repeat) | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-62 | 部分接线；IN/NOT IN 列表，运行未验 | 标准 In/Not、列表原生共同类型和 Cast；仅 total/deterministic 候选保 DuckDB eager 求值，不扩协议/PP | codec/节点/真值/类型/实际槽及候选错误拒绝断言源码已补；风险候选和完整类型/组合仍归 LP-BOUND-07/10 |
+| LP-BOUND-62 | [IN/NOT IN 列表](#bound-in-list)，限定范围已验证 | PG 由 DuckDB Binder 决定比较类型，保留标准 In/Not 和候选求值安全校验 | 入口单测和 PG 列表、预备语句回归通过。完整类型与组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-61 | 部分接线；固定日历 RANGE，运行未验 | 标准 Literal(INTERVAL) 保月份/天/微秒与 NULL，逐端算术资格；复用既有 consumer，NULL 下游仍拒绝 | ABI/codec/类型/方向/双端/边界/混合端点/月末反例及拒绝断言源码已补；混合符号、一般树/初始化、完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-60 | 已接线；安全整数 Cast 的 RANGE 端点，运行未验 | 逐层范围证明与真实原生 Cast 结果认证，保两端实际类型/符号和原算术资格；无协议/PP 扩展 | ABI/codec/参数签名/窄化宽化嵌套/极值/双端方向及拒绝断言源码已补；一般初始化和完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-59 | 部分接线；无相关有序 ANY/ALL，运行未验 | 标准 Aggregate/CaseWhen 与词法共享 RHS 汇总保空/NULL/比较方向；无协议/PP 扩展，下游仍拒绝 | 八类结构/公式/身份/fence/拒绝断言源码已补；其它量词/相关/复杂 owner/类型仍归 LP-BOUND-01/07/10 |
