@@ -1,6 +1,20 @@
 #include "gtest_runner.hpp"
+#include "../src/shared/native_query_expression.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/native_planning/analysis.hpp"
+#include "lemo/native_planning/local_scalar_binding.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/database.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/planner.hpp>
 
 namespace {
 lemo::NativeAnalysisRequest numeric_request(const std::string &text, uint32_t observer_id = 1) {
@@ -70,6 +84,378 @@ TEST(NativeAnalysisContract, ZeroColumnAnalysisKeepsPrivateTokenOutOfPublicSigna
     EXPECT_THROW(lemo::analyze_native_query(invalid, {}), std::invalid_argument);
     EXPECT_NO_THROW(lemo::analyze_native_query(request, {}));
 }
+
+namespace d = duckdb;
+using namespace lemo;
+using E = ExpressionKind;
+using T = LogicalTypeId;
+
+// A computed descriptor's public hint must not become a requested cast.
+Expression operation(E kind, std::vector<Expression> children, std::string name = {}) {
+    BoundExpression op{kind, {T::Decimal, 38, 0}, true};
+    op.children = std::move(children);
+    op.name = std::move(name);
+    return std::make_shared<const BoundExpression>(std::move(op));
+}
+
+TEST(NativeAnalysisContract, LocalProjectionRetainsObserversAndMatchesRelationalBinding) {
+    NativeAnalysisRequest request;
+    auto &query = request.query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    auto literal = numeric_request("1.250").query.native_blocks.front().inputs.front().rows.front().front();
+    auto sum = operation(E::Add, {literal, decimal_expression("0.50")});
+    auto observation = *operation(E::Scalar, {sum}, "__lemo_native_analysis_expression");
+    observation.integer = 1;
+    auto observed = std::make_shared<const BoundExpression>(observation);
+    block.projections = {{"v", observed}, {"rounded", cast_expression(observed, {T::Decimal, 6, 1})}};
+    block.output_schema = {{1, "v", sum->type, true}, {2, "rounded", {T::Decimal, 6, 1}, true}};
+    const auto local = analyze_native_query(request, {});
+    ASSERT_EQ(local.expressions.size(), 1U);
+    ASSERT_EQ(local.fields.size(), 2U);
+    expect_decimal(local.expressions.front(), 1, 5, 3);
+    expect_decimal(local.fields[0].type, 0, 5, 3);
+    expect_decimal(local.fields[1].type, 0, 6, 1);
+    block.distinct = true; // Same result types, but requires full query binding.
+    EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
+}
+
+TEST(NativeAnalysisContract, LocalProjectionRequiresASingleResolvedScope) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    NativeQuery query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    const LogicalSchema schema{{11, "amount", {T::Decimal, 9, 2}, true}};
+    query.relational->relations = {{1, "money", "s", TableDefinition({}, schema)}};
+    block.inputs = {{1, 0, "s", schema}};
+    block.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}};
+    block.join_root = 1;
+    auto x = bind_column(1, "s", schema, "amount");
+    auto sum = operation(E::Add, {x, x});
+    block.projections = {{"v", sum}};
+    block.output_schema = {{1, "v", sum->type, true}};
+    validate_native_analysis({query});
+    auto local = [&] { return native_query_detail::bind_analysis_projection(connection, query); };
+    const auto roots = local();
+    ASSERT_TRUE(roots);
+    ASSERT_EQ(roots->size(), 1U);
+    EXPECT_TRUE(roots->front()->GetReturnType() == d::LogicalType::DECIMAL(10, 2));
+    block.filter = operation(E::Compare, {x, x}, "=");
+    EXPECT_FALSE(local());
+    block.filter.reset();
+    block.projections.front().expression = operation(E::Scalar, {x}, "sqrt");
+    EXPECT_FALSE(local());
+    block.projections.front().expression = operation(E::Add, {x, null_expression({T::Varchar})});
+    EXPECT_THROW(local(), d::Exception);
+}
+
+TEST(NativeAnalysisContract, NumericProjectionBindsWithoutResultHints) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    NativeAnalysisRequest request;
+    auto &query = request.query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    auto value = decimal_expression("12.345");
+    auto zero = std::make_shared<const BoundExpression>(BoundExpression{E::Integer, {T::Decimal, 38, 0}, false});
+    auto negative = operation(E::Subtract, {zero, value});
+    auto scale = cast_expression(integer_expression(1), {T::Integer});
+    auto quotient = operation(E::Divide, {negative, integer_expression(2)});
+    auto rounded = operation(E::Scalar, {negative, scale}, "round");
+    auto observed = *operation(E::Scalar, {rounded}, "__lemo_native_analysis_expression");
+    observed.integer = 7;
+    block.projections = {{"neg", negative}, {"q", quotient}, {"r", std::make_shared<const BoundExpression>(observed)},
+        {"t", operation(E::Scalar, {value, scale}, "trunc")}, {"f", operation(E::Scalar, {value}, "floor")},
+        {"c", operation(E::Scalar, {value}, "ceiling")}, {"m", operation(E::Scalar, {value, value}, "mod")},
+        {"declared", operation(E::Cast, {negative})}};
+    for (const auto &p : block.projections)
+        block.output_schema.push_back({uint32_t(block.output_schema.size() + 1), p.name, p.expression->type, true});
+    validate_native_analysis(request);
+    // The private observer is registered only by analyze_native_query.
+    block.projections[2].expression = rounded;
+    const auto roots = native_query_detail::bind_analysis_projection(connection, query);
+    ASSERT_TRUE(roots);
+    ASSERT_EQ(roots->size(), 8U);
+    EXPECT_EQ((*roots)[0]->GetReturnType(), d::LogicalType::DECIMAL(5, 3));
+    EXPECT_EQ((*roots)[1]->GetReturnType(), d::LogicalType::DOUBLE);
+    EXPECT_EQ((*roots)[7]->GetReturnType(), d::LogicalType::DECIMAL(38, 0));
+    block.projections[2].expression = std::make_shared<const BoundExpression>(observed);
+    const auto local = analyze_native_query(request, {});
+    ASSERT_EQ(local.expressions.size(), 1U);
+    EXPECT_EQ(local.expressions[0].id, 7U);
+    EXPECT_EQ(local.expressions[0].kernel_type, local.fields.at(2).type.kernel_type);
+    block.distinct = true;
+    EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
+}
+
+TEST(LocalScalarBinding, FieldIdentityAndBatchLifetime) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const LogicalSchema a{{31, "k", {T::Integer}}, {5, "v", {T::BigInt}}};
+    const LogicalSchema b{{31, "k", {T::Integer}}};
+    auto left = bind_column(1, "s1", a, "k");
+    auto right = bind_column(2, "s2", b, "k");
+    auto minus = operation(E::Subtract, {right, left});
+    auto mixed = operation(E::Multiply, {right, bind_column(1, "s1", a, "v")});
+    auto batch = bind_local_scalar_batch(connection, {a, b}, {right, minus, minus, mixed});
+    ASSERT_EQ(batch.size(), 4U);
+    EXPECT_TRUE(batch[3]->GetReturnType() == d::LogicalType::BIGINT);
+    EXPECT_TRUE(d::BoundCastExpression::IsCast(*batch[3]->Cast<d::BoundFunctionExpression>().GetChildren().at(0)));
+    EXPECT_EQ(batch[0]->Cast<d::BoundReferenceExpression>().Index(), 2U);
+    EXPECT_NE(batch[1].get(), batch[2].get());
+    batch[1].reset();
+    auto &args = batch[2]->Cast<d::BoundFunctionExpression>().GetChildren();
+    ASSERT_EQ(args.size(), 2U);
+    EXPECT_EQ(args[0]->Cast<d::BoundReferenceExpression>().Index(), 2U);
+    EXPECT_EQ(args[1]->Cast<d::BoundReferenceExpression>().Index(), 0U);
+    EXPECT_THROW(bind_local_scalar_batch(connection, {a}, {left, minus}), std::invalid_argument);
+    EXPECT_THROW(bind_local_scalar_batch(connection, {{{31, "k", {T::BigInt}}}}, {left}), std::invalid_argument);
+    auto next = bind_local_scalar_batch(connection, {a, b}, {minus});
+    EXPECT_TRUE(next.front()->GetReturnType() == d::LogicalType::INTEGER);
+}
+
+TEST(LocalScalarBinding, LiteralValueControlsOverloadAndInsertedCast) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const LogicalSchema schema{{1, "a", {T::TinyInt}}};
+    auto a = bind_column(1, "s1", schema, "a");
+    // The PG adapter retains INT4, whereas integer_expression defaults to BIGINT.
+    auto int4 = [](int value) {
+        return std::make_shared<const BoundExpression>(
+            BoundExpression{E::Integer, {T::Integer}, false, 0, 0, {}, {}, value, {}});
+    };
+    auto batch = bind_local_scalar_batch(connection, {schema}, {
+        operation(E::Add, {a, int4(1)}),
+        operation(E::Add, {a, int4(10000)})});
+    ASSERT_EQ(batch.size(), 2U);
+    // Full planning is confined to the oracle. Compare before optimization.
+    auto sql = connection.ExtractStatements("SELECT a + 1, a + 10000 FROM (VALUES (1::TINYINT)) t(a)");
+    d::unique_ptr<d::LogicalOperator> oracle;
+    connection.context->RunFunctionInTransaction([&] {
+        d::Planner planner(*connection.context);
+        planner.CreatePlan(std::move(sql.at(0)));
+        oracle = std::move(planner.plan);
+    });
+    const auto &projection = oracle->Cast<d::LogicalProjection>();
+    ASSERT_EQ(projection.expressions.size(), batch.size());
+    EXPECT_TRUE(batch[0]->GetReturnType() == d::LogicalType::TINYINT);
+    EXPECT_TRUE(batch[1]->GetReturnType() == d::LogicalType::INTEGER);
+    EXPECT_TRUE(d::BoundCastExpression::IsCast(*batch[1]->Cast<d::BoundFunctionExpression>().GetChildren().at(0)));
+    for (size_t i = 0; i < 2; ++i) {
+        auto &fn = batch[i]->Cast<d::BoundFunctionExpression>();
+        const auto &expected = projection.expressions[i]->Cast<d::BoundFunctionExpression>();
+        EXPECT_TRUE(fn.GetReturnType().EqualsIncludingCollation(expected.GetReturnType()));
+        EXPECT_TRUE(fn.Function().GetCallbacks() == expected.Function().GetCallbacks());
+        EXPECT_TRUE(fn.Function().GetProperties() == expected.Function().GetProperties());
+        ASSERT_EQ(fn.GetChildren().size(), expected.GetChildren().size());
+        for (size_t j = 0; j < fn.GetChildren().size(); ++j) {
+            const auto &child = *fn.GetChildren()[j];
+            const auto &argument = *expected.GetChildren()[j];
+            EXPECT_TRUE(child.GetReturnType().EqualsIncludingCollation(argument.GetReturnType()));
+            EXPECT_EQ(d::BoundCastExpression::IsCast(child), d::BoundCastExpression::IsCast(argument));
+        }
+    }
+}
+
+TEST(LocalScalarBinding, DecimalScaleCastsAndTypedNull) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    auto x = decimal_expression("12.25"), y = decimal_expression("0.125");
+    auto sum = operation(E::Add, {x, y});
+    auto product = operation(E::Multiply, {x, y});
+    auto fallback = operation(E::Coalesce, {null_expression({T::Decimal, 4, 2}), y});
+    auto predicate = operation(E::Compare, {x, y}, "<");
+    auto choice = operation(E::Case, {predicate, product, fallback});
+    auto abs = operation(E::Scalar, {operation(E::Subtract, {y, x})}, "abs");
+    auto batch = bind_local_scalar_batch(connection, {}, {
+        sum, product, choice, fallback, abs, cast_expression(sum, {T::Decimal, 5, 2}),
+        operation(E::Add, {x, null_expression({T::Decimal, 4, 2})}),
+        // The outer CAST has the same type as the inner hint but is mandatory.
+        operation(E::Cast, {sum}), operation(E::Multiply, {integer_expression(2), x})});
+    auto oracle = connection.Query("SELECT x+y, x*y, CASE WHEN x<y THEN x*y ELSE coalesce(n,y) END, "
+        "coalesce(n,y), abs(y-x), (x+y)::DECIMAL(5,2), x+n, (x+y)::DECIMAL(38,0), 2::BIGINT*x "
+        "FROM (VALUES (12.25::DECIMAL(4,2), 0.125::DECIMAL(4,3), NULL::DECIMAL(4,2))) t(x,y,n)");
+    ASSERT_FALSE(oracle->HasError());
+    ASSERT_EQ(batch.size(), oracle->GetTypes().size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+        const auto actual = d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch[i]);
+        EXPECT_TRUE(actual.type().EqualsIncludingCollation(oracle->GetTypes()[i])) << i;
+        EXPECT_TRUE(d::Value::NotDistinctFrom(actual, oracle->Collection().GetValue(i, 0))) << i;
+    }
+}
+
+TEST(LocalScalarBinding, FixedNumericParameterKeepsDeclaredScaleAcrossBatches) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    freeze_native_binding_environment(connection);
+    const LogicalType target{T::Decimal, 9, 2};
+    for (const std::string text : {"1.256", "", "42"}) {
+        // The adapter supplies a cast of canonical text or a typed NULL at Bind.
+        const auto source = std::make_shared<const BoundExpression>(
+            BoundExpression{E::TextLiteral, {T::Varchar}, false, 0, 0, {}, text, 0, {}});
+        auto param = text.empty() ? null_expression(target) : cast_expression(source, target);
+        auto sum = operation(E::Add, {param, decimal_expression("0.125")});
+        auto batch = bind_local_scalar_batch(connection, {}, {sum});
+        NativeAnalysisRequest request;
+        request.query.dialect = NativeQueryDialect::Postgres174V1;
+        request.query.native_analysis_only = true;
+        request.query.relational = LogicalPlan{};
+        request.query.native_root = 1;
+        NativeQueryBlock block;
+        block.output_schema = {{1, "v", sum->type, true}};
+        block.projections = {{"v", sum}};
+        request.query.native_blocks = {block};
+        const auto analysis = analyze_native_query(request, {});
+        ASSERT_EQ(analysis.fields.size(), 1U);
+        EXPECT_EQ(analysis.fields[0].type.kernel_type, batch[0]->GetReturnType().ToString());
+        const auto result = d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch[0]);
+        EXPECT_TRUE(result.type() == d::LogicalType::DECIMAL(11, 3));
+        if (text.empty()) EXPECT_TRUE(result.IsNull());
+        else EXPECT_EQ(result.ToString(), text == "42" ? "42.125" : "1.385");
+    }
+}
+
+TEST(LocalScalarBinding, DecimalOverflowSurvivesNativeRestore) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database), consumer(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    freeze_native_binding_environment(connection);
+    adopt_native_binding_environment(consumer, capture_native_binding_environment(connection));
+    for (uint32_t width : {37U, 38U}) {
+        const LogicalType type{T::Decimal, width, 0};
+        const LogicalSchema schema{{1, "x", type}, {2, "y", type}};
+        auto sum = operation(E::Add, {bind_column(1, "s", schema, "x"), bind_column(1, "s", schema, "y")});
+        auto batch = bind_local_scalar_batch(connection, {schema}, {sum});
+        auto restored = restore_native_expression(consumer, snapshot_native_expression(connection, *batch[0]));
+        const auto input_type = d::LogicalType::DECIMAL(width, 0);
+        const auto digits = std::string(width, '9');
+        const auto cast = "::" + input_type.ToString();
+        auto oracle = connection.Query("SELECT x+y FROM (VALUES (" + digits + cast + ", 1" + cast + ")) t(x,y)");
+        ASSERT_EQ(oracle->HasError(), width == 38);
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(), {input_type, input_type});
+        input.SetChildCardinality(1);
+        input.data[0].SetValue(0, d::Value(digits).DefaultCastAs(input_type));
+        input.data[1].SetValue(0, d::Value::INTEGER(1).DefaultCastAs(input_type));
+        for (auto *tree : {batch[0].get(), restored.get()}) {
+            EXPECT_TRUE(tree->GetReturnType() == d::LogicalType::DECIMAL(38, 0));
+            d::ExpressionExecutor executor(*consumer.context, *tree);
+            d::Vector output(tree->GetReturnType());
+            try {
+                executor.ExecuteExpression(input, output);
+                ASSERT_FALSE(oracle->HasError());
+                EXPECT_TRUE(d::Value::NotDistinctFrom(output.GetValue(0), oracle->Collection().GetValue(0, 0)));
+            } catch (const d::Exception &error) {
+                ASSERT_TRUE(oracle->HasError());
+                EXPECT_EQ(d::ErrorData(error).Type(), oracle->GetErrorType());
+            }
+        }
+    }
+}
+
+TEST(LocalScalarBinding, FrozenPostgresEnvironmentCannotDriftBetweenBatches) {
+    d::DuckDB database(nullptr);
+    d::Connection pg(database), plain(database);
+    configure_binding_dialect(pg, SqlDialect::Postgres);
+    freeze_native_binding_environment(pg);
+    auto sum = operation(E::Add, {integer_expression(1), integer_expression(2)});
+    auto batch = bind_local_scalar_batch(pg, {}, {sum});
+    const auto snapshot = snapshot_native_expression(pg, *batch[0]);
+    EXPECT_EQ(snapshot.sql_dialect, SqlDialect::Postgres);
+    EXPECT_THROW(restore_native_expression(plain, snapshot), std::invalid_argument);
+    ASSERT_FALSE(pg.Query("SET SESSION old_implicit_casting=true")->HasError());
+    EXPECT_THROW(bind_local_scalar_batch(pg, {}, {sum}), std::invalid_argument);
+    EXPECT_NO_THROW(bind_local_scalar_batch(plain, {}, {sum}));
+}
+
+TEST(LocalScalarBinding, NestedBuiltinDoesNotResolveToSessionMacro) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    auto setup = connection.Query("CREATE TEMP MACRO abs(x) AS (SELECT 99)");
+    ASSERT_FALSE(setup->HasError());
+    auto ordinary = connection.Query("SELECT abs(-3)");
+    ASSERT_FALSE(ordinary->HasError());
+    ASSERT_EQ(ordinary->Collection().GetValue(0, 0).GetValue<int>(), 99);
+    auto inner = operation(E::Scalar, {integer_expression(-3)}, "abs");
+    auto root = operation(E::Add, {inner, integer_expression(1)});
+    auto batch = bind_local_scalar_batch(connection, {}, {root});
+    EXPECT_EQ(d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch[0]).GetValue<int>(), 4);
+}
+
+TEST(LocalScalarBinding, LiteralKindMustMatchItsDeclaration) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    auto literal = [](E kind, LogicalType type, int64_t value = 0) {
+        return std::make_shared<const BoundExpression>(
+            BoundExpression{kind, type, false, 0, 0, {}, kind == E::TextLiteral ? "1" : "", value, {}});
+    };
+    for (const auto &bad : {literal(E::BooleanLiteral, {T::Boolean}, 2),
+                            literal(E::BooleanLiteral, {T::Integer}, 1),
+                            literal(E::TextLiteral, {T::Integer}),
+                            literal(E::Integer, {T::Decimal, 5, 2}),
+                            literal(E::DecimalLiteral, {T::Double}),
+                            literal(E::DoubleLiteral, {T::Integer})}) {
+        EXPECT_THROW(bind_local_scalar_batch(connection, {}, {bad}), std::invalid_argument);
+    }
+    // PG's decimal unary minus uses a zero marker. Binary subtraction
+    // would silently widen DECIMAL(12,2) to DECIMAL(13,2).
+    const LogicalType decimal{T::Decimal, 12, 2};
+    const LogicalSchema schema{{1, "x", decimal}};
+    auto x = bind_column(1, "s", schema, "x");
+    auto marker = literal(E::Integer, decimal);
+    BoundExpression unary{E::Subtract, decimal, true};
+    unary.children = {marker, x};
+    EXPECT_THROW(bind_local_scalar_batch(connection, {schema}, {std::make_shared<const BoundExpression>(unary)}),
+        std::invalid_argument);
+    auto binary = bind_local_scalar_batch(connection, {schema}, {operation(E::Subtract, {x, x})});
+    EXPECT_TRUE(binary[0]->GetReturnType() == d::LogicalType::DECIMAL(13, 2));
+    auto batch = bind_local_scalar_batch(connection, {}, {
+        literal(E::BooleanLiteral, {T::Boolean}, 1), literal(E::TextLiteral, {T::Varchar})});
+    ASSERT_EQ(batch.size(), 2U);
+    EXPECT_TRUE(batch[0]->GetReturnType() == d::LogicalType::BOOLEAN);
+    EXPECT_TRUE(batch[1]->GetReturnType() == d::LogicalType::VARCHAR);
+    EXPECT_TRUE(d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch[0]).GetValue<bool>());
+    EXPECT_EQ(d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch[1]).ToString(), "1");
+}
+
+TEST(LocalScalarBinding, RejectsUnboundScopeAndIncompatibleOperandsBeforeReuse) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const LogicalSchema schema{{1, "k", {T::Integer}}, {2, "v", {T::Varchar}}};
+    auto k = bind_column(1, "s1", schema, "k");
+    auto v = bind_column(1, "s1", schema, "v");
+    EXPECT_THROW(bind_local_scalar_batch(connection, {schema}, {operation(E::Divide, {k, k})}),
+        std::invalid_argument);
+    EXPECT_THROW(bind_local_scalar_batch(connection, {schema}, {operation(E::Case, {k, v})}),
+        std::invalid_argument);
+    EXPECT_THROW(bind_local_scalar_batch(connection, {schema}, {operation(E::Scalar, {}, "__lemo_native_window")}),
+        std::invalid_argument);
+    auto oracle = connection.Query("SELECT k+v FROM (VALUES (1,'x')) t(k,v)");
+    ASSERT_TRUE(oracle->HasError());
+    try {
+        bind_local_scalar_batch(connection, {schema}, {k, operation(E::Add, {k, v})});
+        FAIL() << "invalid overload accepted";
+    } catch (const d::Exception &error) {
+        EXPECT_EQ(d::ErrorData(error).Type(), oracle->GetErrorType());
+    }
+    auto after = bind_local_scalar_batch(connection, {schema}, {operation(E::Add, {k, k})});
+    ASSERT_EQ(after.size(), 1U);
+    EXPECT_TRUE(after.front()->GetReturnType() == d::LogicalType::INTEGER);
+}
+
 }
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

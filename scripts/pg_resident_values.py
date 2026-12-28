@@ -111,13 +111,20 @@ def check_basic_typed_arithmetic(query, client):
         values = [[Decimal(value) if value is not None else None for value in row] for row in actual]
         assert values == [[None] * 4, [3, -1, 2, Decimal("0.5")], [4, 0, 4, 1]], (sql, actual)
 
-    sql = ("SELECT amount::REAL / 0::REAL AS quotient "
+    # PG rejects division of a finite number by zero even for an IEEE floating overload.
+    def check_zero_divisor(sql):
+        rows, errors, _, _ = client.query(sql)
+        assert not rows and errors and "division by zero" in errors[0]["M"].lower(), (sql, rows, errors)
+
+    check_zero_divisor("SELECT amount::REAL / 0::REAL AS quotient "
+                       "FROM orders WHERE user_id<3 ORDER BY user_id")
+    sql = ("SELECT amount::REAL / 2::REAL AS quotient "
            "FROM orders WHERE user_id<3 ORDER BY user_id")
     rows, errors, description, _ = client.query(sql)
     assert not errors and description, (sql, errors)
     assert struct.unpack_from("!I", description, description.index(b"\0", 2) + 7)[0] == 700
     assert len(rows) == 3 and rows[0] == [None], (sql, rows)
-    assert all(float(row[0]) == math.inf for row in rows[1:]), (sql, rows)
+    assert [float(row[0]) for row in rows[1:]] == [0.5, 1.0], (sql, rows)
 
     for kind, oid in zip(NUMERIC_INPUT_TYPES, (21, 23, 20, 1700, 700, 701)):
         numerator = f"CAST(amount AS {kind})"
@@ -147,10 +154,10 @@ def check_basic_typed_arithmetic(query, client):
         sql = (f"SELECT CAST(amount AS {kind})/{divisor}, CAST(-amount AS {kind})/{divisor}, "
                f"CAST(amount-amount AS {kind})/{divisor} "
                "FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
-        rows = query(sql)
-        assert len(rows) == 2 and rows[0] == [None] * 3 and len(rows[1]) == 3, (sql, rows)
-        positive, negative, zero = map(Decimal, rows[1])
-        assert positive == Decimal("Infinity") and negative == Decimal("-Infinity") and zero.is_nan(), (sql, rows)
+        check_zero_divisor(sql)
+        assert query(sql.replace("user_id IN (0,2)", "user_id=0")) == [[None] * 3], sql
+        for value in ("amount", "-amount", "amount-amount"):
+            check_zero_divisor(f"SELECT CAST({value} AS {kind})/{divisor} FROM orders WHERE user_id=2")
 
     for expression, expected in (
         ("day + {count}", "2026-10-24"),

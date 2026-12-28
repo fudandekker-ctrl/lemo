@@ -749,7 +749,16 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         if(native_result_relabel(cast) || (cast->relabelformat==COERCE_EXPLICIT_CAST && !unbounded_numeric)){
             out->kind=LEMO_PG_CAST;children(out,list_make1(cast->arg),context,depth);return out;
         }
-        return owned_expr((Node *)cast->arg,context,depth+1);
+        LemoPgExpr *child=owned_expr((Node *)cast->arg,context,depth+1);
+        /* An implicit same-type relabel can carry the observed result typmod
+         * of an OpExpr/FuncExpr. Never push an explicit CAST into its operand. */
+        if(cast->relabelformat==COERCE_IMPLICIT_CAST && cast->resulttype==NUMERICOID &&
+           cast->resulttypmod>=VARHDRSZ && child->type==out->type && !child->precision &&
+           (child->kind==LEMO_PG_ARITHMETIC || child->kind==LEMO_PG_SCALAR)){
+            child->precision=out->precision;
+            child->scale=out->scale;
+        }
+        return child;
     }else if(IsA(node,WindowFunc)){
         return native_window_value((WindowFunc *)node,context);
     }
@@ -2380,6 +2389,14 @@ static Node *native_apply_expression(Node *node,void *opaque){
     }else if(IsA(value,MinMaxExpr)){
         MinMaxExpr *expression=(MinMaxExpr *)value;expression->minmaxtype=lemo_pg_output_type(observed->field.type);foreach(cell,expression->args)lfirst(cell)=native_declared_boundary(context->pstate,lfirst(cell),&observed->field);
     }
+    /* PG has no typmod field on ordinary operators and functions. The
+     * backend has already bound this exact result, so record its metadata
+     * without manufacturing a numeric rounding operation. User coercions
+     * and conversions to a different declared type keep their own nodes. */
+    if(observed->field.type==1 && exprType(value)==NUMERICOID && exprTypmod(value)<VARHDRSZ &&
+       (IsA(value,OpExpr) || (IsA(value,FuncExpr) && ((FuncExpr *)value)->funcformat==COERCE_EXPLICIT_CALL)))
+        return (Node *)makeRelabelType((Expr *)value,NUMERICOID,native_declared_typmod(&observed->field),
+                                       InvalidOid,COERCE_IMPLICIT_CAST);
     value=native_declared_boundary(context->pstate,value,&observed->field);
     if(observed->field.type==14){
         /* TINYINT has a SMALLINT PG declaration. Changing funcresulttype

@@ -23,7 +23,7 @@ typedef struct LemoPgExpr {
     uint32_t type, relation, slot, children;
     const char *value;
     const struct LemoPgExpr **args;
-    /* Exact numeric cast target; zero means unconstrained. */
+    /* Numeric declaration, observed result or CAST target. Zero precision is unconstrained. */
 #ifdef __cplusplus
     uint32_t precision=0,scale=0;
 #else

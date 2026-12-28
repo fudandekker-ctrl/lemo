@@ -1685,6 +1685,8 @@ SHARED_RESIDENT_READ_CASES = {
         'unconstrained_numeric_restore',
         'decimal_aggregates',
         'decimal_arithmetic',
+        'observed_projection_typmod',
+        'numeric_projection_binding',
         'decimal_sum_overflow',
         'empty_decimal_aggregates',
         'null_price_filter',

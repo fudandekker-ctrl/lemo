@@ -300,7 +300,7 @@ LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "LEMO_NATIVE_ANALYSIS 1 ..
 principal 必填且最多 256 字节，独立分析信封最多 512 KiB；没有 Query ID、分区数或执行配置。
 master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来源授权和固定来源校验，
 调用 `analyze_native_query`；不调用普通 PlanResolver、SQL compiler 或 write resolver。
-该链路经 DuckDB `Planner::CreatePlan` 获取绑定类型，不执行 logical-plan 优化或创建 Stage/Task，
+符合条件的 PG 纯投影通过[局部标量绑定](../planning-kernel.md#自有-lp-的局部语义绑定基础)获取类型，其余请求沿用 DuckDB `Planner::CreatePlan`。两条路径均不执行 logical-plan 优化或创建 Stage/Task，
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
 请求外层为 `LEMO_NATIVE_ANALYSIS 1 "LEMO_NATIVE_COMPOSITION ..."`，
@@ -372,7 +372,8 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 相关子查询必须保留完整词法 root，其余 scope 的分析尚未全量迁移。
 
 Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
-不根据 PG nominal 类型给中间结果加提示 CAST；`/` 使用原生除法并定型为 DOUBLE，
+不根据 PG nominal 类型给中间结果加提示 CAST。数值 `/` 按 DuckDB 重载返回 FLOAT 或 DOUBLE。
+普通 VALUES 只固定列签名，未单独观察的单元格内仍保留 PG 整数除法。单元格内的 SELECT 和外层投影按各自作用域绑定。
 TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的 CAST 也仍保留。
 旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
 Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。

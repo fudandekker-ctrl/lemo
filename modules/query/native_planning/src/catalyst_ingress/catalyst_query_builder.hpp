@@ -137,6 +137,7 @@ private:
     c::LogicalPlan::Attributes quantified_output_;
     const NativeQuery *query_=nullptr;
     uint32_t block_id_=0;
+    bool in_values_cell_ = false;
     d::Connection &connection_;
     const NativeQueryTable::ReadBuilder read_builder_;
     size_t &expanded_entries_; // Stack-local translation budget; never stored in the planning graph.

@@ -10,6 +10,7 @@
 #include "lemo/native_planning/task.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "query_internal.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "lemo/native_planning/query.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
@@ -93,13 +94,16 @@ std::set<uint32_t> requested_ids(const NativeQuery &query) {
     }
     return ids;
 }
+void no_observer(d::unique_ptr<d::Expression> &expression) {
+    d::ExpressionIterator::EnumerateExpression(expression, [](d::Expression &value) {
+        if (value.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION)
+            require(value.Cast<d::BoundFunctionExpression>().Function().GetName() != "__lemo_observe_type",
+                    "native analysis observer survived binding");
+    });
+}
 void no_observer(d::LogicalOperator &root) {
-    const std::function<void(const d::Expression &)> check=[](const d::Expression &value) {
-        if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION)
-            require(value.Cast<d::BoundFunctionExpression>().Function().GetName()!="__lemo_observe_type","native analysis observer survived binding");
-    };
-    d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
-        d::ExpressionIterator::EnumerateExpression(*expression,[&](d::Expression &value){check(value);});
+    d::LogicalOperatorVisitor::EnumerateExpressions(root, [](d::unique_ptr<d::Expression> *expression) {
+        no_observer(*expression);
     });
     for(auto &child:root.children)no_observer(*child);
 }
@@ -136,25 +140,34 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
         });
     }
     { StartupTrace phase("master","analysis.bind_sources"); (void)native_query_detail::bind_sources(connection,request.query,fixed); }
-    auto statement=d::make_uniq<d::SelectStatement>();statement->node=[&] { StartupTrace phase("master","analysis.build_ast");
-        return native_query_detail::build_query(connection,request.query); }();
     NativeAnalysisResult result;
-    connection.context->RunFunctionInTransaction([&] {
-        // The public owning overload calls OptimizeStatement, which in pinned
-        // DuckDB 2.0.0 only rewrites ASTs when remote catalogs are attached.
-        // This isolated database has none. Do not call logical Planner::Optimize.
-        d::Planner planner(*connection.context);
-        { StartupTrace phase("master","analysis.binder"); planner.CreatePlan(std::move(statement)); }
-        require(planner.plan && planner.properties.bound_all_parameters,"native analysis unresolved statement");
-        no_observer(*planner.plan);
-        require(planner.names.size()==planner.types.size(),"native analysis output signature");
-        if(request.query.native_blocks.at(request.query.native_root-1).output_schema.empty()) {
-            require(planner.names.size()==1 && planner.names[0].GetIdentifierName()==native_query_detail::zero_width_analysis_column &&
-                planner.types[0]==d::LogicalType::INTEGER,"native zero-column analysis token changed");
-            return; // Type preparation only; no synthetic field enters the PG/LP contract.
+    if (auto roots = native_query_detail::bind_analysis_projection(connection, request.query)) {
+        const auto &fields = request.query.native_blocks.front().output_schema;
+        require(roots->size() == fields.size(), "native local analysis output signature");
+        for (size_t i = 0; i < fields.size(); ++i) {
+            no_observer((*roots)[i]);
+            result.fields.push_back({fields[i].name, inferred(0, (*roots)[i]->GetReturnType())});
         }
-        for(size_t i=0;i<planner.types.size();++i)result.fields.push_back({planner.names[i].GetIdentifierName(),inferred(0,planner.types[i])});
-    });
+    } else {
+        auto statement=d::make_uniq<d::SelectStatement>();statement->node=[&] { StartupTrace phase("master","analysis.build_ast");
+            return native_query_detail::build_query(connection,request.query); }();
+        connection.context->RunFunctionInTransaction([&] {
+            // The public owning overload calls OptimizeStatement, which in pinned
+            // DuckDB 2.0.0 only rewrites ASTs when remote catalogs are attached.
+            // This isolated database has none. Do not call logical Planner::Optimize.
+            d::Planner planner(*connection.context);
+            { StartupTrace phase("master","analysis.binder"); planner.CreatePlan(std::move(statement)); }
+            require(planner.plan && planner.properties.bound_all_parameters,"native analysis unresolved statement");
+            no_observer(*planner.plan);
+            require(planner.names.size()==planner.types.size(),"native analysis output signature");
+            if(request.query.native_blocks.at(request.query.native_root-1).output_schema.empty()) {
+                require(planner.names.size()==1 && planner.names[0].GetIdentifierName()==native_query_detail::zero_width_analysis_column &&
+                    planner.types[0]==d::LogicalType::INTEGER,"native zero-column analysis token changed");
+                return; // Type preparation only; no synthetic field enters the PG/LP contract.
+            }
+            for(size_t i=0;i<planner.types.size();++i)result.fields.push_back({planner.names[i].GetIdentifierName(),inferred(0,planner.types[i])});
+        });
+    }
     for(auto id:expected)require(observations->types.count(id),"native analysis missing observed type id="+std::to_string(id));
     require(observations->types.size()==expected.size(),"native analysis unexpected observed identity");
     for(const auto &item:observations->types)result.expressions.push_back(inferred(item.first,item.second));

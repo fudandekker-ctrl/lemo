@@ -10072,6 +10072,42 @@ void register_scalar_contract_cases() {
         "\u00a0x\u2003 ", "x\u2003 ");
     register_trim_restore<c::StringTrimRight>("rtrim_dialect_restore", "rtrim", "RTRIM", "main.rtrim",
         " \u00a0x\u2003", " \u00a0x");
+    register_ingress("pg_division_checks_result_after_overload_selection", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            auto divide = [](Expression left, Expression right, LogicalTypeId hint) {
+                BoundExpression value{ExpressionKind::Divide, {hint}, true};
+                value.children = {left, right};
+                return std::make_shared<const BoundExpression>(std::move(value));
+            };
+            auto pg = [](Expression value) {
+                auto query = scalar_constant_query(value);
+                query.dialect = NativeQueryDialect::Postgres174V1;
+                return query;
+            };
+            const auto mixed = divide(decimal_expression("7.00"), integer_expression(2), LogicalTypeId::Double);
+            auto query = pg(mixed);
+            d::Connection origin(fixture.database), recovered(fixture.database);
+            configure_native_query_dialect(origin, query);
+            freeze_native_binding_environment(origin);
+            adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+            const auto project = planning_cast<const c::Project>(admitted_scalar_query(origin, query));
+            ASSERT_TRUE(project && project->project_list().size() == 1);
+            const auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+            ASSERT_TRUE(alias);
+            const auto bound = planning_cast<const c::Divide>(alias->child());
+            ASSERT_TRUE(bound && bound->binding_matches_input());
+            EXPECT_EQ(bound->left()->data_type(), d::LogicalType::DOUBLE);
+            EXPECT_EQ(bound->right()->data_type(), d::LogicalType::DOUBLE);
+            CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+            EXPECT_EQ(compiler.evaluate_constant(bound), d::Value::DOUBLE(3.5));
+            for (auto hint : {LogicalTypeId::Float, LogicalTypeId::Integer}) {
+                const auto wrong = pg(divide(integer_expression(7), integer_expression(2), hint));
+                rejects([&] { (void)build_readable_query(origin, wrong); }, "bound DOUBLE");
+            }
+            const auto narrowed = pg(cast_expression(mixed, {LogicalTypeId::Float}));
+            EXPECT_TRUE(admitted_scalar_query(origin, narrowed)->resolved());
+        });
+    });
     register_ingress("division_policy_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             using K = NativeScalarKernel;

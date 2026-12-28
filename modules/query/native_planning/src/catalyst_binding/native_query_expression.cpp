@@ -82,6 +82,17 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
     } else arguments.clear();
 }
 }
+bool native_unary_minus(const Expression &value) {
+    // PG encodes negation with a synthetic zero. An Integer literal with a
+    // decimal or floating type cannot be a SQL binary-subtraction operand.
+    if (!value || value->kind != ExpressionKind::Subtract || value->children.size() != 2) return false;
+    const auto &first = value->children[0];
+    if (!first || first->kind != ExpressionKind::Integer || first->integer != 0 ||
+        !first->children.empty() || first->type != value->type) return false;
+    const auto type = value_type(first->type);
+    return type.IsNumeric() && !type.IsIntegral();
+}
+
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified,const std::vector<NativeQueryWindow> *windows,const std::vector<NativeQueryAggregate> *aggregates,bool binder_types,const NativeExpressionScope *scope) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
@@ -183,7 +194,10 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         return d::ConstantExpression::FromValue(d::Value(type));
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
-    for(const auto &child:value->children)args.push_back(expression(child,unqualified,windows,aggregates,binder_types,scope));
+    // Bind the actual overload. A binary zero would widen DECIMAL negation.
+    const size_t first_arg = native_unary_minus(value) ? 1 : 0;
+    for (size_t i = first_arg; i < value->children.size(); ++i)
+        args.push_back(expression(value->children[i],unqualified,windows,aggregates,binder_types,scope));
     if(value->kind==E::Add || value->kind==E::Subtract || value->kind==E::Multiply || value->kind==E::Divide) {
         const auto integer=[](LogicalTypeId kind) {
             return kind==LogicalTypeId::TinyInt || kind==LogicalTypeId::SmallInt || kind==LogicalTypeId::Integer || kind==LogicalTypeId::BigInt ||

@@ -52,6 +52,14 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
     rows.reserve(input.rows.size());
     bool inline_table=true,materializable=bool(inline_values_);
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+    // VALUES fixes the column boundary. Its cell operators can still have
+    // their original PG signatures. Subqueries have their own Builder.
+    struct CellScope {
+        bool &active;
+        bool saved;
+        explicit CellScope(bool &flag) : active(flag), saved(flag) { active = true; }
+        ~CellScope() { active = saved; }
+    };
     for (const auto &row : input.rows) {
         require(row.size()==output.size(),"Catalyst bound VALUES row/output width mismatch");
         c::Expression::Children expressions;
@@ -60,7 +68,10 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
             // A cell has no local input/aggregate/Window scope. Explicit
             // v24 OuterReferences use the enclosing derived query's real
             // lexical captures and stay nonfoldable row expressions.
-            auto value=scalar(row[i],{});
+            auto value = [&] {
+                CellScope cell(in_values_cell_);
+                return scalar(row[i], {});
+            }();
             const auto type=output[i]->data_type();
             if (!value->data_type().EqualsIncludingCollation(type)) {
                 consume_entries(1);

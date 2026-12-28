@@ -1553,7 +1553,7 @@ C++ 专项入口与主入口使用互斥的 GoogleTest 筛选。Catalyst ingress
 | 六种数值类型的一元 + 和 - | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 直接投影一元正号及负号的结果，逐项检查 NULL 传播及两个结果列各自保留输入类型 OID |
 | 算术优先级、左结合及括号 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对乘法优先于加法、连续减法和先除后乘的左结合；另核对取余优先于加法、与乘法同级左结合，以及加括号后的不同结果与 NULL 传播 |
 | 六种数值签名的负数除法 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 分别核对负被除数、负除数和两者皆负时的小数符号，并检查各形式的 NULL 传播 |
-| 非常量除零的 BIGINT、NUMERIC 与 DOUBLE PRECISION | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对正数、负数和零除以运行时零时的 Infinity、-Infinity 和 NaN，以及 NULL 传播 |
+| PG 数值除法和除零错误 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | REAL 除以常量零时报错，非零除数检查结果和 OID 700。BIGINT、NUMERIC 和 DOUBLE PRECISION 分别检查有限正数、负数和零除以运行时零时报错，以及同一连接上的 NULL 传播 |
 | DATE - DATE 的业务查询边界 | [前端边界专项](../../scripts/test_pg_resident.py) | PostgreSQL 本地日期相减返回天数；带业务数据的 DATE - DATE 返回 0A000，同一连接仍可执行 DATE - INTEGER |
 | DATE 加减 INTEGER 与 SMALLINT 列 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一日期分别加减 INTEGER 列和转为 SMALLINT 的列值，加法检查两种操作数顺序；六条查询均核对日期结果及 DATE OID |
 | DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、跨 1970 年纪元、负数、零偏移及 NULL 传播；加法的两种操作数顺序使用同一组断言 |

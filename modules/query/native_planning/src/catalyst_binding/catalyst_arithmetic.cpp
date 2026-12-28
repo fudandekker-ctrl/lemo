@@ -478,10 +478,14 @@ std::optional<std::vector<c::AnnotatedType>> native_binary_arithmetic_input_type
 c::EvalMode native_division_mode(d::Connection &connection) {
     return binding_policy(connection).spark_legacy_division() ? c::EvalMode::Legacy : c::EvalMode::Ansi;
 }
-c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
-    const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
+namespace {
+enum class DivisionInputs { Prepared, Infer };
+c::PlanningBorrow<const c::BinaryArithmetic> bind_binary_arithmetic(d::Connection &connection,
+    const c::PlanningBorrow<const c::BinaryArithmetic> &expression, DivisionInputs division_inputs) {
     auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
+    const bool infer_division = expression->kind() == c::BinaryArithmeticKind::Divide &&
+        division_inputs == DivisionInputs::Infer;
     const bool bitwise = c::is_bitwise_arithmetic(expression->kind());
     if (bitwise && expression->eval_mode() != c::EvalMode::Legacy)
         throw std::invalid_argument("binary bitwise arithmetic requires its fixed LEGACY mode");
@@ -502,10 +506,14 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     }
     if (expression->kind() == c::BinaryArithmeticKind::Divide) {
         const auto width = expression->children()[0]->data_type();
-        for (const auto &child : expression->children())
-            if ((width != d::LogicalType::FLOAT && width != d::LogicalType::DOUBLE) ||
+        for (const auto &child : expression->children()) {
+            if (infer_division) {
+                if (!child->data_type().IsNumeric() || child->type_annotations())
+                    throw std::invalid_argument("SQL division requires unannotated numeric operands");
+            } else if ((width != d::LogicalType::FLOAT && width != d::LogicalType::DOUBLE) ||
                     child->data_type() != width || child->type_annotations())
                 throw std::invalid_argument("native Divide requires matching unannotated floating-point inputs");
+        }
     }
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide) {
         // Decimal and the two Spark interval families require separate native
@@ -523,7 +531,8 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
         original_types.emplace_back(child->data_type(), child->type_annotations());
         const auto *constant = dynamic_cast<const c::Literal *>(child.operator->());
         literals.push_back(constant && !bitwise ? std::optional<d::Value>(constant->value()) : std::nullopt);
-        if (!expression->input_type().accepts_type(child->data_type())) throw std::invalid_argument("binary arithmetic requires prepared source input family");
+        if (!infer_division && !expression->input_type().accepts_type(child->data_type()))
+            throw std::invalid_argument("binary arithmetic requires prepared source input family");
         if(expression->kind()==c::BinaryArithmeticKind::Remainder &&
                 (!child->data_type().IsComplete() || child->data_type().HasAlias() || child->data_type().HasExtensionInfo() || child->type_annotations()))
             throw std::invalid_argument("Remainder requires plain complete numeric inputs");
@@ -537,11 +546,16 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     }
     auto selected = resolve_binary(connection, expression->kind(), std::move(probes));
     auto &native = selected.expression;
-    if (expression->kind() == c::BinaryArithmeticKind::Divide && native->GetReturnType() != expression->children()[0]->data_type())
-        throw std::invalid_argument("native Divide result differs from its input width");
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide && native->GetReturnType() != d::LogicalType::BIGINT)
         throw std::invalid_argument("native IntegralDivide result differs from BIGINT contract");
     const auto &function = binary_function(*native);
+    if (expression->kind() == c::BinaryArithmeticKind::Divide) {
+        const auto &width = native->GetReturnType();
+        if ((width != d::LogicalType::FLOAT && width != d::LogicalType::DOUBLE) ||
+            function.GetChildren()[0]->GetReturnType() != width || function.GetChildren()[1]->GetReturnType() != width ||
+            (!infer_division && width != expression->children()[0]->data_type()))
+            throw std::invalid_argument("native Divide result differs from its input width");
+    }
     if (bitwise && (!expression->input_type().accepts_type(native->GetReturnType()) ||
             !function.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(native->GetReturnType()) ||
             !function.GetChildren()[1]->GetReturnType().EqualsIncludingCollation(native->GetReturnType())))
@@ -564,6 +578,20 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }
+} // namespace
+
+c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
+    const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
+    return bind_binary_arithmetic(connection, expression, DivisionInputs::Prepared);
+}
+
+c::PlanningBorrow<const c::BinaryArithmetic> bind_native_numeric_division(d::Connection &connection,
+        c::Expression::Ptr left, c::Expression::Ptr right) {
+    auto access = execution::CurrentAccess::get();
+    auto divide = c::NodeFactory<c::Divide>::make(access, std::move(left), std::move(right), native_division_mode(connection));
+    return bind_binary_arithmetic(connection, divide, DivisionInputs::Infer);
+}
+
 DivisionPolicy native_division_guard(const c::BinaryArithmetic &expression) {
     const auto function = expression.function();
     const auto *definition = function ? dynamic_cast<const BinaryDefinition *>(function.operator->()) : nullptr;

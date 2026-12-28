@@ -1,6 +1,7 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/scalar_signature.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -168,6 +169,18 @@ void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::
     right = convert(right);
 }
 
+namespace {
+bool bound_numeric_definition(const c::Expression::Ptr &result) {
+    auto access = execution::CurrentAccess::get();
+    if (auto binary = access.cast<const c::BinaryArithmetic>(result)) return binary->binding_matches_input();
+    if (auto unary = access.cast<const c::UnaryArithmeticExpression>(result)) return unary->binding_matches_input();
+    if (auto math = access.cast<const c::UnaryMathExpression>(result)) return math->binding_matches_input();
+    if (auto round = access.cast<const c::RoundBase>(result)) return round->binding_matches_input();
+    if (auto call = access.cast<const c::ApplyFunctionExpression>(result)) return call->resolved();
+    return false;
+}
+} // namespace
+
 c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
     for(const auto &key:materialized_terminal_keys_) {
         const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute){return attribute->expr_id()==key.second->expr_id();});
@@ -214,16 +227,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
                 return aggregate_window_slots_.count(slot) &&
                     window_slots_[slot - 1]->data_type() == d::LogicalType::HUGEINT;
             });
-        // PG OpExpr and FuncExpr do not carry a NUMERIC result typmod.
-        // Keep the native result behind their provisional DECIMAL(38,0)
-        // descriptor. Explicit and public casts remain separate nodes.
-        const bool decimal_arithmetic = value->kind == ExpressionKind::Add ||
-            value->kind == ExpressionKind::Subtract || value->kind == ExpressionKind::Multiply;
-        const bool decimal_function = value->kind == ExpressionKind::Scalar &&
-            (value->name=="abs" || value->name=="floor" || value->name=="ceil" || value->name=="ceiling" ||
-             value->name=="round" || value->name=="trunc" || value->name=="mod");
-        const bool provisional_numeric_decimal = (decimal_arithmetic || decimal_function) &&
-            declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
+        // Legacy/unobserved NUMERIC computations can still carry a nominal
+        // typmod. Only a native definition bound to these operands can
+        // establish a different decimal result. CASTs and slots are separate.
+        const bool provisional_numeric_decimal = declared == d::LogicalType::DECIMAL(38,0) &&
+            result->data_type().id() == d::LogicalTypeId::DECIMAL && result->data_type() != declared &&
+            bound_numeric_definition(result);
         const bool numeric_literal = value->kind == ExpressionKind::Scalar &&
             (value->name == "__lemo_native_analysis_numeric" || value->name == "__lemo_native_range_numeric") &&
             declared == d::LogicalType::DECIMAL(38,0) &&
@@ -320,20 +329,17 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
     if (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract ||
             value->kind==ExpressionKind::Multiply || value->kind==ExpressionKind::Divide) {
         require(value->children.size()==2,"Catalyst ingress binary arithmetic arity");
-        const auto &first=value->children[0];
-        if (value->kind==ExpressionKind::Subtract && first->kind==ExpressionKind::Integer &&
-                first->integer==0 && first->children.empty() && first->type==value->type) {
-            const auto type=decode_duckdb_type(first->type);
-            // PG serializes unary minus as subtraction with a synthetic zero.
-            // An Integer descriptor with a floating or decimal type identifies
-            // that zero and cannot represent a SQL binary-subtraction literal.
-            if (type.IsNumeric() && !type.IsIntegral()) {
-                const auto operand=scalar(value->children[1],visible);
-                return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,operand));
-            }
+        if (native_query_detail::native_unary_minus(value)) {
+            const auto operand=scalar(value->children[1],visible);
+            return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,operand));
         }
         if (offset_descriptor(value)) return column_offset(value,visible);
         auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
+        // Ordinary VALUES cells keep PG operator signatures until their
+        // column cast. Observed PG expressions are checked after binding.
+        if (value->kind == ExpressionKind::Divide && !in_values_cell_ && query_ &&
+                query_->dialect == NativeQueryDialect::Postgres174V1)
+            return bind_native_numeric_division(connection_, left, right);
         if (value->kind==ExpressionKind::Add && right->data_type()==d::LogicalType::DATE &&
                 left->data_type().IsIntegral())
             std::swap(left,right);

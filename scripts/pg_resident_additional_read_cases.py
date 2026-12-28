@@ -12,6 +12,7 @@ import math
 import os
 from test_worker_resources import rpc
 import signal
+import shlex
 import struct
 import subprocess
 import time
@@ -2333,6 +2334,11 @@ def run_native_subqueries(*, args, client, db, file, literal, query, root):
         else:
             reference = 'VALUES (3//2),(2) ORDER BY 1' if name == 'values_integer_division' else None
             subquery_check(sql, reference)
+            if name == 'values_integer_division':
+                # The cell retains PG integer division. The outer projection
+                # binds independently, even within the same query block.
+                subquery_check('SELECT n,3/2 FROM (VALUES (3/2),(2)) v(n) ORDER BY n',
+                               'SELECT n,3/2 FROM (VALUES (3//2),(2)) v(n) ORDER BY n')
     if args.subcase in (None, 'prepared_correlated_scalar', 'prepared_correlated_scalar_one', 'prepared_correlated_scalar_two'):
         query('PREPARE native_subquery_cached(bigint) AS SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<=$1) FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
         for case_id, value in (
@@ -3314,8 +3320,8 @@ def run_rank_frames(*, args, db, literal, native_baseline, peer_endpoint, query,
 def run_resident_decimal_bindings(*, args, client, db, failed, query):
     if args.subcase is not None and args.subcase not in (
         'source_precision_and_scale', 'ordered_slice_preserves_decimal', 'null_price_filter',
-        'decimal_aggregates', 'empty_decimal_aggregates', 'decimal_arithmetic',
-        'decimal_sum_overflow', 'wrong_precision_restore', 'wrong_scale_restore',
+        'decimal_aggregates', 'empty_decimal_aggregates', 'decimal_arithmetic', 'observed_projection_typmod',
+        'numeric_projection_binding', 'decimal_sum_overflow', 'wrong_precision_restore', 'wrong_scale_restore',
         'unconstrained_numeric_restore',
     ):
         raise ValueError(f'unknown resident-decimal-bindings subcase: {args.subcase}')
@@ -3335,6 +3341,91 @@ def run_resident_decimal_bindings(*, args, client, db, failed, query):
         assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
     if args.subcase in (None, 'decimal_arithmetic'):
         assert query('SELECT price+1 AS value FROM business.money ORDER BY id')==[['13.34'],['0.99'],[None]]
+    if args.subcase in (None, 'observed_projection_typmod'):
+        # A plain projection uses local binding. A real outer cast must not
+        # round the inner result, even when its target is NUMERIC(38,0).
+        expr = "abs(price::numeric(8,2) + $1::numeric(4,3))"
+        sql = f"SELECT {expr} AS exact, ({expr})::numeric(38,0) AS whole FROM business.money"
+        from pg_native_query_checks import assert_composition
+        # Inspect both computed nodes, not just the public RowDescription.
+        probe = sql.replace("$1", "0.125")
+        wire = query("SELECT pg_catalog.lemo_compile($$" + probe + "$$)")[0][0]
+        nodes = [shlex.split(line) for line in assert_composition(wire) if line.startswith("expression ")]
+        # Nodes are serialized in preorder. Check both ABS calls, the
+        # binary child of each and the explicit parent of the second.
+        calls = [i for i, node in enumerate(nodes) if node[9] == 'abs']
+        assert len(calls) == 2, nodes
+        for i in calls:
+            assert nodes[i][-1] == '1' and nodes[i + 1][-1] == '2', nodes
+            assert nodes[i][2:5] == nodes[i + 1][2:5] == ['1', '10', '3'], nodes
+        outer = nodes[calls[1] - 1]
+        assert outer[2:5] == ['1', '38', '0'] and outer[-1] == '1', nodes
+        statement = b"observed_projection\0"
+        client.socket.sendall(packet(b'P', statement + sql.encode() + b'\0' + struct.pack('!HI', 1, 1700)) +
+                              packet(b'D', b'S' + statement) + packet(b'S'))
+        _, errors, description, _ = client.read_until(b'Z')
+        assert not errors and description, (sql, errors)
+        assert struct.unpack_from('!H', description)[0] == 2
+        offset = 2
+        for name, precision, scale in ((b'exact', 10, 3), (b'whole', 38, 0)):
+            end = description.index(b'\0', offset)
+            assert description[offset:end] == name, description
+            _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+            assert (oid, typmod) == (1700, (precision << 16) + scale + 4), (name, oid, typmod)
+            offset = end + 19
+        for param, expected in (
+            (b'0.125', [('12.465', '12'), ('0.115', '0'), (None, None)]),
+            (b'-0.160', [('12.180', '12'), ('0.170', '0'), (None, None)]),
+            (None, [(None, None)] * 3),
+        ):
+            value = struct.pack('!i', -1) if param is None else struct.pack('!i', len(param)) + param
+            bind = b'\0' + statement + struct.pack('!HH', 0, 1) + value + struct.pack('!H', 0)
+            client.socket.sendall(packet(b'B', bind) + packet(b'D', b'P\0') +
+                                  packet(b'E', b'\0' + struct.pack('!I', 0)) + packet(b'S'))
+            rows, errors, portal, _ = client.read_until(b'Z')
+            assert not errors and portal == description, (param, errors, description, portal)
+            assert Counter(map(tuple, rows)) == Counter(expected), (param, rows, expected)
+        # Negation preserves its input typmod. A real subtraction still
+        # binds two arguments, including a literal zero on the left.
+        signed = ("SELECT -price, 0::numeric(8,2) - price::numeric(8,2), "
+                  "CASE WHEN id=1 THEN -price ELSE price END FROM business.money ORDER BY id")
+        rows, errors, description, _ = client.query(signed)
+        assert not errors and description, (signed, errors)
+        assert rows == [['-12.34', '-12.34', '-12.34'], ['0.01', '0.01', '-0.01'], [None] * 3], rows
+        offset = 2
+        for precision in (18, 9, 18):
+            end = description.index(b'\0', offset)
+            _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+            assert (oid, typmod) == (1700, (precision << 16) + 2 + 4), (oid, typmod, precision)
+            offset = end + 19
+    if args.subcase in (None, 'numeric_projection_binding'):
+        projection = ("-price, price/2, id::real/2::real, (id/2)::real, "
+                      "round(-price,1), trunc(price,1), floor(price), ceiling(price), "
+                      "mod(price,2::numeric(18,2))")
+        oracle = db.execute(f"SELECT {projection} FROM money")
+        expected_types = [str(field[1]) for field in oracle.description]
+        expected_rows = Counter(oracle.fetchall())
+        # The same projections use local analysis without DISTINCT and
+        # relational analysis with DISTINCT. The id quotient is unique.
+        for modifier in ("", "DISTINCT "):
+            sql = f"SELECT {modifier}{projection} FROM business.money"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and description, (sql, errors)
+            assert struct.unpack_from('!H', description)[0] == len(expected_types), description
+            offset = 2
+            for typ in expected_types:
+                end = description.index(b'\0', offset)
+                _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+                if typ.startswith('DECIMAL('):
+                    precision, scale = map(int, typ[8:-1].split(','))
+                    expected = (1700, (precision << 16) + scale + 4)
+                else:
+                    expected = ({'FLOAT': 700, 'DOUBLE': 701}[typ], -1)
+                assert (oid, typmod) == expected, (sql, typ, oid, typmod)
+                offset = end + 19
+            actual = Counter(tuple(None if value is None else Decimal(value) if typ.startswith('DECIMAL(')
+                                   else float(value) for value, typ in zip(row, expected_types)) for row in rows)
+            assert actual == expected_rows, (sql, actual, expected_rows)
     if args.subcase in (None, 'decimal_sum_overflow'):
         _,overflow_errors,_,_=client.query('SELECT SUM(wide) FROM business.money_overflow')
         assert overflow_errors, 'DECIMAL SUM overflow silently published a value'
