@@ -236,8 +236,8 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
     const auto expected=controller->input_plan()->output(),actual=candidate->output();
     require(expected.size()==actual.size(),"source graph changed public output arity");
     for (size_t i=0;i<expected.size();++i)
-        require(expected[i]->expr_id()==actual[i]->expr_id() && expected[i]->data_type()==actual[i]->data_type(),
-            "source graph changed public ExprId or type");
+        require(expected[i]->expr_id() == actual[i]->expr_id() && actual[i]->can_supply_type(*expected[i]),
+            "source graph changed public ExprId, type or nullability");
     auto compilation=NativeSourceReplanCompilation::compile(access,controller->context()->session(),controller->registry(),base,
         candidate,{physical::PlanId(native_physical::compilation_identity()),0},
         physical::SessionId(native_physical::compilation_identity()),

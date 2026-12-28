@@ -582,7 +582,8 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
     } else if (auto reference = access.cast<const c::BoundReference>(expression)) {
         if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
         const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];
-        if (!reference->data_type().EqualsIncludingCollation(attribute->data_type())) throw std::invalid_argument("Catalyst bound reference type differs from input layout");
+        if (!attribute->can_supply_type(*reference))
+            throw std::invalid_argument("Catalyst bound reference type differs from input layout");
         if (!scope.parent) {
             result = d::make_uniq<d::BoundReferenceExpression>(reference->data_type(), static_cast<d::storage_t>(reference->ordinal()));
         }

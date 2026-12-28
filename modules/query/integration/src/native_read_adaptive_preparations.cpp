@@ -134,19 +134,10 @@ e::PlanningRDD::Ptr read_with_output(e::PlanningOwnerAccess &access,
     const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
     require_prepared(bool(stage), "prepared read lost its actual Shuffle Stage");
     const auto actual = source->region()->output(), visible = read->output();
-    require_prepared(actual.size() == visible.size(), "prepared reuse changed output width");
+    auto values = e::ProjectExec::positional_projection(access, actual, visible);
     const auto original = stage->new_reuse_instance(stage->id(), actual);
     const auto normalized = c::NodeFactory<a::AQEShuffleReadExec>::make(access, original, read->partition_specs());
     const auto input = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, normalized, source);
-    e::ProjectExec::NamedList values;
-    for (size_t i = 0; i < actual.size(); ++i) {
-        require_prepared(actual[i]->data_type().EqualsIncludingCollation(visible[i]->data_type()) &&
-            c::same_type_annotations(actual[i]->type_annotations(), visible[i]->type_annotations()) &&
-            (!actual[i]->nullable() || visible[i]->nullable()), "prepared reuse changed positional type/nullability");
-        if (actual[i]->fast_equals(*visible[i])) values.push_back(actual[i]);
-        else values.push_back(c::NodeFactory<c::Alias>::make(access, actual[i]->with_nullability(visible[i]->nullable()), visible[i]->name(), visible[i]->expr_id(),
-            visible[i]->qualifier(), std::optional<c::Metadata>(visible[i]->metadata())));
-    }
     const auto project = c::NodeFactory<e::ProjectExec>::make(access, std::move(values), normalized);
     const auto session = e::QueryExecutionSession::active_session();
     require_prepared(session && session->native_rdd_backend(), "prepared reuse requires its actual native Session");
@@ -192,16 +183,7 @@ public:
                 source->parent()->get_num_partitions() == maps_, "ordinary prepared read lost its original lineage");
             const auto actual = source->region()->output(), visible = stage->output();
             if (same_output(actual, visible)) return source;
-            require_prepared(actual.size() == visible.size(), "ordinary prepared reuse changed output width");
-            e::ProjectExec::NamedList values;
-            for (size_t i = 0; i < actual.size(); ++i) {
-                require_prepared(actual[i]->data_type().EqualsIncludingCollation(visible[i]->data_type()) &&
-                    c::same_type_annotations(actual[i]->type_annotations(), visible[i]->type_annotations()) &&
-                    (!actual[i]->nullable() || visible[i]->nullable()), "ordinary prepared reuse changed positional type/nullability");
-                values.push_back(c::NodeFactory<c::Alias>::make(access,
-                    actual[i]->with_nullability(visible[i]->nullable()), visible[i]->name(), visible[i]->expr_id(),
-                    visible[i]->qualifier(), std::optional<c::Metadata>(visible[i]->metadata())));
-            }
+            auto values = e::ProjectExec::positional_projection(access, actual, visible);
             const auto project = c::NodeFactory<e::ProjectExec>::make(access, std::move(values), source->region());
             const auto session = e::QueryExecutionSession::active_session();
             require_prepared(session && session->native_rdd_backend(), "ordinary prepared reuse requires its actual native Session");

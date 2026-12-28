@@ -41,9 +41,7 @@ ReplicateRowsExec::Prepared ReplicateRowsExec::prepare(PlanningOwnerAccess &acce
         stored.push_back(access.member(expression));
     }
     for (size_t i = 0; i < output.size(); ++i)
-        if (!arguments[i + 1]->data_type().EqualsIncludingCollation(output[i]->data_type()) ||
-            !catalyst::same_type_annotations(arguments[i + 1]->type_annotations(), output[i]->type_annotations()) ||
-            (!output[i]->nullable() && arguments[i + 1]->nullable()))
+        if (!arguments[i + 1]->can_supply_type(*output[i]))
             throw std::invalid_argument("ReplicateRows payload type/nullability differs");
     stored_projections.push_back(std::move(stored));
     return {{prepare_base(access, std::move(child)), {std::move(stored_projections), std::move(stored_output)}}};

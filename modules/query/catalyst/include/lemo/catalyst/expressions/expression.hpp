@@ -54,6 +54,9 @@ public:
     bool children_resolved() const;
     virtual duckdb::LogicalType data_type() const = 0;
     virtual TypeAnnotationsPtr type_annotations() const { return {}; }
+    // Substitution without a cast. Callers still establish slot identity or
+    // position. A non-null producer may satisfy a nullable consumer.
+    bool can_supply_type(const Expression &required) const;
     virtual AttributeSet references() const;
     virtual TypeCheckResult check_input_data_types() const { return {}; }
     Ptr canonicalized() const;

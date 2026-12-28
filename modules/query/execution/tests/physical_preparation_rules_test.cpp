@@ -78,6 +78,40 @@ auto source(e::SparkPlan::Attributes attributes, c::PartitioningPtr distribution
     auto result = make<Input>(attributes, distribution, ordering);
     result->set_logical_link(make<c::LocalRelation>(attributes)); return result;
 }
+void positional_output_types() {
+    auto access = c::CurrentAccess::get();
+    const auto list = d::LogicalType::LIST(d::LogicalType::VARCHAR);
+    const auto field = make<c::AttributeReference>("items", list, false);
+    const auto key = attr("key");
+    const auto plan = source({key, field});
+    const auto metadata = c::MetadataBuilder().put("source", int64_t(5)).build();
+    const auto occurrence = make<c::AttributeReference>("copied", list, true, metadata,
+        c::ExprId::new_expr_id(), std::vector<std::string>{"consumer"});
+    const e::SparkPlan::Attributes output{key, occurrence};
+    ASSERT_TRUE(plan->can_supply_output(output));
+    const auto projects = e::ProjectExec::positional_projection(access, plan->output(), output);
+    ASSERT_EQ(projects.size(), 2U);
+    EXPECT_TRUE(projects.front() == key);
+    const auto alias = cast<c::Alias>(projects.back());
+    ASSERT_TRUE(alias && alias->to_attribute()->fast_equals(*occurrence));
+    const auto reference = cast<c::Attribute>(alias->child());
+    ASSERT_TRUE(reference && reference->expr_id() == field->expr_id());
+    EXPECT_FALSE(plan->can_supply_output({key}));
+    EXPECT_FALSE(plan->can_supply_output({occurrence, key}));
+    const auto collated = field->with_data_type(d::LogicalType::LIST(d::LogicalType::VARCHAR_COLLATION("nocase")));
+    const auto annotated = field->with_type_annotations(c::TypeAnnotations::collection(list, false));
+    for (const auto &changed : {collated, annotated}) {
+        const e::SparkPlan::Attributes different{key, changed};
+        EXPECT_FALSE(plan->can_supply_output(different));
+        EXPECT_THROW(e::ProjectExec::positional_projection(access, plan->output(), different), std::invalid_argument);
+        const auto projection = make<e::ProjectExec>(e::ProjectExec::NamedList{key, changed}, plan);
+        EXPECT_TRUE(make<e::RemoveRedundantProjects>()->apply(projection) == projection);
+    }
+    const auto decimal = make<c::AttributeReference>("amount", d::LogicalType::DECIMAL(12, 2));
+    const auto changed = decimal->with_data_type(d::LogicalType::DECIMAL(12, 3));
+    const auto scaled = make<e::ProjectExec>(e::ProjectExec::NamedList{changed}, source({decimal}));
+    EXPECT_TRUE(make<e::RemoveRedundantProjects>()->apply(scaled) == scaled);
+}
 void projects() {
     auto k = attr("k"), v = attr("v"); auto child = source({k, v});
     auto identity = make<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
@@ -248,6 +282,10 @@ void shuffle_partition_configuration() {
     check(conf->num_shuffle_partitions() == 17, "AQE off retains configured default shuffle count");
 }
 
+}
+
+TEST(SparkPhysicalPreparationRules, PositionalOutputTypes) {
+    lemo::test::physical::owner_run([] { positional_output_types(); });
 }
 
 TEST(SparkPhysicalPreparationRules, Projects) {
