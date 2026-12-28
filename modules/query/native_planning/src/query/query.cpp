@@ -88,8 +88,14 @@ void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bo
         auto order=d::make_uniq<d::OrderModifier>();
         for(const auto &key:orders) {
             auto value=expression(key.expression,unqualified,windows,aggregates,binder_types,scope);
-            if(value->GetExpressionClass()==d::ExpressionClass::CONSTANT)
-                value=d::make_uniq<d::CastExpression>(value_type(key.expression->type),std::move(value));
+            if (value->GetExpressionClass() == d::ExpressionClass::CONSTANT) {
+                // Protect constants from ordinal interpretation. Unconstrained
+                // numeric text uses the same literal conversion as DuckDB's binder.
+                const auto target = key.expression->type == pg_numeric_family
+                    ? value->Cast<d::ConstantExpression>().GetLiteral().ToValue().type()
+                    : value_type(key.expression->type);
+                value = d::make_uniq<d::CastExpression>(target, std::move(value));
+            }
             order->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                 key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,std::move(value));
         }
@@ -224,7 +230,7 @@ bool is_public_integer_sum_projection(const Expression &value, const NativeQuery
     if (!expression || expression->kind != ExpressionKind::Scalar) return false;
     const auto integer_sum = [](const auto &call) {
         if (call.function != "sum" || call.arguments.size() != 1 ||
-            !(call.type == LogicalType{LogicalTypeId::Decimal, 38, 0})) return false;
+            (call.type != pg_numeric_family && call.type != LogicalType{LogicalTypeId::Decimal, 38, 0})) return false;
         const auto kind = call.arguments.front()->type.kind;
         return kind == LogicalTypeId::SmallInt || kind == LogicalTypeId::Integer || kind == LogicalTypeId::BigInt;
     };

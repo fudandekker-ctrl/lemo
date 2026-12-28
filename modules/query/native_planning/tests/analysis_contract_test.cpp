@@ -17,26 +17,30 @@
 #include <duckdb/planner/planner.hpp>
 
 namespace {
-lemo::NativeAnalysisRequest numeric_request(const std::string &text, uint32_t observer_id = 1) {
+lemo::NativeAnalysisRequest numeric_request(const std::string &text, uint32_t observer_id = 1,
+        lemo::NativeQueryDialect dialect = lemo::NativeQueryDialect::Unspecified) {
     using namespace lemo;
     NativeAnalysisRequest request;
     auto &query = request.query;
     query.native_analysis_only = true; query.relational = LogicalPlan{}; query.native_root = 1;
+    query.dialect = dialect;
+    const auto numeric_type = pg_analysis_template(query) ? pg_numeric_family : LogicalType{LogicalTypeId::Decimal, 38, 0};
     NativeQueryInput input;
     input.kind = NativeQueryInputKind::Values; input.alias = "v";
-    input.schema = {{1, "v", {LogicalTypeId::Decimal, 38, 0}, true}}; input.infer_numeric_columns = {0};
+    input.schema = {{1, "v", numeric_type, true}}; input.infer_numeric_columns = {0};
     BoundExpression literal{ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false}; literal.name = text;
-    BoundExpression numeric{ExpressionKind::Scalar, {LogicalTypeId::Decimal, 38, 0}, true};
+    BoundExpression numeric{ExpressionKind::Scalar, numeric_type, true};
     numeric.name = "__lemo_native_analysis_numeric";
     numeric.children = {std::make_shared<const BoundExpression>(literal)};
     input.rows = {{std::make_shared<const BoundExpression>(numeric)}};
-    const auto column = bind_column(1, "v", input.schema, "v");
+    const auto column = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Column, numeric_type, true, 1, 1, "v", "v", 0, {}});
     BoundExpression observer{ExpressionKind::Scalar, column->type, true};
     observer.name = "__lemo_native_analysis_expression"; observer.integer = observer_id; observer.children = {column};
     const auto observed = std::make_shared<const BoundExpression>(observer);
     NativeQueryBlock block;
     block.inputs = {input}; block.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}}; block.join_root = 1;
-    block.output_schema = {{1, "v", {LogicalTypeId::Decimal, 38, 0}, true}};
+    block.output_schema = {{1, "v", numeric_type, true}};
     block.projections = {{"v", observed}}; block.aggregation = true; block.groups = {observed};
     query.native_blocks = {block};
     return request;
@@ -66,8 +70,7 @@ TEST(NativeAnalysisContract, SharedRuntimeKeepsObserverTypesIsolatedBetweenReque
     using Dialect = lemo::NativeQueryDialect;
     for (auto dialect : {Dialect::Unspecified, Dialect::Spark401V1, Dialect::Postgres174V1, Dialect::Unspecified}) {
         const std::string text = dialect == Dialect::Spark401V1 ? "2.5" : "1.250";
-        auto request = numeric_request(text, 9);
-        request.query.dialect = dialect;
+        auto request = numeric_request(text, 9, dialect);
         const auto result = lemo::analyze_native_query(request, {}, runtime);
         ASSERT_EQ(result.fields.size(), 1U); ASSERT_EQ(result.expressions.size(), 1U);
         expect_decimal(result.expressions[0], 9, text == "2.5" ? 2 : 4, text == "2.5" ? 1 : 3);
@@ -96,6 +99,70 @@ Expression operation(E kind, std::vector<Expression> children, std::string name 
     op.children = std::move(children);
     op.name = std::move(name);
     return std::make_shared<const BoundExpression>(std::move(op));
+}
+
+TEST(NativeAnalysisContract, BindValuesAggregateAndWindowInsideScalarSubquery) {
+    auto request = numeric_request("1.250", 1, NativeQueryDialect::Postgres174V1);
+    auto other = numeric_request("20.50", 1, NativeQueryDialect::Postgres174V1);
+    auto &query = request.query;
+    auto &block = query.native_blocks.front();
+    block.parent = 2;
+    block.inputs.front().rows.push_back(other.query.native_blocks.front().inputs.front().rows.front());
+    const auto column = block.projections.front().expression;
+    block.groups.clear();
+    const auto pending = [](E kind, std::string name, int64_t slot, std::vector<Expression> children) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            kind, pg_numeric_family, true, 0, 0, {}, std::move(name), slot, std::move(children)});
+    };
+    const auto negated = pending(E::Subtract, {}, 0, {column});
+    block.aggregates.push_back({"max", pg_numeric_family, {negated}, false, {}});
+    const auto aggregate = pending(E::Scalar, "__lemo_native_aggregate", 1, {});
+    NativeQueryWindow window;
+    window.function = "sum";
+    window.type = pg_numeric_family;
+    window.arguments = {aggregate};
+    block.windows.push_back(window);
+    const auto result_slot = pending(E::Scalar, "__lemo_native_window", 1, {});
+    block.projections.front().expression = result_slot;
+    auto &outer = query.native_blocks.emplace_back();
+    query.native_root = 2;
+    outer.subqueries.push_back({NativeQuerySubqueryKind::Scalar, 1, {}});
+    const auto subquery = pending(E::Scalar, "__lemo_native_subquery", 1, {});
+    const auto observed = pending(E::Scalar, "__lemo_native_analysis_expression", 2, {subquery});
+    const LogicalType target{T::Decimal, 38, 0};
+    outer.output_schema = {{1, "rounded", target, true}};
+    outer.projections = {{"rounded", cast_expression(observed, target)}};
+    const auto wire = encode_native_analysis(request);
+    EXPECT_NE(wire.find("infer 1 none"), std::string::npos);
+    const auto decoded = decode_native_analysis(wire);
+    EXPECT_EQ(encode_native_analysis(decoded), wire);
+    const auto result = analyze_native_query(decoded, {});
+    ASSERT_EQ(result.expressions.size(), 2u);
+    expect_decimal(result.expressions[0], 1, 5, 3);
+    expect_decimal(result.expressions[1], 2, 38, 3);
+    ASSERT_EQ(result.fields.size(), 1u);
+    expect_decimal(result.fields.front().type, 0, 38, 0);
+
+    auto invalid = decoded;
+    invalid.query.native_blocks[0].inputs[0].infer_numeric_columns.clear();
+    EXPECT_THROW(encode_native_analysis(invalid), std::invalid_argument);
+    invalid = decoded;
+    invalid.query.native_blocks[0].output_schema[0].type = target;
+    // A relabeled projection is legal, a stale parent reference is not.
+    EXPECT_THROW(encode_native_analysis(invalid), std::invalid_argument);
+    invalid = decoded;
+    invalid.query.native_blocks[0].windows[0].type = target;
+    EXPECT_THROW(encode_native_analysis(invalid), std::invalid_argument);
+    invalid = decoded;
+    invalid.query.native_blocks.back().output_schema[0].type = pg_numeric_family;
+    invalid.query.native_blocks.back().projections[0].expression = pending(E::Cast, {}, 0, {observed});
+    EXPECT_THROW(encode_native_analysis(invalid), std::invalid_argument);
+    const auto body = encode_native_composition(query);
+    EXPECT_ANY_THROW(decode_native_composition(body, false));
+    auto malformed = body;
+    malformed.replace(malformed.find("infer 1 none"), 12, "1 0 0");
+    EXPECT_ANY_THROW(decode_native_composition(malformed, true));
+    EXPECT_THROW(validate_table_scalar(pg_numeric_family), std::invalid_argument);
 }
 
 TEST(NativeAnalysisContract, DeferredProjectionBindsNativeOverloadsAndRejectsInvalidDeclarations) {
@@ -167,7 +234,7 @@ TEST(NativeAnalysisContract, LocalProjectionRetainsObserversAndMatchesRelational
     query.relational = LogicalPlan{};
     query.native_root = 1;
     auto &block = query.native_blocks.emplace_back();
-    auto literal = numeric_request("1.250").query.native_blocks.front().inputs.front().rows.front().front();
+    auto literal = numeric_request("1.250", 1, query.dialect).query.native_blocks.front().inputs.front().rows.front().front();
     auto sum = operation(E::Add, {literal, decimal_expression("0.50")});
     auto observation = *operation(E::Scalar, {sum}, "__lemo_native_analysis_expression");
     observation.integer = 1;

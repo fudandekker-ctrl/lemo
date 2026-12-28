@@ -379,7 +379,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         Const *c=(Const *)node;
         /* An unconstrained NUMERIC NULL contributes no fixed scale to native
          * common-type inference. Fixed typmods and real CASTs keep their path. */
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=context->analysis.native_analysis?0:38;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
     }
     if(context->block.scope && IsA(node,Var)){
         Var *var=(Var *)node;
@@ -643,7 +643,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             (native_integer_sum_call(linitial(o->args)) || native_integer_sum_call(lsecond(o->args)))){
             /* A native SUM keeps its wide accumulator result when consumed
              * by ordinary arithmetic. Describe verifies the actual type. */
-            out->type=1;out->precision=38;out->scale=0;
+            out->type=1;out->precision=context->analysis.native_analysis?0:38;out->scale=0;
         }
         children(out,o->args,context,depth);
     }else if(IsA(node,BoolExpr)){
@@ -1493,7 +1493,7 @@ static LemoPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context
     uint32 slot=1;ListCell *cell;foreach(cell,context->block.native_aggregate_nodes){if(equal(aggregate,lfirst(cell)))break;++slot;}
     LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_NATIVE_AGGREGATE;out->type=owned_type(aggregate->aggtype);out->slot=slot;
     if (native_integer_sum_call((Node *)aggregate)) out->type=1;
-    if(out->type==1){out->precision=38;out->scale=0;}
+    if(out->type==1 && !context->analysis.native_analysis)out->precision=38;
     if(slot<=context->block.native_aggregate_count)return out;
     if(context->block.native_aggregate_count>=10000)native_unsupported("unsupported_aggregate_count","native aggregate call limit");
     const char *name=get_func_name(aggregate->aggfnoid);
@@ -1529,7 +1529,7 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
      * consumer of a CTE/derived input. DuckDB still binds the real SUM
      * overload and observes its HUGEINT result before PG types are refreshed. */
     if (native_integer_sum_call((Node *)window) && !context->analysis.native_lexical_analysis) out->type=1;
-    if(out->type==1){out->precision=38;out->scale=0;}
+    if(out->type==1 && !context->analysis.native_analysis)out->precision=38;
     const char *name=get_func_name(window->winfnoid);
     if(name && !strcmp(name,"stddev"))name="stddev_samp";
     if(name && !strcmp(name,"variance"))name="var_samp";
@@ -1642,7 +1642,7 @@ static void native_bind_recursive_inputs(NativeComposeBuild *build){
 }
 static LemoPgField native_field(Oid oid,int32 typmod,uint32 position,bool hint) {
     LemoPgField field;memset(&field,0,sizeof(field));field.id=position;field.type=owned_type(oid);field.nullable=1;field.name=psprintf("__pg_col_%u",position);
-    if(oid==NUMERICOID){if(typmod<VARHDRSZ){if(!hint)native_unsupported("numeric_output_typmod","native scoped NUMERIC output requires a fixed typmod");typmod=((38<<16)|0)+VARHDRSZ;}typmod-=VARHDRSZ;field.precision=(typmod>>16)&65535;field.scale=typmod&2047;}
+    if(oid==NUMERICOID){if(typmod<VARHDRSZ){if(!hint)native_unsupported("numeric_output_typmod","native scoped NUMERIC output requires a fixed typmod");return field;}typmod-=VARHDRSZ;field.precision=(typmod>>16)&65535;field.scale=typmod&2047;}
     return field;
 }
 static LemoPgField *native_target_fields(Query *query,uint32 *count,bool hint) {
@@ -1661,7 +1661,13 @@ static void native_values_input(RangeTblEntry *r,PlanContext *context,LemoPgNati
     for(uint32 col=0;col<width;++col){Oid type=list_nth_oid(r->coltypes,col);int32 typmod=list_nth_int(r->coltypmods,col);fields[col]=native_field(type,typmod,col+1,context->analysis.native_analysis);
         if(context->analysis.native_analysis && type==NUMERICOID && typmod<VARHDRSZ){bool all_null=true;
             foreach(rowcell,r->values_lists){Node *v=list_nth((List *)lfirst(rowcell),col);if(!IsA(v,Const) || !((Const *)v)->constisnull){all_null=false;break;}}
-            if(!all_null)infer[input->infer_numeric_columns++]=col;else typed_null_columns[col]=true;
+            if (!all_null) infer[input->infer_numeric_columns++] = col;
+            else {
+                /* An all-NULL column has no numeric witness. Keep its typed
+                 * NULL contract instead of letting the binder select INTEGER. */
+                fields[col].precision = 38;
+                typed_null_columns[col] = true;
+            }
         }
     }
     input->schema=fields;input->infer_numeric_column=infer;const LemoPgExpr **values=palloc0(sizeof(*values)*width*rows);bool saved=context->native_values_cells;context->native_values_cells=true;

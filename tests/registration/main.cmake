@@ -170,7 +170,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(pg_resident_catalog_result_errors PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_subqueries_correlation --subcases
-      disjunctive_correlated_count joined_alias_scalar correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
+      disjunctive_correlated_count joined_alias_scalar correlated_numeric_cast correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-subqueries)
     set_tests_properties(pg_native_subqueries_correlation PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_subqueries_scalar --subcases
@@ -244,7 +244,7 @@ macro(lemo_register_integration_tests_part_088)
     lemo_add_e2e_workflows(pg_native_generators_project_set --subcases
       null_control_with_input bare_series_projection series_projection_integer_singleton series_projection_integer_empty
       series_projection_integer_null_start series_projection_bigint_singleton series_projection_bigint_empty series_projection_bigint_null_start
-      carry_input_rows null_control_suppresses_zero_step arithmetic_and_global_order descending_global_order
+      carry_input_rows unary_series_start null_control_suppresses_zero_step arithmetic_and_global_order descending_global_order
       global_order_with_empty_input cast_expanded_value reuse_identical_generators sorted_billion_row_series_limit
       billion_row_series_limit
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-generators)

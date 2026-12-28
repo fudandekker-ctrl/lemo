@@ -85,8 +85,12 @@ TEST(PgAdapterContract, AnalysisObserverCarriesIdentityWithoutResultType) {
     ASSERT_TRUE(relational) << fixture.error.message;
     const auto full = lemo::decode_native_analysis(lemo_pg_plan_wire(relational.get()));
     EXPECT_TRUE(full.projections.empty());
-    EXPECT_EQ(full.query.native_blocks.at(0).output_schema.at(0).type,
-              (lemo::LogicalType{lemo::LogicalTypeId::Decimal, 5, 2}));
+    const auto &relation = full.query.native_blocks.at(0);
+    EXPECT_EQ(relation.output_schema.at(0).type, lemo::pg_numeric_family);
+    const auto &observed = relation.projections.at(0).expression;
+    EXPECT_EQ(observed->integer, 7);
+    EXPECT_EQ(observed->type, (lemo::LogicalType{lemo::LogicalTypeId::Decimal, 5, 2}));
+    EXPECT_EQ(observed->children.at(0)->type, observed->type);
     fixture.block.distinct = 0;
 
     observer.precision = 38;
@@ -165,7 +169,7 @@ TEST(PgAdapterContract, DeferredProjectionKeepsSourceIdentityAndExactNumericText
     LemoPgExpr column{LEMO_PG_COLUMN, 1, 1, 1, 0, nullptr, nullptr, 9, 2};
     LemoPgExpr lexeme{LEMO_PG_TEXT, 3, 0, 0, 0, "1.250", nullptr};
     const LemoPgExpr *text[]{&lexeme};
-    LemoPgExpr numeric{LEMO_PG_SCALAR, 1, 0, 0, 1, "__lemo_native_analysis_numeric", text, 38, 0};
+    LemoPgExpr numeric{LEMO_PG_SCALAR, 1, 0, 0, 1, "__lemo_native_analysis_numeric", text};
     const LemoPgExpr *args[]{&column, &numeric};
     LemoPgExpr sum{LEMO_PG_ARITHMETIC, 1, 0, 0, 2, "+", args};
     LemoPgOutput output{"v", &sum};
@@ -186,6 +190,67 @@ TEST(PgAdapterContract, DeferredProjectionKeepsSourceIdentityAndExactNumericText
     EXPECT_EQ(root.children[1].children.at(0).name, "1.250");
     EXPECT_EQ(lemo_pg_field_count(plan.get()), 0u);
     column.slot = 2;
+    EXPECT_FALSE(fixture.analyze());
+}
+
+TEST(PgAdapterContract, RelationalAnalysisKeepsPendingCallsSeparateFromCastTargets) {
+    QueryFixture fixture;
+    LemoPgExpr x{LEMO_PG_DECIMAL, 1, 0, 0, 0, "1.25", nullptr, 4, 2};
+    const LemoPgExpr *args[]{&x};
+    LemoPgExpr minus{LEMO_PG_ARITHMETIC, 1, 0, 0, 1, "-", args};
+    const LemoPgExpr *aggregate_args[]{&minus};
+    LemoPgNativeAggregate maximum{"max", 1, 0, 0, 1, aggregate_args, 0, nullptr};
+    LemoPgExpr aggregate{LEMO_PG_NATIVE_AGGREGATE, 1, 0, 1, 0, nullptr, nullptr};
+    const LemoPgExpr *window_args[]{&aggregate};
+    LemoPgNativeWindow sum{};
+    sum.function = "sum";
+    sum.type = sum.arguments = 1;
+    sum.argument = window_args;
+    sum.end = 2;
+    LemoPgExpr window{LEMO_PG_WINDOW, 1, 0, 1, 0, nullptr, nullptr};
+    const LemoPgExpr *operand[]{&window};
+    LemoPgExpr cast{LEMO_PG_CAST, 1, 0, 0, 1, nullptr, operand, 38, 0};
+    LemoPgOutput output{"v", &cast};
+    LemoPgField field{1, 1, 38, 0, 1, "v"};
+    auto &b = fixture.block;
+    b.outputs = b.aggregation = b.aggregates = b.windows = 1;
+    b.target = &output;
+    b.schema = &field;
+    b.aggregate = &maximum;
+    b.window = &sum;
+    auto plan = fixture.analyze();
+    ASSERT_TRUE(plan) << fixture.error.message;
+    const auto request = lemo::decode_native_analysis(lemo_pg_plan_wire(plan.get()));
+    ASSERT_TRUE(request.projections.empty());
+    const auto &block = request.query.native_blocks.front();
+    EXPECT_EQ(block.aggregates.at(0).type, lemo::pg_numeric_family);
+    EXPECT_EQ(block.windows.at(0).type, lemo::pg_numeric_family);
+    const auto negative = block.aggregates[0].arguments.at(0);
+    EXPECT_EQ(negative->kind, lemo::ExpressionKind::Subtract);
+    EXPECT_EQ(negative->children.size(), 1u);
+    const auto root = block.projections.at(0).expression;
+    ASSERT_EQ(root->kind, lemo::ExpressionKind::Cast);
+    EXPECT_EQ(root->type, (lemo::LogicalType{lemo::LogicalTypeId::Decimal, 38, 0}));
+    EXPECT_EQ(root->children.at(0)->type, lemo::pg_numeric_family);
+    // The output can lose its typmod without changing the CAST itself.
+    field.precision = 0;
+    plan = fixture.analyze();
+    ASSERT_TRUE(plan) << fixture.error.message;
+    const auto unbounded = lemo::decode_native_analysis(lemo_pg_plan_wire(plan.get()));
+    const auto &projection = unbounded.query.native_blocks.front();
+    EXPECT_EQ(projection.output_schema.at(0).type, lemo::pg_numeric_family);
+    EXPECT_EQ(projection.projections.at(0).expression->type, root->type);
+    field.precision = 30;
+    EXPECT_FALSE(fixture.analyze());
+    field.precision = 38;
+    output.expression = &window;
+    plan = fixture.analyze();
+    ASSERT_TRUE(plan) << fixture.error.message;
+    const auto relabeled = lemo::decode_native_analysis(lemo_pg_plan_wire(plan.get()));
+    const auto &published = relabeled.query.native_blocks.front();
+    EXPECT_EQ(published.output_schema.at(0).type, root->type);
+    EXPECT_EQ(published.projections.at(0).expression->type, lemo::pg_numeric_family);
+    maximum.scale = 2;
     EXPECT_FALSE(fixture.analyze());
 }
 

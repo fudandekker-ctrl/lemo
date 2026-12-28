@@ -384,7 +384,7 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
         'empty_series', 'negative_step_ordinality', 'sparse_filter', 'aggregate_series',
         'window_multiple_partitions', 'cross_join_series', 'ordered_slice', 'left_join_empty_series',
         'cross_join_series_sources', 'filter_per_input_ordinality', 'repeat_and_null_bounds', 'null_control_with_input',
-        'bare_series_projection', 'command_tag_and_type_for_empty_or_singleton', 'series_projection_integer_singleton', 'series_projection_integer_empty', 'series_projection_integer_null_start', 'series_projection_bigint_singleton', 'series_projection_bigint_empty', 'series_projection_bigint_null_start', 'carry_input_rows', 'null_control_suppresses_zero_step',
+        'bare_series_projection', 'command_tag_and_type_for_empty_or_singleton', 'series_projection_integer_singleton', 'series_projection_integer_empty', 'series_projection_integer_null_start', 'series_projection_bigint_singleton', 'series_projection_bigint_empty', 'series_projection_bigint_null_start', 'carry_input_rows', 'unary_series_start', 'null_control_suppresses_zero_step',
         'arithmetic_and_global_order', 'descending_global_order', 'global_order_with_empty_input', 'cast_expanded_value',
         'reuse_identical_generators', 'sorted_billion_row_series_limit', 'billion_row_series_limit', 'prepared_series_reuse_and_error_recovery', 'prepared_series_custom_integer_2_arguments', 'prepared_series_custom_integer_3_arguments', 'prepared_series_custom_bigint_2_arguments', 'prepared_series_custom_bigint_3_arguments', 'prepared_series_generic_integer_2_arguments', 'prepared_series_generic_integer_3_arguments', 'prepared_series_generic_bigint_2_arguments', 'prepared_series_generic_bigint_3_arguments',
         'prepared_series_permission_revocation', 'prepared_series_permission_revocation_execute', 'prepared_series_permission_revocation_limit_zero',
@@ -680,6 +680,9 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
     if subcase in (None, 'carry_input_rows'):
         generator_check('SELECT user_id,generate_series(1,user_id) FROM business.orders WHERE user_id=2',
                         expected=[(2,1),(2,2)])
+    if subcase in (None, 'unary_series_start'):
+        generator_check('SELECT user_id,generate_series(-user_id,-1) FROM business.orders WHERE user_id=2',
+                        expected=[(2,-2),(2,-1)])
     if subcase in (None, 'null_control_suppresses_zero_step'):
         generator_check('SELECT generate_series(NULL::bigint,3,0)',expected=[])
     if subcase in (None, 'project_set_zero_step'):

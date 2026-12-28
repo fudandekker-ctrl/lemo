@@ -33,8 +33,12 @@ std::optional<LogicalType> pg_declaration(uint32_t kind, uint32_t precision, uin
 }
 
 LogicalType composition_type(const std::optional<LogicalType> &declaration) {
-    // The current composition layout requires a type even on unbound nodes.
+    // Concrete execution and unconstrained numeric conversion boundaries.
     return declaration.value_or(LogicalType{LogicalTypeId::Decimal, 38, 0});
+}
+
+LogicalType result_descriptor(const std::optional<LogicalType> &declaration, bool analysis) {
+    return analysis ? declaration.value_or(pg_numeric_family) : composition_type(declaration);
 }
 
 // A single PG node under construction. Children have already been exported.
@@ -46,9 +50,11 @@ struct PgScalar {
     int64_t integer = 0;
     std::vector<Expression> children{};
 
-    Expression into_composition() && {
-        const auto type = composition_type(declaration);
-        if (kind == ExpressionKind::Subtract && children.size() == 1) {
+    Expression into_composition(bool analysis) && {
+        const bool computation = kind != ExpressionKind::Cast && kind != ExpressionKind::Null &&
+            kind != ExpressionKind::Integer && kind != ExpressionKind::BooleanLiteral && kind != ExpressionKind::DoubleLiteral;
+        const auto type = result_descriptor(declaration, analysis && computation);
+        if (!analysis && kind == ExpressionKind::Subtract && children.size() == 1) {
             // The synthetic zero belongs to the composition encoding only.
             children.insert(children.begin(), std::make_shared<const BoundExpression>(
                 BoundExpression{ExpressionKind::Integer, type, false, 0, 0, {}, {}, 0, {}}));
@@ -94,6 +100,12 @@ struct Adapter {
     }
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
     void visit(const LemoPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
+    // The field is already resolved by position against the validated scope.
+    // A derived slot may still have only a PG family during analysis.
+    BoundExpression scoped_column(uint32_t relation, const LogicalField &field) const {
+        return {ExpressionKind::Column, field.type, true, relation, field.id,
+                "s" + std::to_string(relation), field.name, 0, {}};
+    }
     Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
         return visited_expression(e, depth);
@@ -123,7 +135,7 @@ struct Adapter {
                 const auto &block=q.native_block[owner-1];const auto &column=*e->args[0];require(column.relation && column.relation<=block.inputs && block.input,"native outer reference ABI input");
                 const auto &input=block.input[column.relation-1];auto schema=composition_schema(input.schema,input.fields);
                 require(column.slot && column.slot<=schema.size() && unsigned(schema[column.slot-1].type.kind)==column.type && column.type==e->type,"native outer reference ABI column");
-                auto bound=*bind_column(column.relation,"s"+std::to_string(column.relation),schema,schema[column.slot-1].name);bound.nullable=true;
+                auto bound = scoped_column(column.relation, schema[column.slot-1]);
                 value.declaration=bound.type;value.children={std::make_shared<const BoundExpression>(std::move(bound))};
             } else {
                 require(!e->children,"native subquery reference ABI arity");
@@ -132,7 +144,7 @@ struct Adapter {
                     auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.declaration=schema[e->slot-1].type;
                 }
             }
-            return std::move(value).into_composition();
+            return std::move(value).into_composition(analysis_only);
         }
         if(e->kind==LEMO_PG_COLUMN) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
@@ -141,7 +153,7 @@ struct Adapter {
             if(unsigned(field.type.kind)!=e->type && unsigned(widened.kind)!=e->type)
                 throw std::invalid_argument("native scoped column type: source="+type_sql(field.type)+" reference="+
                     type_sql(composition_type(pg_declaration(e->type,e->precision,e->scale))));
-            auto value=*bind_column(e->relation,"s"+std::to_string(e->relation),schema,field.name);value.nullable=true;
+            auto value = scoped_column(e->relation, field);
             auto result=std::make_shared<const BoundExpression>(std::move(value));
             // PG carries compact/unsigned sources in its existing lossless
             // signed domain; keep the fixed source Schema and cast the value.
@@ -151,11 +163,14 @@ struct Adapter {
             const bool window = e->kind == LEMO_PG_WINDOW;
             require(!e->children && e->slot, window ? "native window reference" : "native aggregate reference");
             return PgScalar{ExpressionKind::Scalar, pg_declaration(e->type, e->precision, e->scale),
-                window ? "__lemo_native_window" : "__lemo_native_aggregate", e->slot}.into_composition();
+                window ? "__lemo_native_window" : "__lemo_native_aggregate", e->slot}.into_composition(analysis_only);
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_numeric")==0){
-            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
-            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};value.name="__lemo_native_analysis_numeric";
+            require(e->type==1 && e->precision==(analysis_only ? 0u : 38u) && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
+            auto lexeme = text(e->args[0]->value);
+            validate_native_analysis_numeric(lexeme);
+            BoundExpression value{ExpressionKind::Scalar, result_descriptor(std::nullopt, analysis_only),
+                                  true, 0, 0, {}, "__lemo_native_analysis_numeric", 0, {}};
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_expression")==0){
@@ -232,7 +247,7 @@ struct Adapter {
             break;
         default:throw std::invalid_argument("unsupported native Query value expression");
         }
-        return std::move(value).into_composition();
+        return std::move(value).into_composition(analysis_only);
     }
     // Pick the descriptor before binding. Unsupported shapes stay in the
     // complete relational request. Invalid declarations never trigger a retry.
@@ -286,7 +301,7 @@ struct Adapter {
                 node.children.push_back(std::move(*child));
                 return node;
             } else if (node.name == "__lemo_native_analysis_numeric") {
-                require(e->type == 1 && e->precision == 38 && !e->scale && e->children == 1 && e->args[0] &&
+                require(e->type == 1 && !e->precision && !e->scale && e->children == 1 && e->args[0] &&
                         e->args[0]->kind == LEMO_PG_TEXT && e->args[0]->type == 3, "native analysis numeric ABI signature");
             } else if (!analysis_projection_function(node.name, e->children)) return {};
             break;
@@ -327,10 +342,22 @@ struct Adapter {
             const auto &f = fields[i];
             const auto declared = pg_declaration(f.type, f.precision, f.scale);
             require(analysis_only || declared, "invalid DECIMAL precision/scale");
-            const auto type = projections ? (*projections)[i].expression->type : composition_type(declared);
+            // A PG output declaration is also the signature seen by derived
+            // inputs and subqueries. Its typmod can differ in presence from
+            // the expression's (implicit relabel or unconstrained CAST).
+            auto type = result_descriptor(declared, analysis_only);
+            if (projections) {
+                // Preserve existing domain changes (e.g. wide integer SUM).
+                const auto projected = (*projections)[i].expression->type;
+                if (type.kind != projected.kind) type = projected;
+            }
             schema.push_back({f.id, text(f.name), type, bool(f.nullable)});
         }
-        if(!schema.empty())validate_schema(schema);return schema;
+        if (!schema.empty()) {
+            if (analysis_only) validate_analysis_fields(schema);
+            else validate_schema(schema);
+        }
+        return schema;
     }
     NativeQueryGenerator native_generator(const LemoPgNativeGenerator &g){
         require((g.type==0 || g.type==5) && g.ordinality<=1 && g.start && g.end && g.step,"native generator ABI dimensions");
@@ -377,7 +404,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
                 window.function=text(w.function);
-                window.type=composition_type(pg_declaration(w.type,w.precision,w.scale));
+                window.type = result_descriptor(pg_declaration(w.type, w.precision, w.scale), analysis_only);
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
@@ -397,7 +424,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
                 require(a.arguments<=100 && (!a.arguments || a.argument),"native aggregate ABI arrays");
                 aggregate.function=text(a.function);
-                aggregate.type=composition_type(pg_declaration(a.type,a.precision,a.scale));
+                aggregate.type = result_descriptor(pg_declaration(a.type, a.precision, a.scale), analysis_only);
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);

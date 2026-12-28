@@ -51,6 +51,7 @@ bool local_scalar(const Expression &value, size_t depth, size_t &entries, bool a
         if (!analysis) return false;
         [[fallthrough]];
     case E::Add: case E::Subtract: case E::Multiply: case E::Compare:
+        if (analysis && value->kind == E::Subtract && count == 1) break;
         if (count != 2) throw std::invalid_argument("local scalar binary arity");
         if (analysis && native_query_detail::native_unary_minus(value))
             return local_scalar(value->children[1], depth + 1, entries, analysis);

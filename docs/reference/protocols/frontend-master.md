@@ -313,7 +313,19 @@ node <kind> <has_type> [<type> <precision> <scale>] "<name>" <integer> <relation
 
 - `count=0` 时，完整查询块携带全部投影和输出 Schema，包括合法的零列查询。Spark SQL CLI 的 Describe 共用该编码器，使用完整模板，须与 PG 和 master 同步升级。
 - `count>0` 仅用于 PG 单块纯投影。模板只提供无来源或单一固定基础表的作用域，块内投影与输出 Schema 必须为空。外层字段 ID 和名称分别唯一，列引用核对关系、字段 ID、名称和具体类型。最多 10000 个投影，树深最多 64 层，每节点最多 10000 个子节点，整批最多 100000 个节点。
-- 列、带类型字面量、类型明确的 NULL 和显式 CAST 必须携带具体类型。运算、函数、分析数值原文包装及观察器必须省略类型。单参数减号直接表示取负。观察 ID 保存在 integer 字段，沿用下述结构身份约束。投影范围见[局部标量绑定](../planning-kernel.md#自有-lp-的局部语义绑定基础)。
+- 外层纯投影中的列、带类型字面量、类型明确的 NULL 和显式 CAST 必须携带具体类型。运算、函数、分析数值原文包装及观察器必须省略类型。单参数减号直接表示取负。观察 ID 保存在 integer 字段，沿用下述结构身份约束。投影范围见[局部标量绑定](../planning-kernel.md#自有-lp-的局部语义绑定基础)。
+
+PG 完整分析模板在现有查询块内传递计算节点、聚合和窗口的 PG 类型族。该信息用于核对列、作用域和公开边界，实际计算签名由 DuckDB Binder 确定。类型位置的编码如下。
+
+| 位置 | 编码 |
+|---|---|
+| 计算、观察器、聚合、窗口及子查询结果引用 | 非 NUMERIC 使用 `infer <kind>`。NUMERIC 使用 `infer 1 none` 或带有 PG typmod 的 `infer 1 <precision> <scale>` |
+| 没有 typmod 的 NUMERIC 输出、派生字段、待推导 VALUES 列和这些列的引用 | `infer 1 none`，引用仍须与对应字段匹配 |
+| 固定来源、已定型字段、类型明确的 NULL 和字面量、显式 CAST 目标 | 具体的 `<kind> <precision> <scale>`，不接受 `infer` |
+
+投影的 NUMERIC 声明和计算表达式可以仅有一方携带 typmod，例如隐式 Relabel 公开整数 SUM 或显式转为无约束 NUMERIC。派生输入和子查询引用必须精确匹配投影的字段声明。两侧都带 typmod 时仍须一致。[RANGE 偏移](#原生有类型-range-偏移)保留其私有名义签名，按原文精度构造偏移值。
+
+PG 分析中的一元减号只有一个子节点。普通执行和其他方言的完整模板仍使用原有类型编码和运算符元数。裸 `1 0 0` 不是合法的 NUMERIC 声明。发送端和 master 必须使用相同布局。
 
 完整模板的 VALUES 布局在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
@@ -324,9 +336,9 @@ Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及
 可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同；PG 生产准入和装配范围见下节。
 
 未定标的有限 NUMERIC 用私有 `__lemo_native_analysis_numeric` 保留精确十进制文本，
-完整模板中的 nominal DECIMAL(38,0) 仅为载荷占位，不按该类型窄化真实值；尾部零和 scale 保留，
+PG 分析只携带类型族和原文，保留尾部零和 scale，
 精确位数及 scale 均受 38 位合同约束，空文本为 typed NULL。
-`infer_numeric_columns` 仅可在分析模板中指定 nominal NUMERIC 列，让原生 Binder 决定整列共同类型。
+`infer_numeric_columns` 仅用于分析。PG 模板要求列下标与待推导的 NUMERIC 列一一对应，由原生 Binder 决定整列共同类型。全 NULL 且无 typmod 的 NUMERIC 列沿用固定的 `DECIMAL(38,0)` 类型化 NULL 合同。
 普通动态分数参数、执行端公共类型及 NUMERIC 输出合同不由此放宽。
 
 分析模板可用私有 `__lemo_native_analysis_expression` 标注正 uint32 观察 ID。

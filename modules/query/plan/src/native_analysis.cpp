@@ -169,6 +169,18 @@ void validate_projections(const NativeAnalysisRequest &request) {
 }
 }
 
+void validate_analysis_fields(const LogicalSchema &fields) {
+    require(!fields.empty() && fields.size() <= 10000, "analysis schema width");
+    std::set<uint32_t> ids;
+    std::set<std::string> names;
+    for (const auto &field : fields) {
+        if (field.type != pg_numeric_family) validate_table_scalar(field.type);
+        require(field.id && ids.insert(field.id).second && !field.name.empty() &&
+                field.name.find('\0') == std::string::npos && names.insert(field.name).second,
+                "invalid analysis field identity");
+    }
+}
+
 bool analysis_projection_scope(const NativeQuery &query) {
     if (!query.native_analysis_only || query.dialect != NativeQueryDialect::Postgres174V1 ||
         query.native_blocks.size() != 1 || !query.relational) return false;

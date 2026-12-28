@@ -2235,7 +2235,7 @@ def run_native_set_scope(*, args, client, db, file, literal, query, root):
 
 def run_native_subqueries(*, args, client, db, file, literal, query, root):
     known_subcases = (
-        'disjunctive_correlated_count', 'joined_alias_scalar', 'correlated_max', 'correlated_empty_count', 'correlated_null_safe_count', 'nested_outer_reference', 'nested_alias_shadowing', 'materialized_outer_reference', 'correlated_values_max',
+        'disjunctive_correlated_count', 'joined_alias_scalar', 'correlated_numeric_cast', 'correlated_max', 'correlated_empty_count', 'correlated_null_safe_count', 'nested_outer_reference', 'nested_alias_shadowing', 'materialized_outer_reference', 'correlated_values_max',
         'grouped_scalar_cardinality', 'distinct_scalar_cardinality', 'distinct_scalar_overflow', 'distinct_scalar_boundary', 'shared_materialized_scalar', 'empty_scalar', 'scalar_cardinality_session_recovery',
         'row_aggregate_quantified', 'row_sum_quantified', 'row_window_quantified', 'row_having_quantified', 'lazy_projection_quantified', 'scalar_aggregate_quantified', 'scalar_window_quantified', 'scalar_having_quantified', 'exists_and_not_exists', 'filter_in', 'quantified_null_and_empty', 'correlated_any_all', 'row_in',
         'values_scalar', 'derived_values_scalar', 'materialized_values_scalar', 'values_scalar_exists', 'values_scalar_integer_division', 'values_integer_division', 'values_typed_null', 'values_lazy_case', 'values_lazy_coalesce', 'wide_scalar_aggregate', 'values_scalar_limit_zero', 'values_scalar_limit_one',
@@ -2293,6 +2293,8 @@ def run_native_subqueries(*, args, client, db, file, literal, query, root):
         evidence.append({'sql':sql,'rows':len(rows)})
         return description
     scenarios = [
+        ('correlated_numeric_cast', 'SELECT o.user_id, (SELECT o.user_id::numeric) FROM business.orders o '
+                                    'WHERE o.user_id < 4 ORDER BY 1'),
         ('joined_alias_scalar', 'SELECT j.n,(SELECT max(v.m) FROM (VALUES (1,10),(2,20)) v(n,m) WHERE v.n=j.n) FROM ((VALUES (1),(2),(3)) l(n) LEFT JOIN (VALUES (1),(2)) r(n) USING(n)) j ORDER BY j.n'),
         ('row_aggregate_quantified', 'SELECT (count(*),max(user_id))=ANY(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)),(count(*),max(user_id))<>ALL(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)) FROM business.orders WHERE user_id<4'),
         ('row_sum_quantified', 'SELECT (sum(user_id),count(*))=ANY(SELECT s,n FROM (VALUES (6::bigint,4::bigint),(NULL::bigint,4::bigint)) v(s,n)) FROM business.orders WHERE user_id<4'),

@@ -591,9 +591,9 @@ static int run_contract(AdapterCase scenario) {
             return 0;
         }
         if (scenario == AdapterCase::AnalysisHandleIsolation) {
-            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_analysis_numeric",lexeme_args};numeric.precision=38;const LemoPgExpr *cells[]={&numeric};
-            LemoPgField hint{1,1,38,0,1,"v"};uint32_t infer[]={0};LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="v";input.schema=&hint;input.rows=1;input.values=cells;input.infer_numeric_columns=1;input.infer_numeric_column=infer;
-            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};column.precision=38;const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__lemo_native_analysis_expression",children};observer.precision=38;LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_analysis_numeric",lexeme_args};const LemoPgExpr *cells[]={&numeric};
+            LemoPgField hint{1,1,0,0,1,"v"};uint32_t infer[]={0};LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="v";input.schema=&hint;input.rows=1;input.values=cells;input.infer_numeric_columns=1;input.infer_numeric_column=infer;
+            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__lemo_native_analysis_expression",children};LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&hint;block.target=&target;
             LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle analysis(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);check(bool(analysis),analysis_error.message);const auto wire=std::string(lemo_pg_plan_wire(analysis.get()));check(decode_native_analysis(wire).query.native_analysis_only && lemo_pg_field_count(analysis.get())==0,"analysis handle is not isolated");
@@ -886,6 +886,25 @@ static int run_contract(AdapterCase scenario) {
             const std::string wire=lemo_pg_plan_wire(handle.get());auto decoded=decode_native_query(wire);
             check(decoded.native_blocks.at(0).project_set.value().generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI retains source identity");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
+            const LemoPgExpr *args[]{&id};
+            LemoPgExpr negative{LEMO_PG_ARITHMETIC, 5, 0, 0, 1, "-", args};
+            set.generator.start = &negative;
+            Handle analysis(lemo_pg_adapt_native_analysis(&query, &error), lemo_pg_plan_free);
+            check(bool(analysis), error.message);
+            auto request = decode_native_analysis(lemo_pg_plan_wire(analysis.get()));
+            const auto start = request.query.native_blocks.at(0).project_set.value().generator.start;
+            check(start->kind == ExpressionKind::Subtract && start->children.size() == 1 &&
+                  start->children[0]->kind == ExpressionKind::Column, "analysis lost unary generator argument");
+            Handle executable(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
+            check(bool(executable), error.message);
+            auto execution = decode_native_query(lemo_pg_plan_wire(executable.get()));
+            const auto binary = execution.native_blocks.at(0).project_set.value().generator.start;
+            check(binary->children.size() == 2 && binary->children[0]->kind == ExpressionKind::Integer &&
+                  binary->children[0]->integer == 0, "execution lost binary generator encoding");
+            negative.value = "*";
+            Handle invalid(lemo_pg_adapt_native_analysis(&query, &error), lemo_pg_plan_free);
+            check(!invalid, "unary multiplication in generator accepted");
+            set.generator.start = &one;
             set.generator.end = &right;
             Handle escaped(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
             check(!escaped, "row generator accepted an unavailable input");

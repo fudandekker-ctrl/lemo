@@ -309,7 +309,8 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     for (size_t i = first_arg; i < value->children.size(); ++i)
         args.push_back(expression(value->children[i],unqualified,windows,aggregates,binder_types,scope));
     const bool blob = value->children.size() == 1 && value->children.front()->type.kind == LogicalTypeId::Blob;
-    return scalar_call(value->kind, value->name, &value->type, std::move(args), binder_types, blob);
+    const auto *target = binder_types && value->kind != E::Cast ? nullptr : &value->type;
+    return scalar_call(value->kind, value->name, target, std::move(args), binder_types, blob);
 }
 
 // Called only after the projection validator has checked the entire batch.
