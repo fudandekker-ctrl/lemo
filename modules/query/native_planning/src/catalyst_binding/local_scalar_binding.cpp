@@ -26,25 +26,11 @@ bool local_scalar(const Expression &value, size_t depth, size_t &entries, bool a
         throw std::invalid_argument("local scalar expression limits");
     const auto count = value->children.size();
     switch (value->kind) {
-    case E::Column: case E::Null:
+    case E::Column: case E::Null: case E::Integer: case E::DecimalLiteral:
+    case E::DoubleLiteral: case E::TextLiteral: case E::BooleanLiteral:
+        // The shared literal converter checks the declared domain.
         if (count) throw std::invalid_argument("local scalar leaf has children");
         break;
-    case E::Integer: case E::DecimalLiteral: case E::DoubleLiteral:
-    case E::TextLiteral: case E::BooleanLiteral: {
-        // Match Catalyst ingress before the shared converter can coerce a
-        // malformed literal.
-        const auto type = decode_duckdb_type(value->type);
-        using D = duckdb::LogicalTypeId;
-        if (value->kind == E::Integer && !type.IsIntegral()) return false;
-        if (count ||
-            (value->kind == E::DecimalLiteral && type.id() != D::DECIMAL) ||
-            (value->kind == E::DoubleLiteral && type.id() != D::FLOAT && type.id() != D::DOUBLE) ||
-            (value->kind == E::TextLiteral && type.id() != D::VARCHAR) ||
-            (value->kind == E::BooleanLiteral &&
-                (type.id() != D::BOOLEAN || (value->integer != 0 && value->integer != 1))))
-            throw std::invalid_argument("local scalar literal signature");
-        break;
-    }
     case E::Divide:
         // Only analysis may bind a raw / here. Execution needs the SQL
         // dialect's zero-divisor policy, applied by the LP definition.

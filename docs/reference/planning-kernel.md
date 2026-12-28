@@ -14,6 +14,8 @@
 
 [PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。PG 分析和执行描述都直接传递一元负号。[表达式转换](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)按真实操作数个数绑定，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
 
+[字面量转换](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)在局部投影、完整关系分析和 LP 入口共用 DuckDB 2.0.0 的常量语义。带类型的叶节点按声明生成原生值。未定标 NUMERIC 经校验后交给 `Literal::Number`，分析保留解析树中的常量，LP 与 DuckDB 的 `BindExpression(ConstantExpression &)` 一样调用 `Literal::ToValue()`。整数文本补小数点以保留零标度。`0.1250` 推导为 `DECIMAL(5,4)`。纯小数占满 38 位时，省去小数点前的零，避免 `NumberToValue` 转成 DOUBLE。RANGE 仍按规范化文本使用最小精度，空值保留其专用类型。未定标 NUMERIC 的空值留给 Binder 推导。
+
 [PG 前端](../../modules/frontend/postgres/src/pg/plan_adapter.c) 用 PostgreSQL 17.4 的隐式同类型 `RelabelType` 保存普通运算符和函数已观察到的 NUMERIC typmod，导出到原有精度和标度字段。显式 CAST 保留独立节点。
 
 [PG Adapter](../../modules/frontend/postgres/src/pg_adapter.cpp) 在组装单个标量节点时区分缺失的 NUMERIC typmod 与明确的 `NUMERIC(38,0)`，不在本地推导运算结果。分析观察器核对子表达式的声明，记录观察 ID。满足局部绑定条件的 PG 投影通过[分析请求](protocols/frontend-master.md#共享原生类型分析)传递字段身份和表达式树。运算和函数没有预填的计算类型，master 直接构造 DuckDB ParsedExpression，按绑定结果返回输出类型和观察类型。输入声明、字面量精度及 CAST 目标独立保留。

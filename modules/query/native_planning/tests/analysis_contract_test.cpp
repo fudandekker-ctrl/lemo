@@ -93,6 +93,59 @@ using namespace lemo;
 using E = ExpressionKind;
 using T = LogicalTypeId;
 
+TEST(NativeAnalysisContract, PgNumericLiteralPreservesPrecisionAcrossBindingPaths) {
+    const auto check = [](const std::string &text, uint32_t precision, uint32_t scale) {
+        SCOPED_TRACE(text);
+        NativeAnalysisRequest projection;
+        auto &query = projection.query;
+        query.native_analysis_only = true;
+        query.dialect = NativeQueryDialect::Postgres174V1;
+        query.relational = LogicalPlan{};
+        query.native_root = 1;
+        query.native_blocks.emplace_back();
+        const AnalysisExpression literal{E::Scalar, {}, "__lemo_native_analysis_numeric", 0, 0, 0,
+                                         {{E::TextLiteral, LogicalType{T::Varchar}, text}}};
+        projection.projections = {{1, "n", literal}};
+        const auto local = analyze_native_query(projection, {});
+        expect_decimal(local.fields.at(0).type, 0, precision, scale);
+
+        const auto request = numeric_request(text, 1, query.dialect);
+        const auto relational = analyze_native_query(request, {});
+        expect_decimal(relational.fields.at(0).type, 0, precision, scale);
+        expect_decimal(relational.expressions.at(0), 1, precision, scale);
+
+        // Check the value consumed by LP before a VALUES column cast can hide a mismatch.
+        const auto &cell = request.query.native_blocks.front().inputs.front().rows.front().front();
+        const auto actual = native_query_detail::literal_value(*cell);
+        EXPECT_EQ(actual.type().ToString(), local.fields.at(0).type.kernel_type);
+        EXPECT_TRUE(actual == d::Value(text).DefaultCastAs(d::LogicalType::DECIMAL(precision, scale)));
+    };
+    check("0", 1, 0);
+    check("0.1250", 5, 4);
+    check("-0.12345678901234567890123456789012345678", 38, 38);
+    check("12345678901234567890123456789012345678", 38, 0);
+    EXPECT_THROW(analyze_native_query(numeric_request("0.123456789012345678901234567890123456789",
+        1, NativeQueryDialect::Postgres174V1), {}), std::invalid_argument);
+}
+
+TEST(NativeAnalysisContract, RangeAndOrdinaryNumericKeepDistinctLiteralContracts) {
+    const auto bind = [](const std::string &text, bool range) {
+        auto request = numeric_request(text, 1, NativeQueryDialect::Postgres174V1);
+        auto cell = *request.query.native_blocks.front().inputs.front().rows.front().front();
+        if (range) {
+            cell.name = "__lemo_native_range_numeric";
+            cell.type = {T::Decimal, 38, 0};
+        }
+        return native_query_detail::literal_value(cell);
+    };
+    EXPECT_TRUE(bind("0.125", false).type() == d::LogicalType::DECIMAL(4, 3));
+    EXPECT_TRUE(bind("0.125", true).type() == d::LogicalType::DECIMAL(3, 3));
+    EXPECT_THROW(bind("0.1250", true), std::invalid_argument);
+    const auto ordinary = bind("", false), range = bind("", true);
+    EXPECT_TRUE(ordinary.IsNull() && ordinary.type() == d::LogicalType::SQLNULL);
+    EXPECT_TRUE(range.IsNull() && range.type() == d::LogicalType::DECIMAL(38, 0));
+}
+
 // A computed descriptor's public hint must not become a requested cast.
 Expression operation(E kind, std::vector<Expression> children, std::string name = {}) {
     BoundExpression op{kind, {T::Decimal, 38, 0}, true};
@@ -413,6 +466,18 @@ TEST(LocalScalarBinding, LiteralValueControlsOverloadAndInsertedCast) {
             EXPECT_EQ(d::BoundCastExpression::IsCast(child), d::BoundCastExpression::IsCast(argument));
         }
     }
+}
+
+TEST(LocalScalarBinding, FixedDecimalFractionRoundTripsWithoutDouble) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const std::string text = "-0.12345678901234567890123456789012345678";
+    const auto fixed = std::make_shared<const BoundExpression>(BoundExpression{
+        E::DecimalLiteral, {T::Decimal, 38, 38}, false, 0, 0, {}, text});
+    auto batch = bind_local_scalar_batch(connection, {}, {fixed});
+    const auto actual = d::ExpressionExecutor::EvaluateScalar(*connection.context, *batch.at(0));
+    EXPECT_TRUE(actual.type() == d::LogicalType::DECIMAL(38, 38));
+    EXPECT_TRUE(actual == d::Value(text).DefaultCastAs(d::LogicalType::DECIMAL(38, 38)));
 }
 
 TEST(LocalScalarBinding, DecimalScaleCastsAndTypedNull) {

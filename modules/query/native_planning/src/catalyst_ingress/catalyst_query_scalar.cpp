@@ -2,6 +2,7 @@
 #include "lemo/common/scalar_contracts.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/scalar_signature.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -22,8 +23,6 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
-#include "lemo/plan/native_analysis.hpp"
-#include "lemo/plan/native_range.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -227,8 +226,7 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     const auto &actual = result->data_type();
     const bool pg = query_ && query_->dialect == NativeQueryDialect::Postgres174V1;
     const bool pending = pg && value->type == pg_numeric_family;
-    const bool literal = value->kind == ExpressionKind::Scalar &&
-        (value->name == "__lemo_native_analysis_numeric" || value->name == "__lemo_native_range_numeric");
+    const bool literal = native_query_detail::is_numeric_marker(*value);
     if (pending) {
         // Binding has already selected the overload or aligned conditional
         // operands. No function-name list determines the result domain.
@@ -293,15 +291,18 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         require(bool(value), "Catalyst ingress missing expression");
         // Dispatch before entering the frame for extended scalar functions.
         switch (value->kind) {
-        case ExpressionKind::Column:
-        case ExpressionKind::Cast:
         case ExpressionKind::Integer:
         case ExpressionKind::DecimalLiteral:
         case ExpressionKind::DoubleLiteral:
         case ExpressionKind::DateLiteral:
         case ExpressionKind::Null:
         case ExpressionKind::BooleanLiteral:
-        case ExpressionKind::TextLiteral:
+        case ExpressionKind::TextLiteral: {
+            auto access = execution::CurrentAccess::get();
+            return c::NodeFactory<c::Literal>::make(access, native_query_detail::literal_value(*value));
+        }
+        case ExpressionKind::Column:
+        case ExpressionKind::Cast:
         case ExpressionKind::Add:
         case ExpressionKind::Subtract:
         case ExpressionKind::Multiply:
@@ -333,18 +334,6 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         auto child = scalar(value->children[0],visible);
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
             c::NodeFactory<c::Cast>::make(access,std::move(child),decode_duckdb_type(value->type)));
-    }
-    if (value->kind==ExpressionKind::Integer) {
-        require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return c::NodeFactory<c::Literal>::make(access, d::Value::BIGINT(value->integer).DefaultCastAs(type));
-    }
-    if (value->kind==ExpressionKind::DecimalLiteral || value->kind==ExpressionKind::DoubleLiteral ||
-            value->kind==ExpressionKind::DateLiteral) {
-        require(value->children.empty(),"Catalyst ingress typed literal arity");
-        const auto type=decode_duckdb_type(value->type);
-        require((value->kind==ExpressionKind::DecimalLiteral && type.id()==d::LogicalTypeId::DECIMAL) ||
-            (value->kind==ExpressionKind::DoubleLiteral && (type==d::LogicalType::DOUBLE || type==d::LogicalType::FLOAT)) ||
-            (value->kind==ExpressionKind::DateLiteral && type==d::LogicalType::DATE),"Catalyst ingress typed literal domain");
-        return c::NodeFactory<c::Literal>::make(access,d::Value(value->name).DefaultCastAs(type));
     }
     if (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract ||
             value->kind==ExpressionKind::Multiply || value->kind==ExpressionKind::Divide) {
@@ -419,9 +408,6 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         }
         return bind_native_binary_arithmetic(connection_,raw);
     }
-    if (value->kind==ExpressionKind::Null) { require(value->children.empty(),"Catalyst ingress NULL arity");return c::NodeFactory<c::Literal>::make(access, d::Value(decode_duckdb_type(value->type))); }
-    if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(value->integer!=0)); }
-    if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value(value->name)); }
     if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
         require(value->children.size()>=2,"Catalyst ingress boolean arity");
         // The bound PG representation is n-ary; permanent Spark nodes
@@ -518,29 +504,8 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
 
 c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible) {
     auto access = execution::CurrentAccess::get();
-    const bool range_numeric = value->name == "__lemo_native_range_numeric";
-    if (value->kind == ExpressionKind::Scalar && (range_numeric || value->name == "__lemo_native_analysis_numeric")) {
-        require(value->children.size() == 1 && value->children[0]->kind == ExpressionKind::TextLiteral,
-            "Catalyst ingress numeric literal signature");
-        const auto &text = value->children[0]->name;
-        if (range_numeric)
-            require(canonical_native_range_numeric(text) == text, "noncanonical native RANGE numeric literal");
-        else
-            validate_native_analysis_numeric(text);
-        if (text.empty()) {
-            auto type = range_numeric ? d::LogicalType::DECIMAL(38,0) : d::LogicalType::SQLNULL;
-            return c::NodeFactory<c::Literal>::make(access, d::Value(type));
-        }
-
-        const auto begin = text.front() == '-' ? size_t{1} : size_t{0};
-        const auto dot = text.find('.');
-        const auto scale = dot == std::string::npos ? size_t{0} : text.size() - dot - 1;
-        const auto integral = (dot == std::string::npos ? text.size() : dot) - begin;
-        // The leading zero of a fractional value does not consume precision.
-        const auto precision = std::max(size_t{1}, integral + scale - (text[begin] == '0' ? 1 : 0));
-        const auto type = d::LogicalType::DECIMAL(static_cast<uint8_t>(precision), static_cast<uint8_t>(scale));
-        return c::NodeFactory<c::Literal>::make(access, d::Value(text).DefaultCastAs(type));
-    }
+    if (native_query_detail::is_numeric_marker(*value))
+        return c::NodeFactory<c::Literal>::make(access, native_query_detail::literal_value(*value));
     if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_subquery_column") {
         require(value->children.empty() && value->integer>0 && uint64_t(value->integer)<=quantified_output_.size(),
             "Catalyst ingress quantified output slot has no actual RHS scope");

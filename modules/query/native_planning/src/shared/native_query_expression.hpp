@@ -4,7 +4,7 @@
 #include <functional>
 #include <optional>
 
-namespace duckdb { class Connection; class Expression; }
+namespace duckdb { class Connection; class Expression; class Value; }
 
 namespace lemo::native_query_detail {
 namespace d = duckdb;
@@ -16,6 +16,9 @@ std::optional<d::vector<d::unique_ptr<d::Expression>>> bind_analysis_projection(
     d::Connection &, const NativeQuery &);
 
 d::vector<d::unique_ptr<d::Expression>> bind_analysis_projection(d::Connection &, const NativeAnalysisRequest &);
+
+bool is_numeric_marker(const BoundExpression &);
+d::Value literal_value(const BoundExpression &);
 
 struct NativeExpressionScope {
     std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> special;

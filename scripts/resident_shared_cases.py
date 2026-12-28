@@ -1370,6 +1370,7 @@ SHARED_RESIDENT_READ_CASES = {
         'boolean',
         'bytea_with_null',
         'computed_decimal',
+        'exact_fraction_38',
         'cte_duplicate_aliases',
         'decimal_narrow_then_wide',
         'decimal_rows',

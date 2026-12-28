@@ -3,6 +3,7 @@
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/scalar_signature.hpp"
 #include <duckdb/main/connection.hpp>
+#include <duckdb/common/types/decimal.hpp>
 #include <duckdb/common/types/uuid.hpp>
 #include <cmath>
 #include "lemo/plan/native_scalar.hpp"
@@ -47,17 +48,6 @@ d::unique_ptr<d::ParsedExpression> range_calendar(const CalendarOffset &value,
     require(name,"native RANGE interval operation");
     return d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(arguments),nullptr,nullptr,false,true);
 }
-d::unique_ptr<d::ParsedExpression> range_numeric(const std::string &lexeme) {
-    require(canonical_native_range_numeric(lexeme)==lexeme,"noncanonical native RANGE numeric literal");
-    if(lexeme.empty())return d::ConstantExpression::FromValue(d::Value(d::LogicalType::DECIMAL(38,0)));
-    const auto begin=lexeme[0]=='-'?size_t(1):size_t(0),point=lexeme.find('.');
-    const auto integer_end=point==std::string::npos?lexeme.size():point;
-    const auto scale=point==std::string::npos?size_t(0):lexeme.size()-point-1;
-    const auto integers=integer_end-begin==1 && lexeme[begin]=='0'?size_t(0):integer_end-begin;
-    const auto width=std::max<size_t>(1,integers+scale);
-    require(width<=38 && scale<=width,"native RANGE numeric precision");
-    return d::ConstantExpression::FromValue(d::Value(lexeme).DefaultCastAs(d::LogicalType::DECIMAL(static_cast<uint8_t>(width),static_cast<uint8_t>(scale))));
-}
 // Keep COUNT compatibility inside native aggregate inputs. Filtering the
 // relation itself would remove groups whose arguments are all NULL.
 void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &arguments,
@@ -83,13 +73,30 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
 }
 }
 namespace {
-d::unique_ptr<d::ParsedExpression> numeric_literal(const std::string &lexeme) {
-    if(lexeme.empty())return d::ConstantExpression::Null();
-    // Literal kind alone does not force DECIMAL: NumberToValue examines
-    // the text. A decimal point with scale zero preserves whole NUMERIC
-    // values (including 38 digits) without adding a fractional digit.
-    return d::ConstantExpression::FromLiteral(d::Literal::Number(lexeme.find('.')==std::string::npos?lexeme+".":lexeme));
+// DuckDB infers the type from the spelling, including the leading zero.
+// RANGE uses the shortest exact spelling. For ordinary NUMERIC only drop
+// that zero when it would force a representable fraction through DOUBLE.
+d::Literal numeric_literal(std::string text, bool range = false) {
+    if (range) require(canonical_native_range_numeric(text) == text, "noncanonical native RANGE numeric literal");
+    else validate_native_analysis_numeric(text);
+    if (text.empty()) return d::Literal::Null();
+    const size_t begin = text.front() == '-' ? 1 : 0;
+    if (text.find('.') == std::string::npos) {
+        text += '.'; // A whole NUMERIC still has DECIMAL scale zero.
+    } else if (text.compare(begin, 2, "0.") == 0 &&
+               (range || text.size() - begin - 2 == d::Decimal::MAX_WIDTH_DECIMAL)) {
+        text.erase(begin, 1);
+    }
+    return d::Literal::Number(std::move(text));
 }
+
+const std::string &numeric_text(const BoundExpression &value) {
+    require(value.children.size() == 1 && value.children[0] &&
+            value.children[0]->kind == ExpressionKind::TextLiteral && value.children[0]->children.empty() &&
+            value.children[0]->type == LogicalType{LogicalTypeId::Varchar}, "native numeric literal signature");
+    return value.children[0]->name;
+}
+
 d::unique_ptr<d::ParsedExpression> observe_expression(int64_t id, d::unique_ptr<d::ParsedExpression> child) {
     d::vector<d::unique_ptr<d::ParsedExpression>> children;
     children.push_back(d::ConstantExpression::FromValue(d::Value::BIGINT(id)));
@@ -200,21 +207,53 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
 }
 } // namespace
 
+bool is_numeric_marker(const BoundExpression &value) {
+    return value.kind == ExpressionKind::Scalar &&
+        (value.name == "__lemo_native_analysis_numeric" || value.name == "__lemo_native_range_numeric");
+}
+
+d::Value literal_value(const BoundExpression &value) {
+    using E = ExpressionKind;
+    if (is_numeric_marker(value)) {
+        const auto &text = numeric_text(value);
+        const bool range = value.name == "__lemo_native_range_numeric";
+        if (range && text.empty()) return d::Value(d::LogicalType::DECIMAL(38, 0));
+        return numeric_literal(text, range).ToValue();
+    }
+    require(value.children.empty(), "native literal arity");
+    const auto type = value_type(value.type);
+    switch (value.kind) {
+    case E::Null:
+        return d::Value(type);
+    case E::Integer:
+        require(type.IsIntegral(), "native integer type is not integral");
+        return d::Value::BIGINT(value.integer).DefaultCastAs(type);
+    case E::BooleanLiteral:
+        require(type == d::LogicalType::BOOLEAN && (value.integer == 0 || value.integer == 1),
+                "native BOOLEAN literal contract");
+        return d::Value::BOOLEAN(value.integer != 0);
+    case E::TextLiteral:
+        require(type == d::LogicalType::VARCHAR, "native text literal contract");
+        return d::Value(value.name);
+    case E::DecimalLiteral: case E::DoubleLiteral: case E::DateLiteral:
+        require((value.kind == E::DecimalLiteral && type.id() == d::LogicalTypeId::DECIMAL) ||
+                (value.kind == E::DoubleLiteral && (type == d::LogicalType::DOUBLE || type == d::LogicalType::FLOAT)) ||
+                (value.kind == E::DateLiteral && type == d::LogicalType::DATE), "native typed literal domain");
+        return d::Value(value.name).DefaultCastAs(type);
+    default:
+        throw std::invalid_argument("expected a native literal");
+    }
+}
+
 d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified,const std::vector<NativeQueryWindow> *windows,const std::vector<NativeQueryAggregate> *aggregates,bool binder_types,const NativeExpressionScope *scope) {
     require(bool(value),"missing native Query expression");
     using E=ExpressionKind;
     if(scope && !(unqualified && value->kind==E::Column)){auto special=scope->special(value);if(special)return special;}
-    if(value->kind==E::Scalar && value->name=="__lemo_native_analysis_numeric") {
-        require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native analysis numeric signature");
-        return numeric_literal(value->children[0]->name);
-    }
+    if (value->kind == E::Scalar && value->name == "__lemo_native_analysis_numeric")
+        return d::ConstantExpression::FromLiteral(numeric_literal(numeric_text(*value)));
     if(value->kind==E::Scalar && value->name=="__lemo_native_analysis_expression") {
         require(value->integer>0 && value->children.size()==1,"native analysis observer signature");
         return observe_expression(value->integer, expression(value->children[0],unqualified,windows,aggregates,binder_types,scope));
-    }
-    if(value->kind==E::Scalar && value->name=="__lemo_native_range_numeric") {
-        require(value->children.size()==1 && value->children[0]->kind==E::TextLiteral,"native RANGE numeric literal");
-        return range_numeric(value->children[0]->name);
     }
     if(value->kind==E::Scalar && value->name=="__lemo_native_aggregate") {
         require(aggregates && value->children.empty() && value->integer>0 && uint64_t(value->integer)<=aggregates->size(),
@@ -283,14 +322,10 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         if(unqualified)return d::make_uniq<d::ColumnRefExpression>(d::Identifier(value->name));
         return d::make_uniq<d::ColumnRefExpression>(d::vector<d::Identifier>{d::Identifier("s"+std::to_string(value->relation_id)),d::Identifier(value->name)});
     }
-    if(value->kind==E::Integer)return d::ConstantExpression::FromValue(d::Value::BIGINT(value->integer).DefaultCastAs(value_type(value->type)));
-    if(value->kind==E::DecimalLiteral || value->kind==E::DoubleLiteral)
-        return d::ConstantExpression::FromValue(d::Value(value->name).DefaultCastAs(value_type(value->type)));
-    if(value->kind==E::BooleanLiteral)return d::ConstantExpression::FromValue(d::Value::BOOLEAN(value->integer));
-    if(value->kind==E::TextLiteral)return d::ConstantExpression::FromValue(d::Value(value->name));
-    if(value->kind==E::Null) {
-        const auto type=decode_duckdb_type(value->type);
-        return d::ConstantExpression::FromValue(d::Value(type));
+    if (value->kind == E::Integer || value->kind == E::DecimalLiteral || value->kind == E::DoubleLiteral ||
+        value->kind == E::BooleanLiteral || value->kind == E::TextLiteral || value->kind == E::Null ||
+        (value->kind == E::Scalar && value->name == "__lemo_native_range_numeric")) {
+        return d::ConstantExpression::FromValue(literal_value(*value));
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     // Bind the actual overload. A binary zero would widen DECIMAL negation.
@@ -307,7 +342,7 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
 d::unique_ptr<d::ParsedExpression> projection_expression(const AnalysisExpression &e, const NativeExpressionScope &scope) {
     using E = ExpressionKind;
     if (e.kind == E::Scalar && e.name == "__lemo_native_analysis_numeric")
-        return numeric_literal(e.children.front().name);
+        return d::ConstantExpression::FromLiteral(numeric_literal(e.children.front().name));
     if (e.kind == E::Scalar && e.name == "__lemo_native_analysis_expression")
         return observe_expression(e.integer, projection_expression(e.children.front(), scope));
     if (e.children.empty()) {

@@ -2453,7 +2453,7 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         'null_bytea', 'null_uuid', 'null_date', 'null_time',
         'null_timestamp', 'null_timestamptz', 'decimal_narrow_then_wide', 'decimal_wide_then_narrow',
         'mixed_columns_common_types', 'aliased_columns_common_types', 'integer_division_result_oid', 'prepared_numeric_reuse',
-        'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal',
+        'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal', 'exact_fraction_38',
         'division', 'implicit_cte', 'aggregate', 'window',
         'empty_filter', 'null_only_numeric', 'left_join', 'union_all',
         'derived_duplicate_aliases', 'cte_duplicate_aliases', 'row_width', 'derived_row_width',
@@ -2482,6 +2482,17 @@ def run_native_values(*, args, client, db, file, literal, query, root):
             _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
         evidence.append({'sql':sql,'rows':len(rows),'fields':types})
         return rows,types
+    if args.subcase in (None, 'exact_fraction_38'):
+        fraction = '0.12345678901234567890123456789012345678'
+        _, types = native_values_check(
+            f"VALUES ({fraction}), (-{fraction}), (NULL::numeric) ORDER BY 1 NULLS LAST",
+            f"VALUES ('{fraction}'::DECIMAL(38,38)), ('-{fraction}'::DECIMAL(38,38)), "
+            "(NULL::DECIMAL(38,38)) ORDER BY 1 NULLS LAST")
+        assert types == [(1700, (38 << 16) + 38 + 4)], types
+        _, projection_types = native_values_check(
+            f"SELECT {fraction}, abs(-{fraction}) FROM business.orders LIMIT 1",
+            f"SELECT '{fraction}'::DECIMAL(38,38), '{fraction}'::DECIMAL(38,38)")
+        assert projection_types == types * 2, projection_types
     if args.subcase in (None, 'sort_key_and_null_placement'):
         for sort_key in ('column2', '2'):
             for direction, expected in (
