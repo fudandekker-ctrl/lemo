@@ -17,7 +17,7 @@ namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
 // PG supplies a type family even when NUMERIC has no typmod. Keep that
-// absence distinct from an explicit NUMERIC(38,0) until composition export.
+// absence distinct from an explicit NUMERIC(38,0) through native binding.
 std::optional<LogicalType> pg_declaration(uint32_t kind, uint32_t precision, uint32_t scale) {
     require(kind <= unsigned(LogicalTypeId::Last), "unsupported PG adapter type");
     const auto id = static_cast<LogicalTypeId>(kind);
@@ -33,12 +33,8 @@ std::optional<LogicalType> pg_declaration(uint32_t kind, uint32_t precision, uin
 }
 
 LogicalType composition_type(const std::optional<LogicalType> &declaration) {
-    // Concrete execution and unconstrained numeric conversion boundaries.
+    // An unconstrained NUMERIC conversion or typed NULL still needs a concrete domain.
     return declaration.value_or(LogicalType{LogicalTypeId::Decimal, 38, 0});
-}
-
-LogicalType result_descriptor(const std::optional<LogicalType> &declaration, bool analysis) {
-    return analysis ? declaration.value_or(pg_numeric_family) : composition_type(declaration);
 }
 
 // A single PG node under construction. Children have already been exported.
@@ -50,15 +46,9 @@ struct PgScalar {
     int64_t integer = 0;
     std::vector<Expression> children{};
 
-    Expression into_composition(bool analysis) && {
-        const bool computation = kind != ExpressionKind::Cast && kind != ExpressionKind::Null &&
-            kind != ExpressionKind::Integer && kind != ExpressionKind::BooleanLiteral && kind != ExpressionKind::DoubleLiteral;
-        const auto type = result_descriptor(declaration, analysis && computation);
-        if (!analysis && kind == ExpressionKind::Subtract && children.size() == 1) {
-            // The synthetic zero belongs to the composition encoding only.
-            children.insert(children.begin(), std::make_shared<const BoundExpression>(
-                BoundExpression{ExpressionKind::Integer, type, false, 0, 0, {}, {}, 0, {}}));
-        }
+    Expression into_composition() && {
+        const auto type = computation_result(kind) ? declaration.value_or(pg_numeric_family) :
+            composition_type(declaration);
         return std::make_shared<const BoundExpression>(BoundExpression{
             kind, type, true, 0, 0, {}, std::move(name), integer, std::move(children)});
     }
@@ -144,7 +134,7 @@ struct Adapter {
                     auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.declaration=schema[e->slot-1].type;
                 }
             }
-            return std::move(value).into_composition(analysis_only);
+            return std::move(value).into_composition();
         }
         if(e->kind==LEMO_PG_COLUMN) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
@@ -163,13 +153,13 @@ struct Adapter {
             const bool window = e->kind == LEMO_PG_WINDOW;
             require(!e->children && e->slot, window ? "native window reference" : "native aggregate reference");
             return PgScalar{ExpressionKind::Scalar, pg_declaration(e->type, e->precision, e->scale),
-                window ? "__lemo_native_window" : "__lemo_native_aggregate", e->slot}.into_composition(analysis_only);
+                window ? "__lemo_native_window" : "__lemo_native_aggregate", e->slot}.into_composition();
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_numeric")==0){
-            require(e->type==1 && e->precision==(analysis_only ? 0u : 38u) && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
+            require(e->type==1 && !e->precision && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
             auto lexeme = text(e->args[0]->value);
             validate_native_analysis_numeric(lexeme);
-            BoundExpression value{ExpressionKind::Scalar, result_descriptor(std::nullopt, analysis_only),
+            BoundExpression value{ExpressionKind::Scalar, pg_numeric_family,
                                   true, 0, 0, {}, "__lemo_native_analysis_numeric", 0, {}};
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
@@ -247,7 +237,7 @@ struct Adapter {
             break;
         default:throw std::invalid_argument("unsupported native Query value expression");
         }
-        return std::move(value).into_composition(analysis_only);
+        return std::move(value).into_composition();
     }
     // Pick the descriptor before binding. Unsupported shapes stay in the
     // complete relational request. Invalid declarations never trigger a retry.
@@ -345,7 +335,7 @@ struct Adapter {
             // A PG output declaration is also the signature seen by derived
             // inputs and subqueries. Its typmod can differ in presence from
             // the expression's (implicit relabel or unconstrained CAST).
-            auto type = result_descriptor(declared, analysis_only);
+            auto type = declared.value_or(pg_numeric_family);
             if (projections) {
                 // Preserve existing domain changes (e.g. wide integer SUM).
                 const auto projected = (*projections)[i].expression->type;
@@ -404,7 +394,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
                 window.function=text(w.function);
-                window.type = result_descriptor(pg_declaration(w.type, w.precision, w.scale), analysis_only);
+                window.type = pg_declaration(w.type, w.precision, w.scale).value_or(pg_numeric_family);
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
@@ -424,7 +414,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
                 require(a.arguments<=100 && (!a.arguments || a.argument),"native aggregate ABI arrays");
                 aggregate.function=text(a.function);
-                aggregate.type = result_descriptor(pg_declaration(a.type, a.precision, a.scale), analysis_only);
+                aggregate.type = pg_declaration(a.type, a.precision, a.scale).value_or(pg_numeric_family);
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);
@@ -547,8 +537,8 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
     lemo::require(expected.relational && actual.relational &&
         expected.relational->relations.size()==actual.relational->relations.size(),
         "parameter binding changed native query/source signature");
-    std::function<bool(const lemo::Expression &,const lemo::Expression &)> range_signature;
-    range_signature=[&](const lemo::Expression &a,const lemo::Expression &b){
+    std::function<bool(const lemo::Expression &,const lemo::Expression &)> expression_signature;
+    expression_signature=[&](const lemo::Expression &a,const lemo::Expression &b){
         if(!a || !b)return bool(a)==bool(b);
         // Fixed NUMERIC parameters use a typed NULL in the cached template,
         // and a text-to-DECIMAL literal carrier in this Portal. Both represent
@@ -591,43 +581,66 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
                     (!actual_escape || actual_escape->kind != expected_escape->kind ||
                      actual_escape->name != expected_escape->name)) return false;
         }
-        for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
+        for(size_t j=0;j<a->children.size();++j)if(!expression_signature(a->children[j],b->children[j]))return false;return true;
+    };
+    const auto expressions_match = [&](const auto &left, const auto &right) {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(), expression_signature);
+    };
+    const auto orders_match = [&](const auto &left, const auto &right) {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(), [&](const auto &x, const auto &y) {
+            return x.descending == y.descending && x.nulls_first == y.nulls_first &&
+                expression_signature(x.expression, y.expression);
+        });
     };
     std::function<bool(const lemo::CalendarOffset &,const lemo::CalendarOffset &)> calendar_signature;
     calendar_signature=[&](const lemo::CalendarOffset &a,const lemo::CalendarOffset &b){
         if((a.operation<=1?0:a.operation)!=(b.operation<=1?0:b.operation) || a.arguments.size()!=b.arguments.size() || bool(a.factor)!=bool(b.factor))return false;
-        if(a.factor && !range_signature(*a.factor,*b.factor))return false;
+        if(a.factor && !expression_signature(*a.factor,*b.factor))return false;
         for(size_t j=0;j<a.arguments.size();++j)if(!calendar_signature(a.arguments[j],b.arguments[j]))return false;return true;
     };
-    const auto generator_signature=[&](const lemo::NativeQueryGenerator &a,const lemo::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && range_signature(a.start,b.start) && range_signature(a.end,b.end) && range_signature(a.step,b.step);};
+    const auto generator_signature=[&](const lemo::NativeQueryGenerator &a,const lemo::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && expression_signature(a.start,b.start) && expression_signature(a.end,b.end) && expression_signature(a.step,b.step);};
     lemo::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
-        lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.ordinary_cte==b.ordinary_cte && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.ordinary_cte==b.ordinary_cte && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.grouping_sets==b.grouping_sets && a.has_slice==b.has_slice &&
+            expressions_match(a.groups, b.groups) && orders_match(a.order, b.order) &&
+            expression_signature(a.filter, b.filter) && expression_signature(a.having, b.having),"parameter binding changed native block signature");
         lemo::require(a.projections.size() == b.projections.size(), "parameter binding changed native projection count");
         for (size_t j = 0; j < a.projections.size(); ++j) {
             lemo::require(a.projections[j].name == b.projections[j].name &&
-                range_signature(a.projections[j].expression, b.projections[j].expression),
+                expression_signature(a.projections[j].expression, b.projections[j].expression),
                 "parameter binding changed native projection signature");
         }
         lemo::require(a.recursive==b.recursive,"parameter binding changed native recursive UNION signature");
         lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
-        lemo::require(range_signature(a.limit_expression,b.limit_expression) && range_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
+        lemo::require(expression_signature(a.limit_expression,b.limit_expression) && expression_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
         lemo::require(a.project_set_size()==b.project_set_size(),"parameter binding changed ProjectSet layers");
         for(size_t layer=0;layer<a.project_set_size();++layer){const auto &left=a.project_set_at(layer),&right=b.project_set_at(layer);
             lemo::require(left.phase==right.phase && left.size()==right.size(),"parameter binding changed ProjectSet phase/width");
             for(size_t slot=0;slot<left.size();++slot)lemo::require(generator_signature(left.at(slot),right.at(slot)),"parameter binding changed ProjectSet generator");
         }
         lemo::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
-        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
+        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && expression_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
         lemo::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");
         for(size_t j=0;j<a.distinct_on.size();++j)
-            lemo::require(range_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
+            lemo::require(expression_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
         lemo::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
         for(size_t j=0;j<a.aggregates.size();++j){const auto &x=a.aggregates[j],&y=b.aggregates[j];
-            lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
-                x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
+            lemo::require(x.function==y.function && x.type==y.type && expressions_match(x.arguments, y.arguments) &&
+                x.distinct==y.distinct && expression_signature(x.filter, y.filter),"parameter binding changed native aggregate signature");}
         lemo::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");lemo::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)lemo::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        for (size_t j = 0; j < a.windows.size(); ++j) {
+            const auto &x = a.windows[j], &y = b.windows[j];
+            lemo::require(x.function == y.function && x.type == y.type && expressions_match(x.arguments, y.arguments) &&
+                expressions_match(x.partitions, y.partitions) && orders_match(x.order, y.order) &&
+                x.start == y.start && x.end == y.end && x.frame_unit == y.frame_unit && x.exclusion == y.exclusion &&
+                expression_signature(x.filter, y.filter), "parameter binding changed native window signature");
+            lemo::require(expression_signature(x.start_expression, y.start_expression) &&
+                expression_signature(x.end_expression, y.end_expression) &&
+                bool(x.start_calendar) == bool(y.start_calendar) && bool(x.end_calendar) == bool(y.end_calendar) &&
+                (!x.start_calendar || calendar_signature(*x.start_calendar, *y.start_calendar)) &&
+                (!x.end_calendar || calendar_signature(*x.end_calendar, *y.end_calendar)),
+                "parameter binding changed native RANGE declaration");
+        }
         for(size_t j=0;j<a.inputs.size();++j){const auto &x=a.inputs[j],&y=b.inputs[j];
             lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema && x.lateral==y.lateral && x.loop==y.loop &&
                 x.kind==y.kind && bool(x.generator)==bool(y.generator) && (!x.generator || generator_signature(*x.generator,*y.generator)) && x.rows.size()==y.rows.size() && x.infer_numeric_columns==y.infer_numeric_columns,
@@ -635,16 +648,19 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
             lemo::require(x.additional_generators.size()==y.additional_generators.size(),"parameter binding changed input generator count");
             for(size_t slot=0;slot<x.additional_generators.size();++slot)lemo::require(generator_signature(x.additional_generators[slot],y.additional_generators[slot]),"parameter binding changed input generator signature");
             lemo::require(bool(x.sample)==bool(y.sample) && (!x.sample ||
-                (range_signature(x.sample->percentage,y.sample->percentage) && range_signature(x.sample->repeatable,y.sample->repeatable))),
+                (expression_signature(x.sample->percentage,y.sample->percentage) && expression_signature(x.sample->repeatable,y.sample->repeatable))),
                 "parameter binding changed native sampling signature");
             for(size_t row=0;row<x.rows.size();++row){
                 lemo::require(x.rows[row].size()==y.rows[row].size(),"parameter binding changed native VALUES row width");
                 for(size_t column=0;column<x.rows[row].size();++column)
-                    lemo::require(range_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
+                    lemo::require(expression_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
             }
         }
-        for(size_t j=0;j<a.joins.size();++j)lemo::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
-        for(size_t j=0;j<a.order.size();++j)lemo::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");
+        for (size_t j = 0; j < a.joins.size(); ++j) {
+            const auto &x = a.joins[j], &y = b.joins[j];
+            lemo::require(x.source == y.source && x.left == y.left && x.right == y.right && x.kind == y.kind &&
+                expression_signature(x.condition, y.condition), "parameter binding changed native scoped Join signature");
+        }
     }
     for(size_t i=0;i<expected.relational->relations.size();++i) {
         const auto &a=expected.relational->relations[i],&b=actual.relational->relations[i];

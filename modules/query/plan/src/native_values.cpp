@@ -20,21 +20,12 @@ void require(bool ok,const char *message) {
     if(!ok)throw std::invalid_argument(std::string("native query values: ")+message);
 }
 void type(std::ostream &out,LogicalType type){out<<unsigned(type.kind)<<' '<<type.precision<<' '<<type.scale;}
-bool result_node(ExpressionKind kind) {
-    using E = ExpressionKind;
-    switch (kind) {
-    case E::Column: case E::Cast: case E::Integer: case E::DoubleLiteral: case E::DecimalLiteral:
-    case E::TextLiteral: case E::BooleanLiteral: case E::Null: return false;
-    default: return true;
-    }
-}
-
-// Only the PG metadata path transmits result families. A concrete PG
+// PG analysis and execution share computation descriptors. A concrete PG
 // typmod, when available, remains part of the descriptor's identity.
 struct Writer {
-    bool analysis;
+    bool pg;
     void result(std::ostream &out, LogicalType t) const {
-        if (!analysis) return type(out, t);
+        if (!pg) return type(out, t);
         out << "infer " << unsigned(t.kind);
         if (t.kind == LogicalTypeId::Decimal) {
             if (t == pg_numeric_family) out << " none";
@@ -45,14 +36,14 @@ struct Writer {
         out << "schema " << fields.size() << '\n';
         for (const auto &field : fields) {
             out << "field " << field.id << ' ' << std::quoted(field.name) << ' ';
-            if (analysis && field.type == pg_numeric_family) result(out, field.type);
+            if (pg && field.type == pg_numeric_family) result(out, field.type);
             else type(out, field.type);
             out << ' ' << field.nullable << '\n';
         }
     }
     void expression(std::ostream &out, const Expression &e) const {
         out << "expression " << unsigned(e->kind) << ' ';
-        if (analysis && (result_node(e->kind) || e->type == pg_numeric_family)) result(out, e->type);
+        if (pg && (computation_result(e->kind) || e->type == pg_numeric_family)) result(out, e->type);
         else type(out, e->type);
         out << ' ' << e->nullable << ' ' << e->relation_id << ' ' << e->column_id << ' '
             << std::quoted(e->qualifier) << ' ' << std::quoted(e->name) << ' ' << e->integer << ' ' << e->children.size() << '\n';
@@ -82,9 +73,10 @@ struct Reader {
     uint32_t count(){auto n=number(10000);entries+=n;require(entries<=100000,"entry limit");return n;}
     std::string text(){auto result=wire_text::quoted(in);require(result.size()<=16384,"string limit");return result;}
     LogicalType type(){LogicalType result{static_cast<LogicalTypeId>(number(unsigned(LogicalTypeId::Last))),number(38),number(38)};type_sql(result);return result;}
+    bool pg = false;
     bool pg_analysis = false;
     LogicalType result() {
-        if (!pg_analysis) return type();
+        if (!pg) return type();
         tag("infer");
         const auto kind = static_cast<LogicalTypeId>(number(unsigned(LogicalTypeId::Last)));
         LogicalType t{kind};
@@ -115,7 +107,7 @@ struct Reader {
     Expression expression(unsigned depth=0){
         require(depth<64 && ++entries<=100000,"expression limit");tag("expression");
         auto kind=static_cast<ExpressionKind>(number(unsigned(ExpressionKind::Last)));
-        auto t = result_node(kind) ? result() : reference(kind == ExpressionKind::Column);
+        auto t = computation_result(kind) ? result() : reference(kind == ExpressionKind::Column);
         bool nullable=number(1);
         auto relation=number(),column=number();auto qualifier=text(),name=text();auto value=token();int64_t integer=0;
         auto parsed=std::from_chars(value.data(),value.data()+value.size(),integer);
@@ -354,16 +346,17 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
 }
 void validate_native_composition(const NativeQuery &p) {
     (void)p.resolve_policy();
+    const bool pg = p.dialect == NativeQueryDialect::Postgres174V1;
     const bool pg_analysis = pg_analysis_template(p);
     const auto validate_result = [&](LogicalType type) {
-        if (!pg_analysis || type != pg_numeric_family) validate_table_scalar(type);
+        if (!pg || type != pg_numeric_family) validate_table_scalar(type);
     };
-    const auto describe_type = [pg_analysis](LogicalType type) {
-        return pg_analysis && type == pg_numeric_family ? "NUMERIC" : type_sql(type);
+    const auto describe_type = [pg](LogicalType type) {
+        return pg && type == pg_numeric_family ? "NUMERIC" : type_sql(type);
     };
-    const auto arithmetic_arity = [pg_analysis](const Expression &e) {
+    const auto arithmetic_arity = [pg](const Expression &e) {
         return e->children.size() == 2 ||
-               (pg_analysis && e->kind == ExpressionKind::Subtract && e->children.size() == 1);
+               (pg && e->kind == ExpressionKind::Subtract && e->children.size() == 1);
     };
     const auto validate_fields = [&](const LogicalSchema &fields) {
         if (pg_analysis) validate_analysis_fields(fields);
@@ -517,16 +510,22 @@ void validate_native_composition(const NativeQuery &p) {
         std::function<void(const Expression &,unsigned,bool,const std::set<uint32_t> *)> check;
         check=[&](const Expression &e,unsigned depth,bool aggregate,const std::set<uint32_t> *scope) {
             require(e && depth<64 && ++entries<=100000 && e->children.size()<=10000,"native composition expression limits");
-            if (result_node(e->kind) || e->kind == ExpressionKind::Column) validate_result(e->type);
-            else validate_table_scalar(e->type);
             using E=ExpressionKind;const auto count=e->children.size();
+            const bool numeric_result = e->kind == E::Add || e->kind == E::Subtract || e->kind == E::Multiply ||
+                e->kind == E::Divide || e->kind == E::Scalar || e->kind == E::Case || e->kind == E::Coalesce;
+            if (numeric_result || (pg_analysis && e->kind == E::Column)) validate_result(e->type);
+            else validate_table_scalar(e->type);
             switch(e->kind) {
             case E::Column: {
                 require(!count && e->relation_id && e->relation_id<=inputs.size() && (!scope || scope->count(e->relation_id)),"native composition column scope");
                 const auto &s=inputs[e->relation_id-1];auto f=std::find_if(s.begin(),s.end(),[&](const auto &f){return f.id==e->column_id;});
                 require(f!=s.end() && f->name==e->name && f->type==e->type && (!nullable.count(e->relation_id) || e->nullable),"native composition column signature");break;
             }
-            case E::Integer:case E::Null:case E::TextLiteral:case E::BooleanLiteral:case E::DecimalLiteral:case E::DoubleLiteral:require(!count,"native literal arity");break;
+            case E::Integer:
+                require(!pg || e->type.kind == LogicalTypeId::SmallInt || e->type.kind == LogicalTypeId::Integer ||
+                        e->type.kind == LogicalTypeId::BigInt, "native PG integer literal type");
+                [[fallthrough]];
+            case E::Null:case E::TextLiteral:case E::BooleanLiteral:case E::DecimalLiteral:case E::DoubleLiteral:require(!count,"native literal arity");break;
             case E::Compare:require(count==2 && (e->name=="=" || e->name=="<>" || e->name=="<" || e->name==">" || e->name=="<=" || e->name==">="),"native comparison");break;
             case E::And:case E::Or:require(count>=2,"native conjunction arity");break;
             case E::IsNull:case E::IsNotNull:case E::Cast:require(count==1,"native unary arity");break;
@@ -564,7 +563,7 @@ void validate_native_composition(const NativeQuery &p) {
                     require(e->type==type,"native subquery result signature");break;
                 }
                 if(e->name=="__lemo_native_analysis_numeric"){
-                    require((p.native_analysis_only || in_values) && e->type==(pg_analysis ? pg_numeric_family : LogicalType{LogicalTypeId::Decimal,38,0}) && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==LogicalType{LogicalTypeId::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
+                    require((p.native_analysis_only || in_values) && e->type==(pg ? pg_numeric_family : LogicalType{LogicalTypeId::Decimal,38,0}) && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==LogicalType{LogicalTypeId::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
                     validate_native_analysis_numeric(e->children[0]->name);break;
                 }
                 if(e->name=="__lemo_native_analysis_expression"){
@@ -733,7 +732,7 @@ void validate_native_composition(const NativeQuery &p) {
             const auto &field = b.output_schema[i];
             // Only the projection boundary can pair a pending NUMERIC with
             // a declared one. References still match their field exactly.
-            const bool pending = pg_analysis && o.expression && field.type.kind == LogicalTypeId::Decimal &&
+            const bool pending = pg && o.expression && field.type.kind == LogicalTypeId::Decimal &&
                 o.expression->type.kind == LogicalTypeId::Decimal &&
                 (field.type == pg_numeric_family || o.expression->type == pg_numeric_family);
             if (o.name != field.name || !o.expression || (!pending && o.expression->type != field.type))
@@ -752,7 +751,7 @@ void validate_native_composition(const NativeQuery &p) {
 }
 std::string encode_native_composition(const NativeQuery &p) {
     validate_native_composition(p);
-    const Writer writer{pg_analysis_template(p)};
+    const Writer writer{p.dialect == NativeQueryDialect::Postgres174V1};
     std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION\n";
     const auto &profile = p.resolve_policy().profile;
     if (!profile.marker.empty()) out << "dialect " << profile.marker << '\n';
@@ -817,6 +816,7 @@ NativeQuery decode_native_composition(const std::string &wire,bool analysis_only
     } else require(first == "relations", "unexpected field");
     auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
+    r.pg = p.dialect == NativeQueryDialect::Postgres174V1;
     r.pg_analysis = pg_analysis_template(p);
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(6));b.left=r.number(128);b.right=r.number(128);const auto cte=r.number(2);b.materialized=cte==1;b.ordinary_cte=cte==2;b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema(true);r.tag("inputs");auto n=r.number(32);

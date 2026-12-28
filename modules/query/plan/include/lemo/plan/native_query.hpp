@@ -4,6 +4,18 @@
 #include "lemo/plan/logical.hpp"
 #include "lemo/common/calendar_offset.hpp"
 namespace lemo {
+// PG computation results may carry the NUMERIC family until native binding.
+// This is never a valid source, CAST target, published or storage type.
+inline constexpr LogicalType pg_numeric_family{LogicalTypeId::Decimal};
+
+inline bool computation_result(ExpressionKind kind) {
+    using E = ExpressionKind;
+    switch (kind) {
+    case E::Column: case E::Cast: case E::Integer: case E::DoubleLiteral: case E::DecimalLiteral:
+    case E::TextLiteral: case E::BooleanLiteral: case E::DateLiteral: case E::Null: return false;
+    default: return true;
+    }
+}
 enum class NativeJoinKind { Inner, Left, Right, Full };
 struct NativeJoinNode {
     uint32_t source = 0, left = 0, right = 0; // 1-based relation/node IDs; postorder tree.

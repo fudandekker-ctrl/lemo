@@ -144,7 +144,7 @@ static int run_contract(AdapterCase scenario) {
             block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
+            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==pg_numeric_family,
                 "FLOOR ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             return 0;
         }
@@ -203,7 +203,7 @@ static int run_contract(AdapterCase scenario) {
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,5,0} && value->children.at(0)->name=="round" &&
-                value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0} && value->children.at(0)->children.at(1)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->children.at(1)->integer==-4,
+                value->children.at(0)->type==pg_numeric_family && value->children.at(0)->children.at(1)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->children.at(1)->integer==-4,
                 "ROUND ABI preserves frozen precision and separates provisional NUMERIC from the explicit carry-width result boundary");
             return 0;
         }
@@ -278,7 +278,7 @@ static int run_contract(AdapterCase scenario) {
                 block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
+                check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==pg_numeric_family,
                     "CEIL/CEILING ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             }
             return 0;
@@ -898,9 +898,9 @@ static int run_contract(AdapterCase scenario) {
             Handle executable(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
             check(bool(executable), error.message);
             auto execution = decode_native_query(lemo_pg_plan_wire(executable.get()));
-            const auto binary = execution.native_blocks.at(0).project_set.value().generator.start;
-            check(binary->children.size() == 2 && binary->children[0]->kind == ExpressionKind::Integer &&
-                  binary->children[0]->integer == 0, "execution lost binary generator encoding");
+            const auto unary = execution.native_blocks.at(0).project_set.value().generator.start;
+            check(unary->kind == ExpressionKind::Subtract && unary->children.size() == 1 &&
+                  unary->children[0]->kind == ExpressionKind::Column, "execution lost unary generator argument");
             negative.value = "*";
             Handle invalid(lemo_pg_adapt_native_analysis(&query, &error), lemo_pg_plan_free);
             check(!invalid, "unary multiplication in generator accepted");

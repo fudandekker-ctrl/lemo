@@ -30,6 +30,11 @@ inline std::optional<int64_t> frozen_integer_value(const Expression &expression)
     if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
     else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
         value=frozen_integer_value(expression->children[0]);
+    else if (expression->kind == ExpressionKind::Subtract && expression->children.size() == 1) {
+        const auto operand = frozen_integer_value(expression->children[0]);
+        if (!operand || *operand == INT64_MIN) return {};
+        value = -*operand;
+    }
     else if ((expression->kind==ExpressionKind::Add || expression->kind==ExpressionKind::Subtract) &&
             expression->children.size()==2) {
         const auto left=frozen_integer_value(expression->children[0]);
@@ -60,7 +65,8 @@ inline bool frozen_null_literal(const Expression &expression) {
 inline bool frozen_null_count(const Expression &expression) {
     if (frozen_null_literal(expression)) return true;
     if (!expression) return false;
-    if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+    if ((expression->kind == ExpressionKind::Cast || expression->kind == ExpressionKind::Subtract) &&
+        expression->children.size() == 1)
         return frozen_null_count(expression->children[0]);
     if ((expression->kind!=ExpressionKind::Add && expression->kind!=ExpressionKind::Subtract) ||
         expression->children.size()!=2) return false;

@@ -316,8 +316,7 @@ TEST(NativeAnalysisContract, NumericProjectionBindsWithoutResultHints) {
     query.native_root = 1;
     auto &block = query.native_blocks.emplace_back();
     auto value = decimal_expression("12.345");
-    auto zero = std::make_shared<const BoundExpression>(BoundExpression{E::Integer, {T::Decimal, 38, 0}, false});
-    auto negative = operation(E::Subtract, {zero, value});
+    auto negative = operation(E::Subtract, {value});
     auto scale = cast_expression(integer_expression(1), {T::Integer});
     auto quotient = operation(E::Divide, {negative, integer_expression(2)});
     auto rounded = operation(E::Scalar, {negative, scale}, "round");
@@ -557,8 +556,8 @@ TEST(LocalScalarBinding, LiteralKindMustMatchItsDeclaration) {
                             literal(E::DoubleLiteral, {T::Integer})}) {
         EXPECT_THROW(bind_local_scalar_batch(connection, {}, {bad}), std::invalid_argument);
     }
-    // PG's decimal unary minus uses a zero marker. Binary subtraction
-    // would silently widen DECIMAL(12,2) to DECIMAL(13,2).
+    // A fake DECIMAL zero is invalid. Real negation keeps the input
+    // precision, while binary subtraction widens it.
     const LogicalType decimal{T::Decimal, 12, 2};
     const LogicalSchema schema{{1, "x", decimal}};
     auto x = bind_column(1, "s", schema, "x");
@@ -567,6 +566,8 @@ TEST(LocalScalarBinding, LiteralKindMustMatchItsDeclaration) {
     unary.children = {marker, x};
     EXPECT_THROW(bind_local_scalar_batch(connection, {schema}, {std::make_shared<const BoundExpression>(unary)}),
         std::invalid_argument);
+    auto negated = bind_local_scalar_batch(connection, {schema}, {operation(E::Subtract, {x})});
+    EXPECT_TRUE(negated[0]->GetReturnType() == d::LogicalType::DECIMAL(12, 2));
     auto binary = bind_local_scalar_batch(connection, {schema}, {operation(E::Subtract, {x, x})});
     EXPECT_TRUE(binary[0]->GetReturnType() == d::LogicalType::DECIMAL(13, 2));
     auto batch = bind_local_scalar_batch(connection, {}, {

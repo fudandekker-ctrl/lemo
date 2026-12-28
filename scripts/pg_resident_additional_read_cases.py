@@ -3355,11 +3355,11 @@ def run_resident_decimal_bindings(*, args, client, db, failed, query):
         nodes = [shlex.split(line) for line in assert_composition(wire) if line.startswith("expression ")]
         # Nodes are serialized in preorder. Check both ABS calls, the
         # binary child of each and the explicit parent of the second.
-        calls = [i for i, node in enumerate(nodes) if node[9] == 'abs']
+        calls = [i for i, node in enumerate(nodes) if node[-3] == 'abs']
         assert len(calls) == 2, nodes
         for i in calls:
             assert nodes[i][-1] == '1' and nodes[i + 1][-1] == '2', nodes
-            assert nodes[i][2:5] == nodes[i + 1][2:5] == ['1', '10', '3'], nodes
+            assert nodes[i][2:6] == nodes[i + 1][2:6] == ['infer', '1', '10', '3'], nodes
         outer = nodes[calls[1] - 1]
         assert outer[2:5] == ['1', '38', '0'] and outer[-1] == '1', nodes
         statement = b"observed_projection\0"

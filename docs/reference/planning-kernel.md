@@ -12,13 +12,15 @@
 
 上层适配库 `lemo_catalyst_duckdb` 提供[局部标量批量绑定](../../modules/query/native_planning/include/lemo/native_planning/local_scalar_binding.hpp)。[实现](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp) 按输入序号和字段 ID 建立作用域，将同批投影转换为 DuckDB 2.0.0 的 `ParsedExpression`，再交给同一个 `Binder` 和 `ExpressionBinder`。绑定阶段只接收原生语法树、输入槽位信息和重复根的位置，不接收 NativeQuery 里的计算结果类型。列、字面量、带类型的 NULL 和显式 CAST 保留输入声明，计算节点的类型提示不约束返回类型。绑定结果包含原生重载、转换与局部列槽位。相同不可变根对象在同一批内只绑定一次，返回独立副本，不跨批缓存。
 
-[PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。PG 分析直接传递一元负号。执行描述和 LP 用[同一规则](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)识别 PG 表示一元负号的非整数零值标记，交给 DuckDB 的一元负号重载，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
+[PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。PG 分析和执行描述都直接传递一元负号。[表达式转换](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)按真实操作数个数绑定，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
 
 [PG 前端](../../modules/frontend/postgres/src/pg/plan_adapter.c) 用 PostgreSQL 17.4 的隐式同类型 `RelabelType` 保存普通运算符和函数已观察到的 NUMERIC typmod，导出到原有精度和标度字段。显式 CAST 保留独立节点。
 
 [PG Adapter](../../modules/frontend/postgres/src/pg_adapter.cpp) 在组装单个标量节点时区分缺失的 NUMERIC typmod 与明确的 `NUMERIC(38,0)`，不在本地推导运算结果。分析观察器核对子表达式的声明，记录观察 ID。满足局部绑定条件的 PG 投影通过[分析请求](protocols/frontend-master.md#共享原生类型分析)传递字段身份和表达式树。运算和函数没有预填的计算类型，master 直接构造 DuckDB ParsedExpression，按绑定结果返回输出类型和观察类型。输入声明、字面量精度及 CAST 目标独立保留。
 
-PG 完整关系分析保留块、来源、聚合和窗口槽位及词法引用。计算节点的 PG 类型族用于检查结构，缺失的 NUMERIC typmod 在内存模板中用 `pg_numeric_family` 表示，仅允许出现在分析位置。DuckDB 用实参绑定聚合及窗口，依据 VALUES 各行决定列共同类型，在原作用域绑定子查询。列来源、实际 CAST 和执行字段仍需具体类型。执行请求尚可能携带 `DECIMAL(38,0)` 计算提示。[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp) 按已绑定的原生计算定义核对 DECIMAL 差异。整数 SUM 的 HUGEINT 公共映射与最终输出签名校验继续独立生效。
+PG 完整关系分析和[执行描述](protocols/bound-plan.md#查询编码)保留块、来源、聚合和窗口槽位及词法引用。无 typmod 的 NUMERIC 计算结果用 `pg_numeric_family` 表示。只有分析模板允许派生字段和待推导 VALUES 列也携带类型族。来源、实际 CAST 和执行字段仍需具体类型。DuckDB 用实参绑定聚合及窗口，依据 VALUES 各行决定列共同类型，在原作用域绑定子查询。
+
+[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)根据绑定结果核对待推导的数值计算，保留实际 DECIMAL 精度和整数 SUM 的 HUGEINT。已声明的标量计算精度仍须匹配。值窗口按实际输入绑定，首个参数对外公开的 typmod 不作为窗口自身的精度声明。整数 SUM 的受检公开转换与最终结果校验独立生效。依据为 DuckDB 2.0.0 的 `FunctionBinder::BindScalarFunction`、`bind_case_expression.cpp` 和 `sum.cpp::BindDecimalSum`，分别使用原生重载、条件分支共同类型和聚合签名。PG 17.4 的 `nodeFuncs.c::exprTypmod` 区分声明与缺失的 typmod。
 
 PG 已观察表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。普通 [VALUES 单元格](protocols/frontend-master.md)沿用原有运算符签名，子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
 
@@ -541,9 +543,9 @@ Worker 的 [native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 
 
 **比较类型接缝（原切片限定验证通过，发布集成未重跑）：** PG → Catalyst adapter 对普通比较和 NULL-safe 比较调用固定 DuckDB 的 `BoundComparisonExpression::BindComparison` 决定比较域，并用现有受管 Cast 及真实 native cast binding 显式转换操作数；不另建类型提升表、不按 SQL 文本或数据集特判。之后仍由严格同型的 CatalystExpressionCompiler 安装真实 DuckDB 比较事实，DuckDB 不接受的类型组合保留其绑定拒绝。 新断言直接消费保留异型操作数的 PG owned 描述，并与真实 DuckDB SQL 比较；不借用原单块运行证据。当前 DTO 仍沿既有 PG C-collation/type 范围，不因此声称其它排序规则或未编码类型已接通。
 
-PG 的 NUMERIC 加、减、乘运算节点没有结果 typmod。Catalyst ingress 将桥接默认的 `DECIMAL(38,0)` 视为待绑定描述，保留 DuckDB 推导的 DECIMAL 精度和小数位。SQL 显式类型转换与 PG 可见结果的类型转换继续作为独立 Cast 节点绑定。
+PG 的 NUMERIC 加、减、乘运算节点没有结果 typmod。没有已观察到的声明时，PG 导出 NUMERIC 类型族，Catalyst ingress 保留 DuckDB 推导的 DECIMAL 精度和小数位。SQL 显式类型转换与 PG 可见结果的类型转换继续作为独立 Cast 节点绑定。
 
-**聚合 NUMERIC 类型接缝（原切片类型及 Cast 结构验证通过）：** PG Aggref 不携带 numeric typmod。分析请求传递 NUMERIC 类型族，执行描述仍可能以 DECIMAL(38,0) 占位。adapter 保留 DuckDB 绑定的真实 Decimal 聚合槽，直到已有 PG 显式 Cast 输出边界，避免先转 scale 0 丢失小数。整数 SUM 的内部 HUGEINT 结果仅在聚合后按既有 PG 公开边界转 DECIMAL(38,0)。发布集成沿用 main 已有的原生结果槽绑定：内部消费者使用 DuckDB 实际类型，仅完整查询的公开结果边界约束 PG 输出声明；不把临时 Aggref 描述当内部转换指令。依据为固定 DuckDB 2.0.0 `extension/core_functions/aggregate/distributive/sum.cpp` 的 `BindDecimalSum`、整数 SUM 签名和 `test/sql/aggregate/aggregates/test_sum.test`；采用真实返回类型与受检 Cast，不移植聚合状态实现。Window 等其它占位入口不在本次修复范围。 新增正式 `catalyst_query_type_coercion` 选择比较与聚合类型场景；原 `catalyst_query_ingress` 全量场景仍保留。原已测快照的完整入口测试在已有三元 AND 拒绝断言失败（adapter 当前明确接受 n-ary Boolean），不因此宣称入口套件通过。 2026-11-26 经正式入口准备、主工程编译链接及 `catalyst_query_type_coercion` 通过；比较覆盖实际 DuckDB SQL 值与 NULL，聚合覆盖 SUM/MIN/MAX 返回类型、显式输出 Cast 及伪造 slot 拒绝，尚不代表聚合值、舍入或越界执行验收。Spark 翻译链路的 SF10 Q3/Q19/Q76/Q78 单轮仍为 0/4，已越过原比较同型与聚合结果类型报错，分别停在后续 CollationTypeCasts 的 Cast 接受域或未支持的标量表达式；这些后续边界不属于本轮类型适配验收。发布时与 main `86df2dd47` 集成，复用其聚合原生结果槽实现，新增共同比较转换覆盖 NULL-safe 比较并计入转换节点预算；聚焦测试适配最终公开输出投影层。上述运行报告属于集成前切片，不代表该新 main 组合已重新运行。
+**聚合 NUMERIC 类型接缝（原切片类型及 Cast 结构验证通过）：** PG Aggref 不携带 numeric typmod。分析请求和执行描述均传递 NUMERIC 类型族。adapter 保留 DuckDB 绑定的真实 Decimal 聚合槽，直到已有 PG 显式 Cast 输出边界，避免先转 scale 0 丢失小数。整数 SUM 的内部 HUGEINT 结果仅在聚合后按既有 PG 公开边界转 DECIMAL(38,0)。发布集成沿用 main 已有的原生结果槽绑定：内部消费者使用 DuckDB 实际类型，仅完整查询的公开结果边界约束 PG 输出声明；不把临时 Aggref 描述当内部转换指令。依据为固定 DuckDB 2.0.0 `extension/core_functions/aggregate/distributive/sum.cpp` 的 `BindDecimalSum`、整数 SUM 签名和 `test/sql/aggregate/aggregates/test_sum.test`；采用真实返回类型与受检 Cast，不移植聚合状态实现。Window 等其它占位入口不在本次修复范围。 新增正式 `catalyst_query_type_coercion` 选择比较与聚合类型场景；原 `catalyst_query_ingress` 全量场景仍保留。原已测快照的完整入口测试在已有三元 AND 拒绝断言失败（adapter 当前明确接受 n-ary Boolean），不因此宣称入口套件通过。 2026-11-26 经正式入口准备、主工程编译链接及 `catalyst_query_type_coercion` 通过；比较覆盖实际 DuckDB SQL 值与 NULL，聚合覆盖 SUM/MIN/MAX 返回类型、显式输出 Cast 及伪造 slot 拒绝，尚不代表聚合值、舍入或越界执行验收。Spark 翻译链路的 SF10 Q3/Q19/Q76/Q78 单轮仍为 0/4，已越过原比较同型与聚合结果类型报错，分别停在后续 CollationTypeCasts 的 Cast 接受域或未支持的标量表达式；这些后续边界不属于本轮类型适配验收。发布时与 main `86df2dd47` 集成，复用其聚合原生结果槽实现，新增共同比较转换覆盖 NULL-safe 比较并计入转换节点预算；聚焦测试适配最终公开输出投影层。上述运行报告属于集成前切片，不代表该新 main 组合已重新运行。
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。固定输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；派生输入按已绑定query边递归构造独立作用域，再按输出位置接父级occurrence/fieldID；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
@@ -1203,8 +1205,7 @@ compiler 对实际参数重绑，保默认 NULL 裁剪，认证结果类型/内�
 compiler 在使用结果类型前校验，改为不同精度即使返回类型不变也要求重绑。
 
 两 read 只追加该私有 Apply 资格，generic 同名函数仍拒绝；共同类型探针仅使用计算
-slot，不编译真实精度子查询。PG NUMERIC 的默认 DECIMAL(38,0) 沿已有 rounding
-provisional 交接保原生 DECIMAL scale；HUGEINT 输入沿既有宽整值公共交接，不在内部
+slot，不编译真实精度子查询。PG 未定精度的 NUMERIC 通过类型族交接，保留原生 DECIMAL scale；HUGEINT 输入沿既有宽整值公共交接，不在内部
 先改成 DECIMAL 计算。不新增 SDK 声明出口，复用既有 core math 头。
 
 实际核读 Spark 4.0.1 固定提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
@@ -3685,8 +3686,7 @@ foldable precision 沿原生类型解析要求复用 RoundBase。非 foldable De
 描述/类型仍须合法。完整类型/运行继续归 LP-BOUND-07/10。
 
 固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 float8/numeric overload 和既有
-FuncExpr 无结果 NUMERIC typmod 的事实继续适用：仅 round 的通用 DECIMAL(38,0)
-描述可视为占位，实际 precision-dependent scale/carry width 保留，外部 Cast
+FuncExpr 无结果 NUMERIC typmod 的事实继续适用。ROUND 按实参绑定精度和进位宽度，外部 Cast
 与最终输出仍强校验。整数 SUM 的真实 HUGEINT 结果保持到公开 bridge；
 不能在比较/条件消费者前收窄。RoundBase 类型探针先认证冻结 provider，只返回
 实际计算类型槽，不编译真实数值孩子/子查询，也不恢复整数 Literal 特权。
@@ -3862,8 +3862,8 @@ CeilOperator/CeilDecimalOperator/GenericRoundFunctionDecimalResolveTypes` 与
 Spark LONG/Decimal p−s+1 的计算类型。测试构造 helper 的 NumericIntegral
 统一用实际 native signature；不再保 CEIL 的旧整数恒等假设。
 
-沿 LP-BOUND-41 的 PG `pg_proc.dat` / `exprTypmod(FuncExpr)` 证据，仅将
-ceil/ceiling 加入通用 DECIMAL(38,0) 占位识别；实际原生 DECIMAL 结果独立保留，
+沿 LP-BOUND-41 的 PG `pg_proc.dat` / `exprTypmod(FuncExpr)` 证据，
+ceil/ceiling 的未定精度结果按 NUMERIC 类型族绑定，保留实际原生 DECIMAL 结果，
 外层显式 Cast 和最终输出 Schema 强校验不变，不放宽其它函数或固定类型
 不匹配。别名只影响显示，不改已冻结 provider 的 kind、输入、输出及环境身份。
 
@@ -3892,11 +3892,9 @@ FLOAT/DOUBLE 保浮点结果（包括 native NaN/Infinity/负零），DECIMAL �
 
 固定 PG 17.4 `pg_proc.dat` 有 float8/numeric 两个 FLOOR 重载；
 `nodeFuncs.c::exprTypmod(FuncExpr)` 只识别 length-coercion，普通函数结果
-无 typmod。当前 ABI 把未限定 NUMERIC 记作 DECIMAL(38,0)。因此 scalar
-接线对“floor + 该通用描述 + 实际原生 DECIMAL 结果”保 provider 的真实
-类型；外层显式 Cast 和最终输出 Schema 继续独立校验。没有把实际 DECIMAL
-强行改成 38,0，也没有放宽普通固定类型不匹配；直接伪装最终 38,0 而没有
-显式转换的描述仍拒绝。未登记函数的未限定 NUMERIC 域未因此开放；CEIL/CEILING 的同类占位接线另见 LP-BOUND-42。
+无 typmod。FLOOR 使用 NUMERIC 类型族保留 provider 的真实结果类型。
+外层显式 Cast 和最终输出 Schema 继续独立校验。直接伪装最终 38,0 而没有
+显式转换的描述仍拒绝。CEIL/CEILING 见 LP-BOUND-42。
 
 断言源码补 codec/analysis、FLOAT/DOUBLE/DECIMAL、零尺度/大数/整数、NULL/
 NaN/Infinity/负零的独立原生 SQL 类型和值对照、动态 Decimal/异型 COALESCE、

@@ -379,7 +379,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         Const *c=(Const *)node;
         /* An unconstrained NUMERIC NULL contributes no fixed scale to native
          * common-type inference. Fixed typmods and real CASTs keep their path. */
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=context->analysis.native_analysis?0:38;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
     }
     if(context->block.scope && IsA(node,Var)){
         Var *var=(Var *)node;
@@ -643,7 +643,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             (native_integer_sum_call(linitial(o->args)) || native_integer_sum_call(lsecond(o->args)))){
             /* A native SUM keeps its wide accumulator result when consumed
              * by ordinary arithmetic. Describe verifies the actual type. */
-            out->type=1;out->precision=context->analysis.native_analysis?0:38;out->scale=0;
+            out->type=1;out->precision=out->scale=0;
         }
         children(out,o->args,context,depth);
     }else if(IsA(node,BoolExpr)){
@@ -1493,7 +1493,6 @@ static LemoPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context
     uint32 slot=1;ListCell *cell;foreach(cell,context->block.native_aggregate_nodes){if(equal(aggregate,lfirst(cell)))break;++slot;}
     LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_NATIVE_AGGREGATE;out->type=owned_type(aggregate->aggtype);out->slot=slot;
     if (native_integer_sum_call((Node *)aggregate)) out->type=1;
-    if(out->type==1 && !context->analysis.native_analysis)out->precision=38;
     if(slot<=context->block.native_aggregate_count)return out;
     if(context->block.native_aggregate_count>=10000)native_unsupported("unsupported_aggregate_count","native aggregate call limit");
     const char *name=get_func_name(aggregate->aggfnoid);
@@ -1529,7 +1528,6 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
      * consumer of a CTE/derived input. DuckDB still binds the real SUM
      * overload and observes its HUGEINT result before PG types are refreshed. */
     if (native_integer_sum_call((Node *)window) && !context->analysis.native_lexical_analysis) out->type=1;
-    if(out->type==1 && !context->analysis.native_analysis)out->precision=38;
     const char *name=get_func_name(window->winfnoid);
     if(name && !strcmp(name,"stddev"))name="stddev_samp";
     if(name && !strcmp(name,"variance"))name="var_samp";
@@ -1537,10 +1535,8 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
     bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist"));
     bool lag_lead=!window->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead"));
     bool value_window=!window->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value") || !strcmp(name,"ntile"));
-    if(out->type==1 && !context->analysis.native_lexical_analysis && (lag_lead || value_window) && window->args){
-        int32 typmod=exprTypmod(linitial(window->args));
-        if(typmod>=VARHDRSZ){typmod-=VARHDRSZ;out->precision=(typmod>>16)&65535;out->scale=typmod&2047;}
-    }
+    /* A value window has no result typmod of its own. A derived argument
+     * can expose NUMERIC(38,0) while its actual SUM slot is HUGEINT. */
     bool pair=window->winagg && name && (pair_statistical_name(name) || !strcmp(name,"regr_count"));
     bool single=window->winagg && name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
     if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->runCondition || (!ranking && !lag_lead && !value_window && !pair && !single) || (window->aggfilter && !window->winagg))

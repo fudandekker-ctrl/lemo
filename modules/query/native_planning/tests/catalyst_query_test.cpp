@@ -8116,7 +8116,79 @@ void nested_outer_scope_ingress(d::Connection &connection) {
     scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
     check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
 }
-// Numeric Aggref has no typmod in PG; (38,0) is its owned placeholder.
+void pg_computation_result_types(d::Connection &owner) {
+    d::Connection connection(*owner.context->db);
+    NativeQuery query;
+    query.native_root = 1;
+    query.relational = LogicalPlan{};
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    configure_native_query_dialect(connection, query);
+    auto &block = query.native_blocks.emplace_back();
+    const LogicalType target{LogicalTypeId::Decimal, 38, 0};
+    const auto build = [&](const BoundExpression &call) {
+        auto value = std::make_shared<const BoundExpression>(call);
+        test::query_outputs(query, {{"v", cast_expression(value, target)}});
+        return build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
+    };
+    BoundExpression negated{ExpressionKind::Subtract, pg_numeric_family, true};
+    negated.children = {decimal_expression("12.345")};
+    auto plan = planning_cast<const c::Project>(build(negated));
+    const auto output = planning_cast<const c::Alias>(plan->project_list()[0]);
+    const auto cast = planning_cast<const c::Cast>(output->child());
+    check(cast && cast->child()->data_type() == d::LogicalType::DECIMAL(5,3) &&
+        cast->data_type() == d::LogicalType::DECIMAL(38,0), "PG negation must not round before CAST");
+    negated.type = target;
+    rejects([&]{ build(negated); }, "scalar type disagrees with PG descriptor");
+    negated.type = pg_numeric_family;
+    negated.children = {integer_expression(2)};
+    rejects([&]{ build(negated); }, "expected a bound NUMERIC computation");
+
+    // ABS was absent from the old function-name exceptions for wide SUM.
+    block.aggregation = true;
+    block.aggregates = {{"sum", pg_numeric_family, {integer_expression(-7)}, false, {}}};
+    BoundExpression absolute{ExpressionKind::Scalar, pg_numeric_family, true};
+    absolute.name = "abs";
+    absolute.children = {test::aggregate_reference(pg_numeric_family, 1)};
+    plan = planning_cast<const c::Project>(build(absolute));
+    const auto result = planning_cast<const c::Alias>(plan->project_list()[0]);
+    const auto boundary = planning_cast<const c::Cast>(result->child());
+    check(boundary && boundary->child()->data_type() == d::LogicalType::HUGEINT &&
+        boundary->child()->resolved(), "ABS must retain the native integer SUM until the CAST");
+
+    const auto text = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, "word"});
+    block.aggregates = {{"max", pg_numeric_family, {text}, false, {}}};
+    const auto slot = test::aggregate_reference(pg_numeric_family, 1);
+    test::query_outputs(query, {{"v", cast_expression(slot, {LogicalTypeId::Varchar})}});
+    rejects([&]{ build_catalyst_query(connection, query); }, "NUMERIC slot has a nonnumeric bound result");
+
+    block.aggregates.clear();
+    block.aggregation = false;
+    NativeQueryWindow first;
+    first.function = "first_value";
+    first.type = pg_numeric_family;
+    first.arguments = {text};
+    block.windows = {first};
+    const auto window_slot = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Scalar, pg_numeric_family, true, 0, 0, {}, "__lemo_native_window", 1, {}});
+    test::query_outputs(query, {{"v", cast_expression(window_slot, {LogicalTypeId::Varchar})}});
+    rejects([&]{ build_catalyst_query(connection, query); }, "NUMERIC slot has a nonnumeric bound result");
+
+    block.windows.clear();
+    block.aggregation = true;
+    block.aggregates = {{"max", target, {decimal_expression("1.25")}, false, {}}};
+    test::query_outputs(query, {{"v", test::aggregate_reference(target, 1)}});
+    rejects([&]{ build_catalyst_query(connection, query); }, "NUMERIC slot disagrees with its declared precision");
+
+    query.dialect = NativeQueryDialect::Unspecified;
+    block.aggregates = {{"sum", target, {integer_expression(-7)}, false, {}}};
+    absolute.type = target;
+    absolute.children = {test::aggregate_reference(target, 1)};
+    test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(absolute)}});
+    rejects([&]{ build_catalyst_query(owner, query); }, "scalar type disagrees with PG descriptor");
+}
+
+// The unmarked query fixture uses a concrete public NUMERIC descriptor.
 // DuckDB sum.cpp BindDecimalSum preserves input scale, integer SUM is HUGEINT.
 void duckdb_aggregate_output_types(d::Connection &connection) {
     const auto verify = [&](const std::string &name, LogicalType input_type, LogicalType public_type, d::LogicalType native_type) {
@@ -10189,6 +10261,7 @@ void register_scalar_contract_cases() {
 void register_ingress_cases() {
     register_scalar_contract_cases();
     register_ingress("type_range_expression_lp_construction", run_on_owner<range_expression_lp_construction>);
+    register_ingress("type_pg_computation_result_types", run_on_owner<pg_computation_result_types>);
     register_ingress("type_duckdb_aggregate_output_types", run_on_owner<duckdb_aggregate_output_types>);
     register_ingress("type_duckdb_comparison_coercion", run_on_owner<duckdb_comparison_coercion>);
     register_ingress("type_duckdb_set_common_types", run_on_owner<duckdb_set_common_types>);

@@ -2100,6 +2100,8 @@ SHARED_RESIDENT_READ_CASES = {
         'text_and_rounding_columns',
         'text_functions',
         'typed_aggregates',
+        'wide_sum_absolute_value',
+        'window_over_wide_sum',
         'typed_arithmetic',
         'typed_comparisons',
         'typed_extrema',

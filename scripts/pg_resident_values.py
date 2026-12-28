@@ -2886,6 +2886,28 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
                 field_end = description.index(b'\0', 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
 
+    def window_over_wide_sum():
+        sql = ("SELECT first_value(total) OVER () FROM "
+               "(SELECT sum(user_id::bigint) AS total FROM orders WHERE user_id IN (1,2)) AS s")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [["3"]], (sql, rows, errors)
+        assert description and struct.unpack_from("!H", description)[0] == 1, description
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 1700, description
+        assert struct.unpack_from("!i", description, end + 13)[0] == (38 << 16) + 4, description
+
+    def wide_sum_absolute_value():
+        # Each product fits BIGINT. The sum needs DuckDB's wider accumulator.
+        factor = 4611686018427387903
+        sql = (f"SELECT CAST(ABS(SUM(-user_id * {factor}::bigint)) AS numeric(38,0)) AS total "
+               "FROM orders WHERE user_id IN (1,2)")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[str(3 * factor)]], (sql, rows, errors)
+        assert description and struct.unpack_from("!H", description)[0] == 1, description
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 1700, description
+        assert struct.unpack_from("!i", description, end + 13)[0] == (38 << 16) + 4, description
+
     def typed_aggregates():
         check_basic_typed_aggregates(client)
 
@@ -3220,6 +3242,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         'small_sample_sizes': small_sample_sizes,
         'paired_aggregate_types': paired_aggregate_types,
         'typed_aggregates': typed_aggregates,
+        'wide_sum_absolute_value': wide_sum_absolute_value,
+        'window_over_wide_sum': window_over_wide_sum,
         'non_numeric_aggregates': non_numeric_aggregates,
         'temporal_extract': temporal_extract,
         'extract_null_rows_and_result_types': extract_null_rows_and_result_types,

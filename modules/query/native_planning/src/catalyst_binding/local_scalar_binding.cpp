@@ -32,7 +32,7 @@ bool local_scalar(const Expression &value, size_t depth, size_t &entries, bool a
     case E::Integer: case E::DecimalLiteral: case E::DoubleLiteral:
     case E::TextLiteral: case E::BooleanLiteral: {
         // Match Catalyst ingress before the shared converter can coerce a
-        // malformed literal or interpret a synthetic unary-minus marker.
+        // malformed literal.
         const auto type = decode_duckdb_type(value->type);
         using D = duckdb::LogicalTypeId;
         if (value->kind == E::Integer && !type.IsIntegral()) return false;
@@ -51,10 +51,8 @@ bool local_scalar(const Expression &value, size_t depth, size_t &entries, bool a
         if (!analysis) return false;
         [[fallthrough]];
     case E::Add: case E::Subtract: case E::Multiply: case E::Compare:
-        if (analysis && value->kind == E::Subtract && count == 1) break;
+        if (value->kind == E::Subtract && count == 1) break;
         if (count != 2) throw std::invalid_argument("local scalar binary arity");
-        if (analysis && native_query_detail::native_unary_minus(value))
-            return local_scalar(value->children[1], depth + 1, entries, analysis);
         break;
     case E::Cast:
         if (!value->name.empty()) return false;

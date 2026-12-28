@@ -48,6 +48,17 @@
 namespace lemo::catalyst_ingress_detail {
 
 namespace {
+// Check the producer even if no consumer reads the slot, or a later CAST
+// hides the mismatch. AVG may bind to DOUBLE and integer SUM to HUGEINT.
+void check_numeric_slot(const NativeQuery *query, LogicalType type, const d::LogicalType &bound) {
+    if (!query || query->dialect != NativeQueryDialect::Postgres174V1 || type.kind != LogicalTypeId::Decimal) return;
+    if (type == pg_numeric_family)
+        require(bound.IsNumeric(), "Catalyst ingress NUMERIC slot has a nonnumeric bound result");
+    else
+        require(bound.EqualsIncludingCollation(decode_duckdb_type(type)),
+                "Catalyst ingress NUMERIC slot disagrees with its declared precision");
+}
+
 bool is_native_aggregate(const std::string &name) {
     static const std::set<std::string> functions{
         "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_samp_nan", "stddev_pop",
@@ -652,6 +663,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             const auto converted=c::NodeFactory<c::Alias>::make(access,cast,"__native_window_result_"+std::to_string(window_slots_.size()+1));
             output_conversions.emplace(outputs.size(),converted);exposed=converted->to_attribute();
         }
+        check_numeric_slot(query_, call.type, exposed->data_type());
         window_slots_.push_back(exposed);
         if(aggregate || first_last || (controlled && !tile))aggregate_window_slots_.insert(window_slots_.size());
         outputs.push_back(alias);
@@ -733,6 +745,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
                 "Catalyst ingress aggregate FILTER must be BOOLEAN");
         }
         calls.push_back(bind_aggregate(call.function,std::move(arguments),call.distinct,std::move(filter)));
+        check_numeric_slot(query_, call.type, calls.back()->data_type());
     }
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     const bool rewrite_avg = !d::Optimizer::OptimizerDisabled(*connection_.context,

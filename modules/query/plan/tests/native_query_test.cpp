@@ -190,6 +190,41 @@ TEST(NativeQueryDialectContract, PostgresMarkerRoundTripsAndRejectsUnknownVersio
         std::invalid_argument);
 }
 
+TEST(NativeQueryDialectContract, PostgresExecutionFamiliesStayInsideComputations) {
+    NativeQuery query;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    const LogicalType target{LogicalTypeId::Decimal, 38, 0};
+    const auto negative = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Subtract, pg_numeric_family, true, 0, 0, {}, {}, 0, {decimal_expression("1.25")}});
+    test::query_outputs(query, {{"rounded", cast_expression(negative, target)}});
+    const auto payload = encode_native_composition(query);
+    const auto at = payload.find("infer 1 none");
+    ASSERT_NE(at, std::string::npos);
+    EXPECT_EQ(encode_native_composition(decode_native_composition(payload)), payload);
+    for (const auto *invalid : {"1 38 0", "1 0 0", "infer 1 0 0", "infer 1 4 5"})
+        EXPECT_ANY_THROW(decode_native_composition(std::string(payload).replace(at, 12, invalid)));
+    for (auto dialect : {NativeQueryDialect::Unspecified, NativeQueryDialect::Spark401V1}) {
+        auto other = query;
+        other.dialect = dialect;
+        EXPECT_THROW(encode_native_query(other), std::invalid_argument);
+    }
+    block.output_schema.front().type = pg_numeric_family;
+    EXPECT_THROW(encode_native_query(query), std::invalid_argument);
+    block.output_schema.front().type = target;
+    auto cast = *block.projections.front().expression;
+    cast.type = pg_numeric_family;
+    block.projections.front().expression = std::make_shared<const BoundExpression>(cast);
+    EXPECT_THROW(encode_native_query(query), std::invalid_argument);
+    auto fake = *negative;
+    fake.children.insert(fake.children.begin(), std::make_shared<const BoundExpression>(
+        BoundExpression{ExpressionKind::Integer, target, false}));
+    block.projections.front().expression = std::make_shared<const BoundExpression>(fake);
+    EXPECT_THROW(encode_native_query(query), std::invalid_argument);
+}
+
 static int run_contract() {
     try {
         for(bool parallel:{false,true})for(auto type:{LogicalType{LogicalTypeId::Integer},LogicalType{LogicalTypeId::BigInt}}){

@@ -82,17 +82,6 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
     } else arguments.clear();
 }
 }
-bool native_unary_minus(const Expression &value) {
-    // PG encodes negation with a synthetic zero. An Integer literal with a
-    // decimal or floating type cannot be a SQL binary-subtraction operand.
-    if (!value || value->kind != ExpressionKind::Subtract || value->children.size() != 2) return false;
-    const auto &first = value->children[0];
-    if (!first || first->kind != ExpressionKind::Integer || first->integer != 0 ||
-        !first->children.empty() || first->type != value->type) return false;
-    const auto type = value_type(first->type);
-    return type.IsNumeric() && !type.IsIntegral();
-}
-
 namespace {
 d::unique_ptr<d::ParsedExpression> numeric_literal(const std::string &lexeme) {
     if(lexeme.empty())return d::ConstantExpression::Null();
@@ -305,9 +294,8 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
     }
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     // Bind the actual overload. A binary zero would widen DECIMAL negation.
-    const size_t first_arg = native_unary_minus(value) ? 1 : 0;
-    for (size_t i = first_arg; i < value->children.size(); ++i)
-        args.push_back(expression(value->children[i],unqualified,windows,aggregates,binder_types,scope));
+    for (const auto &child : value->children)
+        args.push_back(expression(child,unqualified,windows,aggregates,binder_types,scope));
     const bool blob = value->children.size() == 1 && value->children.front()->type.kind == LogicalTypeId::Blob;
     const auto *target = binder_types && value->kind != E::Cast ? nullptr : &value->type;
     return scalar_call(value->kind, value->name, target, std::move(args), binder_types, blob);

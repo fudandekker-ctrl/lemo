@@ -15,11 +15,6 @@ inline void validate_native_analysis_numeric(const std::string &value) {
     auto scale=dot==std::string::npos?0:value.size()-dot-1;
     if(integer_digits+scale>38 || scale>38)throw std::invalid_argument("analysis numeric literal exceeds exact DECIMAL domain");
 }
-// In a full PG analysis template a result carries the PG family and
-// optional typmod. No typmod is a family reference, never a cast target,
-// source type, or executable field. The wire uses "infer", not a decimal
-// width. The concrete scalar validator must continue to reject this value.
-inline constexpr LogicalType pg_numeric_family{LogicalTypeId::Decimal};
 inline bool pg_analysis_template(const NativeQuery &query) {
     return query.native_analysis_only && query.dialect == NativeQueryDialect::Postgres174V1;
 }

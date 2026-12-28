@@ -8,7 +8,6 @@ namespace duckdb { class Connection; class Expression; }
 
 namespace lemo::native_query_detail {
 namespace d = duckdb;
-bool native_unary_minus(const Expression &value);
 
 // Only after NativeAnalysisRequest and source validation, with the observer
 // registered. No result means the block needs relational binding. Binding

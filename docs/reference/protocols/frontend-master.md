@@ -325,7 +325,7 @@ PG 完整分析模板在现有查询块内传递计算节点、聚合和窗口�
 
 投影的 NUMERIC 声明和计算表达式可以仅有一方携带 typmod，例如隐式 Relabel 公开整数 SUM 或显式转为无约束 NUMERIC。派生输入和子查询引用必须精确匹配投影的字段声明。两侧都带 typmod 时仍须一致。[RANGE 偏移](#原生有类型-range-偏移)保留其私有名义签名，按原文精度构造偏移值。
 
-PG 分析中的一元减号只有一个子节点。普通执行和其他方言的完整模板仍使用原有类型编码和运算符元数。裸 `1 0 0` 不是合法的 NUMERIC 声明。发送端和 master 必须使用相同布局。
+PG 分析和[执行请求](bound-plan.md#查询编码)中的一元减号只有一个子节点。其他方言的完整模板保留原有类型编码和运算符元数。裸 `1 0 0` 不是合法的 NUMERIC 声明。发送端和 master 必须使用相同布局。
 
 完整模板的 VALUES 布局在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
@@ -336,7 +336,7 @@ Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及
 可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同；PG 生产准入和装配范围见下节。
 
 未定标的有限 NUMERIC 用私有 `__lemo_native_analysis_numeric` 保留精确十进制文本，
-PG 分析只携带类型族和原文，保留尾部零和 scale，
+PG 分析和执行端的 VALUES 单元格只携带类型族和原文，保留尾部零和 scale，
 精确位数及 scale 均受 38 位合同约束，空文本为 typed NULL。
 `infer_numeric_columns` 仅用于分析。PG 模板要求列下标与待推导的 NUMERIC 列一一对应，由原生 Binder 决定整列共同类型。全 NULL 且无 typmod 的 NUMERIC 列沿用固定的 `DECIMAL(38,0)` 类型化 NULL 合同。
 普通动态分数参数、执行端公共类型及 NUMERIC 输出合同不由此放宽。

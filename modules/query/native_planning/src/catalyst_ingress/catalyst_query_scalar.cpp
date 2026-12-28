@@ -1,7 +1,7 @@
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/common/scalar_contracts.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
-#include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/scalar_signature.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -170,6 +170,23 @@ void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::
 }
 
 namespace {
+// Non-PG descriptors retain the existing concrete wide-result contract.
+// This is never consulted for PG computations.
+bool accepts_wide_integer(const BoundExpression &value) {
+    using E = ExpressionKind;
+    switch (value.kind) {
+    case E::Add: case E::Subtract: case E::Multiply: case E::Case: case E::Coalesce:
+        return true;
+    case E::Scalar: {
+        const auto *call = scalar_detail::find(scalar_detail::common_contracts, value.name);
+        return call && (call->family == ScalarFamily::NullIf || call->family == ScalarFamily::Extremum ||
+            call->family == ScalarFamily::Round || call->family == ScalarFamily::Truncate ||
+            call->family == ScalarFamily::Modulo);
+    }
+    default: return false;
+    }
+}
+
 bool bound_numeric_definition(const c::Expression::Ptr &result) {
     auto access = execution::CurrentAccess::get();
     if (auto binary = access.cast<const c::BinaryArithmetic>(result)) return binary->binding_matches_input();
@@ -195,60 +212,63 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     }
     auto result=scalar_value(value,visible);
     return lemo::diagnose_compilation("lp.expression.result",__FILE__,__LINE__,[&] {
-        return "expected_type="+decode_duckdb_type(value->type).ToString()+" actual_type="+result->data_type().ToString();
+        const auto expected = value->type == pg_numeric_family ? "NUMERIC" : decode_duckdb_type(value->type).ToString();
+        return "expected_type=" + expected + " actual_type=" + result->data_type().ToString();
     },[&]() -> c::Expression::Ptr {
-    // Sources, bound result slots and subquery references retain their actual native output type.
-    // Their PG markers carry provisional return types, not instructions
-    // to change the DuckDB calculation or narrow the slot for consumers.
+    // Slot identities are checked against the owning scope. Their actual
+    // native output is authoritative for every consumer.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
         (value->kind==ExpressionKind::Scalar && (value->name=="__lemo_native_aggregate" ||
             value->name=="__lemo_native_subquery_column" || value->name=="__lemo_native_subquery" ||
             value->name=="__lemo_native_outer_ref" ||
             (value->name=="__lemo_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
-    if (!bound_slot) {
-        const auto declared = decode_duckdb_type(value->type);
-        // PG describes an integer SUM consumer as NUMERIC. Preserve the
-        // native wide integer through arithmetic and conditional results; the public boundary
-        // already converts HUGEINT to the declared DECIMAL(38,0).
-        const bool wide_integer_result = result->data_type() == d::LogicalType::HUGEINT &&
-            declared == d::LogicalType::DECIMAL(38,0) &&
-            (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
-             value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
-             value->kind == ExpressionKind::Coalesce ||
-             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round" || value->name=="trunc" || value->name=="mod")));
-        // The PG CASE declaration can still carry the original BIGINT type of
-        // a window SUM. Accept the wider result only for an actual bound slot.
-        const bool provisional_window_case = value->kind == ExpressionKind::Case &&
-            declared == d::LogicalType::BIGINT && result->data_type() == d::LogicalType::HUGEINT &&
-            std::any_of(value->children.begin(), value->children.end(), [&](const auto &branch) {
-                if (branch->kind != ExpressionKind::Scalar || branch->name != "__lemo_native_window" ||
-                    branch->integer <= 0 || uint64_t(branch->integer) > window_slots_.size()) return false;
-                const auto slot = size_t(branch->integer);
-                return aggregate_window_slots_.count(slot) &&
-                    window_slots_[slot - 1]->data_type() == d::LogicalType::HUGEINT;
-            });
-        // Legacy/unobserved NUMERIC computations can still carry a nominal
-        // typmod. Only a native definition bound to these operands can
-        // establish a different decimal result. CASTs and slots are separate.
-        const bool provisional_numeric_decimal = declared == d::LogicalType::DECIMAL(38,0) &&
-            result->data_type().id() == d::LogicalTypeId::DECIMAL && result->data_type() != declared &&
-            bound_numeric_definition(result);
-        const bool numeric_literal = value->kind == ExpressionKind::Scalar &&
-            (value->name == "__lemo_native_analysis_numeric" || value->name == "__lemo_native_range_numeric") &&
-            declared == d::LogicalType::DECIMAL(38,0) &&
-            (result->data_type().id() == d::LogicalTypeId::DECIMAL || result->data_type() == d::LogicalType::SQLNULL);
-        // PG has no TINYINT OID. Native preparation retains a separate
-        // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
-        const bool provisional_sign_smallint=value->kind==ExpressionKind::Scalar && value->name=="sign" &&
-            declared==d::LogicalType::SMALLINT && result->data_type()==d::LogicalType::TINYINT;
-        if (!wide_integer_result && !provisional_window_case && !provisional_numeric_decimal && !numeric_literal &&
-                !provisional_sign_smallint &&
-                !result->data_type().EqualsIncludingCollation(declared)) {
-            const auto message = "Catalyst ingress scalar type disagrees with PG descriptor: " +
-                result->node_name() + " declares " + declared.ToString() + ", bound " + result->data_type().ToString();
-            require(false, message.c_str());
+    if (bound_slot) return result;
+
+    const auto &actual = result->data_type();
+    const bool pg = query_ && query_->dialect == NativeQueryDialect::Postgres174V1;
+    const bool pending = pg && value->type == pg_numeric_family;
+    const bool literal = value->kind == ExpressionKind::Scalar &&
+        (value->name == "__lemo_native_analysis_numeric" || value->name == "__lemo_native_range_numeric");
+    if (pending) {
+        // Binding has already selected the overload or aligned conditional
+        // operands. No function-name list determines the result domain.
+        require((actual.id() == d::LogicalTypeId::DECIMAL || actual == d::LogicalType::HUGEINT ||
+                 (literal && actual == d::LogicalType::SQLNULL)) && result->resolved(),
+                "Catalyst ingress expected a bound NUMERIC computation");
+        return result;
+    }
+    const auto declared = decode_duckdb_type(value->type);
+    if (actual.EqualsIncludingCollation(declared)) return result;
+
+    const bool numeric_boundary = declared == d::LogicalType::DECIMAL(38,0);
+    if (literal && numeric_boundary &&
+        (actual.id() == d::LogicalTypeId::DECIMAL || actual == d::LogicalType::SQLNULL)) return result;
+    // Other dialects have no PG result-family encoding.
+    if (!pg && numeric_boundary) {
+        if (actual.id() == d::LogicalTypeId::DECIMAL && bound_numeric_definition(result)) return result;
+        if (actual == d::LogicalType::HUGEINT && accepts_wide_integer(*value)) return result;
+    }
+
+    // PG has no TINYINT OID. A prepared outer Cast publishes SMALLINT.
+    auto access = execution::CurrentAccess::get();
+    if (declared == d::LogicalType::SMALLINT && actual == d::LogicalType::TINYINT) {
+        const auto sign = access.cast<const c::Signum>(result);
+        if (sign && sign->binding_matches_input()) return result;
+    }
+    // A CASE over a PG BIGINT window can consume a native HUGEINT slot.
+    // Require that exact bound input, not just a wider result.
+    if (value->kind == ExpressionKind::Case && declared == d::LogicalType::BIGINT &&
+            actual == d::LogicalType::HUGEINT) {
+        for (const auto &branch : value->children) {
+            if (branch->kind != ExpressionKind::Scalar || branch->name != "__lemo_native_window" ||
+                branch->integer <= 0 || uint64_t(branch->integer) > window_slots_.size()) continue;
+            const auto slot = size_t(branch->integer);
+            if (aggregate_window_slots_.count(slot) && window_slots_[slot - 1]->data_type() == actual) return result;
         }
     }
+    const auto message = "Catalyst ingress scalar type disagrees with PG descriptor: " +
+        result->node_name() + " declares " + declared.ToString() + ", bound " + actual.ToString();
+    require(false, message.c_str());
     return result;
     });
 }
@@ -328,9 +348,10 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
     }
     if (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract ||
             value->kind==ExpressionKind::Multiply || value->kind==ExpressionKind::Divide) {
-        require(value->children.size()==2,"Catalyst ingress binary arithmetic arity");
-        if (native_query_detail::native_unary_minus(value)) {
-            const auto operand=scalar(value->children[1],visible);
+        const bool unary = value->kind == ExpressionKind::Subtract && value->children.size() == 1;
+        require(unary || value->children.size() == 2, "Catalyst ingress binary arithmetic arity");
+        if (unary) {
+            const auto operand=scalar(value->children.back(),visible);
             return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,operand));
         }
         if (offset_descriptor(value)) return column_offset(value,visible);
@@ -353,7 +374,8 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
             if (value->kind==ExpressionKind::Add) return c::NodeFactory<c::DateAdd>::make(access,left,right);
             return c::NodeFactory<c::DateSub>::make(access,left,right);
         }
-        if (value->kind != ExpressionKind::Divide && value->type == LogicalType{LogicalTypeId::Decimal,38,0}) {
+        if (value->kind != ExpressionKind::Divide &&
+            (value->type == pg_numeric_family || value->type == LogicalType{LogicalTypeId::Decimal,38,0})) {
             // Freeze exact integral widening before binding. A Cast around
             // the literal would be folded later, invalidating the frozen
             // arithmetic definition's proof of the original operand.
@@ -871,7 +893,8 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         const auto literal=access.cast<const c::Literal>(field);
         auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
         c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
-        const auto declared=decode_duckdb_type(value->type);
+        const auto declared = value->type == pg_numeric_family ? d::LogicalType::DECIMAL(38,0) :
+            decode_duckdb_type(value->type);
         if(!result->data_type().EqualsIncludingCollation(declared)) {
             require(source->data_type()==d::LogicalType::DATE && declared==d::LogicalType::DECIMAL(38,0),
                 "Catalyst ingress temporal EXTRACT requires its native prepared result type");

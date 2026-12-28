@@ -25,6 +25,13 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY "PAYLOAD"`。PAYLOAD 以 `LEMO_NATIVE_COMP
 旧读取端拒绝无法识别的标记。带方言的查询需配套更新 frontend、master 和 Worker。更新后重新生成缓存描述。
 具体设置与执行交接见[查询语义环境](../planning-kernel.md#查询语义环境的固定与执行交接)。
 
+PG 执行请求的计算表达式、聚合和窗口结果使用与[完整分析模板](frontend-master.md#共享原生类型分析)相同的 `infer` 编码。
+无 typmod 的 NUMERIC 写为 `infer 1 none`，已声明 `NUMERIC(38,0)` 写为 `infer 1 38 0`。
+一元减号直接携带一个操作数。PG 计算节点不再读取旧的三整数格式。
+执行请求的所有输入和输出 Schema、字段引用、字面量及显式 CAST 目标仍需具体类型。
+待推导表达式可以投影到具体 NUMERIC 字段，字段声明不触发隐式舍入。
+LP 使用已绑定的计算类型，最终公开输出单独核对。Portal 重绑须保留计算声明及聚合、窗口槽位身份。
+
 具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退。
