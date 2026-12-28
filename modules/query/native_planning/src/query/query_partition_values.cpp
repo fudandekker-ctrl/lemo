@@ -1,4 +1,4 @@
-#include "query_internal.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/common/floating_point.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -32,8 +32,9 @@ std::vector<std::optional<std::string>> bind_partition_values(
     connection.context->RunFunctionInTransaction([&] {
         auto node = d::make_uniq<d::SelectNode>();
         node->from_table = d::make_uniq<d::EmptyTableRef>();
+        const native_query_detail::NativeExpressionScope constants;
         for (const auto &literal : literals)
-            node->select_list.push_back(native_query_detail::partition_literal_expression(literal));
+            node->select_list.push_back(constants.parse(literal));
         auto statement = d::make_uniq<d::SelectStatement>();
         statement->node = std::move(node);
         d::Planner planner(*connection.context);

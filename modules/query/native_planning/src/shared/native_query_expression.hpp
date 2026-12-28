@@ -30,9 +30,23 @@ void check_extremum_builtin(d::Connection &, const BoundExpression &);
 bool is_numeric_marker(const BoundExpression &);
 d::Value literal_value(const BoundExpression &);
 
-struct NativeExpressionScope {
+d::unique_ptr<d::ParsedExpression> observe_expression(int64_t id, d::unique_ptr<d::ParsedExpression> child);
+
+// Borrows the block while translating expressions. Independent controls and
+// local projections have no aggregate or window slots.
+class NativeExpressionScope {
+public:
+    NativeExpressionScope() = default;
+    explicit NativeExpressionScope(const NativeQueryBlock &block) : block_(&block) {}
+
     std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> special;
+    d::unique_ptr<d::ParsedExpression> parse(const Expression &value) const;
+    d::unique_ptr<d::ParsedExpression> parse_unqualified(const Expression &value) const;
+    d::unique_ptr<d::ParsedExpression> parse_projection(const AnalysisExpression &value) const;
+
+private:
+    d::unique_ptr<d::ParsedExpression> parse_node(const Expression &value, const NativeQueryBlock *owner,
+                                                 bool unqualified) const;
+    const NativeQueryBlock *block_ = nullptr;
 };
-d::unique_ptr<d::ParsedExpression> projection_expression(const AnalysisExpression &, const NativeExpressionScope &);
-d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr,bool binder_types=false,const NativeExpressionScope *scope=nullptr);
 }

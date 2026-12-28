@@ -357,6 +357,48 @@ TEST(NativeAnalysisContract, LocalProjectionRequiresASingleResolvedScope) {
     EXPECT_THROW(local(), d::Exception);
 }
 
+TEST(NativeAnalysisContract, IntegerHintsDoNotChooseDivisionOrNarrowScalarResults) {
+    NativeAnalysisRequest request;
+    auto &query = request.query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    const LogicalType integer{T::Integer};
+    const auto hinted = [&](E kind, std::vector<Expression> args, std::string name = {}) {
+        return std::make_shared<const BoundExpression>(
+            BoundExpression{kind, integer, true, 0, 0, {}, std::move(name), 0, std::move(args)});
+    };
+    const auto quotient = hinted(E::Divide, {integer_expression(-3), integer_expression(2)});
+    const auto absolute = hinted(E::Scalar, {quotient}, "abs");
+    // Retain the CAST node even though it has the same nominal type as its input.
+    const auto narrowed = hinted(E::Cast, {absolute});
+    block.projections = {{"q", quotient}, {"a", absolute}, {"i", narrowed}};
+    block.output_schema = {{1, "q", integer, true}, {2, "a", integer, true}, {3, "i", integer, true}};
+
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    configure_binding_dialect(connection, SqlDialect::Postgres);
+    validate_native_analysis(request);
+    const auto roots = native_query_detail::bind_analysis_projection(connection, query);
+    ASSERT_TRUE(roots);
+    ASSERT_EQ(roots->size(), 3u);
+    EXPECT_EQ((*roots)[0]->GetReturnType(), d::LogicalType::DOUBLE);
+    EXPECT_EQ((*roots)[1]->GetReturnType(), d::LogicalType::DOUBLE);
+    EXPECT_EQ((*roots)[2]->GetReturnType(), d::LogicalType::INTEGER);
+    EXPECT_EQ(d::ExpressionExecutor::EvaluateScalar(*connection.context, *(*roots)[0]), d::Value::DOUBLE(-1.5));
+    EXPECT_EQ(d::ExpressionExecutor::EvaluateScalar(*connection.context, *(*roots)[1]), d::Value::DOUBLE(1.5));
+
+    const auto local = analyze_native_query(request, {});
+    ASSERT_EQ(local.fields.size(), 3u);
+    EXPECT_EQ(local.fields[0].type.kernel_type, "DOUBLE");
+    EXPECT_EQ(local.fields[1].type.kernel_type, "DOUBLE");
+    EXPECT_EQ(local.fields[2].type.kernel_type, "INTEGER");
+    block.distinct = true;
+    EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
+}
+
 TEST(NativeAnalysisContract, NumericProjectionBindsWithoutResultHints) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);

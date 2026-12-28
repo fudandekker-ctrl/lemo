@@ -135,12 +135,12 @@ ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const st
         batch.roots.push_back({it->second, nullptr});
         if (inserted) {
             auto &parsed = batch.roots.back().expression;
-            parsed = native_query_detail::expression(root, false, nullptr, nullptr, true, &scope);
+            parsed = scope.parse(root);
             qualify_builtins(*parsed);
         }
     }
     for (const auto &p : projections) {
-        auto parsed = native_query_detail::projection_expression(p.expression, scope);
+        auto parsed = scope.parse_projection(p.expression);
         qualify_builtins(*parsed);
         batch.roots.push_back({batch.roots.size(), std::move(parsed)});
     }
