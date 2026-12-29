@@ -314,7 +314,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 建议按以下顺序推进。每一步都能独立停止，后续生产改动需另行决定。
 
 1. **先在测试内对照编译。** [单表用例](#fixed-read-comparison)比较公开列到存储槽的映射、类型与可空性、输入出现次数和范围。独立检查两份计划，记录分支缺少的元数据。
-2. **再比较独立执行结果。** 复用[片段执行夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)，对固定文件分别执行两份受检计划，与已知期望做双向行袋比较。普通分组、双侧 Hash 和共享读取分批加入。先核对 [EXEC-05](#exec-05) 与 [EXEC-06](#exec-06) 的失效、重派和关闭优化时的合法路径。未满足这些条件时继续保留实验入口。
+2. **再比较独立执行结果。** [双路径执行对照](#fixed-read-execution)从单表、普通分组和两种 Join 开始，随后检查连续 Exchange 和共享读取。接入前还需核对 [EXEC-05](#exec-05) 与 [EXEC-06](#exec-06) 的失效、重派和关闭优化时的合法路径。未满足这些条件时继续保留实验入口。
 3. **单独决定 Job 来源如何交接。** 如需脱离实际 RDD，先列清[原生 Job 用例](../../modules/query/runtime/master/tests/native_job_test.cpp)中哪些观察者依赖真实来源，哪些只消费执行域。评估在现有 integration 与 scheduler 边界提供可验证的片段来源，核对父子关系、资源配置、指标、取消和发布回执。该选择会影响核心合同，须先讨论。若无法满足，生产继续保留原链。避免同时生成两份生产计划仅为补齐来源。
 4. **最后才考虑有限接入。** 在已有授权和固定输入之后、启动任何准备作业或结果动作之前确定唯一执行路径。未覆盖的合法形态留在生产链。权限、来源、绑定、覆盖校验失败或取消直接结束，不能捕获任意异常后换路径重跑。派发后的恢复归原调度器。回退只影响后续新查询，已运行查询沿用原定义直到释放。
 
@@ -335,7 +335,24 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 [注册配置](../../modules/query/tests/registration/main.cmake)为五个具名 GoogleTest 用例单设 `native_read_comparison` 入口，沿用生产规划测试的资源类别。仅做静态审阅，尚未编译或执行注册检查、用例和文档检查。统一验证时在 [EXEC-06 的选择](#exec-06)上增加该入口。
 
-**下一步做双路径执行对照。** 分片一含 `(NULL,2),(1,3)`，分片二含 `(1,3),(2,0),(3,NULL)`。两侧独立执行并分别与手写预期做双向 `EXCEPT ALL`，应得一行 `(NULL,2,2)` 和两行 `(1,3,3)`。生产 Job 来源、表写入、公共协议和默认开关保持原状。
+<a id="fixed-read-execution"></a>
+#### 双路径执行对照（用例已写，待运行）
+
+[`native_read_execution_comparison`](../../modules/query/integration/tests/native_read_comparison_test.cpp) 为每例生成一批固定 Parquet 文件。两侧使用相同查询和文件，各自启动一个 Worker 和 Coordinator，关闭 AQE。生产侧保留 Job，绑定查询后经结果动作工厂执行。分支侧对 EP 编解码后直接派发。两侧都从交付文件读取结果，分别与手写预期做双向 `EXCEPT ALL`，检查少行、多行和重复次数。
+
+| 用例与提交 | 预期交换 | 手写结果要点 |
+|---|---|---|
+| 过滤与重复投影 `0b9704bb4` | 无 | 保留一行 `(NULL,2,2)` 和跨文件的两行 `(1,3,3)` |
+| 两个文件的行全部被过滤 `0b9704bb4` | 无 | 结果为零行，保留三个输出槽 |
+| 分组计数与求和 `a9c56646d` | 一次四桶 Hash | 跨文件合并 NULL 键。全 NULL 值组的行数为 2，非空值数为 0，和为 NULL |
+| 双侧重分区 Join `38d0b2a08` | 两次四桶 Hash | 键 1 的两侧各两行产生四行，键 2 产生一行。NULL 键和未匹配键不输出 |
+| 右侧广播 Join `38d0b2a08` | 一次单桶 Broadcast | 广播端绑定右表的两个文件，保留与双侧重分区相同的五行 |
+
+用例按来源端口检查文件出现次数和整文件范围，按各自计划检查输出槽、Exchange 类型与桶数，以及每个任务是否都有一个选中尝试。允许两侧的任务编号和文件组合不同。这些检查仅覆盖单 Worker 的固定读取，未覆盖生产服务的权限、租约、在线修订或多机恢复。生产入口和 Job 来源保持原状。
+
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 和 `native_read_execution_comparison`，各五例。本批只审阅源码、注册配置和差异，尚未编译或运行。
+
+**下一步对照连续 Exchange。** 复用[按客户连接后按地区求和](#optimized-group)的查询，让不同客户落在同一地区，核对 Join 后换键的分区依赖和最终总额。再用按客户分组的对照区分必要交换与可复用的分区。
 
 #### 源码对照与限制
 

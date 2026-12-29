@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "在相同的两个固定文件上独立执行单表过滤与重复投影，分别与手写预期比较完整行袋，核对 NULL 和重复行。统一验证时增加 native_read_comparison。",
+        "next": "对照按客户连接后按地区求和的连续 Exchange，与按客户分组比较分区依赖。统一验证时在 EXEC-06 的选择上增加 native_read_comparison 和 native_read_execution_comparison。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。固定单表编译对照检查重复投影、文件出现次数、类型化空源、类型与可空性以及过期字段。分支仍只返回 EP。生产 Job 来源后续单独决策。",
+        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。双路径执行对照保留生产 Job 和结果动作，分支直接派发编解码后的 EP。两侧独立核对输入、交换、选中任务和手写结果。生产 Job 来源后续单独决策。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "04ece80a45367204e16e674ed467a00f7cf925f3",
-          "method": "静态审阅两条读取编译路径、五个具名 GoogleTest 用例及注册配置。未编译、运行注册检查或测试。"
+          "revision": "38d0b2a080e32b9a0458ecc533b2a798af15d0ec",
+          "method": "静态审阅读取编译和执行对照、十个具名 GoogleTest 用例与注册配置。未编译、运行注册检查或测试。"
         },
-        "delivery": "d449ad92e 记录表示取舍与迁移顺序。04ece80a4 新增 native_read_comparison 入口，五个用例待运行。EXEC-05 和 EXEC-06 新增用例也未运行，生产入口未切换。"
+        "delivery": "d449ad92e 记录表示取舍。04ece80a4 新增五个编译对照。0b9704bb4、a9c56646d、38d0b2a08 新增单表、普通分组与两种 Join 的五个执行对照。两组及 EXEC-05、EXEC-06 新增用例待运行，生产入口未切换。"
       }
     ],
     "legacy_entries": [
