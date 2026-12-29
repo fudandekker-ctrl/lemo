@@ -32836,7 +32836,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "验证同一关系表示从 master 到另一实例的零交换执行。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/planning.md#duckdb-distributed-planning",
@@ -32847,15 +32847,15 @@
         "depends_on": [
           "EXEC-01"
         ],
-        "next": "核对跨实例结果、类型、重复列和过期绑定拒绝。",
+        "next": "独立核对生产 SQL 入口的绑定与固定读取，不自动切换。",
         "acceptance": "核对列序、类型、重复行、空输入与 NULL，确认无中间交换且环境错配被拒绝。",
-        "note": "已编写固定读编译入口和 fragment_read IT。等待末次统一验证。",
+        "note": "跨实例投影、空输入、过期签名和冻结方言冲突用例通过。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "ad729166a 已进入 develop-execute，未验证。"
+        "delivery": "ad729166a 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
       },
       {
         "id": "EXEC-03",
@@ -32866,7 +32866,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "用相同数据验证分布证明如何决定 Hash 交换。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/physical-plan.md#fragment-dag",
@@ -32877,15 +32877,15 @@
         "depends_on": [
           "EXEC-02"
         ],
-        "next": "统一验证单片段、同键散布、文件碰巧共置和读取缺失拒绝。",
+        "next": "核对什么现有上游证明足以省略多任务交换。",
         "acceptance": "核对结果行袋、交换数量、实际桶覆盖和空输入，不以样本代替证明。",
-        "note": "受检原生分组键驱动 Hash 交换，单任务完整输入可省略。固定文件列表未提供多任务共置证明，保留交换。",
+        "note": "完整输入、分散和碰巧共置的文件、空表分组及缺失 map 拒绝通过。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "已写入分支，等待统一验证。"
+        "delivery": "1eab8c585 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
       },
       {
         "id": "EXEC-04",
@@ -32896,7 +32896,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "验证等值内连接的输入配对和换键后的分组。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/physical-plan.md#沿一次查询确定切分点",
@@ -32907,15 +32907,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "统一验证端口、错误路由拒绝、重复行和分组总额。",
+        "next": "用单层 Join 加 GROUP BY 对照显式派生边界。",
         "acceptance": "重复键、NULL、等桶数不同路由下，行数、分组总额及端口映射均符合设计。",
-        "note": "完整输入、双侧 Hash、显式右侧广播及派生表换键分组已写入分支。",
+        "note": "双侧 Hash、完整单任务、右侧广播和稀疏端口下的派生表换键汇总通过。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "已写入分支，尚未运行。"
+        "delivery": "d53d3c6cb、12e0150ac、ee68f8f14 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
       },
       {
         "id": "EXEC-05",
@@ -32937,15 +32937,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "核对重算和取消行为，迟到 Attempt 与运行中取消另验。",
+        "next": "补充旧 Attempt 迟到、运行中取消与读者清理。",
         "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
-        "note": "测试宿主删除共享右表的首个选中输出，检查重算范围与结果。另查派发前取消。",
+        "note": "广播共享块丢失仅重算对应生产任务，预取消未派发。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "已写入测试，尚未运行。"
+        "delivery": "b940379b4 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
       },
       {
         "id": "EXEC-06",
@@ -32968,15 +32968,15 @@
           "EXEC-04",
           "EXEC-05"
         ],
-        "next": "统一核对 4 到 2 的双侧合并、范围缺失和过期证据拒绝。",
+        "next": "核对在线安装与旧轮次隔离。",
         "acceptance": "桶覆盖完整、两侧对齐、旧轮次隔离，错误映射未激活。",
-        "note": "复用读取组分析和现有候选修订。双侧模拟清单只提供规划证据，修订计划从真实文件重新执行。",
+        "note": "双侧合成清单驱动候选生成，4 桶合并为两个区间后从原文件执行。缺桶和过期摘要被拒绝。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "已写入分支，尚未运行。"
+        "delivery": "a1927c0a0 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
       },
       {
         "id": "EXEC-07",
@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "回填 EXEC-01 对照表，收集共享 CTE、关联子查询、窗口和排序反例。",
+        "next": "补充共享 CTE、关联子查询、窗口与排序的切分反例，再决定是否扩展 LP。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "L3 · 架构取舍待证据与决策。 基线 2dfb0d00b。任务范围已明确，尚未验收。",
+        "note": "限定路径不再逐算子构建 SparkPlan 和 RDD，仍使用 ExecutionPlan、分区覆盖证明和运行时输出选择。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
-          "method": "设计与现有源码静态对照，未运行新架构。"
+          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
+          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
         },
-        "delivery": "仅登记任务，未交付实现或验证结论。"
+        "delivery": "初步取舍基于 20261229T054748Z-b8c284db。未验证通用替代方案。"
       }
     ],
     "legacy_entries": [

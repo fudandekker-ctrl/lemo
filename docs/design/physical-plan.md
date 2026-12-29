@@ -74,7 +74,7 @@ orders ─────► B 过滤订单、连接客户、投影地区和金额
 
 DuckDB v2.0.0 的 `src/execution/physical_plan_generator.cpp` 在本地解析列绑定并生成物理计划，`src/execution/operator/join/physical_join.cpp` 的 `BuildJoinPipelines` 可为构建侧创建子 Pipeline。其 `test/sql/parallelism/intraquery/error_in_pipeline.test` 检查并行计算中的转换错误。片段必须把这类错误传给执行宿主，不能把局部失败视为成功的空输出。
 
-Spark 4.0.1 的 [EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L51-L101) 检查输入要求和多侧分区兼容性，[PlannerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala#L41-L72) 检查普通和 DISTINCT 聚合的物理分解。这里沿用分布满足判断和分解后的正确性要求，不照搬算子数量或 JVM 物理树。这些源码与测试说明设计依据，尚无新图模型的运行证据。
+Spark 4.0.1 的 [EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L51-L101) 检查输入要求和多侧分区兼容性，[PlannerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala#L41-L72) 检查普通和 DISTINCT 聚合的物理分解。这里沿用分布满足判断和分解后的正确性要求，不照搬算子数量或 JVM 物理树。这些源码与测试说明设计依据。固定来源读查询的分支实现及[实测范围](../development/develop-execute.md#evidence)单独记录。
 
 <a id="2-计划分层与职责"></a>
 ## 计划分层与职责
