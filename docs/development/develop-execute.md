@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**固定来源读查询可以直接从 DuckDB 片段和端口生成现有 ExecutionPlan。** 首批实验覆盖过滤投影、分组、两表等值内连接及连接后换键汇总。分布式层决定哪些行必须到达同一个任务，DuckDB 在每个任务里完成计算。
+**固定来源读查询可以直接从 DuckDB 片段和端口生成现有 ExecutionPlan。** 对两表等值内连接后的普通分组，分支编译器现在能从优化后的 LP [判断是否需要分组交换](#optimized-group)。分布式层决定哪些行必须到达同一个任务，DuckDB 在每个任务里完成计算。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -32,7 +32,7 @@ python3 scripts/run_tests.py --tests fragment_read module_boundaries documentati
 |---|---|---|
 | 单片段 | 销毁规划实例，编解码计划，通过协调器与一个本地 Worker 执行。重复投影、重复行、NULL 和空表计数符合预期。过期的字段 ID 被拒绝 | 另查计划列序和类型。恢复时新连接采纳 PostgreSQL 方言，已冻结的冲突连接拒绝且环境不变。未注入跨版本错配 |
 | 分组 | 空表分组返回零行。相同行袋在单任务下无中间交换，两个文件时按字段 17 交换一次。四个读者各读一桶的全部 map。少读一个 map 被拒绝 | 文件内同键集中也保留交换，仍缺可信的多任务共置证明 |
-| 连接 | 完整输入、双侧 Hash 和右侧广播分别得到相同的五行。等桶数但右侧改用错误字段被拒绝。使用来源编号 1 和 3，增加一条客户记录后按地区换键得到 `(10,27)` 和 `(20,3)` | 换键用例依赖显式派生表边界，未证明能从任意优化后 LP 自动切分 |
+| 连接 | 完整输入、双侧 Hash 和右侧广播分别得到相同的五行。等桶数但右侧改用错误字段被拒绝。使用来源编号 1 和 3，增加一条客户记录后按地区换键得到 `(10,27)` 和 `(20,3)` | 首批只验证了显式派生表边界，单层对照见[后续实验](#optimized-group) |
 | 共享与失败 | 两个探测任务共用广播。派发前删除一个已选中块，该生产任务重算一次，其他生产任务没有重算，结果行袋未变。查询预取消未派发且未发布结果 | 未注入旧 Attempt 迟到或运行中取消 |
 | 合并读取 | 双侧四个桶合为 `[0,2)`、`[2,4)` 后仍返回同一行袋。缺桶和右侧旧计划摘要均被拒绝 | 规划清单由夹具构造，候选计划独立执行。未验证在途切换 |
 
@@ -116,7 +116,30 @@ SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 
 分支先覆盖一个完整任务、双侧 Hash 及显式右侧广播。广播使用既有 MapPipeline 合同，按逻辑右子树确定来源，保留 DuckDB 自行选择物理 Join 方向的自由。
 
-对于显式两层查询，内层 Join 输出金额和地区，外层按地区分组。第二次按外层合同路由，完整单任务保留整个查询。未引入通用 LP 切树器。
+<a id="optimized-group"></a>
+#### 从优化后的 LP 决定分组交换
+
+```sql
+SELECT c.v AS region, SUM(o.v) AS total
+FROM orders o JOIN customers c ON o.k = c.k
+GROUP BY c.v;
+```
+
+[分支编译器](../../modules/query/native_planning/src/query/fragment_read.cpp)先绑定和优化完整查询。同一任务可以完整读取两侧时，自动策略保留整棵树。需要分布式连接时，`group_boundary` 穿过结果投影和过滤，检查普通聚合的输入。派生表是否出现在原查询中不再决定交换位置。
+
+| 输入组织 | 分组要求 | 分支实际计划 |
+|---|---|---|
+| 两侧输入完整，自动策略 | 地区 | 一个任务完成连接和汇总，无中间交换 |
+| 按客户键双侧 Hash | 客户 | 两侧各一次 Hash，Join 和聚合共用末段 |
+| 按客户键双侧 Hash | 地区 | 两侧各一次 Hash，Join 结果再按地区 Hash，四个 Stage |
+| 右侧广播，左侧按文件分片 | 客户 | 一次广播和一次 Hash。同一客户的订单可能跨文件 |
+| 多任务 Join，无分组键 | 全部行 | 在规划时拒绝。该入口尚未为全局聚合生成 Gather |
+
+[分布证明](../../modules/query/native_fragment/src/distribution.cpp)追踪真实连接等值键及其投影。需要换键时，`detach_input` 取出聚合的子树作为生产片段，按输出位置建立中间 Schema，在同一 Binder 的表索引空间内绑定新的输入代理。按位置核对宽度、类型和排序规则后，只改聚合对原子树的列引用。两个片段分别经过原生签名和分区校验，实际路由字段由消费片段给出。未复制表达式求值逻辑或新增协议。
+
+本次对照 DuckDB v2.0.0 的 `src/planner/binder.cpp`、`src/planner/planner.cpp`、`src/optimizer/column_binding_replacer.cpp` 和 `test/api/test_plan_serialization.cpp`。沿用子 Binder 共享表索引、按位置替换绑定及计划验证。分布判断沿用[现有 Spark 4.0.1 对照原则](../design/physical-plan.md#fragment-dag)，未移植新的调度或恢复机制。上游测试未运行。
+
+代码 `3b4f4eca4`、用例 `36b3bec81` 已进入本地分支。执行 `python3 scripts/run_tests.py --tests fragment_read module_boundaries --jobs 2 --build-jobs 2`，报告 `20261229T055922Z-2a4b5165` 记录 21 个集成用例及模块边界检查通过。[具名用例](../../modules/query/runtime/master/tests/fragment_read_test.cpp)对照单层写法和派生表写法，地区总额均为 `(10,27)`、`(20,3)`。另查过滤、HAVING、NULL 分组、重复输出列和无可用分组键的拒绝路径。覆盖范围仍是固定来源、一个本地 Worker，未验证任意复杂子树。
 
 沿设计中的订单例子对照广播、兼容共置和双侧重分布。固定为等值内连接，覆盖客户键重复、NULL、两侧桶数相同但路由不兼容，以及下游按地区重新聚集。验收看输入配对、行数和分组总额。多表 Join 重排、全局 TopN 优化和其他 Join 类型留作独立取舍。
 
@@ -147,7 +170,7 @@ SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 | 选中输出、重算与取消 | 保留运行时权威 | 两个探测者共用一个生产输出，丢失后由原调度器恢复 |
 | 通用子树切分、共享 CTE、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
 
-下一步优先把同一条按地区汇总的查询写成单层 Join 加 GROUP BY，与显式两层版本对照。确认优化后的列绑定、行袋与交换位置后，再判断是否需要扩展 LP。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
+此次连接后分组无需扩展 LP。下一步建议用两个消费者读取同一个共享 CTE，核对求值次数和分区覆盖能否同时保持。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
 
 ## 如何更新
 

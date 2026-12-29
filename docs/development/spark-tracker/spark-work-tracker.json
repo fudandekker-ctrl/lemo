@@ -32907,15 +32907,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "用单层 Join 加 GROUP BY 对照显式派生边界。",
+        "next": "核对更多投影改写后的组键证明，区分未证明和确定需要重分布。",
         "acceptance": "重复键、NULL、等桶数不同路由下，行数、分组总额及端口映射均符合设计。",
-        "note": "双侧 Hash、完整单任务、右侧广播和稀疏端口下的派生表换键汇总通过。",
+        "note": "单层及派生表 Join 后按地区汇总都由优化后的 LP 决定切分。双侧 Hash 按客户分组可复用，右侧广播仍须重分布。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "36b3bec81ed84c99af37d86da956ed68603d5109",
+          "method": "核对优化后 LP 与端口合同，本地 fragment_read 通过 21 例，停止在分支入口。"
         },
-        "delivery": "d53d3c6cb、12e0150ac、ee68f8f14 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
+        "delivery": "3b4f4eca4、36b3bec81 已在 develop-execute。20261229T055922Z-2a4b5165 覆盖单层、显式两层、同键、广播、完整输入和拒绝路径。"
       },
       {
         "id": "EXEC-05",
@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "补充共享 CTE、关联子查询、窗口与排序的切分反例，再决定是否扩展 LP。",
+        "next": "优先用共享 CTE 的重复消费检查切分是否保持求值次数。窗口、关联子查询和排序仍待评估。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "限定路径不再逐算子构建 SparkPlan 和 RDD，仍使用 ExecutionPlan、分区覆盖证明和运行时输出选择。",
+        "note": "两表等值内连接接普通分组可在优化后沿列绑定确定边界。本范围未增加 LP 节点或分布式算子。保留 ExecutionPlan 与调度器。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "36b3bec81ed84c99af37d86da956ed68603d5109",
+          "method": "核对优化后 LP 与端口合同，本地 fragment_read 通过 21 例，停止在分支入口。"
         },
-        "delivery": "初步取舍基于 20261229T054748Z-b8c284db。未验证通用替代方案。"
+        "delivery": "优化后切分的限定证据见 20261229T055922Z-2a4b5165。通用图替代与生产切换未验收。"
       }
     ],
     "legacy_entries": [
