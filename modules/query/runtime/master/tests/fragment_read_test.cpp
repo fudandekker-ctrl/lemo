@@ -18,14 +18,68 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 
 namespace {
 using namespace lemo;
 namespace fs = std::filesystem;
+
+// Observe the actual Worker reads, including empty buckets. A cached page may
+// serve both ports of a self-join, so RPC counts are not reader counts.
+struct ReadTrace {
+    std::mutex mutex;
+    std::vector<ShuffleMetadataPage> pages;
+    std::vector<RemoteAttempt> attempts;
+
+    void expect_tasks(uint32_t stage, const std::multiset<uint32_t> &expected) const {
+        std::multiset<uint32_t> actual;
+        for (const auto &attempt : attempts) {
+            const auto &id = attempt.identity;
+            if (id.stage_id != stage) continue;
+            EXPECT_EQ(id.attempt_id, 0u);
+            actual.insert(id.task_id);
+        }
+        EXPECT_EQ(actual, expected);
+    }
+
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>; // map, attempt, port, bucket
+    using Reads = std::map<std::string, std::set<Block>>;
+    Reads reads(uint32_t stage, uint64_t blocks_per_read) const {
+        Reads result;
+        for (const auto &page : pages) for (const auto &block : page.blocks) {
+            const auto &id = block.identity;
+            if (id.producer.stage_id != stage) continue;
+            EXPECT_EQ(page.total, blocks_per_read);
+            EXPECT_FALSE(page.snapshot.empty());
+            EXPECT_EQ(id.snapshot, page.snapshot);
+            result[page.snapshot].emplace(id.producer.task_id, id.producer.attempt_id, id.port, id.bucket);
+        }
+        return result;
+    }
+
+    static std::set<Block> blocks(const PlanStage &writer, uint32_t map_zero_attempt = 0) {
+        std::set<Block> result;
+        for (const auto &task : writer.tasks) {
+            const auto &port = task.output_ports.at(0);
+            for (uint32_t bucket = 0; bucket < port.buckets; ++bucket)
+                result.emplace(task.id, task.id == 0 ? map_zero_attempt : 0u, port.port, bucket);
+        }
+        return result;
+    }
+
+    void expect_complete(const PlanStage &writer, uint64_t blocks_per_read) const {
+        expect_tasks(writer.id, {0, 1});
+        const auto selected = reads(writer.id, blocks_per_read);
+        ASSERT_EQ(selected.size(), 1u);
+        EXPECT_EQ(selected.begin()->second, blocks(writer));
+    }
+};
 
 class FragmentRead : public testing::Test {
 protected:
@@ -67,11 +121,15 @@ protected:
         return compile_fragment_read(query, tables, runtime, 4, strategy);
     }
 
-    void expect_result(const ExecutionPlan &plan, const std::string &expected, bool lose_output = false) {
+    void expect_result(const ExecutionPlan &plan, const std::string &expected, bool lose_output = false,
+            ReadTrace *trace = nullptr, NetworkOptions options = {}) {
         // No planning connection survives. Exercise both plan interchange and
         // real Worker dispatch, including the selected result's file contents.
-        const auto restored = decode_plan(encode_plan(plan, "fragment-read"), "fragment-read");
-        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        const auto encoded = encode_plan(plan, "fragment-read");
+        const auto restored = decode_plan(encoded, "fragment-read");
+        const auto worker_root = root / (options.aqe_enabled ? "worker" : "worker-static");
+        const auto job = root / (options.aqe_enabled ? "job" : "job-static");
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", worker_root);
         worker.start();
         std::atomic<bool> injected{false};
         SchedulingHooks hooks;
@@ -84,7 +142,7 @@ protected:
             });
             if (!direct || injected.exchange(true)) return true;
             const auto key = remote_task_key({id.query_id, 0, 0, 0});
-            const auto output = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks" / key / "output";
+            const auto output = worker_root / "tmp" / ("session-" + worker.incarnation()) / "tasks" / key / "output";
             const auto &port = restored.stages.at(0).tasks.at(0).output_ports.at(0);
             for (uint32_t bucket = 0; bucket < port.buckets; ++bucket) {
                 const auto file = output / output_file_name(port.port, bucket);
@@ -92,8 +150,17 @@ protected:
             }
             throw std::runtime_error("expected a selected producer block on disk");
         };
-        test::RegisteredCoordinator coordinator(root / "job", {worker.endpoint()}, {}, hooks);
+        auto observe = [trace](NetworkCoordinator &, const ShuffleMetadataPage &page) {
+            if (!trace) return;
+            std::lock_guard<std::mutex> lock(trace->mutex);
+            trace->pages.push_back(page);
+        };
+        test::RegisteredCoordinator coordinator(job, {worker.endpoint()}, options, hooks, observe);
         const auto artifact = coordinator.execute(restored);
+        if (trace) {
+            trace->attempts = coordinator.attempts();
+            EXPECT_EQ(encode_plan(restored, "fragment-read"), encoded);
+        }
         std::set<uint32_t> initial;
         unsigned repairs = 0;
         for (const auto &attempt : coordinator.attempts()) {
@@ -111,7 +178,7 @@ protected:
         EXPECT_EQ(repairs, lose_output ? 1U : 0U);
         if (lose_output) {
             ASSERT_TRUE(injected.load());
-            EXPECT_FALSE(fs::exists(root / "job" / "mirror"));
+            EXPECT_FALSE(fs::exists(job / "mirror"));
         }
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(artifact.string()) + ")";
         EXPECT_EQ(oracle->query("(" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
@@ -243,7 +310,10 @@ TEST_F(FragmentRead, DistributedGroupsReadEveryProducerForEachBucket) {
     auto missing = plan;
     --missing.stages.back().tasks.front().inputs.front().shuffle->map_end;
     EXPECT_THROW(validate_plan(missing), std::exception);
-    expect_result(plan, totals);
+    ReadTrace trace;
+    ASSERT_NO_FATAL_FAILURE(expect_result(plan, totals, false, &trace));
+    trace.expect_complete(writer, 8);
+    trace.expect_tasks(plan.result_stage, {0});
 }
 
 TEST_F(FragmentRead, FileOrderAloneDoesNotCertifyColocation) {
@@ -511,6 +581,27 @@ TEST_F(FragmentRead, CoalescedJoinAlignsCompleteIntervalsAndRejectsStaleEvidence
     EXPECT_THROW(revise({0, 2, 4}), std::exception);
     EXPECT_EQ(base->plan().stages.back().tasks.size(), 4U);
     expect_result(revised, matches);
+}
+
+TEST_F(FragmentRead, OnlineJoinCoalescesBothReadersOnlyAfterMapSelection) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables);
+    ASSERT_EQ(plan.stages.size(), 3u);
+    ASSERT_EQ(plan.stages.back().tasks.size(), 4u);
+    ASSERT_EQ(plan.stages.back().shuffle_reads.size(), 1u);
+    for (bool enabled : {false, true}) {
+        SCOPED_TRACE(enabled);
+        NetworkOptions options;
+        options.aqe_enabled = enabled;
+        // Both tiny inputs together fit below the minimum even at maximum parallelism.
+        options.aqe_rules.coalesce_min_bytes = 1024 * 1024;
+        ReadTrace trace;
+        ASSERT_NO_FATAL_FAILURE(expect_result(plan, matches, false, &trace, options));
+        for (uint32_t stage : {0u, 1u})
+            trace.expect_complete(plan.stages.at(stage), enabled ? 8 : 2);
+        if (enabled) trace.expect_tasks(plan.result_stage, {0});
+        else trace.expect_tasks(plan.result_stage, {0, 1, 2, 3});
+    }
 }
 
 NativeQuery shared_join(const TableDefinition &table, bool different_keys = false) {
