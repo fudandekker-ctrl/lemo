@@ -43,7 +43,7 @@ protected:
 
     ExecutionPlan compile(const NativeQuery &query, const TableCatalog &tables) {
         NativePlanningRuntime runtime;
-        return compile_fragment_read(query, tables, runtime);
+        return compile_fragment_read(query, tables, runtime, 4);
     }
 
     void expect_result(const ExecutionPlan &plan, const std::string &expected) {
@@ -102,6 +102,68 @@ TEST_F(FragmentRead, RejectsAStaleFixedSchemaBeforeDispatch) {
     } catch (const NativeQueryPlanningError &error) {
         EXPECT_EQ(error.code, "stale_source_signature");
     }
+}
+
+NativeQuery grouped(const TableDefinition &table) {
+    auto query = test::scan_query_fixture("t", table);
+    auto &block = query.native_blocks.front();
+    const auto key = test::query_column(query, 1, "k");
+    const auto value = test::query_column(query, 1, "v");
+    const LogicalType count{LogicalTypeId::BigInt};
+    const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"count_star", count, {}}, {"sum", total, {value}}};
+    test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference(count, 1, false)},
+        {"total", test::aggregate_reference(total, 2)}});
+    return query;
+}
+
+// Same bag in both layouts. NULL keys compare equal for grouping; COUNT(*)
+// includes the NULL value and the duplicate, while SUM over only NULLs is NULL.
+const std::string totals = "SELECT * FROM (VALUES (1,3,4),(2,1,NULL),(NULL,2,12)) t(k,n,total)";
+
+TEST_F(FragmentRead, CompleteInputNeedsNoGroupingExchange) {
+    const TableDefinition table({input("all", "(1,2),(1,2),(1,NULL),(2,NULL),(NULL,5),(NULL,7)")}, schema);
+    const auto plan = compile(grouped(table), {{"t", table}});
+    ASSERT_EQ(plan.stages.size(), 1U);
+    EXPECT_TRUE(plan.stages.front().exchanges.empty());
+    expect_result(plan, totals);
+}
+
+TEST_F(FragmentRead, DistributedGroupsReadEveryProducerForEachBucket) {
+    const TableDefinition table({input("first", "(1,2),(2,NULL),(NULL,5)"),
+        input("second", "(1,2),(1,NULL),(NULL,7)")}, schema);
+    const auto plan = compile(grouped(table), {{"t", table}});
+    ASSERT_EQ(plan.stages.size(), 2U);
+    const auto &writer = plan.stages.front();
+    ASSERT_EQ(writer.tasks.size(), 2U);
+    ASSERT_EQ(writer.exchanges.size(), 1U);
+    EXPECT_EQ(writer.exchanges.front().single_key(), 17U);
+    ASSERT_EQ(plan.stages.back().tasks.size(), 4U);
+    for (const auto &task : plan.stages.back().tasks) {
+        ASSERT_EQ(task.inputs.size(), 1U);
+        const auto &read = task.inputs.front();
+        ASSERT_TRUE(read.shuffle && read.producer);
+        EXPECT_EQ(read.producer->stage_id, writer.id);
+        EXPECT_EQ(read.producer->partition, task.id);
+        EXPECT_EQ(read.shuffle->map_begin, 0U);
+        EXPECT_EQ(read.shuffle->map_end, 2U);
+        EXPECT_EQ(read.shuffle->bucket_end, task.id + 1);
+    }
+    auto missing = plan;
+    --missing.stages.back().tasks.front().inputs.front().shuffle->map_end;
+    EXPECT_THROW(validate_plan(missing), std::exception);
+    expect_result(plan, totals);
+}
+
+TEST_F(FragmentRead, FileOrderAloneDoesNotCertifyColocation) {
+    const TableDefinition table({input("first", "(1,2),(1,2),(1,NULL)"),
+        input("second", "(2,NULL),(NULL,5),(NULL,7)")}, schema);
+    const auto plan = compile(grouped(table), {{"t", table}});
+    ASSERT_EQ(plan.stages.size(), 2U);
+    EXPECT_EQ(plan.stages.front().exchanges.at(0).kind, ExchangeKind::Hash);
+    expect_result(plan, totals);
 }
 } // namespace
 

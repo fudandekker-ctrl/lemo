@@ -79,6 +79,8 @@ DuckDB v2.0.0 的 `src/planner/planner.cpp` 在 CreatePlan 绑定语句，Optimi
 SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 ```
 
+已编写的分支实现使用单个完整输入对照双文件分散布局。当前固定文件合同没有多任务共置凭证，因此第一种双文件布局也要交换。按多任务共置证明消除交换仍待验证。
+
 固定两列为可空整数。关闭预聚合，先让 DuckDB 对完整的组执行聚合。两个布局使用相同的行袋。
 
 | 输入布局 | 分片 0 | 分片 1 | 要观察的计划 |

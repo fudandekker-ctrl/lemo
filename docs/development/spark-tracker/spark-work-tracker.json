@@ -32855,7 +32855,7 @@
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "分支开发，尚未验收。"
+        "delivery": "ad729166a 已进入 develop-execute，未验证。"
       },
       {
         "id": "EXEC-03",
@@ -32877,15 +32877,15 @@
         "depends_on": [
           "EXEC-02"
         ],
-        "next": "关闭预聚合，对照两种布局并移除共置证明。",
+        "next": "统一验证单片段、同键散布、文件碰巧共置和读取缺失拒绝。",
         "acceptance": "核对结果行袋、交换数量、实际桶覆盖和空输入，不以样本代替证明。",
-        "note": "L2 · 证据待补。 基线 2dfb0d00b。任务范围已明确，尚未验收。",
+        "note": "受检原生分组键驱动 Hash 交换，单任务完整输入可省略。固定文件列表未提供多任务共置证明，保留交换。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "仅登记任务，未交付实现或验证结论。"
+        "delivery": "已写入分支，等待统一验证。"
       },
       {
         "id": "EXEC-04",
