@@ -926,16 +926,12 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             types.emplace_back(extra->type(), nullptr);
             children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(*extra)));
         }
-        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
-            [&](size_t slot, const d::LogicalType &target) {
-                return can_implicitly_cast_native_operand(connection_, children[slot], target);
-            });
+        const auto targets = binding_detail::mapped_scalar_inputs(connection_, *id, types,
+            [&](size_t slot) { return native_operand_binding_type(connection_, children[slot]); });
         CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
-        // Only the winning signature may insert casts. Binding below sees
-        // the final slot types and requires an exact match.
         types.clear();
         for (size_t i = 0; i < children.size(); ++i) {
-            children[i] = align_scalar_result(children[i], c::AnnotatedType(signature.input_type(i)), compiler);
+            children[i] = align_scalar_result(children[i], c::AnnotatedType(targets.at(i)), compiler);
             types.emplace_back(children[i]->data_type(), children[i]->type_annotations());
         }
 
@@ -965,7 +961,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 auto valid = c::NodeFactory<c::ApplyFunctionExpression>::make(access, validator,
                     c::Expression::Children{children[0], pattern});
                 auto decoded = apply_catalog("UNHEX", is_native_unhex_function);
-                auto null = c::NodeFactory<c::Literal>::make(access, d::Value(signature.native_result()));
+                auto null = c::Literal::null_for(*decoded);
                 return c::NodeFactory<c::If>::make(access, valid, decoded, null);
             }
             case Id::Substring:
@@ -1012,9 +1008,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             default: throw std::invalid_argument("missing mapped scalar node");
             }
         }();
-        require(result->data_type().EqualsIncludingCollation(signature.native_result()),
-            "Catalyst ingress mapped scalar native result changed");
-        return align_scalar_result(result, c::AnnotatedType(signature.exposed_result()), compiler);
+        if (*id == Id::Instr)
+            return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()), compiler);
+        return result;
     }
     if(value->kind==ExpressionKind::Coalesce) {
         require(!value->children.empty(),"Catalyst ingress COALESCE requires at least one operand");
@@ -1124,8 +1120,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
     if (contract && contract->family == ScalarFamily::TextMeasure) {
         require(value->children.size() == 1, "Catalyst ingress text measure arity requires one operand");
         const auto child = scalar(value->children.front(), visible);
-        const auto measure = binding_detail::text_measure(*contract, child->data_type().id() == d::LogicalTypeId::BLOB);
-        require(child->data_type().id() == measure.signature.input_id(0),
+        const auto measure = binding_detail::text_measure(*contract, child->data_type().id() == d::LogicalTypeId::BLOB,
+            query_dialect_profile(dialect()).text_length);
+        require(child->data_type().id() == measure.input,
             value->name == "ascii" ? "Catalyst ingress ASCII requires VARCHAR" :
             "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
         c::Expression::Ptr result;
@@ -1137,9 +1134,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             result = bind_native_string_unary(connection_, c::NodeFactory<c::BitLength>::make(access, child));
         else
             result = bind_native_string_unary(connection_, c::NodeFactory<c::Length>::make(access, child));
-        require(result->data_type().EqualsIncludingCollation(measure.signature.native_result()),
-            "Catalyst ingress text measure native result changed");
-        return align_scalar_result(result, c::AnnotatedType(measure.signature.exposed_result()),
+        return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()),
             CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
     }
     if(value->kind==ExpressionKind::Scalar && (value->name=="upper" || value->name=="lower")) {

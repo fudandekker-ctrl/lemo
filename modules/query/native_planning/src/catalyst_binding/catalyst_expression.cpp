@@ -71,19 +71,17 @@ namespace {
 // MIME chunking). Only their native expression builders are selected here.
 enum class LocalOp { Base64, LastDay };
 using binding_detail::FixedScalar;
-using binding_detail::ScalarParameter;
-using binding_detail::ScalarResult;
 constexpr FixedScalar base64_kernel{"to_base64",
     {binding_detail::single_function_family<d::ToBase64Fun::GetFunction>,
-        {{ScalarParameter::PlainBlob}, ScalarResult::PlainText}, binding_detail::strict_infallible}};
+        binding_detail::strict_infallible}};
 constexpr FixedScalar last_day_kernel{"last_day", {d::LastDayFun::GetFunctions,
-    {{ScalarParameter::PlainDate}, ScalarResult::PlainDate}, binding_detail::strict_fallible, {}, false,
+    binding_detail::strict_fallible, {}, false,
     binding_detail::ScalarBindData::None, binding_detail::ScalarFamilyCheck::SelectedOverload}};
 struct LocalProvider {
     FixedScalar scalar;
     bool chunked = false;
     constexpr bool valid_for(LocalOp op) const {
-        return scalar.valid_for(op) && scalar.mapped.signature.arity() == 1 && (!chunked || op == LocalOp::Base64);
+        return scalar.valid_for(op) && (!chunked || op == LocalOp::Base64);
     }
 };
 constexpr udf::LogicalUdf<LocalOp> local_ops[] = {

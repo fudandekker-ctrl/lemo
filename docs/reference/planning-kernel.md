@@ -79,8 +79,8 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
 | [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
-| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。固定签名支持一至三个连续逻辑槽位，编译期拒绝中间缺项。支持 CONCAT_WS 的可变参数签名。CONCAT_WS 和 REGEXP_FULL_MATCH 还要校验原生绑定数据。 |
-| [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
+| [原生输入与公共类型](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | Lemo 保留逻辑操作身份、允许的输入域和公共结果转换。DuckDB 的函数族提供重载和参数类型。CONCAT_WS 和 REGEXP_FULL_MATCH 还要校验原生绑定数据。 |
+| [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 函数族声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
@@ -88,17 +88,15 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText`、`PlainBlob`、`PlainDate` 和 `PlainBoolean` 分别保持 VARCHAR、BLOB、DATE 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别和方言选择允许的函数族。分析使用 DuckDB ParsedExpression，LP 使用已绑定的子表达式。用户显式 CAST 必须保留。文本长度和位置的公共 INTEGER 转换位于原生节点之外。
 
-LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
+[映射函数绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)直接调用 DuckDB 2.0.0 的 `FunctionBinder::BindFunction`。原生 `src/function/function_binder.cpp` 按实际绑定类型计算隐式转换代价，处理无匹配及歧义。PG 的 REPEAT、SUBSTRING 只接受文本和整型计数，LEFT、RIGHT、LPAD、RPAD 的长度参数按原生规则绑定。入口读取选中重载的参数类型，再将转换写入 Catalyst。别名展开后仍按 `ConstantExpression::FromValue` 区分整数字面量和已定宽的 BIGINT。非 PG 的 REPEAT、SUBSTRING 保留整型计数转 BIGINT 的方言适配。
 
-SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原生 BIGINT 默认值。CONCAT_WS 声明首项为 `PlainText`，之后的 `ScalarTextValues` 至少出现一次，可重复。该签名只允许单一候选和原序传参，非文本标量值先转为 VARCHAR。恢复时以实际参数数目核对所有槽位及原生绑定数据。详见 [SUBSTRING](#bound-substring) 和 [CONCAT_WS](#bound-concat-ws)。
+SUBSTRING 省略长度时两条路径都补原生 BIGINT 默认值。CONCAT_WS 的签名包含可变数量的 ANY，使用引用槽调用 DuckDB 的 `BindConcatWSFunction`，从绑定后的孩子读取目标类型。仅开放标量值。槽位绑定可避免提前执行实际参数和 NULL 折叠消除输入。
 
-[签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的参数转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
+已适配的模板必须精确匹配固定系统函数。恢复时核对函数身份、参数、返回类型、绑定数据和快照，不能再补隐式转换。真实参数触发 NULL 折叠时仍核对结果类型。HEX 仅开放 VARCHAR、BLOB 和 BIGINT。`scalar_overload_priority` 对照原生计划和结果，`scalar_overload_conflicts` 检查未开放重载，`scalar_native_length_selection` 检查定宽整数与显式转换，`scalar_hex_overload_restore` 检查恢复。
 
-例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
-
-查询内建注册表中的 `NativeScalarKernel::Catalog` 候选必须声明 `MappedOverloads`，编译期检查拒绝缺少签名的目录候选。下表七个逻辑函数在默认、PG、Spark 及 Spark RTRIM 环境中共享各自的物理实现。绑定和恢复时核对固定 DuckDB 2.0.0 的函数族，再检查选中重载的实际槽位和行为。普通目录中同名的函数不能替代已绑定的查询内建函数。
+查询内建注册表中的 `NativeScalarKernel::Catalog` 候选必须声明 `MappedScalar`。下表记录当前开放的计算签名。普通目录中同名的函数不能替代已绑定的查询内建函数。
 
 | 逻辑函数 | 精确签名 | DuckDB 工厂 | 查询入口行为 |
 |---|---|---|---|
@@ -133,7 +131,7 @@ MAKE_DATE 沿用 DuckDB 2.0.0 `extension/core_functions/scalar/date/make_date.cp
 
 DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`，执行时可能因非法转义报错。物理行为通过 `ScalarErrorGuard::MayThrow` 保守标记该风险，禁止优化器因另一个参数为 NULL 提前消除整个调用。该保护只能增加错误约束。见 [LIKE](#bound-like) 和 `scalar_pattern_behavior`。
 
-固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 检查候选筛选、转换代价和歧义，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
+固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 对照 DuckDB 检查定宽 BIGINT 拒绝和显式 INTEGER 转换，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
 
 对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义另存 NULL 传播、折叠许可和额外的错误保护，重选候选时逐项核对。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
 
@@ -2036,11 +2034,11 @@ rpad_lp_ingress 覆盖 codec、默认第三项/二参标准构造、独立值与
 不调用不存在的 DuckDB 二参 builtin，也不把省略 pad 当 NULL。长度为原生 INTEGER，
 源串/pad 为 plain VARCHAR；不改 parser/描述版本，不扩 PP，SDK 复用既有 core string 头。
 
-长度先复用已有 coercion_binding_probe 的计算类型/字面量资格，再查固定 DuckDB
-CastFunctionSet::ImplicitCastCost 到 INTEGER。新只读 helper 不编译/求值真实输入，
-不改已有 coercion callback。原生允许的整数字面量/字符串字面量/小整数按显式绑定
-Cast 接 INTEGER；普通 BIGINT/VARCHAR 列不无条件窄化，超出范围的整数字面量和
-Typed NULL BIGINT 也按原生 overload 资格拒绝。INTEGER 标量子查询仅作为类型 slot，
+长度参数由 `native_operand_binding_type` 保留字面量或已声明的宽度，再由 DuckDB
+`FunctionBinder::BindFunction` 选择重载。入口按实际签名把允许的输入转为 INTEGER，
+不会提前执行表达式。PG 的定宽 BIGINT 即使值很小也不能隐式缩窄，
+普通 VARCHAR 列、超出范围的整数以及带类型的 NULL BIGINT 同样拒绝。
+INTEGER 标量子查询仅作为类型 slot，
 无需提前执行；其它未合格化表达式/annotations 仍按既有探针边界拒绝。
 
 LPAD 只绑定 LpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR 单

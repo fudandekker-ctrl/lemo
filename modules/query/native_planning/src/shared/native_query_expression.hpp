@@ -40,8 +40,8 @@ d::unique_ptr<d::ParsedExpression> observe_expression(int64_t id, d::unique_ptr<
 // local projections have no aggregate or window slots.
 class NativeExpressionScope {
 public:
-    NativeExpressionScope() = default;
-    explicit NativeExpressionScope(const NativeQueryBlock &block) : block_(&block) {}
+    explicit NativeExpressionScope(NativeQueryDialect dialect = NativeQueryDialect::Unspecified) : dialect_(dialect) {}
+    NativeExpressionScope(const NativeQueryBlock &block, NativeQueryDialect dialect) : block_(&block), dialect_(dialect) {}
 
     std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> special;
     d::unique_ptr<d::ParsedExpression> parse(const Expression &value) const;
@@ -52,5 +52,6 @@ private:
     d::unique_ptr<d::ParsedExpression> parse_node(const Expression &value, const NativeQueryBlock *owner,
                                                  bool unqualified) const;
     const NativeQueryBlock *block_ = nullptr;
+    NativeQueryDialect dialect_;
 };
 }

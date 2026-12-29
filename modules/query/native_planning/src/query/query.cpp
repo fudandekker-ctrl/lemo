@@ -341,7 +341,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         };
         lexical_columns.emplace_back(id,[&](const Expression &column){return current_column(column);});
         struct ScopeGuard {decltype(lexical_columns) &scopes;~ScopeGuard(){scopes.pop_back();}} scope_guard{lexical_columns};
-        NativeExpressionScope scope(block);
+        NativeExpressionScope scope(block, query.dialect);
         scope.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
             if(auto hidden=carried(value))return hidden;
             const auto column=[&](const Expression &column,uint32_t owner)->d::unique_ptr<d::ParsedExpression>{
@@ -373,7 +373,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     const auto &field=query.native_blocks.at(subquery.query-1).output_schema[0];
                     auto wrapper=d::make_uniq<d::SelectNode>();
                     wrapper->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(rhs_alias));
-                    NativeExpressionScope rhs_scope;
+                    NativeExpressionScope rhs_scope(query.dialect);
                     rhs_scope.special=[&](const Expression &operand)->d::unique_ptr<d::ParsedExpression>{
                         if(operand->kind==ExpressionKind::Scalar && operand->name=="__lemo_native_subquery_column")
                             return d::make_uniq<d::ColumnRefExpression>(d::Identifier(field.name),d::Identifier(rhs_alias));
@@ -393,7 +393,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 auto wrapper=d::make_uniq<d::SelectNode>();
                 wrapper->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(rhs_alias));
                 const auto &rhs_schema=query.native_blocks.at(subquery.query-1).output_schema;
-                NativeExpressionScope predicate_scope(block);
+                NativeExpressionScope predicate_scope(block, query.dialect);
                 predicate_scope.special=[&](const Expression &operand)->d::unique_ptr<d::ParsedExpression>{
                     if(operand->kind==ExpressionKind::Scalar && operand->name=="__lemo_native_subquery_column")
                         return d::make_uniq<d::ColumnRefExpression>(d::Identifier(rhs_schema.at(operand->integer-1).name),d::Identifier(rhs_alias));
@@ -709,7 +709,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             if (block.has_slice) {
                 // Each count is either a scalar expression or a frozen value.
                 // A slice has its own scope, without row or aggregate slots.
-                NativeExpressionScope counts;
+                NativeExpressionScope counts(query.dialect);
                 if (block.limit_expression || block.offset_expression) {
                     counts.special = [&](const Expression &value) -> d::unique_ptr<d::ParsedExpression> {
                         if (value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_subquery")

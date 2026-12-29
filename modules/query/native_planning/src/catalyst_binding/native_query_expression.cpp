@@ -125,7 +125,8 @@ d::unique_ptr<d::ParsedExpression> cast_call(const std::string &name, const Logi
 // Computations have no target type here. DuckDB selects the overload and
 // return type from the operands before any enclosing CAST is applied.
 d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::string &function_name,
-        d::vector<d::unique_ptr<d::ParsedExpression>> args, bool blob_argument = false) {
+        d::vector<d::unique_ptr<d::ParsedExpression>> args, bool blob_argument = false,
+        NativeQueryDialect dialect = NativeQueryDialect::Unspecified) {
     using E = ExpressionKind;
     if (kind == E::Add || kind == E::Subtract || kind == E::Multiply || kind == E::Divide) {
         const char *name = kind == E::Add ? "+" : kind == E::Subtract ? "-" : kind == E::Multiply ? "*" : "/";
@@ -158,19 +159,22 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
             return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
         if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
             args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
+        const auto &profile = query_dialect_profile(dialect);
+        if (args.size() == 1 && profile.trim == TrimPolicy::AsciiSpace &&
+                (function_name == "btrim" || function_name == "ltrim" || function_name == "rtrim"))
+            args.push_back(d::ConstantExpression::FromValue(d::Value(binding_detail::trim_space)));
         if (contract.family == ScalarFamily::TextMeasure) {
-            const auto measure = binding_detail::text_measure(contract, blob_argument);
+            const auto measure = binding_detail::text_measure(contract, blob_argument, profile.text_length);
             auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));
-            if (measure.signature.native_result() != measure.signature.exposed_result())
-                return d::make_uniq<d::CastExpression>(measure.signature.exposed_result(), std::move(result));
-            return result;
+            if (function_name == "ascii") return result;
+            return d::make_uniq<d::CastExpression>(binding_detail::text_result_type(), std::move(result));
         }
         // Native case conversion uses DuckDB Unicode semantics; the legacy
         // contract's translate name belongs to its ASCII compatibility adapter.
         auto name=contract.family==ScalarFamily::TextCase?function_name:contract.native_name;
         auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
         if (contract.family == ScalarFamily::TextPosition)
-            return d::make_uniq<d::CastExpression>(binding_detail::position_signature.exposed_result(), std::move(result));
+            return d::make_uniq<d::CastExpression>(binding_detail::text_result_type(), std::move(result));
         return result;
     }
     if(kind==E::And || kind==E::Or)
@@ -365,7 +369,7 @@ d::unique_ptr<d::ParsedExpression> NativeExpressionScope::parse_node(
         args.push_back(parse_child(child));
     if (value->kind == E::Cast) return cast_call(value->name, value->type, std::move(args));
     const bool blob = value->children.size() == 1 && value->children.front()->type.kind == LogicalTypeId::Blob;
-    return scalar_call(value->kind, value->name, std::move(args), blob);
+    return scalar_call(value->kind, value->name, std::move(args), blob, dialect_);
 }
 
 // Called only after the projection validator has checked the entire batch.
@@ -388,7 +392,7 @@ d::unique_ptr<d::ParsedExpression> NativeExpressionScope::parse_projection(const
         require(e.declaration.has_value(), "missing declared type");
         return cast_call(e.name, *e.declaration, std::move(args));
     }
-    return scalar_call(e.kind, e.name, std::move(args));
+    return scalar_call(e.kind, e.name, std::move(args), false, dialect_);
 }
 BoundSampleControls bind_sample_controls(d::Connection &connection,const NativeQuerySample &sample) {
     require(bool(sample.percentage),"native BERNOULLI percentage is missing");

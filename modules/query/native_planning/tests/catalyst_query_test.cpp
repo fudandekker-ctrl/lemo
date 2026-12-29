@@ -7880,9 +7880,11 @@ void like_lp_ingress(d::Connection &connection) {
     test::query_outputs(invalid,{{"v",call(false,integer_expression(1),pattern,escape)}});
     rejects([&]{build_readable_query(connection,invalid);},"VARCHAR");
     d::DuckDB local_database(nullptr);d::Connection changed(local_database);
-    const auto qualified=bind_native_like_function(changed,std::vector<c::AnnotatedType>(3,c::AnnotatedType(d::LogicalType::VARCHAR)));
+    const std::vector<c::AnnotatedType> types(3, c::AnnotatedType(d::LogicalType::VARCHAR));
+    const auto qualified = bind_native_like_function(changed, types);
     auto setting=changed.Query("SET default_collation='nocase'");check(!setting->HasError(),"set isolated LIKE collation fixture");
-    rejects([&]{(void)restore_native_scalar_function(changed,*qualified);},"empty default collation");
+    rejects([&] { (void)bind_native_like_function(changed, types); }, "empty default collation");
+    rejects([&] { (void)restore_native_scalar_function(changed, *qualified); }, "empty default collation");
 }
 void concat_lp_ingress(d::Connection &connection) {
     const LogicalType varchar{LogicalTypeId::Varchar},blob{LogicalTypeId::Blob};
@@ -8473,7 +8475,7 @@ void pg_arithmetic_binding(d::Connection &owner) {
         test::query_outputs(query, {{"result", std::make_shared<const BoundExpression>(call)}});
         const auto plan = build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
         const auto project = planning_cast<const c::Project>(plan);
-        return planning_cast<const c::Alias>(project->project_list().at(0))->child();
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
     };
     const auto small = cast_expression(integer_expression(5), {T::SmallInt});
     const auto wide = integer_expression(7);
@@ -10164,80 +10166,75 @@ void register_scalar_contract_cases() {
             EXPECT_TRUE(conditional->get_tag_value(c::ConstantFolding::FAILED_TO_EVALUATE).has_value());
         });
     });
-    register_ingress("scalar_overload_priority", [](IngressFixture &) {
-        using namespace lemo::binding_detail;
-        using P = ScalarParameter;
-        struct Choice { ScalarSignature signature; int id; };
-        constexpr auto text = ScalarResult::PlainText;
-        constexpr Choice left{{{P::IntegralAsBigInt, P::PlainInteger}, text}, 1};
-        constexpr Choice right{{{P::PlainInteger, P::IntegralAsBigInt}, text}, 2};
-        constexpr Choice both{{{P::IntegralAsBigInt, P::IntegralAsBigInt}, text}, 3};
-        constexpr Choice exact{{{P::PlainInteger, P::PlainInteger}, text}, 4};
-        static constexpr Choice forward[] = {both, left, right, exact};
-        static constexpr Choice reverse[] = {exact, right, left, both};
-        static_assert(ScalarOverloads<Choice>{forward}.distinct_targets());
-        const c::AnnotatedType integer{d::LogicalType::INTEGER}, small{d::LogicalType::SMALLINT};
-        for (auto candidates : {ScalarOverloads<Choice>{forward}, ScalarOverloads<Choice>{reverse}}) {
-            const auto mode = ScalarMatch::AllowDeclaredCasts;
-            // Two equally good partial matches must not mask a later exact match.
-            EXPECT_EQ(candidates.select("probe", {integer, integer}, mode).id, 4);
-            EXPECT_EQ(candidates.select("probe", {small, integer}, mode).id, 1);
-            EXPECT_EQ(candidates.select("probe", {integer, small}, mode).id, 2);
-            EXPECT_EQ(candidates.select("probe", {small, small}, mode).id, 3);
-            EXPECT_EQ(candidates.select("probe", {{d::LogicalType::BIGINT}, integer}, ScalarMatch::Exact).id, 1);
-            const auto implicit = ScalarMatch::RequireNativeImplicitCasts;
-            const auto first_only = [](size_t slot, const d::LogicalType &target) {
-                return slot == 0 && target == d::LogicalType::BIGINT;
-            };
-            EXPECT_EQ(candidates.select("probe", {small, integer}, implicit, first_only).id, 1);
-            EXPECT_EQ(candidates.select("probe", {integer, integer}, implicit).id, 4);
-            EXPECT_THROW(candidates.select("probe", {small, small}, implicit, first_only), std::invalid_argument);
-            EXPECT_THROW(candidates.select("probe", {small, integer}, implicit), std::invalid_argument);
-        }
+    register_ingress("scalar_overload_priority", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            const LogicalType text{LogicalTypeId::Varchar};
+            NativeQuery pg;
+            pg.dialect = NativeQueryDialect::Postgres174V1;
+            configure_native_query_dialect(connection, pg);
+            freeze_native_binding_environment(connection);
+            const auto count = cast_expression(integer_expression(2), {LogicalTypeId::SmallInt});
+            for (const std::string name : {"repeat", "substring", "left", "right", "lpad", "rpad"}) {
+                SCOPED_TRACE(name);
+                std::vector<Expression> args{cases::text("abc"), count};
+                const std::string tail = name == "substring" ? ", 2" :
+                    (name == "lpad" || name == "rpad") ? ", 'x'" : "";
+                if (name == "substring") args.push_back(integer_control(2));
+                else if (!tail.empty()) args.push_back(cases::text("x"));
+                const auto sql = "SELECT " + name + "('abc', 2::SMALLINT" + tail + ")";
+                const auto oracle = unoptimized_query_plan(connection, sql);
+                const auto &root = *oracle->Cast<d::LogicalProjection>().expressions.at(0);
+                const auto &slots = root.Cast<d::BoundFunctionExpression>().GetChildren();
+                auto query = scalar_constant_query(cases::call(name.c_str(), args, text));
+                query.dialect = pg.dialect;
+                const auto plan = admitted_scalar_query(connection, decode_native_query(encode_native_query(query)));
+                const auto project = planning_cast<const c::Project>(plan);
+                const auto call = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                ASSERT_EQ(call->children().size(), slots.size());
+                EXPECT_EQ(call->data_type(), root.GetReturnType());
+                for (size_t i = 0; i < slots.size(); ++i)
+                    EXPECT_EQ(call->children()[i]->data_type(), slots[i]->GetReturnType()) << i;
+                auto rows = connection.Query(sql);
+                ASSERT_FALSE(rows->HasError());
+                CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+                EXPECT_EQ(compiler.evaluate_constant(call), rows->Fetch()->GetValue(0, 0));
+            }
+        });
     });
-    register_ingress("scalar_overload_conflicts", [](IngressFixture &) {
-        using namespace lemo::binding_detail;
-        using P = ScalarParameter;
-        struct Choice { ScalarSignature signature; };
-        constexpr auto text = ScalarResult::PlainText;
-        static constexpr Choice duplicates[] = {
-            {{{P::IntegralAsBigInt}, text}}, {{{P::PlainBigInt}, text}}};
-        static_assert(!ScalarOverloads<Choice>{duplicates}.distinct_targets());
-        static constexpr Choice entries[] = {
-            {{{P::IntegralAsBigInt, P::PlainInteger}, text}},
-            {{{P::PlainInteger, P::IntegralAsBigInt}, text}}};
-        const ScalarOverloads<Choice> candidates{entries};
-        const c::AnnotatedType integer{d::LogicalType::INTEGER};
-        const auto mode = ScalarMatch::AllowDeclaredCasts;
-        rejects([&] { (void)candidates.select("probe", {integer, integer}, mode); },
-            "ambiguous physical UDF for (INTEGER, INTEGER)");
-        rejects([&] { (void)candidates.select("probe", {integer, integer}, ScalarMatch::Exact); },
-            "no compatible physical UDF");
-        rejects([&] { (void)candidates.select("probe", {integer, {d::LogicalType::DOUBLE}}, mode); },
-            "no compatible physical UDF");
-        rejects([&] { (void)candidates.select("probe", {integer}, mode); }, "no compatible physical UDF");
+    register_ingress("scalar_overload_conflicts", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            // An overload existing in DuckDB does not expose it in a PG operation.
+            auto native = connection.Query("SELECT repeat('a'::BLOB, 2), hex(42::HUGEINT)");
+            ASSERT_FALSE(native->HasError());
+            EXPECT_EQ(native->GetTypes().at(0), d::LogicalType::BLOB);
+            rejects([&] { (void)bind_native_repeat_function(connection,
+                {{d::LogicalType::BLOB}, {d::LogicalType::BIGINT}}); }, "plain VARCHAR");
+            rejects([&] { (void)bind_native_query_builtin(connection, "HEX", {{d::LogicalType::HUGEINT}}); },
+                "HEX no compatible physical UDF");
+            auto valid = bind_native_query_builtin(connection, "HEX", {{d::LogicalType::BLOB}});
+            EXPECT_EQ(valid->result_type().native_type, d::LogicalType::VARCHAR);
+        });
     });
-    register_ingress("scalar_variadic_signature", [](IngressFixture &) {
-        using namespace lemo::binding_detail;
-        using P = ScalarParameter;
-        constexpr ScalarSignature values{{P::PlainText, P::ScalarTextValues}, ScalarResult::PlainText};
-        constexpr ScalarSignature invalid{{P::PlainText, P::ScalarTextValues, P::PlainText}, ScalarResult::PlainText};
-        static_assert(values.valid() && !invalid.valid());
-        static_assert(!values.accepts_arity(1) && values.accepts_arity(2) && values.accepts_arity(64));
-        struct Choice { ScalarSignature signature; };
-        static constexpr Choice overlapping[] = {{values}, {{{P::PlainText, P::PlainText}, ScalarResult::PlainText}}};
-        static_assert(!ScalarOverloads<Choice>{overlapping}.distinct_targets());
-        const c::AnnotatedType text{d::LogicalType::VARCHAR}, number{d::LogicalType::BIGINT};
-        std::vector<c::AnnotatedType> inputs(64, text);
-        EXPECT_EQ(values.cost(inputs, ScalarMatch::Exact), 0u);
-        inputs.pop_back();
-        inputs.push_back(number);
-        EXPECT_EQ(values.cost(inputs, ScalarMatch::AllowDeclaredCasts), 1u);
-        EXPECT_FALSE(values.cost(inputs, ScalarMatch::Exact));
-        inputs.pop_back();
-        inputs.emplace_back(d::LogicalType::LIST(d::LogicalType::VARCHAR));
-        EXPECT_FALSE(values.cost(inputs, ScalarMatch::AllowDeclaredCasts));
-        EXPECT_FALSE(values.cost({number, text}, ScalarMatch::AllowDeclaredCasts));
+    register_ingress("scalar_variadic_signature", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            using namespace lemo::binding_detail;
+            d::Connection connection(fixture.database);
+            const c::AnnotatedType text{d::LogicalType::VARCHAR}, number{d::LogicalType::BIGINT};
+            std::vector<c::AnnotatedType> inputs(63, text);
+            inputs.push_back(number);
+            const auto targets = mapped_scalar_inputs(connection, ScalarId::ConcatWs, inputs, {});
+            ASSERT_EQ(targets.size(), inputs.size());
+            for (const auto &type : targets) EXPECT_EQ(type, d::LogicalType::VARCHAR);
+            rejects([&] { (void)bind_native_concat_ws_function(connection, inputs); }, "plain VARCHAR");
+            inputs.pop_back();
+            inputs.emplace_back(d::LogicalType::LIST(d::LogicalType::VARCHAR));
+            rejects([&] { (void)mapped_scalar_inputs(connection, ScalarId::ConcatWs, inputs, {}); },
+                "no compatible physical UDF");
+            rejects([&] { (void)mapped_scalar_inputs(connection, ScalarId::ConcatWs, {number, text}, {}); },
+                "plain VARCHAR");
+        });
     });
     register_ingress("scalar_variadic_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
@@ -10316,39 +10313,32 @@ void register_scalar_contract_cases() {
             EXPECT_TRUE(planning_cast<const c::ApplyFunctionExpression>(output(rule->apply(nullable))));
         });
     });
-    register_ingress("scalar_native_length_selection", [](IngressFixture &) {
-        using namespace lemo::binding_detail;
-        using P = ScalarParameter;
-        struct Choice { ScalarSignature signature; };
-        constexpr auto text = ScalarResult::PlainText;
-        static constexpr Choice entries[] = {
-            {{{P::PlainText, P::ImplicitInteger, P::PlainText}, text}},
-            {{{P::PlainText, P::ImplicitBigInt, P::PlainText}, text}}};
-        static constexpr Choice gap[] = {{{{P::PlainText, P::Absent, P::PlainText}, text}}};
-        static_assert(!ScalarOverloads<Choice>{gap}.distinct_targets());
-        constexpr ScalarOverloads<Choice> choices{entries};
-        static_assert(choices.distinct_targets());
-        const c::AnnotatedType str{d::LogicalType::VARCHAR}, wide{d::LogicalType::BIGINT};
-        const auto mode = ScalarMatch::AllowDeclaredCasts;
-        size_t probes = 0;
-        const auto accepts = [&](size_t slot, const d::LogicalType &) {
-            ++probes;
-            return slot == 1;
-        };
-        const auto narrow = [](size_t slot, const d::LogicalType &target) {
-            return slot == 1 && target == d::LogicalType::INTEGER;
-        };
-        const std::vector<c::AnnotatedType> literal{str, str, str};
-        rejects([&] { (void)choices.select("pad", literal, mode); }, "no compatible physical UDF");
-        rejects([&] { (void)choices.select("pad", literal, mode, accepts); },
-            "ambiguous physical UDF for (VARCHAR, VARCHAR, VARCHAR), candidates "
-            "(plain VARCHAR, native implicit INTEGER binding, plain VARCHAR) "
-            "(plain VARCHAR, native implicit BIGINT binding, plain VARCHAR)");
-        EXPECT_EQ(probes, 2u);
-        EXPECT_EQ(choices.select("pad", literal, mode, narrow).signature.input_type(1), d::LogicalType::INTEGER);
-        EXPECT_EQ(choices.select("pad", {str, wide, str}, mode, accepts).signature.input_type(1), d::LogicalType::BIGINT);
-        rejects([&] { (void)choices.select("pad", literal, ScalarMatch::Exact, accepts); },
-            "no compatible physical UDF");
+    register_ingress("scalar_native_length_selection", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            d::Connection connection(fixture.database);
+            NativeQuery pg;
+            pg.dialect = NativeQueryDialect::Postgres174V1;
+            configure_native_query_dialect(connection, pg);
+            freeze_native_binding_environment(connection);
+            const LogicalType text{LogicalTypeId::Varchar};
+            const auto bind = [&](const std::string &name, Expression count) {
+                auto query = scalar_constant_query(cases::call(name.c_str(), {cases::text("a"), count}, text));
+                query.dialect = pg.dialect;
+                return admitted_scalar_query(connection, decode_native_query(encode_native_query(query)));
+            };
+            for (const std::string name : {"lpad", "rpad"}) {
+                SCOPED_TRACE(name);
+                auto sql = connection.Query("SELECT " + name + "('a', 3::BIGINT, ' ')");
+                ASSERT_TRUE(sql->HasError());
+                rejects([&] { (void)bind(name, integer_expression(3)); }, "native implicit INTEGER binding");
+                const auto plan = bind(name, cast_expression(integer_expression(3), {LogicalTypeId::Integer}));
+                const auto project = planning_cast<const c::Project>(plan);
+                const auto call = planning_cast<const c::Alias>(project->project_list()[0])->child();
+                ASSERT_EQ(call->children().size(), 3u);
+                EXPECT_EQ(call->children()[1]->data_type(), d::LogicalType::INTEGER);
+                EXPECT_EQ(call->children()[2]->data_type(), d::LogicalType::VARCHAR);
+            }
+        });
     });
     register_ingress("scalar_text_family_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
@@ -10356,8 +10346,9 @@ void register_scalar_contract_cases() {
             const auto width = cast_expression(integer_expression(2), {LogicalTypeId::Integer});
             const auto left = cases::call("left", {cases::text("ABCD"), width}, text);
             const auto right = cases::call("right", {cases::text("ABCD"), width}, text);
-            const auto lpad = cases::call("lpad", {left, integer_expression(4)}, text);
-            const auto rpad = cases::call("rpad", {right, integer_expression(4), cases::text("x")}, text);
+            const auto pad_width = cast_expression(integer_expression(4), {LogicalTypeId::SmallInt});
+            const auto lpad = cases::call("lpad", {left, pad_width}, text);
+            const auto rpad = cases::call("rpad", {right, pad_width, cases::text("x")}, text);
             const auto reverse = cases::call("reverse", {lpad}, text);
             const auto replace = cases::call("replace", {reverse, cases::text("  "), rpad}, text);
             for (const auto &profile : dialect_profiles) {
@@ -10383,7 +10374,12 @@ void register_scalar_contract_cases() {
                 auto tail = planning_cast<const c::Right>(suffix->first());
                 ASSERT_TRUE(head && tail);
                 EXPECT_TRUE(planning_cast<const c::Cast>(head->right()));
-                EXPECT_TRUE(planning_cast<const c::Cast>(prefix->second()));
+                for (const auto &length : {prefix->second(), suffix->second()}) {
+                    const auto cast = planning_cast<const c::Cast>(length);
+                    ASSERT_TRUE(cast);
+                    EXPECT_EQ(cast->data_type(), d::LogicalType::INTEGER);
+                    EXPECT_EQ(cast->child()->data_type(), d::LogicalType::SMALLINT);
+                }
                 auto fill = planning_cast<const c::Literal>(prefix->third());
                 ASSERT_TRUE(fill);
                 EXPECT_EQ(fill->value(), d::Value(" "));

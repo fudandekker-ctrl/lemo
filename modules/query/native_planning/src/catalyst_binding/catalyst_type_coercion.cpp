@@ -226,7 +226,9 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     return native;
 }
-d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expression::Ptr &expression) {
+}
+d::LogicalType native_operand_binding_type(d::Connection &connection, const c::Expression::Ptr &expression) {
+    require_qualified(c::AnnotatedType(expression->data_type(), expression->type_annotations()));
     auto probe = coercion_binding_probe(connection, expression);
     // Classify after unwrapping aliases so a typed BIGINT cannot become a
     // bare INTEGER_LITERAL. Whole-call binding already uses FromValue for
@@ -237,7 +239,6 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
             return native_query_detail::bind_literal_type(connection, value);
     }
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
-}
 }
 c::AnnotatedType bind_pg_common_operand_type(d::Connection &connection, const BoundExpression &call,
         const c::Expression::Children &values) {
@@ -256,9 +257,8 @@ c::AnnotatedType bind_pg_common_operand_type(d::Connection &connection, const Bo
 
 bool can_implicitly_cast_native_operand(d::Connection &connection,const c::Expression::Ptr &expression,
         const d::LogicalType &target) {
-    require_qualified(c::AnnotatedType(expression->data_type(),expression->type_annotations()));
     require_qualified(c::AnnotatedType(target));
-    const auto source = conditional_binding_type(connection, expression);
+    const auto source = native_operand_binding_type(connection, expression);
     bool accepted=false;
     connection.context->RunFunctionInTransaction([&] {
         accepted=d::CastFunctionSet::ImplicitCastCost(*connection.context,source,target)>=0;
@@ -274,7 +274,7 @@ std::optional<c::AnnotatedType> find_native_conditional_common_type(d::Connectio
         require_qualified(c::AnnotatedType(type, value->type_annotations()));
         if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
             throw c::UnsupportedAnalysisPath("native conditional collation requires qualified provider");
-        binding_types.push_back(conditional_binding_type(connection, value));
+        binding_types.push_back(native_operand_binding_type(connection, value));
     }
     std::optional<c::AnnotatedType> result;
     connection.context->RunFunctionInTransaction([&] {
@@ -314,7 +314,7 @@ d::LogicalType native_in_binding_probe(d::Connection &connection, const c::Expre
         require_qualified(c::AnnotatedType(type, expression->type_annotations()));
         if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
             throw c::UnsupportedAnalysisPath("native IN collation requires qualified provider");
-        return conditional_binding_type(connection, expression);
+        return native_operand_binding_type(connection, expression);
     }
 }
 std::optional<c::AnnotatedType> find_native_in_common_type(d::Connection &connection,
@@ -398,7 +398,7 @@ std::optional<c::AnnotatedType> find_native_function_argument_common_type(d::Con
         require_qualified(c::AnnotatedType(value->data_type(),value->type_annotations()));
         if (value->data_type().id()==d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(value->data_type()).empty())
             throw c::UnsupportedAnalysisPath("native function argument collation requires qualified provider");
-        types.push_back(conditional_binding_type(connection,value));
+        types.push_back(native_operand_binding_type(connection,value));
     }
     std::optional<c::AnnotatedType> result;
     connection.context->RunFunctionInTransaction([&]{
@@ -517,8 +517,8 @@ c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bin
         else if (dynamic_cast<const c::GreaterThan *>(&*comparison)) operation = d::ExpressionType::COMPARE_GREATERTHAN;
         else if (dynamic_cast<const c::GreaterThanOrEqual *>(&*comparison)) operation = d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
         else throw c::UnsupportedAnalysisPath("native string promotion comparison class requires qualified provider");
-        const auto lt = conditional_binding_type(connection, comparison->left());
-        const auto rt = conditional_binding_type(connection, comparison->right());
+        const auto lt = native_operand_binding_type(connection, comparison->left());
+        const auto rt = native_operand_binding_type(connection, comparison->right());
         std::optional<c::AnnotatedType> result;
         connection.context->RunFunctionInTransaction([&] {
             if (!d::Settings::Get<d::DefaultCollationSetting>(*connection.context).empty())

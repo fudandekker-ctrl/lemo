@@ -250,6 +250,10 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 一般 SQL UDF 注册、原生 UDF 和 UDAF 尚未开放；已有受控 SQL 表达式内联的范围见[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)。下面保留一般扩展的有效设计前提，不定义当前签名、不排定实现批次，也不授权新运行时或插件加载。当前拒绝范围由[能力矩阵](../development/capabilities.md)维护。
 
+新增计算类型和函数沿用 DuckDB 2.0.0 的 `ExtensionLoader` 接口。已有原生类型直接复用。确需增加类型时通过 `RegisterType` 注册，标量、聚合及窗口函数使用 `RegisterFunction`。转换由 `RegisterCastFunction` 注册，默认代价 -1 表示只允许显式转换。允许隐式转换时必须明确方向和代价。现有共同类型规则不足时使用 `RegisterCombineTypesRule`，由 DuckDB 统一处理类型合并。上游参照 `src/main/extension/extension_loader.cpp`、`extension/json/json_extension.cpp`、`extension/json/json_functions.cpp` 和 `test/sql/json/test_json_cast.test`。
+
+注册归单机引擎初始化，master 分析与规划、worker 执行和恢复使用同一份受控实现。必须在冻结绑定环境前完成注册，并能识别和拒绝版本或实现不一致。现有表达式快照不能单独证明未来扩展的实现身份。接入新的公共类型还须分别完成 PG、Catalog、Shuffle 及存储边界的表示验证。这里规定后续接入方式，当前未开放外部扩展加载或任意 UDF 注册。
+
 | 路径 | 开放之前需要闭合的条件 |
 |---|---|
 | 安全 SQL 表达式函数 | PG 保有命名空间、注册、绑定、权限和缓存依赖；只有完成分析/ACL 且可证明安全展开的既有表达式树才能交给 adapter。核对参数求值次数、strict NULL、输出 typmod、确定性和递归依赖；不向 Worker 重发函数体 SQL，不把残留任意 FuncExpr 当成已支持 |

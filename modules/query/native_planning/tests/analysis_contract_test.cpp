@@ -10,6 +10,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/parser/expression/cast_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -397,6 +399,30 @@ TEST(NativeAnalysisContract, IntegerHintsDoNotChooseDivisionOrNarrowScalarResult
     EXPECT_EQ(local.fields[2].type.kernel_type, "INTEGER");
     block.distinct = true;
     EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
+}
+
+TEST(NativeAnalysisContract, PgParsedTextCallsMatchTheExecutionAdapters) {
+    const auto text = std::make_shared<const BoundExpression>(
+        BoundExpression{E::TextLiteral, {T::Varchar}, false, 0, 0, {}, " abc "});
+    native_query_detail::NativeExpressionScope pg(NativeQueryDialect::Postgres174V1);
+    native_query_detail::NativeExpressionScope ordinary;
+    BoundExpression call{E::Scalar, {T::Varchar}, true};
+    call.children = {text};
+    for (const std::string name : {"btrim", "ltrim", "rtrim"}) {
+        SCOPED_TRACE(name);
+        call.name = name;
+        const auto value = std::make_shared<const BoundExpression>(call);
+        auto parsed = pg.parse(value);
+        const auto &args = parsed->Cast<d::FunctionExpression>().GetArguments();
+        ASSERT_EQ(args.size(), 2u);
+        EXPECT_EQ(args[1].GetExpression().ToString(), "' '");
+        EXPECT_EQ(ordinary.parse(value)->Cast<d::FunctionExpression>().GetArguments().size(), 1u);
+    }
+    call.name = "length";
+    call.type = {T::Integer};
+    const auto length = pg.parse(std::make_shared<const BoundExpression>(call));
+    const auto &kernel = length->Cast<d::CastExpression>().Child().Cast<d::FunctionExpression>();
+    EXPECT_TRUE(kernel.FunctionName() == "char_length");
 }
 
 TEST(NativeAnalysisContract, PgAdapterDefaultsAndTemporalFieldsUseNativeTypes) {

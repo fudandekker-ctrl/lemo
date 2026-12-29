@@ -15,8 +15,6 @@ namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 using namespace binding_detail;
-using P = ScalarParameter;
-using R = ScalarResult;
 std::string default_collation(d::Connection &connection){
     std::string result;connection.context->RunFunctionInTransaction([&]{result=d::Settings::Get<d::DefaultCollationSetting>(*connection.context);});return result;
 }
@@ -26,12 +24,11 @@ constexpr udf::LogicalUdf<c::StringPredicateKind> predicate_logical[] = {
     {c::StringPredicateKind::EndsWith, "ENDS_WITH", 2, 2},
 };
 using Kind = c::StringPredicateKind;
-constexpr ScalarSignature predicate_signature{{P::PlainText, P::PlainText}, R::PlainBoolean};
 constexpr udf::PhysicalUdf<Kind, FixedScalar> predicate_physical[] = {
-    {Kind::Contains, {"contains", {d::ContainsFun::GetFunctions, predicate_signature, strict_infallible}}},
+    {Kind::Contains, {"contains", {d::ContainsFun::GetFunctions, strict_infallible}}},
     {Kind::StartsWith, {"starts_with", {single_function_family<d::StartsWithOperatorFun::GetFunction>,
-        predicate_signature, strict_infallible}}},
-    {Kind::EndsWith, {"ends_with", {single_function_family<d::SuffixFun::GetFunction>, predicate_signature, strict_infallible}}},
+        strict_infallible}}},
+    {Kind::EndsWith, {"ends_with", {single_function_family<d::SuffixFun::GetFunction>, strict_infallible}}},
 };
 static_assert(udf::complete(predicate_logical, predicate_physical));
 

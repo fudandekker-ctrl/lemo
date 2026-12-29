@@ -15,8 +15,6 @@ namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 using namespace binding_detail;
-using P = ScalarParameter;
-using R = ScalarResult;
 std::string default_collation(d::Connection &connection){
     std::string result;connection.context->RunFunctionInTransaction([&]{result=d::Settings::Get<d::DefaultCollationSetting>(*connection.context);});return result;
 }
@@ -28,20 +26,20 @@ constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
     {c::StringUnaryKind::Chr, "CHR", 1, 1},
 };
 using Kind = c::StringUnaryKind;
-constexpr FixedScalar octets{"octet_length", {d::OctetLengthFun::GetFunctions, blob_length_signature, strict_infallible}};
+constexpr FixedScalar octets{"octet_length", {d::OctetLengthFun::GetFunctions, strict_infallible}};
 constexpr udf::PhysicalUdf<Kind, FixedScalar> string_physical[] = {
-    {Kind::Length, {"length", {d::LengthFun::GetFunctions, text_length_signature, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {text_length_name(TextLengthPolicy::Length), {d::LengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::Length; })}},
-    {Kind::Length, {"char_length", {d::LengthFun::GetFunctions, text_length_signature, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {text_length_name(TextLengthPolicy::CharLength), {d::LengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::CharLength; })}},
     {Kind::Length, octets, {udf::Domain::Binary}},
     {Kind::OctetLength, octets},
-    {Kind::OctetLength, {"strlen", {single_function_family<d::StrlenFun::GetFunction>, text_length_signature, strict_infallible}},
+    {Kind::OctetLength, {"strlen", {single_function_family<d::StrlenFun::GetFunction>, strict_infallible}},
         {udf::Domain::Text}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, text_length_signature, strict_infallible}}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, blob_length_signature, strict_infallible}}, {udf::Domain::Binary}},
-    {Kind::Ascii, {"ascii", {single_function_family<d::ASCIIFun::GetFunction>, ascii_signature, strict_infallible}}},
-    {Kind::Chr, {"chr", {single_function_family<d::ChrFun::GetFunction>, {{P::PlainInteger}, R::PlainText}, strict_fallible}}},
+    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, strict_infallible}}},
+    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Binary}},
+    {Kind::Ascii, {"ascii", {single_function_family<d::ASCIIFun::GetFunction>, strict_infallible}}},
+    {Kind::Chr, {"chr", {single_function_family<d::ChrFun::GetFunction>, strict_fallible}}},
 };
 static_assert(udf::complete(string_logical, string_physical));
 
