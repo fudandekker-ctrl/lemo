@@ -832,6 +832,107 @@ TEST_F(FragmentRead, EqualSourceNamesDoNotCreateASharedDefinition) {
     EXPECT_NE(inputs.at(0).producer->stage_id, inputs.at(1).producer->stage_id);
     expect_result(plan, "SELECT * FROM (VALUES (1,5),(1,5),(1,7),(1,7)) t(k,v)");
 }
+
+// Same materialized definition, two blocking consumers. Both predicates
+// include v=5, so equal output rows must survive the final UNION ALL.
+NativeQuery grouped_union_query(const TableDefinition &table, bool different_keys = false) {
+    auto query = shared_union(table);
+    const auto &columns = query.native_blocks.front().output_schema;
+    const LogicalType count{LogicalTypeId::BigInt};
+    const LogicalSchema result{{1, "k", {}, true}, {2, "n", count, false}};
+    for (size_t index : {1u, 2u}) {
+        auto &branch = query.native_blocks[index];
+        const auto value = bind_column(1, "s", columns, "v");
+        const auto key = bind_column(1, "s", columns, different_keys && index == 2 ? "v" : "k");
+        branch.filter = comparison_expression(index == 1 ? "<=" : ">=", value, integer_expression(5));
+        branch.aggregation = true;
+        branch.groups = {key};
+        branch.aggregates = {{"count_star", count, {}}};
+        branch.projections = {{"k", key}, {"n", test::aggregate_reference(count, 1, false)}};
+        branch.output_schema = result;
+    }
+    query.native_blocks.back().output_schema = result;
+    return query;
+}
+
+const std::string grouped_bag = "SELECT * FROM (VALUES (1,2),(2,2),(NULL,1),(1,2),(2,3),(NULL,1)) t(k,n)";
+
+TEST_F(FragmentRead, IndependentGroupsShareOneHashWriterAndUnionMatchingPartitions) {
+    const TableDefinition table({input("a", "(1,5),(1,2),(2,7),(NULL,4),(3,NULL)"),
+        input("b", "(1,8),(2,5),(2,5),(NULL,6)")}, schema);
+    const auto plan = compile(grouped_union_query(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 4u);
+    ASSERT_EQ(plan.result_stage, 3u);
+    const auto &writer = plan.stages[0];
+    ASSERT_EQ(writer.tasks.size(), 2u);
+    ASSERT_EQ(writer.exchanges.size(), 1u);
+    const auto &exchange = writer.exchanges.front();
+    EXPECT_EQ(exchange.kind, ExchangeKind::Hash);
+    EXPECT_EQ(exchange.buckets, 4u);
+    for (uint32_t stage : {1u, 2u}) {
+        const auto &branch = plan.stages[stage];
+        ASSERT_EQ(branch.id, stage);
+        EXPECT_TRUE(branch.exchanges.empty());
+        ASSERT_EQ(branch.native_fragment.value().partitioning.scope, NativePartitionScope::HashAggregate);
+        ASSERT_EQ(branch.tasks.size(), 4u);
+        for (const auto &task : branch.tasks) {
+            ASSERT_EQ(task.input_ports.size(), 1u);
+            EXPECT_EQ(task.input_ports[0].exchange, exchange.id);
+            ASSERT_EQ(task.inputs.size(), 1u);
+            const auto &source = task.inputs[0];
+            ASSERT_TRUE(source.producer && source.shuffle);
+            EXPECT_EQ(source.producer->stage_id, writer.id);
+            EXPECT_EQ(source.producer->partition, task.id);
+            EXPECT_EQ(source.shuffle->map_begin, 0u);
+            EXPECT_EQ(source.shuffle->map_end, 2u);
+            EXPECT_EQ(source.shuffle->bucket_end, task.id + 1);
+        }
+    }
+    const auto &result = plan.stages.back();
+    ASSERT_EQ(result.native_fragment.value().partitioning.scope, NativePartitionScope::UnionLocal);
+    ASSERT_EQ(result.tasks.size(), 4u);
+    for (const auto &task : result.tasks) {
+        ASSERT_EQ(task.input_ports.size(), 2u);
+        std::set<uint32_t> parents;
+        for (const auto &port : task.input_ports) {
+            EXPECT_EQ(port.kind, PartitionReadKind::Narrow);
+            ASSERT_EQ(port.inputs.size(), 1u);
+            const auto &ref = task.inputs.at(port.inputs.front()).producer.value();
+            EXPECT_EQ(ref.task_id, task.id);
+            EXPECT_EQ(ref.partition, 0u);
+            parents.insert(ref.stage_id);
+        }
+        EXPECT_EQ(parents, (std::set<uint32_t>{1, 2}));
+    }
+    auto incomplete = plan;
+    --incomplete.stages[2].tasks[0].inputs[0].shuffle->map_end;
+    EXPECT_THROW(validate_plan(incomplete), std::exception);
+    auto crossed = plan;
+    std::swap(crossed.stages[3].tasks[0].inputs[1], crossed.stages[3].tasks[1].inputs[1]);
+    EXPECT_THROW(validate_plan(crossed), std::exception);
+    expect_result(plan, grouped_bag);
+}
+
+TEST_F(FragmentRead, CompleteGroupedUnionKeepsTheSharedOwnerLocal) {
+    const TableDefinition table({input("all", "(1,5),(1,2),(2,7),(NULL,4),(3,NULL),(1,8),(2,5),(2,5),(NULL,6)")},
+        schema);
+    const auto plan = compile(grouped_union_query(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 1u);
+    EXPECT_TRUE(plan.stages.front().exchanges.empty());
+    expect_result(plan, grouped_bag);
+}
+
+TEST_F(FragmentRead, IndependentGroupsCannotShareDifferentHashKeys) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    const auto query = grouped_union_query(table, true);
+    validate_native_query(query);
+    try {
+        compile(query, {{"events", table}});
+        FAIL() << "accepted one Hash output for unrelated grouping columns";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_NE(std::string(error.what()).find("compatible hash keys"), std::string::npos);
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {

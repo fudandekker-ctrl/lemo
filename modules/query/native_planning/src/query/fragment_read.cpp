@@ -57,10 +57,12 @@ void check_shared_read(const NativeQuery &query) {
         !root.is_cte_definition() && root.order.empty() && !root.has_slice &&
         ((root.left == 2 && root.right == 3) || (root.left == 3 && root.right == 2)),
         "expected two shared UNION ALL branches");
+    const bool grouped = blocks.at(root.left - 1).aggregation;
     for (auto id : {root.left, root.right}) {
         const auto &branch = blocks.at(id - 1);
         check_block(branch);
-        require(branch.inputs.size() == 1 && !branch.aggregation, "expected row-local shared reader");
+        require(branch.inputs.size() == 1 && branch.aggregation == grouped && (!grouped || !branch.groups.empty()),
+            "expected two row-local readers or two grouped readers");
         check_reference(branch.inputs.front());
     }
 }
@@ -315,23 +317,89 @@ PlanStage local_union(PlanStage producer, NativeTaskFragment consumer) {
     return producer;
 }
 
-void append_group(ExecutionPlan &plan, NativeTaskFragment fragment, uint32_t buckets) {
-    auto &join = plan.stages.back();
+// Multiple grouped consumers may independently read the same full Hash
+// domain. A later consumer cannot change a writer's existing routing.
+PlanStage grouped_reader(PlanStage &producer, NativeTaskFragment fragment, uint32_t buckets) {
     PlanStage group;
-    group.id = join.id + 1;
     group.native_fragment = std::move(fragment);
-    const auto &source = group.native_fragment->sources.front();
     const auto &contract = group.native_fragment->partitioning;
-    require(contract.scope == NativePartitionScope::HashAggregate, "missing downstream grouping proof");
-    hash_output(join, contract, source.port, buckets);
+    require(contract.scope == NativePartitionScope::HashAggregate && group.native_fragment->sources.size() == 1,
+        "missing downstream grouping proof");
+    const auto port = group.native_fragment->sources.front().port;
+    if (producer.exchanges.empty()) {
+        hash_output(producer, contract, port, buckets);
+    } else {
+        const auto &edge = producer.exchanges.front();
+        require(producer.exchanges.size() == 1 && edge.kind == ExchangeKind::Hash && edge.buckets == buckets &&
+            edge.key_fields == hash_keys(contract, port), "shared grouped readers need compatible hash keys");
+    }
     for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
         PlanTask task;
         task.id = bucket;
         task.output_ports.emplace_back();
-        read_bucket(task, join, source.port, PartitionReadKind::Shuffle, bucket);
+        read_bucket(task, producer, port, PartitionReadKind::Shuffle, bucket);
         group.tasks.push_back(std::move(task));
     }
-    plan.stages.push_back(std::move(group));
+    return group;
+}
+
+ExecutionPlan finish_plan(ExecutionPlan plan, PlanStage result) {
+    result.id = static_cast<uint32_t>(plan.stages.size());
+    plan.stages.push_back(std::move(result));
+    plan.result_stage = plan.stages.back().id;
+    plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
+    for (auto &stage : plan.stages)
+        stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
+    validate_plan(plan);
+    return plan;
+}
+
+// Keep the original UNION ALL and both aggregate subtrees. The CTE reads
+// were rebound in depth-first order, so each unary branch owns one proxy.
+PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, ExecutionPlan &plan,
+        PlanStage producer, const std::vector<NativeTaskSource> &sources, StorageSchema output, uint32_t buckets) {
+    using K = d::LogicalOperatorType;
+    auto *node = read.logical.root.get();
+    while (node->type == K::LOGICAL_PROJECTION && node->children.size() == 1) node = node->children.front().get();
+    require(node->type == K::LOGICAL_UNION && node->Cast<d::LogicalSetOperation>().setop_all &&
+        node->children.size() == 2 && sources.size() == 2, "expected two optimized UNION ALL branches");
+    const auto fixed_port = producer.native_fragment->sources.front().port;
+    auto used = sources;
+    std::vector<NativeTaskSource> inputs;
+    plan.stages.push_back(std::move(producer));
+    d::ColumnBindingReplacer replacer;
+    for (size_t i = 0; i < node->children.size(); ++i) {
+        auto &child = node->children[i];
+        require(native_query_detail::grouping_cte_scope_detail::business_producer(*child, {}),
+            "grouped branch cannot be materialized independently");
+        NativeTaskSource source{free_port(used, fixed_port), "group_result", native_intermediate_schema(child->types)};
+        used.push_back(source);
+        auto branch = producer_plan(replace_input(connection, read, child, source, replacer),
+            source.schema, read.logical.binding_environment);
+        auto fragment = encode_template(connection, branch, {sources[i]}, source.schema);
+        auto group = grouped_reader(plan.stages.front(), std::move(fragment), buckets);
+        group.id = static_cast<uint32_t>(plan.stages.size());
+        plan.stages.push_back(std::move(group));
+        inputs.push_back(std::move(source));
+    }
+    replacer.VisitOperator(*read.logical.root);
+    read.logical.root->ResolveOperatorTypes();
+    PlanStage result;
+    result.native_fragment = encode_template(connection, read.logical, inputs, std::move(output));
+    require(result.native_fragment->partitioning.scope == NativePartitionScope::UnionLocal,
+        "missing partition-local UNION ALL proof");
+    for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
+        PlanTask task;
+        task.id = bucket;
+        for (uint32_t i = 0; i < inputs.size(); ++i) {
+            const auto &parent = plan.stages.at(i + 1);
+            task.inputs.push_back({{}, ProducerPartition{parent.id, bucket, 0, 0}});
+            task.input_ports.push_back({inputs[i].port, {i}, PartitionReadKind::Narrow, 0});
+        }
+        task.output_ports.emplace_back();
+        result.tasks.push_back(std::move(task));
+    }
+    return result;
 }
 } // namespace
 
@@ -377,6 +445,11 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     const bool distributed_join = sources.size() == 2 && (!shared || shared_join) &&
         (!complete || strategy != JoinStrategy::Auto);
     auto *boundary = distributed_join ? group_boundary(*read.logical.root, broadcast.has_value()) : nullptr;
+    if (shared && !shared_join && query.native_blocks.at(query.native_blocks.back().left - 1).aggregation) {
+        result = grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
+            shuffle_buckets);
+        return finish_plan(std::move(plan), std::move(result));
+    }
     if (boundary) {
         const NativeTaskSource source{free_port(sources, reserved), "join_result",
             native_intermediate_schema(boundary->children.front()->types)};
@@ -427,15 +500,12 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
             result.tasks.push_back(std::move(task));
         }
     }
-    result.id = static_cast<uint32_t>(plan.stages.size());
-    plan.stages.push_back(std::move(result));
-    if (group) append_group(plan, std::move(*group), shuffle_buckets);
-    plan.result_stage = plan.stages.back().id;
-    plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
-    for (auto &stage : plan.stages)
-        stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
-    validate_plan(plan);
-    return plan;
+    if (group) {
+        result.id = static_cast<uint32_t>(plan.stages.size());
+        plan.stages.push_back(std::move(result));
+        result = grouped_reader(plan.stages.back(), std::move(*group), shuffle_buckets);
+    }
+    return finish_plan(std::move(plan), std::move(result));
 }
 
 } // namespace lemo
