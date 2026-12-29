@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**固定来源读查询可以直接从 DuckDB 片段和端口生成现有 ExecutionPlan。** 对两表等值内连接后的普通分组，分支编译器现在能从优化后的 LP [判断是否需要分组交换](#optimized-group)。分布式层决定哪些行必须到达同一个任务，DuckDB 在每个任务里完成计算。
+**已覆盖的固定来源读查询可以从 DuckDB 片段和端口直接生成 ExecutionPlan。** [表示取舍](#exec-07)建议用这份计划承载展开后的分布式 PP，保留分区依赖和执行快照。[迁移建议](#fragment-read-migration)先对照两条编译路径的输入输出，再处理生产 Job 对真实 RDD 的依赖。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -247,21 +247,83 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 <a id="exec-07"></a>
 ### EXEC-07 · 决定哪些表示可以收敛
 
-建议在上述范围内继续沿用片段和端口，保留执行计划交接。对照 [EXEC-01](#exec-01)，可作出以下取舍。
+**固定来源读查询建议只维护两种规划视角。** DuckDB LP 描述关系计算，分布式 PP 描述片段如何协作。对已经选定的方案，直接用现有 `ExecutionPlan`（EP）承载展开后的分布式 PP。保留分区依赖的语义，暂不为分支补建通用 RDD 图。生产链仍需解决 Job 来源、结果交付和自适应规划的依赖。
 
-| 信息 | 初步取舍 | 依据 |
+以下是对 `b76764fff` 的源码判断与迁移建议。运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)与[在线修订](#exec-06)仍待运行。
+
+#### EXEC-07-01 · 追踪同一份信息
+
+```text
+生产读路径  已授权的固定输入 + NativeQuery
+              → Catalyst LP → SparkPlan 与必要准备 → SQLPlanningRDD
+              → EP + Job 来源、结果动作等执行上下文
+
+分支实验    已授权的固定输入 + NativeQuery
+              → DuckDB LP → 切分并直接填充 EP
+                               ├─ Stage 模板、端口、Exchange
+                               └─ Task 输入范围、读取组和结果归属
+
+共同执行    查询绑定的 EP 快照 → 绑定本次 Attempt 和已选输入
+              → Worker 恢复计算片段 → DuckDB 生成本地 PP 并执行
+```
+
+[生产编译入口](../../modules/query/integration/src/query_preparation.cpp)在授权与固定来源后调用 `compile_with_recipe`。[QueryExecution](../../modules/query/execution/src/query_execution.cpp)分别生成优化 LP、物理候选和准备后的计划。[读规划](../../modules/query/integration/src/native_read_planning.cpp)从普通、已固定或自适应选择的方案生成 SQLPlanningRDD。[NativeRDDGraphCompiler::lower](../../modules/query/integration/src/native_rdd_execution.cpp)核验实际 SQLExecutionRDD，分析依赖、描述计算并组装执行定义。这里的生产 RDD 具有会话和执行来源，不能仅凭[分区图结构](../../modules/query/plan/include/lemo/plan/rdd.hpp)中有相似字段就判断可删除。
+
+[分支入口](../../modules/query/native_planning/src/query/fragment_read.cpp)的 `check_read` 仍用 NativeQuery 限定可处理的形态。`optimize` 在绑定环境内调用 DuckDB Planner，`group_boundary` 等函数检查优化后的 LP，`encode_template` 校验并[序列化片段](../../modules/query/native_fragment/src/fragment_serialization.cpp)。`finish_plan` 推导读取组并校验 EP。这条路径尚未提供适用于任意 LP 子树的切分算法。
+
+**本地 PP 的生成时点很重要。** [NativeTaskFragment](../../modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp)保存版本、逻辑计算载荷、端口和分区合同。[Worker](../../modules/cluster/worker/src/fragment_execution.cpp)在 `execute_fragment` 中绑定本次输入，调用 `restore_native_task` 并交给本地执行器。分布式层封装的是一段可独立执行的计算。DuckDB 可以把它组织成多个 Pipeline，Pipeline 数量不决定 Stage 数量。
+
+#### EXEC-07-02 · 分布式 PP 必须留下什么
+
+沿用[片段合同](../design/physical-plan.md#fragment-dag)和[任务映射](../design/planning/compilation.md#fragment-task-mapping)。下表把每项事实落到现有对象，避免为同一决定再建一份可独立修改的图。
+
+| 事实 | 分支的承载位置与使用时点 | 缺失时的反例 |
 |---|---|---|
-| 局部表达式、过滤、连接与聚合算法 | 片段已有 | 原生模板可恢复，分支路径没有为每个算子再建 SparkPlan 或 RDD |
-| 输入出现、固定范围、字段身份、键和桶覆盖 | 端口和任务已有，须保留校验 | 同桶数换错键与少读一个 map 都会破坏正确性 |
-| 任务依赖、结果归属、计划快照 | 保留 ExecutionPlan | 现有校验器、派发和修订直接消费这份定义。未验证删除 EP 的替代方案 |
-| 选中输出、重算与取消 | 保留运行时权威 | 两个探测者共用一个生产输出，丢失后由原调度器恢复 |
-| 物化 CTE 的两个引用 | 保留生产者身份和独立读口 | [同键自连接与分区内 UNION ALL](#shared-cte) 都可复用既有片段和端口，无需另建 RDD |
-| 两个分组 Stage 复用同一输出 | 沿用独立读口和各自任务映射，待运行 | [跨 Stage 共享](#shared-stages)只写一次 Hash，两支独立读取，汇合按任务编号配对 |
-| 未启动读取的调整 | 暂保留读取组、区间和运行时计划快照 | [在线修订](#exec-06)沿用现有调度入口，需用实际派发核对两侧覆盖、窄依赖回退和重试时的快照切换 |
-| 通用子树切分、任意多消费者、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
+| 计算与列身份 | 片段模板保存计算，端口绑定列位置、类型和字段身份。绑定环境和构建版本随模板校验 | 同名投影可以出现两次，按名称合并会丢列 |
+| 每个输入引用与固定范围 | `PlanTask.inputs` 和 `input_ports` 记录来源、范围、类型化空输入或上游引用。共享写出仍有独立读口 | 按文件名去重会丢失重复输入，按生产者去重会吃掉自连接的一侧 |
+| 分布要求及已选布局 | 切分时从 LP 推导要求，`PlanStage` 的模板、输出端口和 `PlanExchange` 固定布局，校验键和消费方式 | 相同桶数不能证明不同键共置，广播也不能证明探测侧已按键分区 |
+| 分区依赖和可变读取区间 | 任务记录父任务或 map 范围、桶区间。`shuffle_reads` 关联必须对齐的读口及任务，修订时生成新快照 | 少读一个 map 会漏组。只缩减同号汇合的一支会错配父任务 |
+| 结果归属与版本 | [EP 及快照](../../modules/query/plan/include/lemo/plan/plan.hpp)保存结果 Stage、端口、拓扑、查询身份和定义摘要 | 迟到的候选若只核对 Stage 编号，可能套用到其他版本 |
+| 正在运行的事实 | [DAG](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)管理轮次，[输出跟踪器](../../modules/query/runtime/master/src/query/output_tracker.cpp)管理选中 Attempt 和失效。派发时绑定 Worker 和当前输入 | 丢失后要替换某个 map 的选择，不能改写已借出的读取视图 |
 
-连接后分组和双读口共享均未扩展 LP。[恢复设计](#shared-recovery)仍由既有运行时管理选择、取消和释放。跨 Stage 共享的切分与失效用例已写，待统一核对重派时的输入身份与最终行袋。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
+以[按客户连接后按地区求和](#optimized-group)为例，双侧按客户 Hash 只保证同一客户的记录相遇。若客户分散在不同桶，同一地区仍可能跨任务。规划器须在 Join 和地区聚合之间再按地区交换。若改按已证明等价的客户键分组，聚合可以留在 Join 片段。两种情况下，下游都只需知道端口与分区映射，调度器无需解释 Join 或聚合表达式。
 
-## 如何更新
+#### EXEC-07-03 · 哪些对象可以省，哪些职责要保留
 
-按[统一事项流程](../README.md#issue-recording-workflow)沿原编号更新看板及 JSON。每次交接写明目标分支包含的提交、实际验证入口、报告标识、未覆盖范围和下一步。遇到阻塞时补充可复现反例、影响及最小替代。设计变更回到对应设计正文，只有任务范围或证据变化才更新本页。
+| 对象 | 建议与适用范围 | 代价或尚缺的证明 |
+|---|---|---|
+| NativeQuery 与 Catalyst LP | 保留前端绑定、权限、方言和固定来源交接。分支覆盖的计算由 DuckDB LP 表达，可省去对应的 Catalyst 计算树 | 尚未证明复杂作用域、重复求值、关联子查询、窗口和全局顺序等价。不能据此删除生产分析器 |
+| 分布式 PP 与逐算子 SparkPlan | 保留切分、分布证明、必要准备和全局选择。分支可省去逐算子镜像 | 直接生成 EP 适合少量确定方案。多表比较若需反复展开全部任务，先在 LP 上比较移动代价和所需属性，再展开胜出的方案。尚无性能数据 |
+| RDD | 固定读可把父分区映射直接落在任务上，省去独立计算谱系。保留读口、分区覆盖和可重算的固定定义 | 生产 Job 仍读取真实 RDD 来源。多消费者、任意分区变换、缓存和准备作业尚无通用替代证据 |
+| EP 和执行快照 | 保留 EP 作为已选分布式 PP 的具体形式。快照为校验、派发、修订提供共同版本 | EP 已展开到任务，规模随分片和读口增长。若后续测得展开成本过高，优先检查既有区间表示和模板复用 |
+| Job、Stage、Task、Shuffle | 保留执行、选择、重试、发布和释放职责。计算模板只读 | 直接用裸 EP 做实验绕过了部分生产上下文，不能据此省掉生命周期和发布约束 |
+
+全局决策放在能看到所需信息的时点。优化后的 LP 用于证明共置与换键，选定交换前比较移动和复制成本。若多表顺序需要更早介入 DuckDB 优化，先记录具体反例。统计未知时只选能证明正确的方案。已物化后按[现有 AQE 合同](../design/planning/adaptive.md)修订尚未尝试的读取，关闭优化仍须校验覆盖和输入完整性。
+
+<a id="fragment-read-migration"></a>
+#### EXEC-07-04 · 生产读取迁移建议
+
+**当前保留生产默认入口。** 直接把裸 EP 包成 `CompiledQuery` 可以构造一个请求，但不足以证明生产读取等价。接入前有三处必须逐项核对。
+
+| 交接点 | 生产路径正在消费什么 | 直接代换的缺口 |
+|---|---|---|
+| [ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) → [读取编译结果](../../modules/query/integration/include/lemo/cli/native_read_result.hpp) | 固定来源、主体权限、会话策略、公开列与存储槽位、读取租约、失败清理及发布回调 | 分支入口假定调用者已固定并持有来源，EP 输出 Schema 无法单独证明公开列的顺序、别名和重复位置，也不持有租约 |
+| [Job 捕获](../../modules/query/integration/src/native_job_compilation.cpp) → [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp) | `capture_native_job_compilation` 要求实际 SQLExecutionRDD、资源配置和依赖。[Stage 来源](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp)保留调用位置、确定性、RDD 信息和指标注册 | [来源 Stage 与执行 Stage](../../modules/query/api/execution/include/lemo/query/native_job.hpp) 可以多对一。不能拿 EP 编号伪造 RDD、Shuffle 身份或来源指标 |
+| [CompiledQuery::bind_execution](../../modules/query/api/execution/include/lemo/query/compiled_query.hpp) → [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) | 服务附加生命周期，绑定快照及相关上下文，按结果工厂创建动作或直接交给 Coordinator。来源 AQE 选定计划后，原生规则不再重复选择 | 裸 EP 试验覆盖直接派发，未证明生产结果动作、准备作业、缓存代际和来源 AQE 可省。缺少必需上下文时不能靠清空工厂或打开另一套规则绕过 |
+
+建议按以下顺序推进。每一步都能独立停止，后续生产改动需另行决定。
+
+1. **先在测试内对照编译。** 从[生产规划夹具](../../modules/query/integration/tests/native_read_planning_test.cpp)取同一份只读 NativeQuery、固定目录和方言。第一项限定单表过滤与重复投影，覆盖多分片、NULL、重复行、类型化空输入和过期 Schema。比较公开列到存储槽的逐位置映射、类型与可空性、来源出现次数和范围。两条路径可使用不同内部 ID 和任务数。分支缺少的元数据明确记为缺口，不从生产结果复制填充。此步无需切换入口或执行两次生产查询。
+2. **再比较独立执行结果。** 复用[片段执行夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)，对固定文件分别执行两份受检计划，与已知期望做双向行袋比较。普通分组、双侧 Hash 和共享读取分批加入。先核对 [EXEC-05](#exec-05) 与 [EXEC-06](#exec-06) 的失效、重派和关闭优化时的合法路径。未满足这些条件时继续保留实验入口。
+3. **单独决定 Job 来源如何交接。** 如需脱离实际 RDD，先列清[原生 Job 用例](../../modules/query/runtime/master/tests/native_job_test.cpp)中哪些观察者依赖真实来源，哪些只消费执行域。评估在现有 integration 与 scheduler 边界提供可验证的片段来源，核对父子关系、资源配置、指标、取消和发布回执。该选择会影响核心合同，须先讨论。若无法满足，生产继续保留原链。避免同时生成两份生产计划仅为补齐来源。
+4. **最后才考虑有限接入。** 在已有授权和固定输入之后、启动任何准备作业或结果动作之前确定唯一执行路径。未覆盖的合法形态留在生产链。权限、来源、绑定、覆盖校验失败或取消直接结束，不能捕获任意异常后换路径重跑。派发后的恢复归原调度器。回退只影响后续新查询，已运行查询沿用原定义直到释放。
+
+**首个对照样例。** 沿用 `ProjectionPreservesRepeatedColumnsAndRows` 的 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。第一步在 `native_read_planning` 夹具里用两个固定文件描述，核对两次对 `v` 的引用在结果中各有位置，且两份计划都覆盖两个文件。再分别检查类型化空源和过期字段 ID。第二步才准备实际数据，分片一含 `(NULL,2),(1,3)`，分片二含 `(1,3),(2,0),(3,NULL)`。期望一行 `(NULL,2,2)` 和两行 `(1,3,3)`。只比较总行数无法发现列错位或错误去重。
+
+下一项最小交付为第 1 步的单表对照用例。生产入口、公共协议、表写入、默认开关和旧链删除均不在该交付内。待统一验证时沿用 [EXEC-06 的选择](#exec-06)，新增对照后再纳入 `native_read_planning`。涉及 Job 来源的未来改动还须单独覆盖 `native_job` 和受影响的准备与发布路径。
+
+#### 源码对照与限制
+
+对照本仓库[固定的 DuckDB v2.0.0](../../scripts/bootstrap_duckdb.py) 源码包，`src/planner/planner.cpp`、`src/main/client_context.cpp` 和 `src/execution/physical_plan_generator.cpp` 分开执行逻辑优化与物理生成。`test/api/test_plan_serialization.cpp` 经逻辑计划复制后重新优化，只能作为本地序列化参照。跨实例恢复依赖本项目的环境、来源及端口校验。
+
+Spark 4.0.1 的 [QueryExecution.toRdd](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L233-L246) 和 [Dependency](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/Dependency.scala#L36-L80) 区分执行入口、窄依赖的父分区和 Shuffle 依赖。[EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L51-L120) 与 [PlannerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala#L313-L388) 分别核对输入要求和多侧兼容性。分支保留这些判定，固定范围由端口和任务直接描述。[DAGSchedulerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2321-L2353) 还覆盖混合依赖下的本地性，本轮未证明分支与其放置策略等价。
