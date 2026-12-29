@@ -121,7 +121,7 @@ void hash_output(PlanStage &stage, const NativePartitionContract &contract, uint
         if (key.port == port) keys.push_back(key.field);
     require(!keys.empty(), "missing hash key for source");
     stage.exchanges.emplace_back(stage.id + 1, 0, ExchangeKind::Hash, buckets, 0, keys);
-    for (auto &task : stage.tasks) task.output_ports.front() = {0, OutputLayout::Hash, buckets, 0, keys};
+    for (auto &task : stage.tasks) task.output_ports.front() = {0, OutputLayout::Hash, buckets, 0, 0, keys};
 }
 
 // One input slot describes a full mapper interval, including empty blocks.

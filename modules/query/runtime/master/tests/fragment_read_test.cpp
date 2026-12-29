@@ -4,7 +4,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
-#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/master/materialization.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/protocol/remote_task.hpp"
@@ -328,8 +328,7 @@ Materialization selected(const ExecutionPlanSnapshot &base, uint32_t stage) {
 TEST_F(FragmentRead, CoalescedJoinAlignsCompleteIntervalsAndRejectsStaleEvidence) {
     const auto tables = join_inputs();
     const auto plan = compile(joined(tables), tables);
-    AdaptivePlanState state(plan, "join-read");
-    const auto base = state.validated_plan().snapshot();
+    const auto base = make_plan_snapshot(plan, "join-read");
     const auto left = selected(*base, 0);
     auto right = selected(*base, 1);
     const auto revise = [&](const std::vector<uint32_t> &boundaries) {
@@ -345,7 +344,7 @@ TEST_F(FragmentRead, CoalescedJoinAlignsCompleteIntervalsAndRejectsStaleEvidence
     EXPECT_THROW(revise({0, 2, 3}), std::exception);
     right.statistics.plan_sha256 = std::string(64, '0');
     EXPECT_THROW(revise({0, 2, 4}), std::exception);
-    EXPECT_EQ(state.validated_plan().snapshot()->plan().stages.back().tasks.size(), 4U);
+    EXPECT_EQ(base->plan().stages.back().tasks.size(), 4U);
     expect_result(revised, matches);
 }
 } // namespace
