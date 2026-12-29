@@ -645,7 +645,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-join-keys)
     set_tests_properties(pg_native_query_join_keys_boundaries PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_join_keys_protocol --subcases
-      date_expression_keys ordered_computed_keys prepared_generic_keys prepared_custom_keys
+      date_expression_keys mixed_decimal_keys ordered_computed_keys prepared_generic_keys prepared_custom_keys
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-join-keys)
     set_tests_properties(pg_native_query_join_keys_protocol PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_join_trees --subcases

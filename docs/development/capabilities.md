@@ -121,7 +121,7 @@ Catalog 表列与查询结果共用一套[逻辑类型](../../modules/foundation
 
 | 操作 | 当前范围 | 使用限制 |
 |---|---|---|
-| Parquet 来源 | [19 种类型的文件用例](../../modules/storage/formats/tests/parquet_contract_test.cpp)检查带类型的 NULL 列、字段类型和空值计数 | 这组用例未逐类型覆盖非空极值往返。无符号整数需要相应文件标注。DECIMAL 精度超过 38 拒绝，毫秒可精确扩为微秒，旧 INT96 和纳秒时间不作为公共时间类型接入 |
+| Parquet 来源 | [19 种类型的文件用例](../../modules/storage/formats/tests/parquet_contract_test.cpp)检查带类型的 NULL、字段类型、空值计数和每种类型两个非空值的往返，覆盖整数上下界、有限浮点极值、DECIMAL(38,9) 正负边界、微秒时间、时区偏移、UTF-8 和二进制值 | 日期及时间戳为代表值，未穷举全部可表示范围。无符号整数需要相应文件标注。DECIMAL 精度超过 38 拒绝，毫秒可精确扩为微秒，旧 INT96 和纳秒时间不作为公共时间类型接入 |
 | 受管 Iceberg 读写 | [带标记的整数](../../modules/catalog/model/include/lemo/catalog/managed_types.hpp)按表中较宽类型存储，读取恢复逻辑域，提交时检查边界证据 | PG 声明 `smallint` 得到普通 INTEGER 列。新建的非分区键 TIME 列和新增可空 TIME 列可存 24 点，见[受管表时间限制](../guides/tables/internal.md#managed-scalar-types) |
 | PG 参数与结果 | [预备语句](../guides/deployment/frontend.md#外部参数)按 PG 可见类型绑定，NULL 与空串、空字节串分别传递 | 无约束 NUMERIC 参数只接收 DECIMAL(38,0) 整值。bytea 业务参数上限 4096 字节，公共文本表达式单值上限 16384 字节。两者都不表示文件列长度上限 |
 | PG 写入 | `INSERT … SELECT` 要求输出与目标的列顺序和类型一致 | 写入已规范化的 INTEGER 列时应把 SMALLINT 输入显式转为 `integer` |

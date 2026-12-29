@@ -58,6 +58,25 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             date_actual, date_expected)
         distributed_explain(date_keys, join_strategy='shuffle')
 
+    def check_mixed_decimal_keys():
+        # Addition produces a derived key. Assignment to two places must
+        # round before comparison with the wider three-place key.
+        body = ("SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l "
+                "JOIN business.native_values r ON "
+                "CAST(CAST(l.amount AS NUMERIC(18,2)) + 0.005 AS NUMERIC(18,2)) = "
+                "CAST(r.amount AS NUMERIC(24,3)) + 0.010")
+        expected = native_expected(body)
+        assert expected and numeric_bag(query(body)) == numeric_bag(expected.elements()), expected
+        distributed_explain(body)
+        # No key comparison is demanded on an empty build. The same cast
+        # must report overflow once the build is populated.
+        probe = ("SELECT l.user_id FROM business.native_values l JOIN business.{} r ON "
+                 "CAST(l.amount AS NUMERIC(2,1)) = CAST(r.amount AS NUMERIC(18,2))")
+        assert query(probe.format('native_empty')) == []
+        errors = query_errors(probe.format('native_values'))
+        assert any('Could not cast value' in e['M'] and 'to DECIMAL(2,1)' in e['M'] for e in errors), errors
+        assert numeric_bag(query(body)) == numeric_bag(expected.elements())
+
     def check_ordered_computed_keys():
         complete_join_ordered='SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l FULL JOIN business.native_values r ON l.user_id<r.user_id ORDER BY COALESCE(l.user_id,r.user_id) NULLS LAST,l.amount NULLS FIRST,r.user_id NULLS FIRST,r.amount NULLS FIRST LIMIT 7 OFFSET 2'
         complete_join_actual=query(complete_join_ordered)
@@ -91,6 +110,7 @@ def run_join_keys(*, distributed_explain, native_expected, native_ordered_expect
             query('SET plan_cache_mode=auto')
 
     checks = {
+        'mixed_decimal_keys': check_mixed_decimal_keys,
         'date_expression_keys': check_date_expression_keys,
         'ordered_computed_keys': check_ordered_computed_keys,
     }

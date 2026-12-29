@@ -241,8 +241,8 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 | 标识/分类/状态 | 已知依据与反证 | 剩余范围、最小下一步与完成条件 |
 |---|---|---|
-| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | [公共类型对照表](../development/capabilities.md#public-scalar-types)已列出 19 种标量的方言名称和受管存储映射，[操作范围](../development/capabilities.md#type-operations)区分已有用例和运行证据 | 继续逐类型核实非空极值文件往返、参数与结果、CAST 源和目标组合、比较与 Hash 分发的一致性、Join、分组、排序和聚合。共用核实归基础能力，Spark 类型及 Parquet 合同关联 TYPE-PUBLIC-EXTENSION，PG 专属合同关联 DIALECT-PG-TYPES。确认缺口另列任务，不先建立新注册框架 |
-| TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | 先核对既有常规Writer、原生COPY、原生存储及复用消费者和证据；对照原承诺判断宽整数、受限STRUCT及合格聚合状态的值/身份无损恢复、同合同路由、Range顺序和错配拒绝是否闭合；具体缺口另列关联修补或补证任务，只覆盖适用AQE、Attempt重试及受支持恢复，不扩大能力声明 |
+| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | [公共类型对照表](../development/capabilities.md#public-scalar-types)已列出 19 种标量的方言名称和受管存储映射，[操作范围](../development/capabilities.md#type-operations)区分已有用例和运行证据 | 19 种类型已有非空边界或代表值的 Parquet 往返验证。继续逐类型核实参数与结果、CAST 源和目标组合、比较与 Hash 分发的一致性、Join、分组、排序和聚合。共用核实归基础能力，Spark 类型及 Parquet 合同关联 TYPE-PUBLIC-EXTENSION，PG 专属合同关联 DIALECT-PG-TYPES。确认缺口另列任务，不先建立新注册框架 |
+| TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | [复合键回归](../../modules/query/native_planning/tests/batch_execution_test.cpp)对常规 Writer、原生 COPY 和原生存储逐桶核对 DuckDB Hash 和行内容，限于含 NULL 的 DECIMAL(38,9)、VARCHAR、UBIGINT 组合。复用消费者仍需核对。对照原承诺判断宽整数、受限STRUCT及合格聚合状态的值/身份无损恢复、同合同路由、Range顺序和错配拒绝是否闭合；具体缺口另列关联修补或补证任务，只覆盖适用AQE、Attempt重试及受支持恢复，不扩大能力声明 |
 | TYPE-PUBLIC-EXTENSION / 未实现目标 / 目标与原则明确、具体范围待核 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 原编号保留，按Spark方言目标核实类型映射、Parquet精度和类型身份，保留公共类型扩展选型及INTERVAL候选但不预定首包；具体缺口确认后形成独立实现范围，无损表示/公共Schema/前端边界/操作准入及版本由执行者调查，共用机制关联基础能力 |
 | DIALECT-PG-TYPES / 证据缺口 / 待核实 | 已有PG类型映射和兼容例外，不等于全部PG类型与计算语义兼容；本项未新增产品验证结论 | 归PG方言，核实类型、numeric精度、OID/typmod、参数/CAST、Describe/Portal和实际返回，区分既有DuckDB基准与PG例外，明确保留或迁移范围；保留原成果，确认缺口另列实现或补证任务 |
 
