@@ -4,6 +4,8 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/materialization.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <atomic>
@@ -302,6 +304,49 @@ TEST_F(FragmentRead, CancellationBeforeDispatchDoesNotPublishResults) {
     EXPECT_THROW(coordinator.execute(plan), Cancelled);
     EXPECT_TRUE(coordinator.attempts().empty());
     EXPECT_FALSE(fs::exists(job / "result.parquet"));
+}
+
+// Selected manifests are synthetic planning evidence only. The revised plan
+// still has to execute from the real source files through the coordinator.
+Materialization selected(const ExecutionPlanSnapshot &base, uint32_t stage) {
+    Materialization source;
+    source.generation = 1;
+    std::vector<ResultManifest> manifests;
+    for (const auto &task : base.plan().stages.at(stage).tasks) {
+        ResultManifest manifest{{base.query(), stage, task.id, 0}, {}};
+        for (uint32_t bucket = 0; bucket < task.output_ports.front().buckets; ++bucket) {
+            const auto path = "/blocks/" + remote_task_key(manifest.identity) + "/" + output_file_name(0, bucket);
+            manifest.outputs.push_back({bucket, path, 1, 10, 0});
+        }
+        source.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+        manifests.push_back(std::move(manifest));
+    }
+    source.statistics = summarize_stage(base.plan(), base.query(), base.sha256(), stage, manifests);
+    return source;
+}
+
+TEST_F(FragmentRead, CoalescedJoinAlignsCompleteIntervalsAndRejectsStaleEvidence) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables);
+    AdaptivePlanState state(plan, "join-read");
+    const auto base = state.validated_plan().snapshot();
+    const auto left = selected(*base, 0);
+    auto right = selected(*base, 1);
+    const auto revise = [&](const std::vector<uint32_t> &boundaries) {
+        return coalesce_shuffle_reads_to_boundaries(base, plan.result_stage, left, boundaries, {}, &right);
+    };
+    const auto candidate = revise({0, 2, 4});
+    ASSERT_TRUE(candidate && candidate->snapshot);
+    const auto &revised = candidate->snapshot->plan();
+    const auto &sink = revised.stages.back();
+    ASSERT_EQ(sink.tasks.size(), 2U);
+    ASSERT_EQ(sink.shuffle_reads.size(), 1U);
+    EXPECT_EQ(sink.shuffle_reads.front().boundaries, (std::vector<uint32_t>{0, 2, 4}));
+    EXPECT_THROW(revise({0, 2, 3}), std::exception);
+    right.statistics.plan_sha256 = std::string(64, '0');
+    EXPECT_THROW(revise({0, 2, 4}), std::exception);
+    EXPECT_EQ(state.validated_plan().snapshot()->plan().stages.back().tasks.size(), 4U);
+    expect_result(revised, matches);
 }
 } // namespace
 

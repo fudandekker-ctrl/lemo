@@ -109,6 +109,8 @@ SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 <a id="exec-06"></a>
 ### EXEC-06 · 只修订未执行的读取
 
+已有用例以合成的已选清单驱动候选生成，从实际文件执行修订计划。检查双输入 4 桶合为两个区间、缺桶和旧计划摘要拒绝、原快照未变。运行中安装和并发隔离需另验。
+
 沿用[桶映射示例](../design/planning/compilation.md#fragment-task-mapping)，对比原始读取和合并读取。核对每个桶的全部生产输出、双侧对齐及旧轮次隔离。缺少覆盖或使用过期统计时不能激活错误映射。本项限定于读取修订，不更换 AQE 控制器。
 
 <a id="exec-07"></a>

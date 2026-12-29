@@ -246,6 +246,8 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     if (split) append_group(plan, query, connection, shuffle_buckets);
     plan.result_stage = plan.stages.back().id;
     plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
+    for (auto &stage : plan.stages)
+        stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
     validate_plan(plan);
     return plan;
 }

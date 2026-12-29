@@ -2436,7 +2436,7 @@ macro(lemo_register_query_tests_part_098)
   set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)
 
   add_executable(fragment_read_test modules/query/runtime/master/tests/fragment_read_test.cpp)
-  target_link_libraries(fragment_read_test PRIVATE lemo_task_wire lemo_master lemo_worker
+  target_link_libraries(fragment_read_test PRIVATE lemo_task_wire lemo_master lemo_worker lemo_native_adaptive_planning
     lemo_native_query_analysis lemo_test_expression_builders)
   add_test(NAME fragment_read COMMAND fragment_read_test)
   lemo_use_googletest(fragment_read_test fragment_read)
