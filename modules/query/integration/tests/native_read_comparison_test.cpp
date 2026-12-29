@@ -29,6 +29,7 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/transport/value_wire.hpp"
+#include "lemo/worker/client.hpp"
 #include "lemo/worker/registration.hpp"
 #include <grpcpp/grpcpp.h>
 #include <algorithm>
@@ -40,11 +41,13 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -941,7 +944,69 @@ protected:
         throw std::runtime_error("query " + id + " did not finish: " + status.state + " " + status.message);
     }
 
-    enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess };
+    static std::string held_key(const TaskIdentity &id) {
+        // Each result task in this fixture has exactly one output.
+        return remote_task_key(id) + "-result-0-held";
+    }
+
+    static void expect_released_lease(WorkerServer &worker, const TaskIdentity &id) {
+        try {
+            NetworkClient(worker.endpoint(), 3000).renew_result(worker.incarnation(), held_key(id), 60000);
+            FAIL() << "released partition still held: " << held_key(id);
+        } catch (const std::exception &error) {
+            EXPECT_NE(std::string(error.what()).find("result lease expired or unavailable"), std::string::npos)
+                << error.what();
+        }
+    }
+
+    // Reconstruct the publication from actual selected attempts and bytes
+    // fetched from the Worker. A file digest alone cannot identify this set.
+    void expect_remote_files(WorkerServer &worker, const Materialization &selection,
+            const std::vector<TaskIdentity> &ordered, uint64_t bytes, const std::string &sha256,
+            const std::vector<RemoteResultFile> *files = nullptr) {
+        ASSERT_FALSE(ordered.empty());
+        ASSERT_EQ(selection.blocks.producers.size(), ordered.size());
+        if (files) ASSERT_EQ(files->size(), ordered.size());
+        NetworkClient client(worker.endpoint(), 3000);
+        std::ostringstream marker;
+        marker << "LEMO_REMOTE_RESULT 1\n" << std::quoted(ordered.front().query_id) << ' ' << ordered.size() << '\n';
+        for (size_t i = 0; i < ordered.size(); ++i) {
+            const auto &id = ordered[i];
+            const auto &producers = selection.blocks.producers;
+            const auto found = std::find_if(producers.begin(), producers.end(),
+                [&](const auto &item) { return item && item->identity == id; });
+            ASSERT_NE(found, producers.end());
+            ASSERT_EQ((*found)->outputs.size(), 1u);
+            const auto &output = (*found)->outputs.front();
+            ASSERT_GT(output.bytes, 0u);
+            const auto key = held_key(id);
+            SCOPED_TRACE(key);
+            client.renew_result(worker.incarnation(), key, 60000);
+            const auto path = root / ("retained-" + std::to_string(i) + ".parquet");
+            client.download(key, output.bytes, path);
+            const auto digest = fingerprint_local_file(path);
+            EXPECT_EQ(digest.bytes, output.bytes);
+            marker << id.stage_id << ' ' << id.task_id << ' ' << id.attempt_id << " 0 "
+                << std::quoted(worker.endpoint().str()) << ' ' << std::quoted(worker.incarnation()) << ' '
+                << std::quoted(key) << ' ' << digest.bytes << ' ' << std::quoted(digest.sha256) << '\n';
+            if (files) {
+                const auto &file = files->at(i);
+                EXPECT_EQ(file.identity, id);
+                EXPECT_EQ(file.output, 0u);
+                EXPECT_EQ(file.owner.str(), worker.endpoint().str());
+                EXPECT_EQ(file.archive_worker, worker.worker_id());
+                EXPECT_EQ(file.incarnation, worker.incarnation());
+                EXPECT_EQ(file.key, key);
+                EXPECT_EQ(file.bytes, digest.bytes);
+                EXPECT_EQ(file.sha256, digest.sha256);
+            }
+        }
+        const auto manifest = fingerprint_bytes(marker.str());
+        EXPECT_EQ(bytes, manifest.bytes);
+        EXPECT_EQ(sha256, manifest.sha256);
+    }
+
+    enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess, RemoteRows, RemoteFiltered };
 
     struct PublicationTrace {
         std::promise<void> reached, resume, retired;
@@ -950,6 +1015,7 @@ protected:
         size_t completions = 0, closes = 0, invalidations = 0, notifications = 0;
         std::exception_ptr error;
         TaskIdentity selected;
+        std::shared_ptr<const Materialization> selection;
         std::string definition;
 
         void pause() {
@@ -967,6 +1033,7 @@ protected:
                 throw std::logic_error("expected a single selected result");
             ++trace_->completions;
             trace_->selected = current->statistics.selected.front();
+            trace_->selection = std::move(current);
             if (scenario_ == PublicationCase::CancelSelected) trace_->pause();
         }
         void invalidated(const TaskIdentity &, const std::string &) override { ++trace_->invalidations; }
@@ -1038,7 +1105,8 @@ protected:
         EXPECT_EQ(releases, 1u);
     }
 
-    void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact) {
+    void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
+            bool filtered = false) {
         ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
         ASSERT_FALSE(artifact.key().empty());
         EXPECT_GT(artifact.bytes(), 0u);
@@ -1066,12 +1134,15 @@ protected:
         }
         client.close_result(id, cursor);
         const std::multiset<ResultRow> wanted{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
-        EXPECT_EQ(rows, wanted);
+        if (filtered) EXPECT_TRUE(rows.empty());
+        else EXPECT_EQ(rows, wanted);
     }
 
     void compare_publication(bool native_job, PublicationCase scenario) {
         using namespace std::chrono_literals;
-        const TableDefinition table({input("source", "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
+        const bool filtered = scenario == PublicationCase::RemoteFiltered;
+        const bool remote = filtered || scenario == PublicationCase::RemoteRows;
+        const TableDefinition table({input("source", filtered ? "(1,0),(2,NULL)" : "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
         const auto query = projection(table);
         const TableCatalog fixed{{"t", table}};
         auto trace = std::make_shared<PublicationTrace>();
@@ -1118,9 +1189,9 @@ protected:
         }
         ClusterClient client(service.endpoint(), 3000);
         const bool cancelled = scenario == PublicationCase::CancelSelected;
-        const auto id = client.submit_plan(4, "reader", query, false);
+        const auto id = client.submit_plan(4, "reader", query, remote);
         std::optional<FileFingerprint> committed;
-        if (scenario != PublicationCase::ThrowOnSuccess) {
+        if (cancelled || scenario == PublicationCase::CancelPublished) {
             struct Resume {
                 PublicationTrace &trace;
                 ~Resume() { trace.resume.set_value(); }
@@ -1168,9 +1239,18 @@ protected:
                 EXPECT_EQ(artifact.sha256(), committed->sha256);
             }
             expect_local_history(history, {trace->selected}, 1, 1, trace->definition, artifact.sha256());
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+            if (remote) {
+                EXPECT_TRUE(published_file(directory, id).empty());
+                ASSERT_TRUE(trace->selection);
+                ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, *trace->selection, {trace->selected},
+                    artifact.bytes(), artifact.sha256()));
+            }
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, filtered));
+            if (remote) NetworkClient(worker.endpoint(), 3000).renew_result(
+                worker.incarnation(), held_key(trace->selected), 60000);
         }
         client.release_query(id);
+        if (remote) expect_released_lease(worker, trace->selected);
         EXPECT_TRUE(published_file(directory, id).empty());
         expect_service_history(history, id, trace->selected.query_id, cancelled);
         if (scenario == PublicationCase::ThrowOnSuccess) {
@@ -1490,6 +1570,22 @@ TEST_F(NativeReadExecutionComparison, ProductionThrowingServiceCallbackPreserves
 
 TEST_F(NativeReadExecutionComparison, FragmentThrowingServiceCallbackPreservesResultAndNextQuery) {
     compare_publication(false, PublicationCase::ThrowOnSuccess);
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionRemoteCursorReadsAndReleasesSelectedFile) {
+    compare_publication(true, PublicationCase::RemoteRows);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentRemoteCursorReadsAndReleasesSelectedFile) {
+    compare_publication(false, PublicationCase::RemoteRows);
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionRemoteCursorRetainsTypedFilteredOutput) {
+    compare_publication(true, PublicationCase::RemoteFiltered);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentRemoteCursorRetainsTypedFilteredOutput) {
+    compare_publication(false, PublicationCase::RemoteFiltered);
 }
 
 TEST_F(NativeReadExecutionComparison, ProductionJobPublishesOnlyRepairedSelectionAfterResultLoss) {
