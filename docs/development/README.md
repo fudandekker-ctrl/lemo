@@ -4,6 +4,7 @@
 
 | 阅读目标 | 正文入口 |
 |---|---|
+| develop-execute 如何展开、从哪项开始 | [片段执行设计与任务进度](develop-execute.md) |
 | 当前支持哪些 SQL、类型与组合，有哪些限制 | [能力矩阵](capabilities.md) |
 | 当前职责、正确性合同与模块交接 | [标准设计](../design/README.md)和[模块参考](../reference/modules.md) |
 | 后续方向、依赖与验收条件 | [路线图](roadmap.md) |
