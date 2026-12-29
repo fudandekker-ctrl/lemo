@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[单任务本地交付对照](#single-task-local-delivery)，尚未编译或运行，生产入口保持原状。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[单任务本地交付](#single-task-local-delivery)和[派发前拒绝与取消](#before-dispatch)用例，尚未编译或运行，生产入口保持原状。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -364,12 +364,12 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **实现取舍。** 建议保留现有生产 Job 作为 RDD 来源的适配实现。片段路径后续只补结果动作所需的来源和通知，复用同一张 DAG、输出跟踪器和发布流程。在 [scheduler 的来源校验](../../modules/query/scheduler/src/stage.cpp) 与 [Coordinator 的指标处理](../../modules/query/runtime/master/src/query/coordinator.cpp) 尚未能接收真实片段来源时，不能把直接派发当作已完成接入。另建 Job 调度图会重复维护父依赖与修订版本，伪造 RDD 信息则会误导指标和历史记录。新增来源类型或调整回调合同均需另行讨论。
 
-**交接验收范围。** 保留两条现有入口，显式请求本地交付。正常交付已写用例，拒绝、取消生效和恢复仍需独立补证。
+**交接验收范围。** 保留两条现有入口，显式请求本地交付。正常交付、固定快照不匹配和派发前取消已写用例。派发后的恢复及发布竞争仍需独立补证。
 
 | 场景 | 要核对的证据 | 可复用的局部依据 |
 |---|---|---|
 | 正常返回与全部过滤 | 单一结果任务，别名和重复位置正确，零行仍有正确类型。生产侧核对一次发布通知及输出位置 0 | [单任务本地交付对照](#single-task-local-delivery)、[NativeJob 的选择与回执](../../modules/query/runtime/master/tests/native_job_test.cpp) |
-| 派发前拒绝与取消 | 过期字段或授权失败不启动任务，保留原错误。取消生效后不交付结果，已取得的读取租约完成释放 | [query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) |
+| 派发前拒绝与取消 | 来源或授权失败不启动任务，保留原错误。取消生效后不交付结果，已取得的读取租约完成释放 | [固定快照与取消交接](#before-dispatch)、[query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) |
 | 结果获取丢失、取消与发布相遇 | 丢失后只补缺失任务，最终回执引用新选择。分别检查发布前取消和发布后监听器异常，确认只发生一次终态交接 | [现有 Job 终态用例](../../modules/query/runtime/master/tests/native_job_test.cpp)及 Coordinator 的结果获取循环。服务级联动仍待补证 |
 
 <a id="single-task-local-delivery"></a>
@@ -384,7 +384,22 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 生产路径保留[原生结果动作](../../modules/query/integration/src/native_result_action.cpp)。从查询历史核对 Job 注册、Stage 完成、Job 成功、输出位置 0 的一次通知和 Job 关闭。将[默认监听器](../../modules/query/runtime/master/src/query/native_job.cpp)记录的 Task、Attempt、轮次、定义指纹及发布指纹与执行记录、查询绑定的 EP 和实际文件交叉核对。片段路径只派发编解码后的 EP，预期看到 Stage 完成且没有原生 Job 事件。这一差异用于记录待补的来源与通知，不能据此宣称 Job 已等价。
 
-两例复用[现有 IT 注册](../../modules/query/tests/registration/main.cmake)及双向行集比较。只有测试目标增加 `lemo_table` 依赖，用于从实际文件读取列名和类型。用例未经过 QueryService，未证明授权、租约或服务交付行为。下一步先核对固定来源被拒绝或派发前取消时的任务、文件和读取作用域。
+两例复用[现有 IT 注册](../../modules/query/tests/registration/main.cmake)及双向行集比较。测试目标通过 `lemo_table` 从实际文件读取列名和类型。这两例未经过 QueryService，未证明授权、租约或服务交付行为。
+
+<a id="before-dispatch"></a>
+#### EXEC-07-08 · 派发前拒绝与取消（用例已写，待运行）
+
+读取作用域可以早于执行 DAG 存在。来源解析报错时，[ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp)负责结束已经取得的读取。编译成功后，若取消已生效，[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp)接收迟到的编译结果并在创建 Coordinator 之前结束读取。两处都不能依赖 Job 的关闭回调。
+
+[三条 IT](../../modules/query/integration/tests/native_read_comparison_test.cpp) 通过 ClusterClient 提交固定版本的单表查询，使用真实查询服务、[来源解析](../../modules/query/integration/src/read/fixed_sources.cpp)和[读取管理器](../../modules/query/integration/src/read/metadata_read_scope.cpp)。元数据端使用[受控 RPC 服务](../../modules/query/integration/tests/read_scope_peer.hpp)和独立日志目录。两条取消用例等到单任务计划编译完成并确认读取尚未释放，才请求取消。规划回调收到取消通知后仍返回有效计划，以便单独检查服务的清理责任。
+
+| 用例 | 触发条件与预期 |
+|---|---|
+| `MismatchedSnapshotAbortsAcquisitionBeforeDispatch` | 表身份与目录版本匹配，元数据端返回另一快照。生产编译入口应在固定来源解析时拒绝，保留原错误与 SQLSTATE `0A000` |
+| `CancelBeforeDispatchReleasesCompiledProductionRead` | 生产编译返回带原生 Job 的计划，服务应在规划阶段以 `57014` 结束 |
+| `CancelBeforeDispatchReleasesCompiledFragmentRead` | 测试回调将读取作用域附在片段 EP 外的 CompiledQuery 上，未创建原生 Job。服务应执行相同的取消清理 |
+
+三例均要求服务没有安装执行计划、记录任务或发布文件，结果描述为空。元数据端应先收到原事务的撤销，再删除读取日志。删除前检查持久化的撤销决定、本地已退出、尚未绑定执行身份及未登记 Worker。这里未注册 Worker，不能据此推断派发后的远端排空行为。片段接线仅在测试内，未改变生产规划入口或验证完整 Catalog 权限。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -406,7 +421,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 <a id="fixed-read-execution"></a>
 #### 双路径执行对照（用例已写，待运行）
 
-[`native_read_execution_comparison`](../../modules/query/integration/tests/native_read_comparison_test.cpp) 为每例生成一批固定 Parquet 文件。两侧使用相同查询和文件，各自启动一个 Worker 和 Coordinator。除[自适应对照](#adaptive-read-comparison)外，均关闭 AQE。生产侧保留 Job，绑定查询后经结果动作工厂执行。分支侧对 EP 编解码后直接派发。两侧都从交付文件读取结果，分别与手写预期做双向 `EXCEPT ALL`，检查少行、多行和重复次数。
+[`native_read_execution_comparison`](../../modules/query/integration/tests/native_read_comparison_test.cpp) 中实际派发的用例为每例生成一批固定 Parquet 文件。两侧使用相同查询和文件，各自启动一个 Worker 和 Coordinator。除[自适应对照](#adaptive-read-comparison)外，均关闭 AQE。生产侧保留 Job，绑定查询后经结果动作工厂执行。分支侧对 EP 编解码后直接派发。两侧都从交付文件读取结果，分别与手写预期做双向 `EXCEPT ALL`，检查少行、多行和重复次数。
 
 | 用例与提交 | 预期交换 | 手写结果要点 |
 |---|---|---|
@@ -456,7 +471,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十三例，后者包括[单任务本地交付](#single-task-local-delivery)两例。新增头文件和测试依赖需核对模块边界。当前仅静态审阅，尚未编译或运行。这批对照限于单 Worker、无故障的小输入，未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十六例。后者包含十三例单 Worker 执行对照（含[单任务本地交付](#single-task-local-delivery)两例）和三例[派发前交接](#before-dispatch)。新增头文件和测试依赖需核对模块边界。当前仅静态审阅，尚未编译或运行。未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[首批候选](#fragment-read-pilot)。
 

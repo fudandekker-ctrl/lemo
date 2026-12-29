@@ -1,24 +1,36 @@
 #include "gtest_runner.hpp"
+#include "read_scope_peer.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/registered_cluster_fixture.hpp"
+#include "lemo/cli/fixed_sources.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"
+#include "lemo/cli/query_preparation.hpp"
+#include "lemo/client/cluster.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/master/query_service.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/table/parquet.hpp"
+#include "lemo/transport/value_wire.hpp"
+#include <grpcpp/grpcpp.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -223,6 +235,101 @@ TEST_F(NativeReadComparison, StaleFieldIdentityFailsAtSourceBinding) {
         EXPECT_EQ(error.code, "stale_source_signature");
     }
 }
+
+// The real read manager persists its journal against a controlled catalog
+// through ReadScopePeer and must revoke the same acquisition before forgetting it.
+class FixedReadPeer final : public test::ReadScopePeer {
+public:
+    FixedReadPeer(const fs::path &journal, const TableDefinition &table) : table_(table) {
+        open_journal(journal);
+        grpc::ServerBuilder builder;
+        int port = 0;
+        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.RegisterService(this);
+        server_ = builder.BuildAndStart();
+        if (!server_ || !port) throw std::runtime_error("fixed read peer did not listen");
+        endpoint = {"127.0.0.1", static_cast<uint16_t>(port)};
+    }
+    ~FixedReadPeer() override {
+        server_->Shutdown();
+        server_->Wait();
+    }
+
+    Endpoint endpoint;
+    grpc::Status BeginReadTransaction(grpc::ServerContext *, const wire::MetadataBeginReadTransactionRequest *request,
+            wire::MetadataRead *reply) override {
+        const auto &version = table_.snapshot.value();
+        if (request->table().catalog() != "local" || request->table().ns() != "default" ||
+            request->table().name() != "t" || request->revision() != version.catalog_revision ||
+            request->expected_table_id() != version.table_id || request->transaction_id().empty())
+            return {grpc::StatusCode::INVALID_ARGUMENT, "unexpected fixed read"};
+        std::lock_guard<std::mutex> lock(mutex_);
+        transaction_ = request->transaction_id();
+        events_.push_back("begin");
+        *reply->mutable_table() = request->table();
+        reply->set_transaction_id(transaction_);
+        reply->set_table_id(version.table_id);
+        reply->set_revision(version.catalog_revision);
+        reply->set_metadata(version.metadata_uri);
+        reply->set_snapshot(version.snapshot_id);
+        for (const auto &field : table_.schema) *reply->add_schema() = protobuf::to_wire(field);
+        reply->add_files(table_.files.at(0).string());
+        return grpc::Status::OK;
+    }
+    grpc::Status CancelReadAcquisition(grpc::ServerContext *, const wire::MetadataReadTransactionRequest *request,
+            wire::Empty *) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto &table = request->table();
+        events_.push_back(request->transaction_id() == transaction_ && table.catalog() == "local" &&
+            table.ns() == "default" && table.name() == "t" ? "abort" : "foreign abort");
+        return grpc::Status::OK;
+    }
+    grpc::Status CommitReadTransaction(grpc::ServerContext *, const wire::MetadataReadTransactionRequest *,
+            wire::Empty *) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        events_.push_back("commit");
+        return grpc::Status::OK;
+    }
+    grpc::Status ForgetReadScope(grpc::ServerContext *context, const wire::ReadScopeAcknowledgement *request,
+            wire::Empty *reply) override {
+        wire::ReadScopeSnapshot terminal;
+        auto status = ReadScopePeer::LoadReadScope(context, &request->key(), &terminal);
+        if (!status.ok()) return status;
+        status = ReadScopePeer::ForgetReadScope(context, request, reply);
+        if (!status.ok()) return status;
+        std::lock_guard<std::mutex> lock(mutex_);
+        terminal_ = std::move(terminal);
+        events_.push_back("forget");
+        changed_.notify_all();
+        return status;
+    }
+    void expect_held() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        EXPECT_EQ(events_, std::vector<std::string>{"begin"});
+    }
+    void expect_released() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ASSERT_TRUE(changed_.wait_for(lock, std::chrono::seconds(5), [&] {
+            return !events_.empty() && events_.back() == "forget";
+        })) << "read not released, events " << testing::PrintToString(events_);
+        EXPECT_EQ(events_, (std::vector<std::string>{"begin", "abort", "forget"}));
+        ASSERT_EQ(terminal_.sources_size(), 1);
+        EXPECT_EQ(terminal_.sources(0).transaction_id(), transaction_);
+        EXPECT_TRUE(terminal_.has_desired());
+        EXPECT_EQ(terminal_.desired(), 0);
+        EXPECT_TRUE(terminal_.local_drained());
+        EXPECT_TRUE(terminal_.query().empty());
+        EXPECT_FALSE(recorded.load()); // No Worker was enrolled as a reader.
+    }
+private:
+    const TableDefinition &table_;
+    std::unique_ptr<grpc::Server> server_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::string transaction_;
+    wire::ReadScopeSnapshot terminal_;
+    std::vector<std::string> events_;
+};
 
 class NativeReadExecutionComparison : public NativeReadComparison {
 protected:
@@ -652,6 +759,122 @@ protected:
         EXPECT_NO_THROW(expect_local_delivery("fragment", direct, expected_rows));
     }
 
+    enum class BeforeDispatch { StaleSnapshot, CancelProduction, CancelFragment };
+
+    void expect_before_dispatch(BeforeDispatch scenario) {
+        using namespace std::chrono_literals;
+        TableDefinition table({input("pinned", "(1,3)")}, fields);
+        table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
+        const auto query = projection(table);
+        const bool cancel = scenario != BeforeDispatch::StaleSnapshot;
+        if (!cancel) ++table.snapshot->snapshot_id; // Same table and revision, wrong snapshot in the reply.
+        const auto journal = root / "journal";
+        FixedReadPeer peer(journal, table);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        const std::map<std::string, std::string> catalog{{"t", "local.default.t"}};
+        const auto managed = [](const std::string &) { return std::optional<std::string>{}; };
+        FixedQuerySources sources(FixedSourceResolver({}, catalog, peer.endpoint, {}, true, managed),
+            [](const std::string &principal) {
+                if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
+            }, false, false);
+        ScopedQueryCompilerOptions options{};
+        options.strategy = JoinStrategy::Auto;
+        options.source = {false, true, 128ULL << 20, 4ULL << 20};
+        ScopedQueryCompiler compiler(manager, catalog, managed, runtime, application, sources, options);
+        std::promise<void> ready;
+        auto compiled = ready.get_future();
+        std::atomic<bool> returned_after_cancel{false};
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check) -> CompiledQuery {
+            auto result = [&]() -> CompiledQuery {
+                if (scenario != BeforeDispatch::CancelFragment)
+                    return compiler(plan, partitions, principal, check, {}, {}, false);
+                // Test-only handoff. Keep the acquired scope outside the EP, as
+                // QueryService does for a compiled read. Do not synthesize a Job.
+                auto scope = manager->create();
+                try {
+                    const auto fixed = sources(plan, principal, SourceAccess::Read, check, scope);
+                    CompiledQuery fragment(compile_fragment_read(plan, fixed, *runtime, partitions));
+                    fragment.lifecycle = scope;
+                    return fragment;
+                } catch (...) {
+                    scope->finish(false);
+                    throw;
+                }
+            }();
+            if (!cancel) return result;
+            // Return a fully compiled, still-live read *after* cancellation.
+            // The service must discard it and finish the scope without dispatch.
+            validate_plan(result);
+            if (!result.lifecycle || result.stages.size() != 1 || result.stages.front().tasks.size() != 1 ||
+                !result.stages.front().exchanges.empty() ||
+                bool(result.native_job) != (scenario == BeforeDispatch::CancelProduction))
+                throw std::logic_error("unexpected pre-dispatch read");
+            std::promise<void> cancelled;
+            auto notification = cancelled.get_future();
+            auto subscription = check.subscribe([&] { cancelled.set_value(); });
+            ready.set_value();
+            returned_after_cancel = notification.wait_for(5s) == std::future_status::ready;
+            return result;
+        };
+
+        const auto directory = root / "service";
+        NetworkOptions network;
+        network.aqe_enabled = false;
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, network, 60000, resolve);
+        manager->activate([](const auto &, const auto &, auto) {
+            throw std::logic_error("pre-dispatch read acquired a Worker participant");
+        }, service.endpoint().str());
+        ClusterClient client(service.endpoint(), 3000);
+        const auto id = client.submit_plan(4, "reader", query, false);
+        if (cancel) {
+            ASSERT_EQ(compiled.wait_for(10s), std::future_status::ready)
+                << "read did not reach cancellation gate: " << client.query_artifact(id).detail();
+            peer.expect_held();
+            EXPECT_FALSE(fs::is_empty(journal));
+            ASSERT_TRUE(client.cancel_query(id));
+        }
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        QueryStatus status;
+        for (;;) {
+            ASSERT_LT(std::chrono::steady_clock::now(), until) << status.state << " " << status.message;
+            try {
+                status = client.wait_query(id, 500);
+            } catch (const WorkerBusy &) {
+                continue; // WaitQuery uses nonblocking registry admission.
+            }
+            if (status.state != "queued" && status.state != "running") break;
+        }
+        EXPECT_EQ(status.id, id);
+        ASSERT_EQ(status.state, cancel ? "cancelled" : "failed") << status.message;
+        EXPECT_EQ(status.phase, "planning");
+        EXPECT_EQ(status.sqlstate, cancel ? "57014" : "0A000");
+        if (cancel) {
+            EXPECT_TRUE(returned_after_cancel.load());
+        } else {
+            EXPECT_NE(status.message.find("fixed read differs from bound source snapshot"), std::string::npos)
+                << status.message;
+        }
+        ASSERT_NO_FATAL_FAILURE(peer.expect_released());
+        EXPECT_TRUE(fs::is_empty(journal));
+        const auto artifact = client.query_artifact(id);
+        EXPECT_EQ(artifact.state(), status.state);
+        EXPECT_TRUE(artifact.key().empty());
+        EXPECT_TRUE(artifact.sha256().empty());
+        EXPECT_EQ(artifact.bytes(), 0u);
+        EXPECT_FALSE(artifact.sealed_empty());
+        const auto observed = client.observe();
+        const auto found = std::find_if(observed.queries().begin(), observed.queries().end(),
+            [&](const auto &entry) { return entry.id() == id; });
+        ASSERT_NE(found, observed.queries().end());
+        EXPECT_TRUE(found->execution_plan().empty());
+        EXPECT_TRUE(found->events().empty());
+        EXPECT_TRUE(found->stage_statistics().empty());
+        for (const auto &entry : fs::recursive_directory_iterator(directory))
+            EXPECT_NE(entry.path().extension(), ".parquet") << entry.path();
+        client.release_query(id);
+    }
+
     void compare_results(const NativeQuery &query, const TableCatalog &fixed, const Exchanges &exchanges,
             const std::string &expected_rows, JoinStrategy strategy = JoinStrategy::Auto) {
         compare_paths(query, fixed, expected_rows, strategy, exchanges, exchanges);
@@ -741,6 +964,18 @@ protected:
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
+
+TEST_F(NativeReadExecutionComparison, MismatchedSnapshotAbortsAcquisitionBeforeDispatch) {
+    expect_before_dispatch(BeforeDispatch::StaleSnapshot);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelBeforeDispatchReleasesCompiledProductionRead) {
+    expect_before_dispatch(BeforeDispatch::CancelProduction);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelBeforeDispatchReleasesCompiledFragmentRead) {
+    expect_before_dispatch(BeforeDispatch::CancelFragment);
+}
 
 TEST_F(NativeReadExecutionComparison, SingleTaskLocalDeliveryPreservesAliasesAndDuplicates) {
     compare_local_delivery("(NULL,2),(1,3),(1,3),(2,0),(3,NULL)",
