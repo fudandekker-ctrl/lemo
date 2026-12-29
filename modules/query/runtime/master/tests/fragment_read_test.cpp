@@ -491,6 +491,85 @@ TEST_F(FragmentRead, CoalescedJoinAlignsCompleteIntervalsAndRejectsStaleEvidence
     EXPECT_EQ(base->plan().stages.back().tasks.size(), 4U);
     expect_result(revised, matches);
 }
+
+NativeQuery shared_join(const TableDefinition &table, bool different_keys = false) {
+    auto query = test::scan_query_fixture("events", table);
+    auto &definition = query.native_blocks.front();
+    definition.materialized = true;
+    definition.parent = 2;
+    definition.filter = comparison_expression(">", test::query_column(query, 1, "v"), integer_expression(0));
+    const auto &columns = definition.output_schema;
+    const auto left = bind_column(1, "l", columns, "k");
+    const auto right = bind_column(2, "r", columns, different_keys ? "v" : "k");
+    NativeQueryBlock join;
+    join.inputs = {{0, 1, "l", columns}, {0, 1, "r", columns}};
+    join.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+        {0, 1, 2, NativeJoinKind::Inner, test::join_key_fixture(left, right)}};
+    join.join_root = 3;
+    join.projections = {{"a", bind_column(1, "l", columns, "v")}, {"b", bind_column(2, "r", columns, "v")}};
+    join.output_schema = {{1, "a", {}, true}, {2, "b", {}, true}};
+    query.native_blocks.push_back(std::move(join));
+    query.native_root = 2;
+    return query;
+}
+
+const std::string shared_pairs = "SELECT * FROM (VALUES "
+    "(5,5),(5,5),(5,5),(5,5),(5,7),(5,7),(7,5),(7,5),(7,7),"
+    "(3,3),(3,4),(4,3),(4,4),(9,9)) t(a,b)";
+
+TEST_F(FragmentRead, SharedJoinUsesOneHashOutputWithTwoCompleteReads) {
+    const TableDefinition table({input("a", "(1,5),(1,5),(2,3),(NULL,7),(4,-1)"),
+        input("b", "(1,7),(2,4),(NULL,8),(4,9)")}, schema);
+    const auto plan = compile(shared_join(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 2U);
+    const auto &producer = plan.stages.front();
+    ASSERT_EQ(producer.tasks.size(), 2U);
+    ASSERT_EQ(producer.exchanges.size(), 1U);
+    EXPECT_EQ(producer.exchanges.front().kind, ExchangeKind::Hash);
+    const auto &join = plan.stages.back();
+    ASSERT_EQ(join.tasks.size(), 4U);
+    for (const auto &task : join.tasks) {
+        ASSERT_EQ(task.input_ports.size(), 2U);
+        EXPECT_NE(task.input_ports[0].port, task.input_ports[1].port);
+        EXPECT_NE(task.input_ports[0].inputs, task.input_ports[1].inputs);
+        for (const auto &port : task.input_ports) {
+            EXPECT_EQ(port.exchange, producer.exchanges.front().id);
+            ASSERT_EQ(port.inputs.size(), 1U);
+            const auto &input = task.inputs.at(port.inputs.front());
+            ASSERT_TRUE(input.producer && input.shuffle);
+            EXPECT_EQ(input.producer->stage_id, producer.id);
+            EXPECT_EQ(input.producer->partition, task.id);
+            EXPECT_EQ(input.shuffle->map_begin, 0U);
+            EXPECT_EQ(input.shuffle->map_end, 2U);
+            EXPECT_EQ(input.shuffle->bucket_end, task.id + 1);
+        }
+    }
+    auto incomplete = plan;
+    --incomplete.stages.back().tasks.front().inputs.at(1).shuffle->map_end;
+    EXPECT_THROW(validate_plan(incomplete), std::exception);
+    expect_result(plan, shared_pairs);
+}
+
+TEST_F(FragmentRead, SingleTaskKeepsBothReadersInsideDuckDB) {
+    const TableDefinition table({input("all", "(1,5),(1,5),(2,3),(NULL,7),(4,-1),(1,7),(2,4),(NULL,8),(4,9)")}, schema);
+    const auto plan = compile(shared_join(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 1U);
+    EXPECT_TRUE(plan.stages.front().exchanges.empty());
+    EXPECT_EQ(plan.stages.front().tasks.at(0).inputs.size(), 1U);
+    expect_result(plan, shared_pairs);
+}
+
+TEST_F(FragmentRead, SharedJoinRejectsReusingBucketsForAnotherField) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    const auto query = shared_join(table, true);
+    validate_native_query(query);
+    try {
+        compile(query, {{"events", table}});
+        FAIL() << "shared producer routed both sides on different fields";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_NE(std::string(error.what()).find("compatible hash keys"), std::string::npos);
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
