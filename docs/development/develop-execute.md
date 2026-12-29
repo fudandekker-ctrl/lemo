@@ -352,13 +352,28 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 用例按来源端口检查文件出现次数和整文件范围，按各自计划检查输出槽、Exchange 类型与桶数，以及每个任务是否都有一个选中尝试。允许两侧的任务编号和文件组合不同。这些检查仅覆盖单 Worker 的固定读取，未覆盖生产服务的权限、租约、在线修订或多机恢复。生产入口和 Job 来源保持原状。
 
-最后两例使用相同的数据和单层查询结构，只改变分组列和输出名称。在普通 Join 的右表加一条 `(2,10)`，客户 2 的金额 3 同时计入地区 10 和 20。地区 10 还要合并客户 1 的四笔匹配金额。两例总额都是 30，只对总额无法识别分错组。
+两例 Join 后求和使用相同的数据和单层查询结构，只改变分组列和输出名称。在普通 Join 的右表加一条 `(2,10)`，客户 2 的金额 3 同时计入地区 10 和 20。地区 10 还要合并客户 1 的四笔匹配金额。两例总额都是 30，只对总额无法识别分错组。
 
 两条路径分别经[生产读口绑定](../../modules/query/integration/src/rdd_graph/read_domains.cpp)和[分支读口生成](../../modules/query/native_planning/src/query/fragment_read.cpp)描述桶范围。三个双侧 Hash Join 用例都沿读口核对生产 Stage、Exchange 和输出端口。每个 Join 任务须从两个不同的来源 Stage 各读同一桶的全部 map。换键时，四个地区分组任务还须各读 Join Stage 的全部 map 中对应的一桶。每轮消费应恰好覆盖桶 0 到 3 各一次。这里的拓扑预期限定在双侧独立来源、强制 Shuffle、四桶和关闭 AQE 的夹具内。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 七例。本批只审阅源码、注册配置和差异，尚未编译或运行。
+<a id="shared-read-comparison"></a>
+#### 物化 CTE 的双路径对照（用例已写，待运行）
 
-**下一步对照共享读取。** 先用显式物化 CTE 的同键自连接。[生产规划用例](../../modules/query/integration/tests/native_read_planning_test.cpp)描述共享 Gather，[分支实验](#shared-cte)使用两个读口消费同一个 Hash Exchange。需先核对同一份查询在两侧的实际布局，分别检查来源只生产一份、每个引用都读全所需数据，并比较重复配对和 NULL 键的结果。不能直接套用双侧独立来源的断言。
+`fa7719eb9` 把[分支实验](#shared-cte)的同键自连接移到[共用查询夹具](../../tests/native_query_fixture.hpp)。定义从 `events` 选择 `v > 0` 的行，两个别名按 `l.k = r.k` 连接，返回 `(l.v,r.v)`。两条路径都关闭 AQE 和可选 Exchange 复用，要求只有一个来源 Stage 和一个发布的 Exchange。文件按定义内的出现次数计数。
+
+| 路径 | 用例预期与依据 |
+|---|---|
+| 生产 | 用夹具快照和所选文件总行数提供小输入估计。[CTE 重写](../../modules/query/catalyst/src/optimizer/replace_cte_ref_with_repartition.cpp)为该投影请求单分区，[强制共享](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)按定义 ID 复用。预期一个 Gather，结果任务可通过两个端口各读全部 map。如果[区域合并](../../modules/query/lowering/physical/src/physical_regions.cpp)只保留一个外部读口，则还须证明内部共享节点被引用两次，两条路径都到达输出 |
+| 分支 | 同一个四桶 Hash 输出供四个结果任务使用。每个任务有两个不同的读口和输入位置，引用同一生产端口，各读本桶的全部 map。四个任务覆盖四桶 |
+
+| 输入 | 手写预期 |
+|---|---|
+| 两文件间有重复值、NULL 键和负值 | 键 1 的三行产生九对，键 2 的两行产生四对，键 4 过滤后只剩一对。NULL 键不匹配，共 14 行 |
+| 同一文件在定义内出现两次 | 两个有效键各出现两次，`(5,5)` 与 `(3,3)` 各四行，共 8 行。共享定义必须保留两次文件输入 |
+
+检查范围是计划中的读写依赖、选中任务和最终行袋。没有测量底层文件打开次数或 DuckDB 内的表达式求值次数。统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 九例，并保留使用共用夹具的 `fragment_read`。本批只审阅源码、注册配置和差异，尚未编译或运行。
+
+**下一步对照自适应执行。** 先复用双侧独立来源的四桶 Hash Join，分别对照关闭和开启合并读取时的结果。按每条路径最终选定的任务和读取区间检查两侧桶对齐、完整 map 覆盖与原始计划不变。生产侧沿用 SQL 结果动作，分支侧沿用 Coordinator 的原生合并规则。
 
 #### 源码对照与限制
 
