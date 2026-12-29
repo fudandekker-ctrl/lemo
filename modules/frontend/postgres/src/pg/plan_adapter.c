@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "field_contract.h"
+#include "lemo/common/text_scalars.h"
 #include <utils/timestamp.h>
 #include <common/int.h>
 #include <utils/fmgroids.h>
@@ -401,6 +402,41 @@ static void native_collect_sublinks(QueryScope *scope,List **seen){
     foreach(cell,scope->native_sublinks)native_collect_sublinks(((NativeSubLinkScope *)lfirst(cell))->scope,seen);
 }
 static void scope_relations(QueryScope *scope,List **relations,List **seen);
+/* Check PG call syntax before consulting the shared expression vocabulary.
+ * A native alias is not a PG spelling. Overload checks stay on the PG side. */
+static bool supported_scalar_call(const FuncExpr *f,const char *name) {
+    static const struct {const char *name;int min_args,max_args;} text_calls[] = {
+#define LEMO_PG_TEXT_CALL(id, spelling, native, lo, hi, family) {spelling, lo, hi},
+        LEMO_MAPPED_TEXT_SCALARS(LEMO_PG_TEXT_CALL)
+#undef LEMO_PG_TEXT_CALL
+    };
+    static const char *const other_calls[] = {
+        "extract","abs","concat","lower","round","upper","length",
+        "char_length","octet_length","bit_length","ascii","chr","floor","ceil",
+        "ceiling","trunc","sign","sqrt","cbrt","exp","ln",
+        "log","log10","pow","power","mod",
+    };
+    if(!name || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE)return false;
+    if(f->funcformat!=COERCE_EXPLICIT_CALL && f->funcformat!=COERCE_SQL_SYNTAX)return false;
+    if(!strcmp(name,"substring")){
+        bool positions=(f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
+                       (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3);
+        if(!positions && f->funcformat==COERCE_SQL_SYNTAX)return false;
+        if(!positions)lemo_pg_unsupported("SUBSTRING requires text and integer positions");
+    }else if(f->funcformat==COERCE_SQL_SYNTAX && strcmp(name,"extract"))return false;
+
+    for(size_t i=0;i<lengthof(text_calls);++i){
+        if(strcmp(name,text_calls[i].name))continue;
+        int arity=list_length(f->args);
+        if(arity<text_calls[i].min_args || arity>text_calls[i].max_args)
+            lemo_pg_unsupported("text function argument count");
+        return true;
+    }
+    for(size_t i=0;i<lengthof(other_calls);++i)
+        if(!strcmp(name,other_calls[i]))return true;
+    return false;
+}
+
 static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth);
 static void children(LemoPgExpr *out,List *args,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(LemoPgExpr *)*out->children);
@@ -736,15 +772,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
-        if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL ||
-             (f->funcformat==COERCE_SQL_SYNTAX && (!strcmp(name,"extract") ||
-              (!strcmp(name,"substring") &&
-               ((f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
-                (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3)))))) &&
-            (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"bit_length") || !strcmp(name,"ascii") || !strcmp(name,"chr") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"sqrt") || !strcmp(name,"cbrt") || !strcmp(name,"exp") || !strcmp(name,"ln") || !strcmp(name,"log") || !strcmp(name,"log10") || !strcmp(name,"pow") || !strcmp(name,"power") || !strcmp(name,"mod"))){
-            if(!strcmp(name,"substring") && f->funcid!=F_SUBSTRING_TEXT_INT4 &&
-                f->funcid!=F_SUBSTRING_TEXT_INT4_INT4)
-                lemo_pg_unsupported("SUBSTRING requires text and integer positions");
+        if(supported_scalar_call(f,name)){
             if(!strcmp(name,"extract")){
                 if(list_length(f->args)!=2 || !IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
                 Oid source=exprType(lsecond(f->args));

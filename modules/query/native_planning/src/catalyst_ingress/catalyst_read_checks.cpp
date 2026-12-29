@@ -879,10 +879,9 @@ void ReadChecks::check_expression(const Expr &expression, const Attributes &visi
             exact<c::ElementAt>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native read collection access requires its prepared collection/index/key types");
-        if(const auto reverse=access.cast<const c::Reverse>(expression); reverse && reverse->function()) {
-            require(reverse->binding_matches_input() && is_native_reverse_function(*reverse->function()),
-                "Reverse requires its qualified native definition");
-            (void)restore_native_scalar_function(connection,*reverse->function());
+        if (exact<c::Reverse>(*expression)) {
+            if (auto binding = native_string_binding(*expression))
+                (void)restore_native_scalar_function(connection, *binding.function);
         }
         // Local native adapters retain the bound index/error policy, NULL
         // short-circuit and current lexical capture slots. Relational lowering

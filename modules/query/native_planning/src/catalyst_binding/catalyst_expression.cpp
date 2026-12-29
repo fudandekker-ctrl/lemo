@@ -2105,13 +2105,7 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_col
         result = bind_native_slice(connection_, std::move(array), std::move(start), std::move(length), scope.slot_types());
     } else if (auto reverse = access.cast<const c::Reverse>(expression)) {
         if(!reverse->resolved())throw std::invalid_argument("Reverse requires prepared operand types");
-        if(reverse->function()) {
-            if(!reverse->binding_matches_input() || !is_native_reverse_function(*reverse->function()))
-                throw std::invalid_argument("Reverse requires its qualified native definition");
-            std::vector<d::unique_ptr<d::Expression>> arguments;
-            arguments.push_back(compile_child(reverse->child()));
-            result = compile_native_reverse_function(connection_, *reverse->function(), std::move(arguments));
-        } else result=bind_native_reverse(connection_,compile_child(reverse->child()));
+        result=bind_native_reverse(connection_,compile_child(reverse->child()));
     } else if (auto flatten = access.cast<const c::Flatten>(expression)) {
         if(!flatten->resolved())throw std::invalid_argument("Flatten requires prepared operand types");
         result=bind_native_flatten(connection_,compile_child(flatten->child()));

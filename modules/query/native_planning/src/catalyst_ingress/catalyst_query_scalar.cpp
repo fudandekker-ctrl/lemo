@@ -5,7 +5,7 @@
 #include "catalyst_lateral_read.hpp"
 #include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
-#include "../shared/scalar_signature.hpp"
+#include "../shared/mapped_text.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -521,16 +521,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
 static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression &value) {
     using Id = binding_detail::ScalarId;
     if (value->kind != ExpressionKind::Scalar) return {};
-    if (value->name == "substring") return Id::Substring;
-    if (value->name == "concat_ws") return Id::ConcatWs;
-    if (value->name == "left") return Id::Left;
-    if (value->name == "right") return Id::Right;
-    if (value->name == "reverse") return Id::Reverse;
-    if (value->name == "replace") return Id::Replace;
-    if (value->name == "lpad") return Id::Lpad;
-    if (value->name == "rpad") return Id::Rpad;
-    if (value->name == "repeat") return Id::Repeat;
-    if (value->name == "strpos") return Id::Instr;
+    if (const auto *call = binding_detail::find_text_call(value->name)) return call->id;
     if (value->name == "encode_utf8") return Id::EncodeUtf8;
     if (value->name == "decode_utf8") return Id::DecodeUtf8;
     if (value->name == "hex") return Id::Hex;
@@ -538,9 +529,6 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->name == "unhex") return Id::Unhex;
     if (value->name == "make_date") return Id::MakeDate;
     if (numeric_text_validation_pattern(value->name)) return Id::FullMatch;
-    if (value->name == "btrim") return Id::Trim;
-    if (value->name == "ltrim") return Id::Ltrim;
-    if (value->name == "rtrim") return Id::Rtrim;
     return {};
 }
 
@@ -992,51 +980,42 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 auto null = c::Literal::null_for(*decoded);
                 return c::NodeFactory<c::If>::make(access, valid, decoded, null);
             }
+            default: break;
+            }
+            auto definition = binding_detail::bind_text_scalar(connection_, *id, std::move(types));
+            switch (*id) {
             case Id::Substring:
-                return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2],
-                    bind_native_substring_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2], definition);
             case Id::ConcatWs:
-                return c::NodeFactory<c::ConcatWs>::make(access, std::move(children),
-                    bind_native_concat_ws_function(connection_, std::move(types)));
+                return c::NodeFactory<c::ConcatWs>::make(access, std::move(children), definition);
             case Id::Left:
                 consume_entries(1); // RuntimeReplaceable body
-                return c::NodeFactory<c::Left>::make(access, children[0], children[1],
-                    bind_native_left_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Left>::make(access, children[0], children[1], definition);
             case Id::Right:
                 consume_entries(1); // RuntimeReplaceable body
-                return c::NodeFactory<c::Right>::make(access, children[0], children[1],
-                    bind_native_right_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Right>::make(access, children[0], children[1], definition);
             case Id::Reverse:
-                return c::NodeFactory<c::Reverse>::make(access, children[0],
-                    bind_native_reverse_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Reverse>::make(access, children[0], definition);
             case Id::Replace:
-                return c::NodeFactory<c::StringReplace>::make(access, children[0], children[1], children[2],
-                    bind_native_replace_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringReplace>::make(access, children[0], children[1], children[2], definition);
             case Id::Lpad:
-                return c::NodeFactory<c::StringLPad>::make(access, children[0], children[1], children[2],
-                    bind_native_lpad_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringLPad>::make(access, children[0], children[1], children[2], definition);
             case Id::Rpad:
-                return c::NodeFactory<c::StringRPad>::make(access, children[0], children[1], children[2],
-                    bind_native_rpad_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringRPad>::make(access, children[0], children[1], children[2], definition);
             case Id::Repeat:
-                return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1],
-                    bind_native_repeat_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1], definition);
             case Id::Instr:
-                return c::NodeFactory<c::StringInstr>::make(access, children[0], children[1],
-                    bind_native_instr_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringInstr>::make(access, children[0], children[1], definition);
             case Id::Trim:
-                return c::NodeFactory<c::StringTrim>::make(access, std::move(children),
-                    bind_native_trim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrim>::make(access, std::move(children), definition);
             case Id::Ltrim:
-                return c::NodeFactory<c::StringTrimLeft>::make(access, std::move(children),
-                    bind_native_ltrim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrimLeft>::make(access, std::move(children), definition);
             case Id::Rtrim:
-                return c::NodeFactory<c::StringTrimRight>::make(access, std::move(children),
-                    bind_native_rtrim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrimRight>::make(access, std::move(children), definition);
             default: throw std::invalid_argument("missing mapped scalar node");
             }
         }();
-        if (*id == Id::Instr)
+        if (contract.family == ScalarFamily::TextPosition)
             return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()), compiler);
         return result;
     }

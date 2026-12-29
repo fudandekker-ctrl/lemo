@@ -1,12 +1,14 @@
 #include "udf_context.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "mapped_scalar.hpp"
+#include "../shared/mapped_text.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -474,22 +476,34 @@ struct ScalarProvider {
         return true;
     }
 };
+constexpr udf::LogicalUdf<Id> text_logical(Id id, const char *display) {
+    const auto &call = binding_detail::text_call(id);
+    const auto inputs = call.default_argument() == binding_detail::TextDefault::TrimSet
+        ? udf::domains(Domain::Standard, Domain::ExplicitTrimSet) : udf::domains(Domain::Standard);
+    return {id, display, call.logical_min_args(), call.logical_max_args(), inputs};
+}
+
+constexpr udf::PhysicalUdf<Id, ScalarProvider> text_provider(Id id, MappedScalar mapped,
+        udf::Conditions when = {}, K kernel = K::Template) {
+    return {id, {binding_detail::text_call(id).contract.native_name, mapped, kernel}, when};
+}
+
 constexpr udf::LogicalUdf<Id> logical_udfs[] = {
     {Id::Like, "LIKE", 3, 3},
-    {Id::Substring, "Substring", 3, 3},
+    text_logical(Id::Substring, "Substring"),
     {Id::Round, "ROUND", 2, 2},
-    {Id::Repeat, "REPEAT", 2, 2},
-    {Id::Instr, "INSTR", 2, 2},
-    {Id::Replace, "REPLACE", 3, 3},
-    {Id::Trim, "TRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
-    {Id::Ltrim, "LTRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
-    {Id::Rtrim, "RTRIM", 1, 2, udf::domains(Domain::Standard, Domain::ExplicitTrimSet)},
-    {Id::Lpad, "LPAD", 3, 3},
-    {Id::Rpad, "RPAD", 3, 3},
-    {Id::Left, "LEFT", 2, 2},
-    {Id::Right, "RIGHT", 2, 2},
-    {Id::Reverse, "REVERSE", 1, 1},
-    {Id::ConcatWs, "CONCAT_WS", 2, SIZE_MAX},
+    text_logical(Id::Repeat, "REPEAT"),
+    text_logical(Id::Instr, "INSTR"),
+    text_logical(Id::Replace, "REPLACE"),
+    text_logical(Id::Trim, "TRIM"),
+    text_logical(Id::Ltrim, "LTRIM"),
+    text_logical(Id::Rtrim, "RTRIM"),
+    text_logical(Id::Lpad, "LPAD"),
+    text_logical(Id::Rpad, "RPAD"),
+    text_logical(Id::Left, "LEFT"),
+    text_logical(Id::Right, "RIGHT"),
+    text_logical(Id::Reverse, "REVERSE"),
+    text_logical(Id::ConcatWs, "CONCAT_WS"),
     {Id::Remainder, "REMAINDER", 2, 2},
     {Id::Divide, "DIVIDE", 2, 2},
     {Id::IntegralDivide, "INTEGRAL_DIVIDE", 2, 2},
@@ -525,31 +539,40 @@ constexpr auto unicode_trim_profiles = udf::DialectSet::where([](const auto &p) 
     return p.trim == TrimPolicy::UnicodeSpaceSeparator;
 });
 constexpr auto space_trim_profiles = udf::DialectSet::where([](const auto &p) {
-    return p.trim == TrimPolicy::AsciiSpace;
+    return binding_detail::implicit_trim_space(p.trim);
 });
 constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", MappedScalar{single_function_family<duckdb::LikeEscapeFun::GetFunction>, binding_detail::pattern_behavior, {}, true}}},
     {Id::NotLike, {"not_like_escape", MappedScalar{single_function_family<duckdb::NotLikeEscapeFun::GetFunction>, binding_detail::pattern_behavior, {}, true}}},
-    {Id::Substring, {"substring", MappedScalar{duckdb::SubstringFun::GetFunctions, strict_fallible, {}, true}}},
+    text_provider(Id::Substring, MappedScalar{duckdb::SubstringFun::GetFunctions, strict_fallible, {}, true}),
     {Id::Round, {"round", round_template, K::RuntimePrecision}},
-    {Id::Repeat, {"repeat", MappedScalar{duckdb::RepeatFun::GetFunctions, strict_fallible}}},
-    {Id::Instr, {"strpos", MappedScalar{single_function_family<duckdb::InstrFun::GetFunction>, strict_infallible, {}, true}}},
-    {Id::Replace, {"replace", MappedScalar{single_function_family<duckdb::ReplaceFun::GetFunction>, strict_infallible}}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible}}, {Domain::Standard, unicode_trim_profiles}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible, trim_with_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
-    {Id::Trim, {"trim", MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible}}, {Domain::ExplicitTrimSet}},
-    {Id::Ltrim, {"ltrim", MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible}}, {Domain::Standard, unicode_trim_profiles}},
-    {Id::Ltrim, {"ltrim", MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible, trim_with_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
-    {Id::Ltrim, {"ltrim", MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible}}, {Domain::ExplicitTrimSet}},
-    {Id::Rtrim, {"rtrim", MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible}}, {Domain::Standard, unicode_trim_profiles}},
-    {Id::Rtrim, {"rtrim", MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible, trim_with_space}, K::Expression}, {Domain::Standard, space_trim_profiles}},
-    {Id::Rtrim, {"rtrim", MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible}}, {Domain::ExplicitTrimSet}},
-    {Id::Lpad, {"lpad", MappedScalar{single_function_family<duckdb::LpadFun::GetFunction>, strict_fallible}}},
-    {Id::Rpad, {"rpad", MappedScalar{single_function_family<duckdb::RpadFun::GetFunction>, strict_fallible}}},
-    {Id::Left, {"left", MappedScalar{single_function_family<duckdb::LeftFun::GetFunction>, strict_fallible}}},
-    {Id::Right, {"right", MappedScalar{single_function_family<duckdb::RightFun::GetFunction>, strict_fallible}}},
-    {Id::Reverse, {"reverse", MappedScalar{single_function_family<duckdb::ReverseFun::GetFunction>, strict_infallible}}},
-    {Id::ConcatWs, {"concat_ws", concat_ws}},
+    text_provider(Id::Repeat, MappedScalar{duckdb::RepeatFun::GetFunctions, strict_fallible}),
+    text_provider(Id::Instr, MappedScalar{single_function_family<duckdb::InstrFun::GetFunction>, strict_infallible, {}, true}),
+    text_provider(Id::Replace, MappedScalar{single_function_family<duckdb::ReplaceFun::GetFunction>, strict_infallible}),
+    text_provider(Id::Trim, MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible},
+        {Domain::Standard, unicode_trim_profiles}),
+    text_provider(Id::Trim, MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible, trim_with_space},
+        {Domain::Standard, space_trim_profiles}, K::Expression),
+    text_provider(Id::Trim, MappedScalar{duckdb::TrimFun::GetFunctions, strict_infallible},
+        {Domain::ExplicitTrimSet}),
+    text_provider(Id::Ltrim, MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible},
+        {Domain::Standard, unicode_trim_profiles}),
+    text_provider(Id::Ltrim, MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible, trim_with_space},
+        {Domain::Standard, space_trim_profiles}, K::Expression),
+    text_provider(Id::Ltrim, MappedScalar{duckdb::LtrimFun::GetFunctions, strict_infallible},
+        {Domain::ExplicitTrimSet}),
+    text_provider(Id::Rtrim, MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible},
+        {Domain::Standard, unicode_trim_profiles}),
+    text_provider(Id::Rtrim, MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible, trim_with_space},
+        {Domain::Standard, space_trim_profiles}, K::Expression),
+    text_provider(Id::Rtrim, MappedScalar{duckdb::RtrimFun::GetFunctions, strict_infallible},
+        {Domain::ExplicitTrimSet}),
+    text_provider(Id::Lpad, MappedScalar{single_function_family<duckdb::LpadFun::GetFunction>, strict_fallible}),
+    text_provider(Id::Rpad, MappedScalar{single_function_family<duckdb::RpadFun::GetFunction>, strict_fallible}),
+    text_provider(Id::Left, MappedScalar{single_function_family<duckdb::LeftFun::GetFunction>, strict_fallible}),
+    text_provider(Id::Right, MappedScalar{single_function_family<duckdb::RightFun::GetFunction>, strict_fallible}),
+    text_provider(Id::Reverse, MappedScalar{single_function_family<duckdb::ReverseFun::GetFunction>, strict_infallible}),
+    text_provider(Id::ConcatWs, concat_ws),
     {Id::Remainder, {"%", catalyst::BinaryArithmeticKind::Remainder}},
     {Id::Divide, {"/", catalyst::BinaryArithmeticKind::Divide}},
     {Id::IntegralDivide, {"//", catalyst::BinaryArithmeticKind::IntegralDivide}},
@@ -771,11 +794,18 @@ BoundScalar reselect_scalar(duckdb::Connection &connection, const NativeExpressi
     return selected;
 }
 
+// Match the private typed definition. The display name and native spelling
+// alone cannot authenticate a node. Reselection still checks the live kernel.
+const NativeExpressionFunction *matched_intrinsic(const catalyst::NativeScalarFunction &function, Id id) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->implementation() == id ? native : nullptr;
+}
+
 duckdb::unique_ptr<duckdb::Expression> compile_mapped_scalar(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function, Id id,
         std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
-    if (!native || native->implementation() != id)
+    const auto *native = matched_intrinsic(function, id);
+    if (!native)
         throw std::invalid_argument(std::string(logical_udf(id).name) + " callable requires its qualified provider");
     const auto types = native->input_types();
     if (arguments.size() != types.size()) throw std::invalid_argument("mapped scalar argument arity changed");
@@ -946,6 +976,12 @@ duckdb::unique_ptr<duckdb::Expression> binding_detail::bind_pattern_kernel(
     if (!dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get()))
         throw std::invalid_argument("Like native kernel differs from fixed builtin");
     return result;
+}
+
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> binding_detail::bind_text_scalar(
+        duckdb::Connection &connection, ScalarId id, std::vector<catalyst::AnnotatedType> inputs) {
+    const auto &call = text_call(id);
+    return bind_intrinsic(connection, call.id, std::move(inputs));
 }
 
 std::vector<duckdb::LogicalType> binding_detail::mapped_scalar_inputs(
@@ -1162,10 +1198,10 @@ bool is_native_like_function(const catalyst::NativeScalarFunction &function) {
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_substring_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Substring, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Substring, std::move(arguments));
 }
 bool is_native_substring_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Substring;
+    return matched_intrinsic(function, ScalarId::Substring) != nullptr;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
@@ -1212,6 +1248,12 @@ NativeStringBinding native_string_binding(const catalyst::Expression &expression
         return {function, compile};
     };
     const auto &kind = typeid(expression);
+    if (kind == typeid(catalyst::Reverse)) {
+        const auto &reverse = static_cast<const catalyst::Reverse &>(expression);
+        if (!reverse.function()) return {}; // Unbound collection operation.
+        if (!reverse.resolved()) throw std::invalid_argument("Reverse requires prepared operand types");
+        return checked(reverse, is_native_reverse_function, compile_native_reverse_function);
+    }
     if (kind == typeid(catalyst::StringRepeat))
         return checked(static_cast<const catalyst::StringRepeat &>(expression), is_native_repeat_function, compile_native_repeat_function);
     if (kind == typeid(catalyst::StringInstr))
@@ -1241,10 +1283,10 @@ NativeStringBinding native_string_binding(const catalyst::Expression &expression
 
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_repeat_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Repeat, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Repeat, std::move(arguments));
 }
 bool is_native_repeat_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Repeat;
+    return matched_intrinsic(function, ScalarId::Repeat) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_repeat_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1252,10 +1294,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_repeat_function(duckdb::Co
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_instr_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Instr, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Instr, std::move(arguments));
 }
 bool is_native_instr_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Instr;
+    return matched_intrinsic(function, ScalarId::Instr) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1263,10 +1305,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_replace_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Replace, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Replace, std::move(arguments));
 }
 bool is_native_replace_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Replace;
+    return matched_intrinsic(function, ScalarId::Replace) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1274,10 +1316,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::C
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_trim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Trim, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Trim, std::move(arguments));
 }
 bool is_native_trim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Trim;
+    return matched_intrinsic(function, ScalarId::Trim) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1285,10 +1327,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_ltrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Ltrim, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Ltrim, std::move(arguments));
 }
 bool is_native_ltrim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Ltrim;
+    return matched_intrinsic(function, ScalarId::Ltrim) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1296,10 +1338,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rtrim_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Rtrim, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Rtrim, std::move(arguments));
 }
 bool is_native_rtrim_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Rtrim;
+    return matched_intrinsic(function, ScalarId::Rtrim) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1307,10 +1349,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_lpad_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Lpad, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Lpad, std::move(arguments));
 }
 bool is_native_lpad_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Lpad;
+    return matched_intrinsic(function, ScalarId::Lpad) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_lpad_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1318,10 +1360,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_lpad_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rpad_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Rpad, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Rpad, std::move(arguments));
 }
 bool is_native_rpad_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Rpad;
+    return matched_intrinsic(function, ScalarId::Rpad) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1329,10 +1371,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Conn
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_left_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Left, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Left, std::move(arguments));
 }
 bool is_native_left_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Left;
+    return matched_intrinsic(function, ScalarId::Left) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1414,17 +1456,17 @@ bool is_native_extract_function(const catalyst::NativeScalarFunction &function) 
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_concat_ws_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::ConcatWs, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::ConcatWs, std::move(arguments));
 }
 bool is_native_concat_ws_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::ConcatWs;
+    return matched_intrinsic(function, ScalarId::ConcatWs) != nullptr;
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_reverse_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Reverse, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Reverse, std::move(arguments));
 }
 bool is_native_reverse_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Reverse;
+    return matched_intrinsic(function, ScalarId::Reverse) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_reverse_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function, std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
@@ -1432,10 +1474,10 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_reverse_function(duckdb::C
 }
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_right_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
-    return bind_intrinsic(connection, ScalarId::Right, std::move(arguments));
+    return binding_detail::bind_text_scalar(connection, ScalarId::Right, std::move(arguments));
 }
 bool is_native_right_function(const catalyst::NativeScalarFunction &function) {
-    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->implementation() == ScalarId::Right;
+    return matched_intrinsic(function, ScalarId::Right) != nullptr;
 }
 duckdb::unique_ptr<duckdb::Expression> compile_native_right_function(duckdb::Connection &connection,
         const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {

@@ -84,6 +84,16 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
+**PG 普通文本函数的登记与恢复**
+
+[文本函数清单](../../modules/foundation/common/include/lemo/common/text_scalars.h)记录 SUBSTRING、REPEAT、LEFT、RIGHT、LPAD、RPAD、BTRIM、LTRIM、RTRIM、REPLACE、REVERSE、STRPOS 和 CONCAT_WS 的身份、公共名、原生名、参数个数和函数族。PG C 入口与 C++ 公共标量表从这份清单读取公共名和参数范围。[PG 适配器](../../modules/frontend/postgres/src/pg/plan_adapter.c)仍负责命名空间、调用形式、重载限制、变参数组和 UNKNOWN 字面量，原有函数权限检查继续使用 PG OID。以 BTRIM 为例，公共名为 `btrim`，原生名为 `trim`，后者不会自动成为可调用的公共名。
+
+[规划适配](../../modules/query/native_planning/src/shared/mapped_text.hpp)将公共名映射到已有的 `ScalarId`，按默认参数推导逻辑参数范围。分析和 LP 共用 `scalar_trailing_argument`。SUBSTRING 省略长度时补 BIGINT，LPAD 和 RPAD 省略填充串时补空格，只有分隔符的 CONCAT_WS 补 VARCHAR 类型的 NULL。这些补入的 LP 子节点计入计划预算。CONCAT_WS 的公共参数上限和原生变参签名分别校验。
+
+LP 为这些函数调用 `bind_text_scalar`，保留专用 Catalyst 节点、LEFT 和 RIGHT 的替换表达式及 STRPOS 外层转换。读取、类型探测和编译通过 `native_string_binding` 校验节点持有的私有函数定义。带函数定义的文本 REVERSE 参与校验，未附定义的集合操作保留原路径。恢复仍需核对冻结环境和原生内核，目录中同名函数不能代替已选定义。
+
+PostgreSQL 17.4 的 `src/backend/parser/gram.y`、`src/include/catalog/pg_proc.dat` 和 `src/test/regress/sql/strings.sql` 给出语法、重载及例子。DuckDB 2.0.0 的 `src/function/function_list.cpp` 和 `extension/core_functions/function_list.cpp` 登记原生函数族，参数形状可对照 `test/sql/function/string/test_{substring,pad,trim,concat_ws,instr}.test`。项目回归入口包括 `PgParsedTextCallsMatchTheExecutionAdapters`、`scalar_text_family_restore`、`pg_scalar_default_*`、`scalar_type_adaptation` 和 `substring_unsupported_forms`。
+
 [BTRIM](#bound-trim)、[LTRIM](#bound-ltrim) 和 [RTRIM](#bound-rtrim) 的逻辑定义同时声明 `Standard` 和 `ExplicitTrimSet`。声明后，两个参数表示显式字符集，空串和带类型的 NULL 也走这个输入域。签名检查、候选覆盖检查与实际绑定共用 `scalar_arity_domain`。没有声明该输入域的函数保留原有重载选择。
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
@@ -92,7 +102,7 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 
 [映射函数绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)直接调用 DuckDB 2.0.0 的 `FunctionBinder::BindFunction`。原生 `src/function/function_binder.cpp` 按实际绑定类型计算隐式转换代价，处理无匹配及歧义。PG 的 REPEAT、SUBSTRING 只接受文本和整型计数，LEFT、RIGHT、LPAD、RPAD 的长度参数按原生规则绑定。入口读取选中重载的参数类型，再将转换写入 Catalyst。别名展开后仍按 `ConstantExpression::FromValue` 区分整数字面量和已定宽的 BIGINT。非 PG 的 REPEAT、SUBSTRING 保留整型计数转 BIGINT 的方言适配。
 
-SUBSTRING 省略长度时两条路径都补原生 BIGINT 默认值。CONCAT_WS 的签名包含可变数量的 ANY，使用引用槽调用 DuckDB 的 `BindConcatWSFunction`，从绑定后的孩子读取目标类型。仅开放标量值。槽位绑定可避免提前执行实际参数和 NULL 折叠消除输入。
+CONCAT_WS 的签名包含可变数量的 ANY，使用引用槽调用 DuckDB 的 `BindConcatWSFunction`，从绑定后的孩子读取目标类型。仅开放标量值。槽位绑定可避免提前执行实际参数和 NULL 折叠消除输入。
 
 已适配的模板必须精确匹配固定系统函数。恢复时核对函数身份、参数、返回类型、绑定数据和快照，不能再补隐式转换。真实参数触发 NULL 折叠时仍核对结果类型。HEX 仅开放 VARCHAR、BLOB 和 BIGINT。`scalar_overload_priority` 对照原生计划和结果，`scalar_overload_conflicts` 检查未开放重载，`scalar_native_length_selection` 检查定宽整数与显式转换，`scalar_hex_overload_restore` 检查恢复。
 
@@ -137,7 +147,7 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 [表达式合同](catalyst-expressions.md#apply-function-expression)将定义属性与实参合并。Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ApplyFunctionExpression.scala`、`stringExpressions.scala`、`optimizer/expressions.scala` 和 `ConstantFoldingSuite` 的 SPARK-39106 是组合和分支错误处理的依据。Lemo 的 NullPropagation 还要求整个表达式确定且不会抛错。ConstantFolding 经原生编译和实际可折叠性检查后才求值，必经表达式的运行时错误向外抛出，条件分支中保留原表达式及失败标记。绑定或恢复失败不能转为该标记。用例见 `scalar_behavior_qualification`、`scalar_behavior_null_propagation` 和 `scalar_behavior_constant_folding`。
 
-查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
+查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。上述 13 个文本函数的 `native_name` 同时供分析和物理候选使用。其他函数的实际入口由各自的绑定合同决定。
 
 新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。入口样例和 EXPLAIN 检查遍历 `dialect_profiles`。未标记、Spark 和 PG 保留原用例名 `scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>`。其他身份自动采用 `<版本标记>_scalar_registry_<名称>`。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 

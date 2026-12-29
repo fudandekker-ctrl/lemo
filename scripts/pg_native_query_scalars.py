@@ -127,6 +127,14 @@ def run_scalars(*, client, literal, native_expected, query, subcase=None):
         first_field = description.index(b'\0', 2) + 1
         assert struct.unpack_from('!I', description, first_field + 6)[0] == 23  # PG int4
 
+        # Keep the column dependency through the short forms and the frozen
+        # text provider. NULL values are skipped by CONCAT_WS.
+        tail = f"substring({source} FROM 2)"
+        nested = (f"SELECT concat_ws('|', lpad({tail}, 2), rpad({tail}, 2), "
+                  f"reverse(btrim(lpad({tail}, 2))), 'end') FROM business.native_values")
+        actual = Counter(map(tuple, query(nested)))
+        assert actual == Counter({(' 花|花 |花|end',): 5, ('end',): 1}), actual
+
     def check_distributed_scalar_families():
         scalar_text="CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' AbCxy '::TEXT END"
         scalar_date="CASE WHEN amount IS NULL THEN NULL::DATE ELSE DATE '2024-02-29' END"

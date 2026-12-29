@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/plan/native_analysis.hpp"
+#include "lemo/common/sql_dialect.hpp"
 #include <duckdb/parser/parsed_expression.hpp>
 #include <functional>
 #include <optional>
@@ -29,8 +30,11 @@ d::LogicalType bind_common_operand_type(d::Connection &, const BoundExpression &
 void check_extremum_builtin(d::Connection &, const BoundExpression &);
 
 // Fixed adapter arguments must have the same values and types in the
-// parsed analysis tree and in the executable Catalyst expression.
-std::optional<d::Value> scalar_trailing_argument(const ScalarContract &, size_t arity);
+// parsed analysis tree and in the executable Catalyst expression. Only
+// parsed calls need physical dialect arguments here. LP providers add
+// their own fixed slots when binding the prepared logical inputs.
+std::optional<d::Value> scalar_trailing_argument(const ScalarContract &, size_t arity,
+    std::optional<TrimPolicy> physical_trim = {});
 bool is_numeric_marker(const BoundExpression &);
 d::Value literal_value(const BoundExpression &);
 

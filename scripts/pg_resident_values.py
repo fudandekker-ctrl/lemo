@@ -2745,6 +2745,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
 
     def substring_unsupported_forms():
         for expression in (
+            "pg_catalog.substr(label,1,1)",
+            "pg_catalog.substring(label,'你'::TEXT)",
             "SUBSTRING(label,'你')",
             "SUBSTRING(label FROM '你')",
             "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",

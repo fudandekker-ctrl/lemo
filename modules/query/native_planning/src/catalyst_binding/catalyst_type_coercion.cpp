@@ -171,12 +171,6 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
             throw c::UnsupportedAnalysisPath("native conditional string result type changed");
         return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     }
-    if(const auto *reverse=dynamic_cast<const c::Reverse *>(&*expression); reverse && reverse->function()) {
-        if(!reverse->binding_matches_input() || !is_native_reverse_function(*reverse->function()))
-            throw c::UnsupportedAnalysisPath("native conditional Reverse requires qualified provider");
-        (void)restore_native_scalar_function(connection,*reverse->function());
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
     if(const auto *extract=dynamic_cast<const c::Extract *>(&*expression))
         return coercion_binding_probe(connection,extract->replacement());
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {

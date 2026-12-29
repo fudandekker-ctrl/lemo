@@ -1,7 +1,7 @@
 #include "../shared/native_query_expression.hpp"
 #include "../shared/native_sample.hpp"
 #include "../shared/numeric_text_validation.hpp"
-#include "../shared/scalar_signature.hpp"
+#include "../shared/mapped_text.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/decimal.hpp>
 #include <duckdb/common/types/uuid.hpp>
@@ -35,13 +35,23 @@
 #include <stdexcept>
 
 namespace lemo::native_query_detail {
-std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract, size_t arity) {
+std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract, size_t arity,
+        std::optional<TrimPolicy> physical_trim) {
+    using binding_detail::TextDefault;
     const std::string_view name(contract.name);
     if (const auto *pattern = numeric_text_validation_pattern(name)) return d::Value(pattern);
-    if (contract.family == ScalarFamily::TextConcatWs && arity == 1) return d::Value(d::LogicalType::VARCHAR);
-    if (contract.family == ScalarFamily::TextPad && arity == 2) return d::Value(" ");
-    if (contract.family == ScalarFamily::Substring && arity == 2)
-        return d::Value::BIGINT(std::numeric_limits<uint32_t>::max());
+    if (const auto *call = binding_detail::find_text_call(name); call && arity == contract.min_args) {
+        switch (call->default_argument()) {
+        case TextDefault::NullValue: return d::Value(d::LogicalType::VARCHAR);
+        case TextDefault::PadSpace: return d::Value(" ");
+        case TextDefault::SubstringLength: return d::Value::BIGINT(std::numeric_limits<uint32_t>::max());
+        case TextDefault::TrimSet:
+            if (physical_trim && binding_detail::implicit_trim_space(*physical_trim))
+                return d::Value(binding_detail::trim_space);
+            break;
+        case TextDefault::None: break;
+        }
+    }
     if (name == "round_even") return d::Value::INTEGER(0);
     return {};
 }
@@ -147,7 +157,8 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
         if(function_name=="count_star" || function_name=="count" || function_name=="sum" || function_name=="min" || function_name=="max" || function_name=="avg")
             return d::make_uniq<d::FunctionExpression>(d::Identifier(function_name),std::move(args));
         const auto contract=native_scalar_contract(function_name,args.size());
-        if (auto extra = scalar_trailing_argument(contract, args.size()))
+        const auto &profile = query_dialect_profile(dialect);
+        if (auto extra = scalar_trailing_argument(contract, args.size(), profile.trim))
             args.push_back(d::ConstantExpression::FromValue(std::move(*extra)));
         if (numeric_text_validation_pattern(function_name))
             return d::make_uniq<d::FunctionExpression>(d::Identifier("regexp_full_match"), std::move(args));
@@ -159,10 +170,6 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
             return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
         if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
             args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
-        const auto &profile = query_dialect_profile(dialect);
-        if (args.size() == 1 && profile.trim == TrimPolicy::AsciiSpace &&
-                (function_name == "btrim" || function_name == "ltrim" || function_name == "rtrim"))
-            args.push_back(d::ConstantExpression::FromValue(d::Value(binding_detail::trim_space)));
         if (contract.family == ScalarFamily::TextMeasure) {
             const auto measure = binding_detail::text_measure(contract, blob_argument, profile.text_length);
             auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));

@@ -10477,6 +10477,9 @@ void register_scalar_contract_cases() {
                 EXPECT_EQ(fill->value(), d::Value(" "));
                 const auto verify = [&](const auto &node, bool fallible) {
                     auto definition = node->function();
+                    auto binding = native_string_binding(*node);
+                    ASSERT_TRUE(binding);
+                    EXPECT_EQ(&*binding.function, &*definition);
                     EXPECT_TRUE(definition->deterministic() && definition->allows_constant_folding());
                     EXPECT_TRUE(definition->propagates_null_arguments() && node->null_intolerant());
                     EXPECT_EQ(definition->throwable(), fallible);
@@ -10935,6 +10938,17 @@ void register_scalar_contract_cases() {
     using K = NativeScalarKernel;
     using V = d::Value;
     using Apply = c::ApplyFunctionExpression;
+    register_scalar_sample("scalar_default_substring_tail", {"substring", cases::Scope::Common,
+        {cases::text("a花b"), integer_control(2)}, V("花b"),
+        cases::bound<c::Substring>("Substring", "main.substring")});
+    register_scalar_sample("scalar_default_lpad_space", {"lpad", cases::Scope::Common,
+        {cases::text("a"), integer_control(3)}, V("  a"),
+        cases::bound<c::StringLPad>("LPAD", "main.lpad")});
+    register_scalar_sample("scalar_default_rpad_space", {"rpad", cases::Scope::Common,
+        {cases::text("a"), integer_control(3)}, V("a  "),
+        cases::bound<c::StringRPad>("RPAD", "main.rpad")});
+    register_scalar_sample("scalar_default_concat_ws_null", {"concat_ws", cases::Scope::Common,
+        {cases::text("/")}, V(""), cases::bound<c::ConcatWs>("CONCAT_WS", "main.concat_ws")});
     register_runtime_precision("round", "ROUND", "main.round", 126, -130);
     register_runtime_precision("trunc", "TRUNC", "main.trunc", 125, -120);
     const auto decimal = decimal_expression("123.59");
