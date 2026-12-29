@@ -84,8 +84,7 @@ Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &express
     if (const auto *subquery = dynamic_cast<const ScalarSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (prevent_count_bug_folding_value() && subquery->may_have_count_bug().value_or(false)) return expression;
         const auto rows = subquery->plan()->max_rows();
-        if (rows && *rows == 0) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access,
-            duckdb::Value(subquery->data_type()), subquery->type_annotations()); }();
+        if (rows && *rows == 0) return Literal::null_for(*subquery);
     }
     if (const auto math = CurrentAccess::get().cast<const BinaryMathExpression>(expression);
             math && math->binding_matches_input() && math->natural_log()) {

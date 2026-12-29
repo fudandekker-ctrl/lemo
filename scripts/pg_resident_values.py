@@ -111,13 +111,20 @@ def check_basic_typed_arithmetic(query, client):
         values = [[Decimal(value) if value is not None else None for value in row] for row in actual]
         assert values == [[None] * 4, [3, -1, 2, Decimal("0.5")], [4, 0, 4, 1]], (sql, actual)
 
-    sql = ("SELECT amount::REAL / 0::REAL AS quotient "
+    # PG rejects division of a finite number by zero even for an IEEE floating overload.
+    def check_zero_divisor(sql):
+        rows, errors, _, _ = client.query(sql)
+        assert not rows and errors and "division by zero" in errors[0]["M"].lower(), (sql, rows, errors)
+
+    check_zero_divisor("SELECT amount::REAL / 0::REAL AS quotient "
+                       "FROM orders WHERE user_id<3 ORDER BY user_id")
+    sql = ("SELECT amount::REAL / 2::REAL AS quotient "
            "FROM orders WHERE user_id<3 ORDER BY user_id")
     rows, errors, description, _ = client.query(sql)
     assert not errors and description, (sql, errors)
     assert struct.unpack_from("!I", description, description.index(b"\0", 2) + 7)[0] == 700
     assert len(rows) == 3 and rows[0] == [None], (sql, rows)
-    assert all(float(row[0]) == math.inf for row in rows[1:]), (sql, rows)
+    assert [float(row[0]) for row in rows[1:]] == [0.5, 1.0], (sql, rows)
 
     for kind, oid in zip(NUMERIC_INPUT_TYPES, (21, 23, 20, 1700, 700, 701)):
         numerator = f"CAST(amount AS {kind})"
@@ -147,10 +154,10 @@ def check_basic_typed_arithmetic(query, client):
         sql = (f"SELECT CAST(amount AS {kind})/{divisor}, CAST(-amount AS {kind})/{divisor}, "
                f"CAST(amount-amount AS {kind})/{divisor} "
                "FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
-        rows = query(sql)
-        assert len(rows) == 2 and rows[0] == [None] * 3 and len(rows[1]) == 3, (sql, rows)
-        positive, negative, zero = map(Decimal, rows[1])
-        assert positive == Decimal("Infinity") and negative == Decimal("-Infinity") and zero.is_nan(), (sql, rows)
+        check_zero_divisor(sql)
+        assert query(sql.replace("user_id IN (0,2)", "user_id=0")) == [[None] * 3], sql
+        for value in ("amount", "-amount", "amount-amount"):
+            check_zero_divisor(f"SELECT CAST({value} AS {kind})/{divisor} FROM orders WHERE user_id=2")
 
     for expression, expected in (
         ("day + {count}", "2026-10-24"),
@@ -2738,6 +2745,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
 
     def substring_unsupported_forms():
         for expression in (
+            "pg_catalog.substr(label,1,1)",
+            "pg_catalog.substring(label,'你'::TEXT)",
             "SUBSTRING(label,'你')",
             "SUBSTRING(label FROM '你')",
             "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",
@@ -2878,6 +2887,92 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
                 assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
                 field_end = description.index(b'\0', 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+
+    def check_wide_result(sql, expected):
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == expected, (sql, rows, errors)
+        assert description and struct.unpack_from("!H", description)[0] == 1, description
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 1700, description
+        assert struct.unpack_from("!i", description, end + 13)[0] == (38 << 16) + 4, description
+
+    def window_over_wide_sum():
+        check_wide_result("SELECT first_value(total) OVER () FROM "
+                          "(SELECT sum(user_id::bigint) AS total FROM orders WHERE user_id IN (1,2)) AS s",
+                          [["3"]])
+
+    def wide_sum_absolute_value():
+        # Each product fits BIGINT. The sum needs DuckDB's wider accumulator.
+        factor = 4611686018427387903
+        check_wide_result(f"SELECT CAST(ABS(SUM(-user_id * {factor}::bigint)) AS numeric(38,0)) AS total "
+                          "FROM orders WHERE user_id IN (1,2)", [[str(3 * factor)]])
+
+    def nested_sum_arithmetic():
+        check_wide_result("SELECT ABS(SUM(user_id::integer)) + 9223372036854775807::bigint "
+                          "FROM orders WHERE user_id IN (1,2)", [["9223372036854775810"]])
+
+    def window_sum_case_arithmetic():
+        check_wide_result("SELECT CASE WHEN user_id=1 THEN SUM(user_id::integer) OVER () + 1 "
+                          "ELSE 0 END FROM orders WHERE user_id IN (1,2) ORDER BY user_id",
+                          [["4"], ["0"]])
+
+    def integer_sum_output_boundary():
+        # The direct, sorted and DISTINCT shapes share one result declaration.
+        # BIGINT uses the PG SUM overload returning an unconstrained NUMERIC.
+        source = "FROM orders WHERE user_id IN (1,2)"
+        for modifier, order in (("", ""), ("", " ORDER BY total"), ("DISTINCT ", "")):
+            check_wide_result(f"SELECT {modifier}SUM(user_id::bigint) AS total {source}{order}", [["3"]])
+        check_wide_result(f"SELECT SUM(user_id::bigint) OVER () {source} ORDER BY user_id",
+                          [["3"], ["3"]])
+        check_wide_result("SELECT SUM(user_id::bigint) FROM orders WHERE user_id IN (1,2) AND user_id < 0",
+                          [[None]])
+
+    def wide_sum_intermediate():
+        # 108 * 10^36 fits HUGEINT but exceeds the PG NUMERIC(38,0) result domain.
+        inner = ("SELECT SUM(user_id::integer) * 6000000000000000000::bigint "
+                 "* 6000000000000000000::bigint AS x FROM orders WHERE user_id IN (1,2)")
+        check_wide_result(f"SELECT x - x FROM ({inner}) s", [["0"]])
+        rows, errors, _, _ = client.query(f"SELECT x FROM ({inner}) s")
+        assert not rows and errors and f"Could not cast value {108 * 10**36} to DECIMAL(38,0)" in errors[0]["M"], errors
+        assert query("SELECT 1") == [["1"]]
+
+    def derived_sum_case():
+        check_wide_result("SELECT CASE WHEN n > 0 THEN t ELSE u END FROM "
+                          "(SELECT COUNT(*) AS n, SUM(user_id::integer) AS t, "
+                          "SUM(-user_id::integer) AS u FROM orders WHERE user_id IN (1,2)) s",
+                          [["3"]])
+
+    def mixed_sum_set_rejection():
+        sql = ("SELECT SUM(user_id::integer) FROM orders WHERE user_id=1 "
+               "UNION ALL SELECT user_id::bigint FROM orders WHERE user_id=2")
+        rows, errors, _, _ = client.query(sql)
+        assert not rows and [error["C"] for error in errors] == ["0A000"], (sql, rows, errors)
+        assert "native set result needs an explicit public CAST" in errors[0]["M"], errors
+        assert query("SELECT 1") == [["1"]]
+
+    def correlated_join_sum_slot():
+        check_wide_result("SELECT (SELECT j.t) FROM "
+                          "((SELECT SUM(user_id::integer) AS t FROM orders WHERE user_id IN (1,2)) s "
+                          "CROSS JOIN (VALUES (1)) v(k)) j", [["3"]])
+
+    def correlated_outer_sum_slot():
+        check_wide_result("SELECT (SELECT s.t) FROM "
+                          "(SELECT SUM(user_id::integer) AS t FROM orders WHERE user_id IN (1,2)) s",
+                          [["3"]])
+
+    def scalar_subquery_sum_slot():
+        check_wide_result("SELECT (SELECT SUM(i.user_id::integer) FROM orders i WHERE i.user_id=o.user_id) "
+                          "FROM orders o WHERE o.user_id IN (1,2) ORDER BY o.user_id", [["1"], ["2"]])
+
+    def derived_sum_slots():
+        check_wide_result("SELECT ABS(t) FROM (SELECT n, t FROM "
+                          "(SELECT COUNT(*) AS n, SUM(user_id::integer) AS t FROM orders "
+                          "WHERE user_id IN (1,2)) s) q", [["3"]])
+
+    def set_sum_slots():
+        check_wide_result("SELECT SUM(user_id::integer) AS t FROM orders WHERE user_id=1 "
+                          "UNION ALL SELECT SUM(user_id::integer) FROM orders WHERE user_id=2 ORDER BY t",
+                          [["1"], ["2"]])
 
     def typed_aggregates():
         check_basic_typed_aggregates(client)
@@ -3213,6 +3308,19 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         'small_sample_sizes': small_sample_sizes,
         'paired_aggregate_types': paired_aggregate_types,
         'typed_aggregates': typed_aggregates,
+        'wide_sum_absolute_value': wide_sum_absolute_value,
+        'window_over_wide_sum': window_over_wide_sum,
+        'derived_sum_case': derived_sum_case,
+        'integer_sum_output_boundary': integer_sum_output_boundary,
+        'wide_sum_intermediate': wide_sum_intermediate,
+        'mixed_sum_set_rejection': mixed_sum_set_rejection,
+        'scalar_subquery_sum_slot': scalar_subquery_sum_slot,
+        'correlated_outer_sum_slot': correlated_outer_sum_slot,
+        'correlated_join_sum_slot': correlated_join_sum_slot,
+        'nested_sum_arithmetic': nested_sum_arithmetic,
+        'window_sum_case_arithmetic': window_sum_case_arithmetic,
+        'derived_sum_slots': derived_sum_slots,
+        'set_sum_slots': set_sum_slots,
         'non_numeric_aggregates': non_numeric_aggregates,
         'temporal_extract': temporal_extract,
         'extract_null_rows_and_result_types': extract_null_rows_and_result_types,

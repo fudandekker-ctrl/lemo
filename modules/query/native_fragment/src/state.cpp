@@ -39,8 +39,7 @@ bool canonical_value_type(const d::LogicalType &type) {
     }
     if (type.id() == d::LogicalTypeId::HUGEINT || type.id() == d::LogicalTypeId::UHUGEINT) return true;
     if (type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE) return false;
-    try { (void)encode_duckdb_type(type); return true; }
-    catch (const UnsupportedTypeEncoding &) { return false; }
+    return is_duckdb_storage_scalar(type);
 }
 bool private_value_type(const d::LogicalType &type) {
     return (type.id() == d::LogicalTypeId::HUGEINT || type.id() == d::LogicalTypeId::UHUGEINT ||
@@ -94,8 +93,7 @@ bool nested_storage_type(const d::LogicalType &type, d::LogicalType &storage, un
         }
         try {
             storage = native_boundary_vector_type(type);
-            (void)encode_duckdb_type(storage);
-            return true;
+            return is_duckdb_storage_scalar(storage);
         }
         catch (const UnsupportedTypeEncoding &) { return false; }
     }
@@ -289,17 +287,12 @@ d::LogicalType native_boundary_vector_type(const d::LogicalType &type) {
     default: break;
     }
     if (type.IsAggregateState() && scalar) {
-        // Reconstruct a public type, dropping only the state alias/extension.
-        // Other admitted states keep their exact public scalar layout.
+        // Drop only aggregate identity for the vector carrier. The file
+        // metadata retains the original bound type and function identity.
         auto storage = type.id() == d::LogicalTypeId::DECIMAL
             ? d::LogicalType::DECIMAL(d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type))
             : d::LogicalType(type.id());
-        if (storage.InternalType() == type.InternalType()) {
-            try {
-                (void)encode_duckdb_type(storage);
-                return storage;
-            } catch (const UnsupportedTypeEncoding &) { }
-        }
+        if (storage.InternalType() == type.InternalType() && is_duckdb_storage_scalar(storage)) return storage;
     }
     throw UnsupportedTypeEncoding(type);
 }

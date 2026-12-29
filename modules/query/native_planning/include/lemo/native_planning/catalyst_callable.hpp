@@ -58,6 +58,16 @@ bool is_native_extract_function(const catalyst::NativeScalarFunction &);
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(
     duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
 bool is_native_like_function(const catalyst::NativeScalarFunction &);
+// A transient view of an existing binding. Some nodes compile through a
+// replacement or a frozen template instead of rebinding the actual arguments.
+struct NativeStringBinding {
+    catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> function;
+    using Compile = duckdb::unique_ptr<duckdb::Expression> (*)(duckdb::Connection &,
+        const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
+    Compile compile = nullptr;
+    explicit operator bool() const { return bool(function); }
+};
+NativeStringBinding native_string_binding(const catalyst::Expression &);
 // Fixed native text Substring definition; arguments are VARCHAR/BIGINT/BIGINT.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_substring_function(
     duckdb::Connection &, std::vector<catalyst::AnnotatedType>);

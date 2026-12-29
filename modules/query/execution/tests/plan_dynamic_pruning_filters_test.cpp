@@ -255,7 +255,7 @@ template<class Inspect> void logical_dpp(Inspect inspect) {
     });
 }
 LP hive_pruning_leaf(Borrow<c::AttributeReference> key, c::Statistics stats = c::Statistics(10000)) {
-    const c::PlanSchema schema{{{key->name(),key->data_type(),key->nullable(),{},{}}}};
+    const c::PlanSchema schema{{{key->name(), key->data_type(), key->nullable(), {}, key->type_annotations()}}};
     const c::CatalogTable table(c::TableIdentifier("pruning","db","spark_catalog"),
         c::CatalogTableType::EXTERNAL,c::CatalogStorageFormat{},schema,std::string("hive"),
         {key->name()}, {},"",0,0,"",{},{},{},{},{},{},false,true,{},{});
@@ -352,6 +352,43 @@ TEST(SparkPlanDynamicPruningFilters, LogicalPartitionPruningInsertsOnlyAtLegalSc
         EXPECT_EQ(rule->apply(correlated),correlated);
         auto outer=make<c::Join>(scan,build,make<c::LeftOuter>(),std::optional<c::Expression::Ptr>{equality});
         EXPECT_TRUE(rule->apply(outer)->fast_equals(*outer));
+    });
+}
+
+TEST(SparkPlanDynamicPruningFilters, SkipOnlyPruningWhenNestedJoinKeyAnnotationsDiffer) {
+    logical_dpp([](const auto &conf, auto &connection) {
+        conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.enabled", "true");
+        conf->set_conf_string("spark.sql.exchange.reuse", "true");
+        conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly", "true");
+        const auto list = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+        const auto key = make<c::AttributeReference>("probe", list);
+        const auto scan = hive_pruning_leaf(key);
+        const auto rule = make<e::dynamicpruning::PartitionPruning>();
+        for (bool contains_null : {true, false}) {
+            const auto build = make<c::AttributeReference>("build", list)->with_type_annotations(
+                c::TypeAnnotations::collection(list, contains_null));
+            const auto score = make<c::AttributeReference>("score", duckdb::LogicalType::BIGINT);
+            lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key, build, score}));
+            const auto equality = compiler.bind_equality(make<c::EqualTo>(key, build));
+            const auto selective = compiler.bind_comparison(make<c::GreaterThan>(score,
+                make<c::Literal>(duckdb::Value::BIGINT(0))));
+            const auto filtered = make<c::Filter>(selective,
+                make<c::LocalRelation>(c::LogicalPlan::Attributes{build, score}));
+            const auto joined = make<c::Join>(scan, filtered, make<c::Inner>(), std::optional<c::Expression::Ptr>{equality});
+            ASSERT_TRUE(joined->resolved());
+            const auto result = cast<c::Join>(rule->apply(joined));
+            ASSERT_TRUE(result);
+            EXPECT_TRUE(result->resolved());
+            EXPECT_EQ(result->right(), filtered);
+            if (contains_null) {
+                const auto filter = cast<c::Filter>(result->left());
+                ASSERT_TRUE(filter);
+                EXPECT_TRUE(cast<c::DynamicPruningSubquery>(filter->condition()));
+            } else {
+                EXPECT_EQ(result->left(), scan);
+                EXPECT_TRUE(result->fast_equals(*joined));
+            }
+        }
     });
 }
 

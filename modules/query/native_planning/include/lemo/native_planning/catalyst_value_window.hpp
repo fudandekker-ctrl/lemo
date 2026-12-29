@@ -2,11 +2,15 @@
 #include "lemo/duckdb/semantic.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/catalyst/optimizer/optimize_window_functions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 namespace lemo {
 execution::PlanningBorrow<const catalyst::NthValue> bind_native_nth_value(duckdb::Connection &, const execution::PlanningBorrow<const catalyst::NthValue> &);
+// Bind typed slots only. The actual default stays inside the window call.
+duckdb::LogicalType bind_native_lead_lag_default_type(duckdb::Connection &, catalyst::NativeValueWindowKind,
+    const duckdb::LogicalType &input, const duckdb::LogicalType &fallback);
 // Shared by LP lowering and Task admission/restoration; authenticates the
 // fixed native kernel before allowing its IGNORE NULLS modifier.
 execution::PlanningBorrow<const catalyst::LeadLag> bind_native_lead_lag(duckdb::Connection &, const execution::PlanningBorrow<const catalyst::LeadLag> &);

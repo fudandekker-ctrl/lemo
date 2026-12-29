@@ -7,9 +7,6 @@
 namespace lemo::native_query_detail {
 // Binder-only row token for a zero-column projection; never a public field.
 inline constexpr const char *zero_width_analysis_column="__lemo_zero_width_analysis";
-// Ingress expression translation only: no query binding or relational rewrites.
-duckdb::unique_ptr<duckdb::ParsedExpression> scalar_expression(const Expression &);
-duckdb::unique_ptr<duckdb::ParsedExpression> partition_literal_expression(const Expression &);
 duckdb::unique_ptr<duckdb::QueryNode> build_query(duckdb::Connection &,const NativeQuery &);
 std::vector<NativeTaskSource> bind_sources(duckdb::Connection &,const NativeQuery &,const TableCatalog &,const NativePlanningOptions & = {});
 NativeTaskSource register_source(duckdb::Connection &,NativeTaskSource,const TableDefinition &,const NativePlanningOptions &);

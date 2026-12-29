@@ -24,6 +24,7 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/function/function_binder.hpp>
+#include <duckdb/common/types/decimal.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <core_functions/scalar/generic_functions.hpp>
 #include <json_functions.hpp>
@@ -47,7 +48,7 @@ d::unique_ptr<d::Expression> bind_decimal_intrinsic(d::Connection &connection, b
 d::unique_ptr<d::Expression> unscaled_template(d::Connection &connection, const c::AnnotatedType &argument) {
     const auto &type = argument.native_type;
     if (type.HasAlias() || argument.annotations || type.id() != d::LogicalTypeId::DECIMAL ||
-        d::DecimalType::GetWidth(type) > 18)
+        d::DecimalType::GetWidth(type) > d::Decimal::MAX_WIDTH_INT64)
         throw c::UnsupportedOptimizerPath("native UnscaledValue requires a DECIMAL with at most 18 digits");
     d::vector<d::unique_ptr<d::Expression>> inputs;
     inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
@@ -57,7 +58,7 @@ d::unique_ptr<d::Expression> decimal_template(d::Connection &connection, const c
         int32_t precision, int32_t scale, bool null_on_overflow) {
     if (argument.annotations) throw c::UnsupportedOptimizerPath("native MakeDecimal does not accept annotated numeric input");
     if (argument.native_type == d::LogicalType::HUGEINT) {
-        if (precision != 38 || null_on_overflow)
+        if (precision != d::Decimal::MAX_WIDTH_DECIMAL || null_on_overflow)
             throw c::UnsupportedOptimizerPath("HUGEINT MakeDecimal requires checked native SUM finalization");
         d::vector<d::unique_ptr<d::Expression>> inputs;
         inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
@@ -68,12 +69,9 @@ d::unique_ptr<d::Expression> decimal_template(d::Connection &connection, const c
         throw c::UnsupportedOptimizerPath("native MakeDecimal requires BIGINT or qualified HUGEINT input");
     auto input = bind_native_cast(connection, d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0), d::LogicalType::DECIMAL(19, 0));
     const auto width = static_cast<uint8_t>(std::max(1, scale));
-    // This is one compile-time constant, not extraction or construction of row values.
-    d::Value factor;
-    if (width <= 4) factor = d::Value::DECIMAL(int16_t(1), width, scale);
-    else if (width <= 9) factor = d::Value::DECIMAL(int32_t(1), width, scale);
-    else if (width <= 18) factor = d::Value::DECIMAL(int64_t(1), width, scale);
-    else factor = d::Value::DECIMAL(d::hugeint_t(1), width, scale);
+    // The int64_t factory writes the physical lane selected by DuckDB,
+    // including INT128 for scales above the int64 decimal range.
+    auto factor = d::Value::DECIMAL(int64_t(1), width, scale);
     d::vector<d::unique_ptr<d::Expression>> inputs;
     inputs.push_back(std::move(input));
     inputs.push_back(d::make_uniq<d::BoundConstantExpression>(std::move(factor)));

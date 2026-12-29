@@ -211,6 +211,25 @@ bool Union::resolved() const {
     }
     return *slot;
 }
+AttributeSet Union::incompatible_pushdown_attributes() const {
+    if (children().size() < 2) return {};
+    // Union can widen a column as it merges branch outputs. Replacing a
+    // bound reference by ordinal cannot insert the corresponding cast.
+    // Top-level nullability is the OR of the inputs and may safely narrow.
+    const auto first = children().front()->output();
+    Expression::Children incompatible;
+    std::vector<bool> blocked(first.size(), false);
+    for (size_t i = 1; i < children().size(); ++i) {
+        const auto branch = children()[i]->output();
+        if (branch.size() != first.size()) throw std::invalid_argument("Union pushdown output arity mismatch");
+        for (size_t j = 0; j < first.size(); ++j) {
+            if (blocked[j] || first[j]->same_annotated_type(*branch[j])) continue;
+            blocked[j] = true;
+            incompatible.push_back(first[j]);
+        }
+    }
+    return AttributeSet::from_expressions(incompatible);
+}
 bool Union::duplicate_resolved() const {
     size_t total=0;std::vector<AttributeSet> sets;
     for (const auto &child:children()) {auto set=child->output_set();total+=set.size();sets.push_back(std::move(set));}

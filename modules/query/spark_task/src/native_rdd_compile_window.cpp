@@ -55,13 +55,10 @@ void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Att
             const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
             // FinishAnalysis removes SubqueryAlias without rewriting bound key qualifiers.
             // Spark BindReferences resolves the actual ordinal by ExprId, not qualifier.
-            require(reference && ordinal>=0 && reference->data_type().EqualsIncludingCollation(input[size_t(ordinal)]->data_type()) &&
-                reference->metadata()==input[size_t(ordinal)]->metadata() &&
-                c::same_type_annotations(reference->type_annotations(),input[size_t(ordinal)]->type_annotations()) &&
-                (reference->nullable() || !input[size_t(ordinal)]->nullable()),
+            require(reference && ordinal>=0 && input[size_t(ordinal)]->can_supply_type(*reference) &&
+                reference->metadata()==input[size_t(ordinal)]->metadata(),
                 "native Window ordering lost its actual input attribute occurrence");
-            require(reference->data_type().EqualsIncludingCollation(order->child()->data_type()) &&
-                c::same_type_annotations(reference->type_annotations(), order->child()->type_annotations()),
+            require(reference->same_annotated_type(*order->child()),
                 "native Window equivalent order attribute changed its comparison type");
         }
     }

@@ -68,9 +68,7 @@ void validate_native_collection_generate(const execution::GenerateExec &node) {
     const c::AttributeSeq slots(input);
     for (auto required : node.required_child_output()) {
         const auto slot = slots.index_of(required->expr_id());
-        require(slot >= 0 && required->data_type().EqualsIncludingCollation(input[size_t(slot)]->data_type()) &&
-            c::same_type_annotations(required->type_annotations(), input[size_t(slot)]->type_annotations()) &&
-            (required->nullable() || !input[size_t(slot)]->nullable()),
+        require(slot >= 0 && input[size_t(slot)]->can_supply_type(*required),
             "native Generate required output has no actual compatible child slot");
     }
 }

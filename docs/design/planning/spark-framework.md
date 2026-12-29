@@ -112,7 +112,7 @@ LP、分析完成和优化完成分别校验。游离字段、未解析参数、
 
 Master 后端 LP 可沿用当前 duckdb::LogicalType，包含 DECIMAL 参数、嵌套结构和 collation；这不等于复用 DuckDB 全局 LogicalOperator。frontend、协议和持久 Schema 继续使用 engine-free owned 表示，不跨进程传 Catalog 指针、回调或 Connection。
 
-绑定可借原生 Binder/FunctionBinder 或隔离局部构造，必须证明没有顺带全局关系选择。当前 analyze_native_query 使用完整 QueryNode 和 Planner::CreatePlan，只能作为兼容期分析或对照，不可直接改名为目标服务。首个增量验证局部绑定 API、批量请求和查询内缓存，防止逐表达式重绑整个查询。
+绑定可借原生 Binder/FunctionBinder 或隔离局部构造，必须证明没有顺带全局关系选择。`analyze_native_query` 对符合条件的 PG 纯投影使用[局部标量绑定](../../reference/planning-kernel.md#自有-lp-的局部语义绑定基础)，在单次批量请求内复用绑定结果。其余查询的完整 QueryNode 和 `Planner::CreatePlan` 仍限于兼容期类型分析，不参与全局关系规划。
 
 上述是已确定的引擎接口职责，不是是否采用本架构的可行性条件。优先复用现有 DuckDB 能力；接口不足时，在固定 DuckDB 上补充语义绑定、片段构造或计算定义导入/导出能力。扩展保持版本、补丁、来源和测试明确，不另造 lemo 类型/计算内核，也不改回 DuckDB 全局规划。
 

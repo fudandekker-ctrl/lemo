@@ -146,6 +146,30 @@ TEST(NativeCachePruningContract, BooleanAndInFallbacksNeverStrengthenUnknownPred
     });
 }
 
+TEST(NativeCachePruningContract, PruningRequiresCompatibleStatisticsAndLiteralTypes) {
+    with_pruning([](auto serializer, auto probe, auto input, const auto &attributes, auto &) {
+        using Type = duckdb::LogicalType;
+        const auto key = attributes.front()->with_nullability(false);
+        const auto nullable = key->with_nullability(true);
+        const auto capture = [&](const c::Expression::Ptr &predicate, const cache::CacheRuntime::Attributes &stats) {
+            EXPECT_THROW(serializer->build_filter(input, {predicate}, stats), FilterTreeCaptured);
+        };
+        capture(make<c::IsNull>(key), {nullable});
+        EXPECT_TRUE(probe->filters().empty());
+        capture(make<c::IsNull>(nullable), {key});
+        ASSERT_EQ(probe->filters().size(), 1u);
+        EXPECT_EQ(probe->filters().front()->kind(), Kind::HasNull);
+        capture(make<c::IsNull>(key->with_data_type(Type::INTEGER)), {key});
+        EXPECT_TRUE(probe->filters().empty());
+        const auto narrow = make<c::Literal>(duckdb::Value::INTEGER(7));
+        const auto wide = make<c::Literal>(duckdb::Value::BIGINT(8));
+        capture(make<c::EqualTo>(narrow, key), {key});
+        EXPECT_TRUE(probe->filters().empty());
+        capture(make<c::In>(key, c::Expression::Children{wide, narrow}), {key});
+        EXPECT_TRUE(probe->filters().empty());
+    });
+}
+
 TEST(NativeCachePruningContract, MetadataByteSumUsesDefinedSignedLongWrapping) {
     class Batch final : public cache::SimpleMetricsCachedBatch {
     public:
@@ -186,20 +210,28 @@ TEST(NativeCachePruningContract, SerializerAdmissionAndProjectionRejectBeforeRun
         auto key=attributes.front();
         auto absent=make<c::AttributeReference>("absent",key->data_type());
         for (bool columnar : {false,true}) {
-            const auto decode=[&](const cache::CacheRuntime::Attributes &selected) {
-                if (columnar) return serializer->convert_cached_batch_to_columnar_batch(input,attributes,selected,conf,{});
-                return serializer->convert_cached_batch_to_internal_row(input,attributes,selected,conf,{});
-            };
-            for (const auto &invalid : cache::CacheRuntime::Attributes{absent,key->with_data_type(Type::VARCHAR)}) {
-                try { (void)decode({invalid}); FAIL() << "invalid cached projection accepted"; }
-                catch (const std::invalid_argument &error) {
-                    EXPECT_STREQ(error.what(),"cached projection attribute absent or has inconsistent type");
+            const auto nullable = key->with_nullability(true);
+            const auto required = key->with_nullability(false);
+            const auto plain = key->with_data_type(Type::VARCHAR);
+            const auto collated = key->with_data_type(Type::VARCHAR_COLLATION("nocase"));
+            const auto expect_boundary = [&](const cache::CacheRuntime::Attributes &stored,
+                    const cache::CacheRuntime::Attributes &selected, const char *message) {
+                try {
+                    if (columnar) (void)serializer->convert_cached_batch_to_columnar_batch(input, stored, selected, conf, {});
+                    else (void)serializer->convert_cached_batch_to_internal_row(input, stored, selected, conf, {});
+                    FAIL() << "cache decode without a scan accepted";
+                } catch (const std::invalid_argument &error) {
+                    EXPECT_STREQ(error.what(), message);
                 }
-            }
-            try { (void)decode(attributes); FAIL() << "cache decode without a scan accepted"; }
-            catch (const std::invalid_argument &error) {
-                EXPECT_STREQ(error.what(),"cache decode requires its actual scan region");
-            }
+            };
+            const auto mismatch = "cached projection attribute absent or has inconsistent type";
+            const auto missing_scan = "cache decode requires its actual scan region";
+            expect_boundary(attributes, {absent}, mismatch);
+            expect_boundary(attributes, {plain}, mismatch);
+            expect_boundary({nullable}, {required}, mismatch);
+            expect_boundary({collated}, {plain}, mismatch);
+            expect_boundary({required}, {nullable}, missing_scan);
+            expect_boundary(attributes, attributes, missing_scan);
         }
     });
 }

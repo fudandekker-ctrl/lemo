@@ -12,6 +12,7 @@
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -111,6 +112,19 @@ void window_and_union(Fixture &f){
     auto filtered=rule->apply_locally(filter(all({nd,part}),u));
     auto expected_union=planning_node<c::Union>(filter(part,f.leaf),filter(f.gt(x),right));
     check(filtered&&(*filtered)->fast_equals(*filter(nd,expected_union)),"Union remaps deterministic predicate positions and retains nondeterminism above");
+    const auto list = d::LogicalType::LIST(d::LogicalType::INTEGER);
+    const auto strict = planning_node<c::AttributeReference>("items", list)->with_type_annotations(
+        c::TypeAnnotations::collection(list, false));
+    const auto loose = planning_node<c::AttributeReference>("other", list)->with_type_annotations(
+        c::TypeAnnotations::collection(list, true));
+    const auto mixed = planning_node<c::Union>(planning_node<c::LocalRelation>(Attrs{f.a, strict}),
+        planning_node<c::LocalRelation>(Attrs{x, loose}));
+    const auto retain = planning_node<c::IsNotNull>(mixed->output()[1]);
+    const auto partial = rule->apply_locally(filter(all({retain, part}), mixed));
+    const auto expected_partial = planning_node<c::Union>(filter(part, mixed->children()[0]),
+        filter(f.gt(x), mixed->children()[1]));
+    check(partial && (*partial)->fast_equals(*filter(retain, expected_partial)),
+        "Union keeps only the predicate depending on merged list annotations above both branches");
     auto duplicate=planning_node<c::LocalRelation>(Attrs{f.a,f.a});auto dup_union=planning_node<c::Union>(duplicate,right);
     auto dup=planning_cast<const c::Union>(*rule->apply_locally(filter(part,dup_union)));
     check(planning_cast<const c::Filter>(dup->children()[1])->condition()->references()==c::AttributeSet(x),"first duplicate ExprId position wins instead of last-wins map");

@@ -587,6 +587,9 @@ void concrete_shuffle_stage() {
     auto access=e::CurrentAccess::get();auto k=attribute();auto input=make<Input>(e::SparkPlan::Attributes{k});
     auto shuffle=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k},2),input,e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,64);
     const auto canonical=shuffle->canonicalized();ShuffleSource source(61,shuffle,canonical);auto runtime=source.runtime;auto stage=source.stage;
+    rejects([&] { (void)stage->new_reuse_instance(62, {}); });
+    rejects([&] { (void)stage->new_reuse_instance(62, {k->with_nullability(false)}); });
+    rejects([&] { (void)stage->new_reuse_instance(62, {k->with_data_type(duckdb::LogicalType::BIGINT)}); });
     check(runtime->submissions==0 && runtime->jobs==0,"constructing stage/outcome must not submit work");
     check(stage->shuffle()==shuffle && stage->plan()==shuffle && stage->children().empty() && stage->advisory_partition_size()==std::optional<int64_t>(64),"concrete Shuffle metadata differs");
     rejects([&]{stage->map_stats();});auto stats=aq::NativeMaterializationMapStats::create(7,{3,5});
@@ -689,6 +692,9 @@ void concrete_broadcast_stage() {
     auto access = e::CurrentAccess::get(); auto k = attribute(); auto input = make<Input>(e::SparkPlan::Attributes{k});
     auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), input);
     BroadcastSource source(broadcast); auto stage = source.stage;
+    rejects([&] { (void)stage->new_reuse_instance(72, {k, k}); });
+    rejects([&] { (void)stage->new_reuse_instance(72, {k->with_nullability(false)}); });
+    rejects([&] { (void)stage->new_reuse_instance(72, {k->with_data_type(duckdb::LogicalType::BIGINT)}); });
     check(stage->broadcast() == broadcast && stage->plan() == broadcast && stage->children().empty() && source.runtime->jobs == 0,
         "Broadcast stage construction must retain metadata without submitting work");
     auto result = native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{23})));
@@ -2907,6 +2913,32 @@ void adaptive_stage_creation() {
     check(cast<aq::ShuffleQueryStageExec>(standalone.new_plan)->runtime() != cast<aq::ShuffleQueryStageExec>(reusable)->runtime(),
         "disabled exchange reuse creates a distinct real Stage binding");
     session->configuration()->set_conf_string("spark.sql.exchange.reuse", "true");
+    // Both cache probes must ignore a nullable producer when the requested
+    // occurrence proves NOT NULL. Keep the first cache owner intact.
+    const auto required = k->with_nullability(false);
+    const auto strict_input = make<Input>(Attributes{required});
+    const auto strict_logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{required});
+    strict_input->set_logical_link(strict_logical);
+    const auto strict_project = make<e::ProjectExec>(e::ProjectExec::NamedList{required}, strict_input);
+    const auto relaxed_project = make<e::ProjectExec>(e::ProjectExec::NamedList{k}, strict_input);
+    const auto strict_shuffle = shuffle(strict_project);
+    const auto relaxed_shuffle = shuffle(relaxed_project);
+    check(strict_shuffle->canonicalized()->fast_equals(*relaxed_shuffle->canonicalized()),
+        "canonicalization erases the projected attribute's nullable flag");
+    const auto relaxed_stage = cast<aq::ShuffleQueryStageExec>(controller->new_query_stage(relaxed_shuffle));
+    for (const bool late : {false, true}) {
+        auto isolated = make<aq::AdaptiveExecutionContext>(session, query);
+        auto fresh_ids = make<aq::QueryStageIdGenerator>();
+        auto strict_plan = make<CreationPlan>(strict_shuffle, isolated, fresh_ids);
+        if (late) strict_plan->competitor(relaxed_stage);
+        else isolated->cache_stage(relaxed_shuffle->canonicalized(), relaxed_stage);
+        auto created = strict_plan->create_non_result_query_stages(strict_shuffle);
+        auto own = cast<aq::ShuffleQueryStageExec>(created.new_plan);
+        check(own && fresh_ids->current_id() == 1 && created.new_stages.size() == 1 &&
+            own->runtime() != relaxed_stage->runtime() &&
+            !own->output().front()->nullable() && isolated->find_stage(strict_shuffle->canonicalized()) == relaxed_stage,
+            "incompatible cache hit keeps the fresh Stage and does not allocate a reuse instance");
+    }
     // A provider can insert a competing cache value after the initial miss.
     auto context2 = make<aq::AdaptiveExecutionContext>(session, query);
     auto ids2 = make<aq::QueryStageIdGenerator>();

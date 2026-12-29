@@ -116,9 +116,8 @@ def serve_ddl_cases(*, root, store, binary, endpoint, schema, frontend, run, que
         check_add_column_admission, check_add_column_session)
     from metadata_create_sql_cases import exercise as create_case
     from metadata_drop_sql_cases import exercise as drop_case
-    from test_worker_resources import rpc
+    from rpc_fixture import active_queries, rpc
 
-    assert fixture is None, 'Unified SQL-DDL host is local-only'
     seed, head, seed_sequence = None, None, 0
     drop_ready = False
 
@@ -144,7 +143,7 @@ def serve_ddl_cases(*, root, store, binary, endpoint, schema, frontend, run, que
                     + db.execute('SELECT count(*) FROM ice_reads WHERE released=0').fetchone()[0]
                     + db.execute('SELECT count(*) FROM ice_aborted_gc WHERE done=0').fetchone()[0]
                     + db.execute('SELECT count(*) FROM ice_rewrite_probes').fetchone()[0])
-            if (not pending and 'LEMO_QUERIES 1 0' in diagnostics.splitlines()
+            if (not pending and active_queries(diagnostics) == 0
                     and all(running == queued == 0 for _, running, queued in capacities)):
                 return
             assert time.monotonic() < deadline, ('DDL cleanup did not converge', pending)

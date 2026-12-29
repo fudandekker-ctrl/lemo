@@ -665,6 +665,35 @@ TEST(CatalystNativeAggregate, TextExtremaPreserveValuesAndOrderKeysAcrossMerge) 
     host.close();
 }
 
+TEST(CatalystNativeAggregate, MixedNumericCorrelationRestoresAndCombinesOriginalSlots) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](Access &) {
+        d::DuckDB db(nullptr);
+        d::Connection connection(db);
+        lemo::configure_binding_dialect(connection, lemo::SqlDialect::Postgres);
+        const auto x = attr("x", d::LogicalType::INTEGER);
+        const auto y = attr("y", d::LogicalType::DECIMAL(6, 2));
+        const auto fn = lemo::bind_native_catalyst_aggregate(connection, "corr", {x, y});
+        ASSERT_TRUE(fn->binding_matches_input());
+        ASSERT_EQ(fn->children().size(), 2U);
+        EXPECT_EQ(fn->children()[0]->data_type(), x->data_type());
+        EXPECT_EQ(fn->children()[1]->data_type(), y->data_type());
+        ASSERT_TRUE(lemo::native_statistical_combinable(connection, *fn));
+        const auto restored = lemo::restore_native_aggregate_function(connection, *fn);
+        ASSERT_EQ(restored->GetChildren().size(), 2U);
+        for (const auto &arg : restored->GetChildren())
+            EXPECT_EQ(arg->GetReturnType(), d::LogicalType::DOUBLE);
+        const std::string rows = " FROM (VALUES (0,1,1.25),(0,2,2.5),(1,3,3.75),(1,4,5.0),(1,NULL,0)) t(g,x,y)";
+        const std::string inputs = "x::INTEGER, y::DECIMAL(6,2)" + rows;
+        const auto complete = execute(connection, fn, "SELECT " + inputs);
+        const auto combined = execute(connection, fn, "SELECT g::INTEGER, " + inputs, true, true);
+        ASSERT_FALSE(complete.IsNull() || combined.IsNull());
+        EXPECT_NEAR(complete.GetValue<double>(), 1.0, 1e-12);
+        EXPECT_NEAR(combined.GetValue<double>(), complete.GetValue<double>(), 1e-12);
+    });
+    host.close();
+}
+
 TEST(CatalystNativeAggregate, UndefinedStatisticsKeepTheirPolicyAcrossRestore) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](Access &) {

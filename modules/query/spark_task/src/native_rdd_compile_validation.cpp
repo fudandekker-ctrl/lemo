@@ -301,9 +301,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             require(projection.size() == output.size(), "Expand projection width differs from output");
             for (size_t i = 0; i < projection.size(); ++i)
                 require(projection[i] && projection[i]->resolved() && projection[i]->deterministic() &&
-                    projection[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-                    c::same_type_annotations(projection[i]->type_annotations(), output[i]->type_annotations()) &&
-                    (output[i]->nullable() || !projection[i]->nullable()), "Expand projection type/nullability is not qualified");
+                    projection[i]->can_supply_type(*output[i]), "Expand projection type/nullability is not qualified");
         }
         return; // Native compilation and Worker restoration revalidate no-throw projection fields.
     }

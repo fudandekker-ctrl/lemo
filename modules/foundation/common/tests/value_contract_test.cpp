@@ -92,6 +92,17 @@ TEST(FoundationSchema, InternalTreeRoundTripAndPublicRejection) {
     StorageType scalar{StorageTypeId::BigInt}; scalar.children = {{StorageTypeId::BigInt}};
     EXPECT_THROW(type_sql(scalar), std::invalid_argument);
 }
+TEST(FoundationSchema, StorageValidationChecksNestedScalarParametersBeforeDecoding) {
+    for (const auto &invalid : std::vector<StorageType>{
+            {StorageTypeId::Decimal, 257, 1}, {StorageTypeId::Decimal, 9, 10},
+            {StorageTypeId::BigInt, 1, 0}, {static_cast<StorageTypeId>(999)}}) {
+        StorageType list{StorageTypeId::InternalList};
+        list.children = {invalid};
+        EXPECT_THROW(validate_storage_type(list), std::invalid_argument);
+        EXPECT_THROW(validate_storage_schema({{1, "xs", list}}), std::invalid_argument);
+        EXPECT_THROW(storage_type_suffix(list), std::invalid_argument);
+    }
+}
 TEST(FoundationSchema, DuplicateIdsNamesAndStorageDepthAreRejected) {
     EXPECT_THROW(validate_schema({}), std::invalid_argument);
     EXPECT_THROW(validate_schema({{1, "a", {}, false}, {1, "b", {}, false}}), std::invalid_argument);
@@ -211,6 +222,14 @@ TEST(FoundationExpression, ScalarWhitelistPreservesAliasesArityAndFamilies) {
     const auto in = scalar_contract("not_in");
     EXPECT_EQ(in.family, ScalarFamily::Membership);
     EXPECT_EQ(in.min_args, 2u); EXPECT_EQ(in.max_args, 10000u);
+    EXPECT_STREQ(scalar_contract("btrim").native_name, "trim");
+    EXPECT_STREQ(scalar_contract("strpos").native_name, "strpos");
+    EXPECT_STREQ(scalar_contract("upper").native_name, "upper");
+    EXPECT_STREQ(scalar_contract("lower").native_name, "lower");
+    EXPECT_STREQ(scalar_contract("date_extract").native_name, "date_part");
+    EXPECT_STREQ(scalar_contract("octet_length").native_name, "strlen");
+    for (const auto *alias : {"trim", "instr", "substr", "translate", "strlen", "date_part", "extract", "||"})
+        EXPECT_THROW(scalar_contract(alias), std::invalid_argument) << alias;
     EXPECT_STREQ(scalar_contract("null_if").native_name, "nullif");
     EXPECT_STREQ(scalar_contract("concat_operator").native_name, "||");
     EXPECT_THROW(scalar_contract("ABS"), std::invalid_argument);

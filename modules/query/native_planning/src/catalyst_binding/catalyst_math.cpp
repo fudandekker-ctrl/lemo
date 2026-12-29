@@ -1,6 +1,7 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
+#include "../shared/mapped_numeric.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
@@ -15,6 +16,8 @@
 namespace lemo {
 namespace c = catalyst; namespace d = duckdb;
 namespace {
+using binding_detail::NumericOp;
+using binding_detail::numeric_name;
 constexpr udf::LogicalUdf<c::UnaryMathKind> unary_math_logical[] = {
     {c::UnaryMathKind::Acos, "ACOS", 1, 1},
     {c::UnaryMathKind::Asin, "ASIN", 1, 1},
@@ -50,26 +53,26 @@ constexpr udf::PhysicalUdf<c::UnaryMathKind, const char *> unary_math_physical[]
     {c::UnaryMathKind::Acos, "acos"},
     {c::UnaryMathKind::Asin, "asin"},
     {c::UnaryMathKind::Atan, "atan"},
-    {c::UnaryMathKind::Cbrt, "cbrt"},
-    {c::UnaryMathKind::Ceil, "ceil"},
+    {c::UnaryMathKind::Cbrt, numeric_name(NumericOp::Cbrt)},
+    {c::UnaryMathKind::Ceil, numeric_name(NumericOp::Ceil)},
     {c::UnaryMathKind::Cos, "cos"},
     {c::UnaryMathKind::Sec, "cos"},
     {c::UnaryMathKind::Cosh, "cosh"},
     {c::UnaryMathKind::Acosh, "acosh"},
-    {c::UnaryMathKind::Exp, "exp"},
+    {c::UnaryMathKind::Exp, numeric_name(NumericOp::Exp)},
     {c::UnaryMathKind::Expm1, "expm1"},
-    {c::UnaryMathKind::Floor, "floor"},
-    {c::UnaryMathKind::Log, "ln"},
+    {c::UnaryMathKind::Floor, numeric_name(NumericOp::Floor)},
+    {c::UnaryMathKind::Log, numeric_name(NumericOp::Ln)},
     {c::UnaryMathKind::Log2, "log2"},
-    {c::UnaryMathKind::Log10, "log10"},
+    {c::UnaryMathKind::Log10, numeric_name(NumericOp::Log10)},
     {c::UnaryMathKind::Log1p, "log1p"},
     {c::UnaryMathKind::Rint, "round_even"},
-    {c::UnaryMathKind::Signum, "sign"},
+    {c::UnaryMathKind::Signum, numeric_name(NumericOp::Sign)},
     {c::UnaryMathKind::Sin, "sin"},
     {c::UnaryMathKind::Csc, "sin"},
     {c::UnaryMathKind::Sinh, "sinh"},
     {c::UnaryMathKind::Asinh, "asinh"},
-    {c::UnaryMathKind::Sqrt, "sqrt"},
+    {c::UnaryMathKind::Sqrt, numeric_name(NumericOp::Sqrt)},
     {c::UnaryMathKind::Tan, "tan"},
     {c::UnaryMathKind::Cot, "cot"},
     {c::UnaryMathKind::Tanh, "tanh"},
@@ -129,10 +132,10 @@ constexpr udf::LogicalUdf<c::BinaryMathKind> binary_math_logical[] = {
 };
 constexpr udf::PhysicalUdf<c::BinaryMathKind, const char *> binary_math_physical[] = {
     {c::BinaryMathKind::Atan2, "atan2"},
-    {c::BinaryMathKind::Pow, "pow"},
+    {c::BinaryMathKind::Pow, numeric_name(NumericOp::Pow)},
     {c::BinaryMathKind::Hypot, "hypot"},
-    {c::BinaryMathKind::Logarithm, "log"},
-    {c::BinaryMathKind::Logarithm, "ln", {udf::Domain::NaturalLog}},
+    {c::BinaryMathKind::Logarithm, numeric_name(NumericOp::Log)},
+    {c::BinaryMathKind::Logarithm, numeric_name(NumericOp::Ln), {udf::Domain::NaturalLog}},
 };
 static_assert(udf::complete(binary_math_logical, binary_math_physical));
 d::unique_ptr<d::Expression> bind_leaf_template(d::Connection &connection, c::LeafMathKind kind) {
@@ -143,11 +146,14 @@ d::unique_ptr<d::Expression> bind_leaf_template(d::Connection &connection, c::Le
         arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::DOUBLE(1)));
     return bind_native_scalar(connection, "main", native, std::move(arguments));
 }
+const char *binary_math_name(d::Connection &connection, c::BinaryMathKind kind, size_t arity, bool natural) {
+    const auto domain = natural ? udf::Domain::NaturalLog : udf::Domain::Standard;
+    return udf::select(udf::lookup(binary_math_logical, kind), arity,
+        binding_detail::udf_facts(connection, domain), binary_math_physical);
+}
 d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::BinaryMathKind kind,
     const std::vector<c::AnnotatedType> &arguments, bool natural) {
-    const auto domain = natural ? udf::Domain::NaturalLog : udf::Domain::Standard;
-    const auto native = udf::select(udf::lookup(binary_math_logical, kind), arguments.size(),
-        binding_detail::udf_facts(connection, domain), binary_math_physical);
+    const auto native = binary_math_name(connection, kind, arguments.size(), natural);
     d::vector<d::unique_ptr<d::Expression>> children;
     for (size_t i = natural ? 1 : 0; i < arguments.size(); ++i)
         children.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type, i));
@@ -247,8 +253,8 @@ constexpr udf::LogicalUdf<c::RoundKind> round_logical[] = {
     {c::RoundKind::BRound, "BROUND", 2, 2, udf::domains(udf::Domain::FrozenPrecision)},
 };
 constexpr udf::PhysicalUdf<c::RoundKind, const char *> round_physical[] = {
-    {c::RoundKind::Round, "round", {udf::Domain::FrozenPrecision}},
-    {c::RoundKind::BRound, "round_even", {udf::Domain::FrozenPrecision}},
+    {c::RoundKind::Round, numeric_name(NumericOp::Round), {udf::Domain::FrozenPrecision}},
+    {c::RoundKind::BRound, numeric_name(NumericOp::RoundEven), {udf::Domain::FrozenPrecision}},
 };
 static_assert(udf::complete(round_logical, round_physical));
 d::unique_ptr<d::Expression> bind_round_template(d::Connection &connection,c::RoundKind kind,const c::AnnotatedType &argument,const d::Value &scale) {
@@ -294,7 +300,11 @@ public:
     }
     std::vector<c::AnnotatedType> input_types() const override { return stored_arguments(); }
     const c::AnnotatedType &result_type() const override { return stored_result(); }
-    const std::string &debug_name() const override { static const std::string round="round",even="round_even";return stored_kind()==c::RoundKind::Round?round:even; }
+    const std::string &debug_name() const override {
+        static const std::string round = numeric_name(NumericOp::Round);
+        static const std::string even = numeric_name(NumericOp::RoundEven);
+        return stored_kind() == c::RoundKind::Round ? round : even;
+    }
     bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression && stored_scale_snapshot().properties.consistent && !stored_scale_snapshot().properties.volatile_expression; }
     bool throwable() const override { return stored_snapshot().properties.can_throw || stored_scale_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
@@ -469,7 +479,7 @@ class Definition final : public c::NativeUnaryMathDefinition {
         auto value_6 = std::string(udf::lookup(unary_math_logical, kind).name);
         for (auto &ch : value_6) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
         if (kind == c::UnaryMathKind::Rint) value_6 = "round_even";
-        if (kind == c::UnaryMathKind::Signum) value_6 = "sign";
+        if (kind == c::UnaryMathKind::Signum) value_6 = numeric_name(NumericOp::Sign);
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6)))};
     }
 public:
@@ -587,7 +597,8 @@ d::unique_ptr<d::Expression> compile_native_binary_math(d::Connection &connectio
             throw std::invalid_argument("binary math argument type changed");
         native.push_back(std::move(arguments[i]));
     }
-    auto result = bind_native_scalar(connection, "main", expression.kind() == c::BinaryMathKind::Pow ? "pow" : "log", std::move(native));
+    const auto name = binary_math_name(connection, expression.kind(), arguments.size(), expression.natural_log());
+    auto result = bind_native_scalar(connection, "main", name, std::move(native));
     if (!result->GetReturnType().EqualsIncludingCollation(expression.data_type()))
         throw std::invalid_argument("binary math result type changed");
     const auto *expected = dynamic_cast<const d::BoundFunctionExpression *>(qualified.get());

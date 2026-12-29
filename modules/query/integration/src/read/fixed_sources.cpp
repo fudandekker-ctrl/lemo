@@ -7,6 +7,7 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/common/floating_point.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/common/types/time.hpp>
 #include <duckdb/common/types/timestamp.hpp>
@@ -21,14 +22,21 @@
 
 namespace lemo {
 namespace {
+using Id = duckdb::LogicalTypeId;
+
+// A pending PG numeric observation is not a partition-key declaration.
+// UNKNOWN can only disable this optional pruning proof, never supply a cast.
+duckdb::LogicalType filter_type(const Expression &expr) {
+    if (expr->type == pg_numeric_family) return duckdb::LogicalType::UNKNOWN;
+    return decode_duckdb_type(expr->type);
+}
 std::optional<int64_t> bigint_literal(lemo::Expression value) {
     using lemo::ExpressionKind;
-    using lemo::LogicalTypeId;
-    if (value->kind == ExpressionKind::Cast && value->type.kind == LogicalTypeId::BigInt &&
+    if (value->kind == ExpressionKind::Cast && filter_type(value).id() == Id::BIGINT &&
         value->children.size() == 1) value = value->children.front();
-    if (value->kind != ExpressionKind::Integer ||
-        (value->type.kind != LogicalTypeId::BigInt && value->type.kind != LogicalTypeId::Integer &&
-         value->type.kind != LogicalTypeId::SmallInt)) return {};
+    if (value->kind != ExpressionKind::Integer) return {};
+    const auto id = filter_type(value).id();
+    if (id != Id::BIGINT && id != Id::INTEGER && id != Id::SMALLINT) return {};
     return value->integer;
 }
 
@@ -39,15 +47,17 @@ std::optional<std::pair<lemo::Expression, int64_t>> bigint_equality(const lemo::
     auto column = filter->children[0];
     auto value = filter->children[1];
     if (value->kind == ExpressionKind::Column) std::swap(column, value);
-    if (column->kind != ExpressionKind::Column || column->type.kind != lemo::LogicalTypeId::BigInt) return {};
+    if (column->kind != ExpressionKind::Column || filter_type(column).id() != Id::BIGINT) return {};
     if (const auto key = bigint_literal(value)) return std::make_pair(column, *key);
     return {};
 }
 
-std::optional<__int128> decimal_unscaled(std::string_view literal, lemo::LogicalType type) {
-    if (literal.empty() || !type.precision || type.precision > 38 || type.scale > type.precision) return {};
+std::optional<__int128> decimal_unscaled(std::string_view literal, const duckdb::LogicalType &type) {
+    if (literal.empty()) return {};
+    const auto precision = duckdb::DecimalType::GetWidth(type);
+    const auto target_scale = duckdb::DecimalType::GetScale(type);
     __int128 limit = 1;
-    for (uint32_t i = 0; i < type.precision; ++i) limit *= 10;
+    for (uint32_t i = 0; i < precision; ++i) limit *= 10;
     const bool negative = literal.front() == '-';
     if (negative) literal.remove_prefix(1);
     bool any_digit = false, fractional = false;
@@ -60,7 +70,7 @@ std::optional<__int128> decimal_unscaled(std::string_view literal, lemo::Logical
         }
         if (ch < '0' || ch > '9') return {};
         any_digit = true;
-        if (fractional && scale == type.scale) {
+        if (fractional && scale == target_scale) {
             if (ch != '0') return {};
             continue;
         }
@@ -70,32 +80,32 @@ std::optional<__int128> decimal_unscaled(std::string_view literal, lemo::Logical
         value = value * 10 + digit;
     }
     if (!any_digit) return {};
-    for (; scale < type.scale; ++scale) {
+    for (; scale < target_scale; ++scale) {
         if (value > (limit - 1) / 10) return {};
         value *= 10;
     }
     return negative ? -value : value;
 }
 
-std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::LogicalType type) {
+std::optional<__int128> partition_literal(const lemo::Expression &value, const duckdb::LogicalType &type) {
     using lemo::ExpressionKind;
-    using lemo::LogicalTypeId;
-    if (type.kind == LogicalTypeId::BigInt) return bigint_literal(value);
-    if (type.kind == LogicalTypeId::Integer) {
+    if (type.id() == Id::BIGINT) return bigint_literal(value);
+    if (type.id() == Id::INTEGER) {
         const auto key = bigint_literal(value->kind == ExpressionKind::Cast &&
-            value->type.kind == LogicalTypeId::Integer && value->children.size() == 1
+            filter_type(value).id() == Id::INTEGER && value->children.size() == 1
             ? value->children.front() : value);
         if (key && *key >= INT32_MIN && *key <= INT32_MAX) return key;
         return {};
     }
-    if (type.kind == LogicalTypeId::Boolean && value->kind == ExpressionKind::BooleanLiteral)
+    if (type.id() == Id::BOOLEAN && value->kind == ExpressionKind::BooleanLiteral)
         return value->integer != 0;
-    if (type.kind == LogicalTypeId::Decimal) {
+    if (type.id() == Id::DECIMAL) {
         auto literal = value;
-        std::vector<lemo::LogicalType> casts;
-        while (literal->kind == ExpressionKind::Cast && literal->type.kind == LogicalTypeId::Decimal &&
-               literal->children.size() == 1) {
-            casts.push_back(literal->type);
+        std::vector<duckdb::LogicalType> casts;
+        while (literal->kind == ExpressionKind::Cast && literal->children.size() == 1) {
+            auto target = filter_type(literal);
+            if (target.id() != Id::DECIMAL) return {};
+            casts.push_back(std::move(target));
             literal = literal->children.front();
         }
         if (literal->kind != ExpressionKind::Integer && literal->kind != ExpressionKind::DecimalLiteral &&
@@ -105,8 +115,8 @@ std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::L
             return {};
         return decimal_unscaled(lexeme, type);
     }
-    if (type.kind == LogicalTypeId::Uuid && value->kind == ExpressionKind::Cast &&
-        value->type.kind == LogicalTypeId::Uuid && value->children.size() == 1 &&
+    if (type.id() == Id::UUID && value->kind == ExpressionKind::Cast &&
+        filter_type(value).id() == Id::UUID && value->children.size() == 1 &&
         value->children.front()->kind == ExpressionKind::TextLiteral) {
         duckdb::hugeint_t uuid;
         if (!duckdb::UUID::FromString(value->children.front()->name, uuid, true)) return {};
@@ -114,8 +124,8 @@ std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::L
         const int64_t high = uuid.upper ^ INT64_MIN;
         return static_cast<__int128>(high) * (__int128{1} << 64) + (uuid.lower ^ (uint64_t{1} << 63));
     }
-    if (type.kind == LogicalTypeId::Time && value->kind == ExpressionKind::Cast &&
-        value->type.kind == LogicalTypeId::Time && value->children.size() == 1 &&
+    if (type.id() == Id::TIME && value->kind == ExpressionKind::Cast &&
+        filter_type(value).id() == Id::TIME && value->children.size() == 1 &&
         value->children.front()->kind == ExpressionKind::TextLiteral) {
         const auto &text = value->children.front()->name;
         duckdb::idx_t position = 0;
@@ -124,20 +134,19 @@ std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::L
             position != text.size() || time.value < 0 || time.value >= 86400000000LL) return {};
         return time.value;
     }
-    if ((type.kind == LogicalTypeId::Float || type.kind == LogicalTypeId::Double) &&
-        value->kind == ExpressionKind::DoubleLiteral && value->type.kind == type.kind) {
-        const bool single = type.kind == LogicalTypeId::Float;
-        const auto key = duckdb::Value(value->name).DefaultTryCastAs(
-            single ? duckdb::LogicalType::FLOAT : duckdb::LogicalType::DOUBLE);
+    if ((type.id() == Id::FLOAT || type.id() == Id::DOUBLE) &&
+        value->kind == ExpressionKind::DoubleLiteral && filter_type(value).id() == type.id()) {
+        const bool single = type.id() == Id::FLOAT;
+        const auto key = duckdb::Value(value->name).DefaultTryCastAs(type);
         if (!key) return {};
         if (single) return lemo::float_equality_key(key->GetValueUnsafe<float>());
         return lemo::float_equality_key(key->GetValueUnsafe<double>());
     }
-    if ((type.kind == LogicalTypeId::Timestamp || type.kind == LogicalTypeId::TimestampTz) &&
-        value->kind == ExpressionKind::Cast && value->type.kind == type.kind &&
+    if ((type.id() == Id::TIMESTAMP || type.id() == Id::TIMESTAMP_TZ) &&
+        value->kind == ExpressionKind::Cast && filter_type(value).id() == type.id() &&
         value->children.size() == 1 && value->children.front()->kind == ExpressionKind::TextLiteral) {
         const auto &text = value->children.front()->name;
-        const bool zoned = type.kind == LogicalTypeId::TimestampTz;
+        const bool zoned = type.id() == Id::TIMESTAMP_TZ;
         if (zoned && (text.size() < 3 || text.compare(text.size() - 3, 3, "+00") != 0)) return {};
         duckdb::timestamp_t time;
         if (duckdb::Timestamp::TryConvertTimestamp(text.data(), text.size(), time, zoned) !=
@@ -145,8 +154,8 @@ std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::L
             return {};
         return time.value;
     }
-    if (type.kind != LogicalTypeId::Date || value->kind != ExpressionKind::Cast ||
-        value->type.kind != LogicalTypeId::Date || value->children.size() != 1 ||
+    if (type.id() != Id::DATE || value->kind != ExpressionKind::Cast ||
+        filter_type(value).id() != Id::DATE || value->children.size() != 1 ||
         value->children.front()->kind != ExpressionKind::TextLiteral) return {};
     const auto &text = value->children.front()->name;
     duckdb::idx_t position = 0;
@@ -220,14 +229,13 @@ ScanDomains union_scan_domains(const ScanDomains &left, const ScanDomains &right
     return result;
 }
 
-bool add_byte_literal(PartitionDomain &domain, lemo::Expression literal, lemo::LogicalTypeId type) {
+bool add_byte_literal(PartitionDomain &domain, lemo::Expression literal, Id type) {
     using lemo::ExpressionKind;
-    using lemo::LogicalTypeId;
-    const auto typed_cast = literal->kind == ExpressionKind::Cast && literal->type.kind == type &&
+    const auto typed_cast = literal->kind == ExpressionKind::Cast && filter_type(literal).id() == type &&
         literal->children.size() == 1;
     if (typed_cast) literal = literal->children.front();
-    if (literal->kind != ExpressionKind::TextLiteral || literal->type.kind != LogicalTypeId::Varchar) return false;
-    if (type == LogicalTypeId::Blob) {
+    if (literal->kind != ExpressionKind::TextLiteral || filter_type(literal).id() != Id::VARCHAR) return false;
+    if (type == Id::BLOB) {
         if (!typed_cast) return false;
         const auto bytes = duckdb::Value(literal->name).DefaultTryCastAs(duckdb::LogicalType::BLOB);
         if (!bytes) return false;
@@ -240,12 +248,16 @@ bool add_byte_literal(PartitionDomain &domain, lemo::Expression literal, lemo::L
 
 lemo::Expression partition_column(lemo::Expression value) {
     using lemo::ExpressionKind;
-    using lemo::LogicalTypeId;
-    while (value->kind == ExpressionKind::Cast && value->type.kind == LogicalTypeId::Decimal &&
-           value->children.size() == 1) {
+    while (value->kind == ExpressionKind::Cast && value->children.size() == 1) {
         const auto &child = value->children.front();
-        if (child->type.kind != LogicalTypeId::Decimal || value->type.scale < child->type.scale ||
-            value->type.precision - value->type.scale < child->type.precision - child->type.scale) break;
+        const auto target = filter_type(value);
+        if (target.id() != Id::DECIMAL) break;
+        const auto source = filter_type(child);
+        if (source.id() != Id::DECIMAL) break;
+        using Decimal = duckdb::DecimalType;
+        if (Decimal::GetScale(target) < Decimal::GetScale(source) ||
+            Decimal::GetWidth(target) - Decimal::GetScale(target) <
+                Decimal::GetWidth(source) - Decimal::GetScale(source)) break;
         value = child;
     }
     return value;
@@ -253,7 +265,6 @@ lemo::Expression partition_column(lemo::Expression value) {
 
 std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(const lemo::Expression &filter) {
     using lemo::ExpressionKind;
-    using lemo::LogicalTypeId;
     constexpr __int128 wide_max = ((__int128{1} << 126) - 1) * 2 + 1;
     PartitionDomain result;
     if (filter->kind == ExpressionKind::Compare && filter->children.size() == 2) {
@@ -268,18 +279,19 @@ std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(con
         }
         column = partition_column(column);
         if (column->kind != ExpressionKind::Column) return {};
-        if (column->type.kind == LogicalTypeId::Varchar || column->type.kind == LogicalTypeId::Blob) {
+        const auto type = filter_type(column);
+        if (type.id() == Id::VARCHAR || type.id() == Id::BLOB) {
             result.text_values.emplace();
-            if (operation != "=" || !add_byte_literal(result, value, column->type.kind)) return {};
+            if (operation != "=" || !add_byte_literal(result, value, type.id())) return {};
             return std::make_pair(column, std::move(result));
         }
-        if ((column->type.kind == LogicalTypeId::Float || column->type.kind == LogicalTypeId::Double ||
-             column->type.kind == LogicalTypeId::Uuid) && operation != "=")
+        if ((type.id() == Id::FLOAT || type.id() == Id::DOUBLE ||
+             type.id() == Id::UUID) && operation != "=")
             return {};
-        const auto key = partition_literal(value, column->type);
+        const auto key = partition_literal(value, type);
         if (!key) return {};
-        const auto max = (column->type.kind == LogicalTypeId::Decimal || column->type.kind == LogicalTypeId::Uuid) ? wide_max : INT64_MAX;
-        const auto min = (column->type.kind == LogicalTypeId::Decimal || column->type.kind == LogicalTypeId::Uuid) ? -wide_max - 1 : INT64_MIN;
+        const auto max = (type.id() == Id::DECIMAL || type.id() == Id::UUID) ? wide_max : INT64_MAX;
+        const auto min = (type.id() == Id::DECIMAL || type.id() == Id::UUID) ? -wide_max - 1 : INT64_MIN;
         if (operation == "=") result.intervals.emplace_back(*key, *key);
         else if (operation == "<=") result.intervals.emplace_back(min, *key);
         else if (operation == ">=") result.intervals.emplace_back(*key, max);
@@ -293,14 +305,15 @@ std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(con
     if (filter->children.empty()) return {};
     const auto column = partition_column(filter->children.front());
     if (column->kind != ExpressionKind::Column) return {};
-    const bool text = column->type.kind == LogicalTypeId::Varchar || column->type.kind == LogicalTypeId::Blob;
+    const auto type = filter_type(column);
+    const bool text = type.id() == Id::VARCHAR || type.id() == Id::BLOB;
     if (text) result.text_values.emplace();
-    else if (column->type.kind != LogicalTypeId::BigInt && column->type.kind != LogicalTypeId::Integer &&
-             column->type.kind != LogicalTypeId::Date && column->type.kind != LogicalTypeId::Boolean &&
-             column->type.kind != LogicalTypeId::Decimal && column->type.kind != LogicalTypeId::Timestamp &&
-             column->type.kind != LogicalTypeId::TimestampTz && column->type.kind != LogicalTypeId::Float &&
-             column->type.kind != LogicalTypeId::Double && column->type.kind != LogicalTypeId::Time &&
-             column->type.kind != LogicalTypeId::Uuid) return {};
+    else if (type.id() != Id::BIGINT && type.id() != Id::INTEGER &&
+             type.id() != Id::DATE && type.id() != Id::BOOLEAN &&
+             type.id() != Id::DECIMAL && type.id() != Id::TIMESTAMP &&
+             type.id() != Id::TIMESTAMP_TZ && type.id() != Id::FLOAT &&
+             type.id() != Id::DOUBLE && type.id() != Id::TIME &&
+             type.id() != Id::UUID) return {};
     if (filter->kind == ExpressionKind::IsNull && filter->children.size() == 1) {
         result.includes_null = true;
     } else if (!text && filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
@@ -309,10 +322,10 @@ std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(con
         for (auto it = std::next(filter->children.begin()); it != filter->children.end(); ++it) {
             if ((*it)->kind == ExpressionKind::Null) continue;
             if (text) {
-                if (!add_byte_literal(result, *it, column->type.kind)) return {};
+                if (!add_byte_literal(result, *it, type.id())) return {};
                 continue;
             }
-            const auto key = partition_literal(*it, column->type);
+            const auto key = partition_literal(*it, type);
             if (!key) return {};
             result.intervals.emplace_back(*key, *key);
         }
@@ -399,8 +412,8 @@ ScanDomains scan_partition_domains(const lemo::NativeQuery &plan, bool propagate
             return result;
         }
         if (propagate_join_keys && conjunctive && filter->kind == ExpressionKind::Compare && filter->name == "=" &&
-            filter->children.size() == 2 && filter->children[0]->type.kind == LogicalTypeId::BigInt &&
-            filter->children[1]->type.kind == LogicalTypeId::BigInt) {
+            filter->children.size() == 2 && filter_type(filter->children[0]).id() == Id::BIGINT &&
+            filter_type(filter->children[1]).id() == Id::BIGINT) {
             const auto left = resolve_column(filter->children[0]);
             const auto right = resolve_column(filter->children[1]);
             if (left && right && left->first != right->first) {

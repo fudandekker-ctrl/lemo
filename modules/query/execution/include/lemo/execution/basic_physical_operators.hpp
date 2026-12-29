@@ -33,6 +33,10 @@ private:
     static Prepared prepare(PlanningOwnerAccess &, NamedList, Ptr, catalyst::AliasProjectionOptions = {});
 public:
     ProjectExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    // Map an existing producer to a consumer occurrence without casting or
+    // looking up fields by name. The child references retain producer ExprIds.
+    static NamedList positional_projection(PlanningOwnerAccess &, const Attributes &actual,
+        const Attributes &required);
     NamedList project_list() const {
         auto access = catalyst::CurrentAccess::get();
         return catalyst::FieldRead<StoredProjects>::read(access, fields_.get<0>());

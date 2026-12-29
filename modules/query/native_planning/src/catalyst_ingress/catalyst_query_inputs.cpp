@@ -60,7 +60,7 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
             // A cell has no local input/aggregate/Window scope. Explicit
             // v24 OuterReferences use the enclosing derived query's real
             // lexical captures and stay nonfoldable row expressions.
-            auto value=scalar(row[i],{});
+            auto value = scalar(row[i], {});
             const auto type=output[i]->data_type();
             if (!value->data_type().EqualsIncludingCollation(type)) {
                 consume_entries(1);
@@ -129,7 +129,7 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(prefix));
     c::Expression::Children arguments;
     for(const auto &descriptor:{input.generator->start,input.generator->end,input.generator->step}) {
-        auto argument=scalar(descriptor,prefix);
+        auto argument = series_argument(descriptor, prefix);
         require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
             "Catalyst ordinal LATERAL requires actual plain INTEGER/BIGINT arguments");
         if(argument->data_type()!=d::LogicalType::BIGINT) {
@@ -156,7 +156,7 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{value,ordinal},c::NodeFactory<c::OneRowRelation>::make(access));
     c::Expression::Ptr public_value=value;
-    if(input.generator->type==LogicalType{LogicalTypeId::Integer}) {
+    if(decode_duckdb_type(input.generator->type) == d::LogicalType::INTEGER) {
         public_value=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));consume_entries(1);
     }
@@ -178,7 +178,7 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
     std::vector<Expression> arguments;
     for (const auto &argument : {generator.start,generator.end,generator.step}) {
-        auto value=c::EvalHelper::prepare_for_eval(scalar(argument,{}));
+        auto value = c::EvalHelper::prepare_for_eval(series_argument(argument, {}));
         const std::string argument_name = "Catalyst integer series argument " +
             std::to_string(arguments.size() + 1) + " (" + value->node_name() + ")";
         if(!value->resolved() || !value->foldable() || !value->deterministic())

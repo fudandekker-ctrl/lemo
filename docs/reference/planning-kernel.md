@@ -10,6 +10,28 @@
 
 长期规划目标见 [Spark 框架与 DuckDB 语义](../design/planning/spark-framework.md)。生产入口统一采用 C++ Spark 规划；局部绑定服务归独立 [duckdb/semantic.hpp](../../modules/engine/duckdb/include/lemo/duckdb/semantic.hpp) 与 [实现](../../modules/engine/duckdb/src/semantic.cpp)，构建为 `lemo_duckdb_semantics`，该服务不调用 Parser 或全局 Planner/Optimizer。表达式定义快照/恢复归独立 [duckdb/expression_definition.hpp](../../modules/engine/duckdb/include/lemo/duckdb/expression_definition.hpp) 与 [实现](../../modules/engine/duckdb/src/expression_definition.cpp)，同属该语义库。原生 build 身份归 SDK 无关的 common/native_engine_identity.hpp，fragment 常量别名保持相同字节；内部环境与载荷的版本边界见下文。
 
+上层适配库 `lemo_catalyst_duckdb` 提供[局部标量批量绑定](../../modules/query/native_planning/include/lemo/native_planning/local_scalar_binding.hpp)。[实现](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp) 按输入序号和字段 ID 建立作用域，将同批投影转换为 DuckDB 2.0.0 的 `ParsedExpression`，再交给同一个 `Binder` 和 `ExpressionBinder`。绑定阶段只接收原生语法树、输入槽位信息和重复根的位置，不接收 NativeQuery 里的计算结果类型。列、字面量、带类型的 NULL 和显式 CAST 保留输入声明，计算节点的类型提示不约束返回类型。绑定结果包含原生重载、转换与局部列槽位。相同不可变根对象在同一批内只绑定一次，返回独立副本，不跨批缓存。
+
+[PG 类型分析](../../modules/query/native_planning/src/query/analysis.cpp) 先校验请求和固定来源。只有单个 SELECT 块、无来源或单一基础表、无需处理其他关系子句的非空投影才可局部绑定。整批表达式须属于列、带类型的字面量和 NULL、显式 CAST、二元加减乘、比较、CASE、COALESCE 和 ABS。PG 分析模板还可使用已校验的数值字面量、观察器、一元负号、除法、取余、取整和舍入。局部绑定校验连接环境，函数限定在内置目录。含 VALUES、聚合、窗口、子查询或其他未覆盖结构时，整块沿用完整查询绑定。PG 分析和执行描述都直接传递一元负号。[表达式转换](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)按真实操作数个数绑定，避免按二元减法扩大 DECIMAL 精度。选定局部路径后，绑定失败直接上报。两条路径均核对观察 ID 和观察器消除。
+
+[字面量转换](../../modules/query/native_planning/src/catalyst_binding/native_query_expression.cpp)在局部投影、完整关系分析和 LP 入口共用 DuckDB 2.0.0 的常量语义。带类型的叶节点按声明生成原生值。未定标 NUMERIC 经校验后交给 `Literal::Number`，分析保留解析树中的常量，LP 与 DuckDB 的 `BindExpression(ConstantExpression &)` 一样调用 `Literal::ToValue()`。整数文本补小数点以保留零标度。`0.1250` 推导为 `DECIMAL(5,4)`。纯小数占满 38 位时，省去小数点前的零，避免 `NumberToValue` 转成 DOUBLE。RANGE 仍按规范化文本使用最小精度，空值保留其专用类型。未定标 NUMERIC 的空值留给 Binder 推导。
+
+[PG 前端](../../modules/frontend/postgres/src/pg/plan_adapter.c) 用 PostgreSQL 17.4 的隐式同类型 `RelabelType` 保存普通运算符和函数已观察到的 NUMERIC typmod，导出到原有精度和标度字段。显式 CAST 保留独立节点。
+
+[PG Adapter](../../modules/frontend/postgres/src/pg_adapter.cpp) 在组装单个标量节点时区分缺失的 NUMERIC typmod 与明确的 `NUMERIC(38,0)`，不在本地推导运算结果。分析观察器核对子表达式的声明，记录观察 ID。满足局部绑定条件的 PG 投影通过[分析请求](protocols/frontend-master.md#共享原生类型分析)传递字段身份和表达式树。运算和函数没有预填的计算类型，master 直接构造 DuckDB ParsedExpression，按绑定结果返回输出类型和观察类型。输入声明、字面量精度及 CAST 目标独立保留。
+
+PG 完整关系分析和[执行描述](protocols/bound-plan.md#查询编码)保留块、来源、聚合和窗口槽位及词法引用。无 typmod 的 NUMERIC 计算结果用 `pg_numeric_family` 表示。只有分析模板允许派生字段和待推导 VALUES 列也携带类型族。来源、实际 CAST 和执行字段仍需具体类型。DuckDB 用实参绑定聚合及窗口，依据 VALUES 各行决定列共同类型，在原作用域绑定子查询。
+
+[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)根据绑定结果核对待推导的数值计算，保留实际 DECIMAL 精度和整数 SUM 的 HUGEINT。已声明的标量计算精度仍须匹配。值窗口按实际输入绑定，首个参数对外公开的 typmod 不作为窗口自身的精度声明。PG 17.4 的 `exprTypmod` 还会从同型分支继承 typmod，CASE、COALESCE 和 LEAST/GREATEST 的计算节点省略这种继承精度，字段和显式 CAST 仍保留声明。整数 SUM 的受检公开转换与最终结果校验独立生效。依据为 DuckDB 2.0.0 的 `FunctionBinder::BindScalarFunction`、`bind_case_expression.cpp` 和 `sum.cpp::BindDecimalSum`，分别使用原生重载、条件分支共同类型和聚合签名。PG 17.4 的 `nodeFuncs.c::exprTypmod` 区分声明与缺失的 typmod。
+
+PG 的 CASE、COALESCE、LEAST 和 GREATEST 出现不同类型的结果分支或实参时，[LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)复用[局部标量绑定](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp)。字面量用 `ConstantExpression::FromValue` 保留声明所需的转换，已绑定的计算和布尔条件用类型槽位表示。DuckDB 2.0.0 的 `bind_case_expression.cpp`、`ResolveCoalesceType` 和 `LeastGreatestResolveTypes` 决定公共类型并插入转换。LEAST 和 GREATEST 在调用绑定回调前核对固定内置重载。LP 核对绑定后的实参数量和类型，把转换落实到原 Catalyst 子节点，保留显式 CAST 和条件分支的短路求值。绑定失败直接上报。同类型输入和单参数极值沿用原路径。非 PG 方言的类型合并规则保持不变。
+
+[PG 导出](../../modules/frontend/postgres/src/pg/plan_adapter.c)按 Binder 逐表达式返回的 HUGEINT 装配无固定精度的 NUMERIC 计算描述。直接投影、窗口和排序等形状共用这条路径。PG 分析保留 HUGEINT 观察值，只有用户指定 CAST 才改变对应表达式的计算类型。公开转换按[类型合同](../design/types.md)核对 PG 17.4 `pg_proc.dat` 登记的整数 SUM 重载及输出位置。源自该转换的派生列声明只供 PG 描述使用，外层计算保留 DuckDB 2.0.0 `sum.cpp` 的实际返回类型。[LP 根投影](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp)统一执行受检转换。边界依据包括 DuckDB `test/sql/aggregate/aggregates/test_sum.test` 和 PG 17.4 `parse_coerce.c` 的类型及 typmod 分工。回归用例 `PgIntegerSumKeepsItsNativeTypeUntilExport` 检查观察值与显式转换，`integer_sum_output_boundary` 检查 PG 数据、OID 和 typmod，`wide_sum_intermediate` 区分内部宽值与最终导出越界。
+
+PG 表达式的数值 `/` 由[原生算术绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)使用 DuckDB 的 `OperatorFloatDivideFun` 和 `FunctionBinder` 选择重载。LP 从绑定结果读取两侧转换和结果宽度，保留原始参数信息用于恢复。声明与结果不符时拒绝，外层显式 CAST 单独处理。[VALUES 单元格](protocols/frontend-master.md#原生-values-与-pg-类型交接)内的运算在列转换前按同一规则绑定，整数 `3/2` 返回 DOUBLE 值 `1.5`。子查询及外层投影有各自的绑定作用域。直接调用已准备参数的 Catalyst Divide 仍要求同宽浮点输入。除零策略在执行时继续生效。
+
+[绑定单测](../../modules/query/native_planning/tests/analysis_contract_test.cpp) 对照完整绑定和原生表达式恢复，[Task 集成用例](../../modules/engine/duckdb/tests/unary_arithmetic_test.cpp) 对照 DuckDB SQL、局部绑定和 Catalyst 到 Native Task 的类型、值及 NULL。[PG 用例](../../scripts/pg_resident_additional_read_cases.py) `pg_resident_decimal / observed_projection_typmod` 核对编译输出、Statement/Portal 描述及多次绑定的实际结果。`numeric_projection_binding` 对照 DuckDB SQL 核验局部投影和 DISTINCT 查询的返回值、OID 和 typmod。
+
 标量重载由固定 DuckDB FunctionBinder 选择，隐式转换保留在原生表达式；CAST/TRY_CAST 使用原生绑定，聚合使用原生 AggregateFunctionCatalogEntry/FunctionBinder，状态导出使用 ExportAggregateFunction。lemo 只取得类型、foldable/consistent/volatile/can_throw 等事实，NULL 性证明仍单独处理。常量计算交 ExpressionExecutor，拒绝输入依赖、非一致或易变表达式，原生转换/溢出异常向上传播。
 
 语义库仅依赖既有 `lemo_duckdb_types` 和固定 DuckDB，禁止反向依赖 Catalyst 规划树、旧原生 planner、executor 或角色实现。它接收 DuckDB 原生表达式参数并返回原生定义，不消费关系 LP；永久 Catalyst→DuckDB 接线必须在上层适配，不能把旧全局规划库挂到新框架基础下。当前没有完整 BindingEnvironment/函数目录身份或全种类 Catalyst 表达式转换。
@@ -57,26 +79,44 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `LogicalUdf<Id>` | 族内稳定的操作枚举、逻辑名、参数个数范围和允许的输入类别。别名先归到逻辑身份，如 `mod` 与 `%`。 |
 | `PhysicalUdf<Id, Provider>` | 对应的逻辑 ID、实际入口或内核、输入类别、方言和配置条件。默认 `DialectSet` 覆盖所有已登记方言。共享策略使用 `DialectSet::where`，显式集合只覆盖列出的身份。差异行为分别声明互斥的条件。直接登记的目录名和工厂指针不能为空。复合入口通过 `valid_for` 检查必填字段，位运算使用系统目录时允许省略工厂。 |
 | [物理参数映射](../../modules/query/native_planning/src/catalyst_binding/scalar_arguments.hpp) | 适用于下列[已声明行为的重载](#scalar-behavior)。省略映射时按原序传递。显式映射按物理位置列出从 0 开始的 `InputSlot` 和非 NULL 的 `FixedText`，每个逻辑输入必须恰好使用一次。编译期按候选适用的参数个数检查槽位和物理参数个数。 |
-| [物理类型声明](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | `ScalarSignature` 按逻辑槽位声明输入规则，按函数声明原生结果和对外类型。固定签名支持一至三个连续逻辑槽位，编译期拒绝中间缺项。支持 CONCAT_WS 的可变参数签名。CONCAT_WS 和 REGEXP_FULL_MATCH 还要校验原生绑定数据。 |
-| [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 重载都声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
+| [原生输入与公共类型](../../modules/query/native_planning/src/shared/scalar_signature.hpp) | Lemo 保留逻辑操作身份、允许的输入域和公共结果转换。DuckDB 的函数族提供重载和参数类型。CONCAT_WS 和 REGEXP_FULL_MATCH 还要校验原生绑定数据。 |
+| [物理行为声明](../../modules/query/native_planning/src/catalyst_binding/scalar_behavior.hpp) | 每个 `MappedScalar` 函数族声明 DuckDB 的 NULL 处理、稳定性、运行时错误模式和 Lemo 的常量折叠许可。绑定及恢复时核对真实重载。 |
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
+
+**PG 普通标量函数入口**
+
+[普通函数清单](../../modules/foundation/common/include/lemo/common/scalar_calls.h)汇总 PG 适配器在 `FuncExpr` 分支直接接收的 39 个函数名，别名单独计数。下文的文本和数值清单分别提供 13 和 16 个名字，另外 10 个由[专用节点映射](../../modules/query/native_planning/src/shared/scalar_calls.hpp)处理。PG 和公共表达式表共用名称及参数个数范围。PG 仍检查调用形式、系统命名空间、权限及允许的重载。此计数不含运算符、特殊语法节点、聚合或窗口函数，也不表示开放所有同名重载。
+
+- LOWER、UPPER 按自身名称选择内核，PG 保留 C 字符分类限制。CHR 和 ASCII 分别保留整数输入和整数结果。PG 的 LENGTH、CHAR_LENGTH 对文本使用 `char_length`，OCTET_LENGTH 使用 `strlen`，BIT_LENGTH 使用 `bit_length`。二进制输入仅允许 LENGTH、OCTET_LENGTH 和 BIT_LENGTH，前两者都使用 `octet_length`。分析和 LP 共用上述选择，长度结果在原生调用外转 INTEGER。
+- CONCAT 跳过 NULL。二元 `||` 由独立的运算符入口生成 `concat_operator`，保留严格 NULL 传播及二进制重载。LP 优化后可以合并符合条件的嵌套拼接，公共入口仍要求两个操作数。类型推导、绑定和恢复按同一身份选择 DuckDB 工厂，恢复时重新核对绑定快照。
+- EXTRACT 要求固定字段及 DATE、TIMESTAMP 或 TIME 输入。PG 将它映射为内部名称 `date_extract`，不会据此开放同名 PG 调用或原生 `date_part`。DuckDB 根据字段和输入选择实际内核及 BIGINT 或 DOUBLE 结果，`FixedScalarFamily` 核对选中重载。外层显式 CAST 保留。
+
+依据包括 PostgreSQL 17.4 的 `gram.y`、`pg_proc.dat` 和回归 SQL `strings.sql`、`date.sql`，以及 DuckDB 2.0.0 的 `length.cpp`、`caseconvert.cpp`、`ascii.cpp`、`chr.cpp`、`concat.cpp` 和 `date_part.cpp`。拼接重载和字段绑定可对照上游 `test_concat_binding.test`、`test_date_part.test` 和 `test_extract.test`。项目用例见 `PgAdaptersPreserveFunctionAndOperatorIdentity`、`PgParsedTextCallsMatchTheExecutionAdapters`、`pg_scalar_adapted_calls_restore` 和 [PG 输出类型用例](../../scripts/pg_native_query_types.py)。
+
+**PG 普通文本函数的登记与恢复**
+
+[文本函数清单](../../modules/foundation/common/include/lemo/common/text_scalars.h)记录 SUBSTRING、REPEAT、LEFT、RIGHT、LPAD、RPAD、BTRIM、LTRIM、RTRIM、REPLACE、REVERSE、STRPOS 和 CONCAT_WS 的身份、公共名、原生名、参数个数和函数族。PG C 入口与 C++ 公共标量表从这份清单读取公共名和参数范围。[PG 适配器](../../modules/frontend/postgres/src/pg/plan_adapter.c)仍负责命名空间、调用形式、重载限制、变参数组和 UNKNOWN 字面量，原有函数权限检查继续使用 PG OID。以 BTRIM 为例，公共名为 `btrim`，原生名为 `trim`，后者不会自动成为可调用的公共名。
+
+[规划适配](../../modules/query/native_planning/src/shared/mapped_text.hpp)将公共名映射到已有的 `ScalarId`，按默认参数推导逻辑参数范围。分析和 LP 共用 `scalar_trailing_argument`。SUBSTRING 省略长度时补 BIGINT，LPAD 和 RPAD 省略填充串时补空格，只有分隔符的 CONCAT_WS 补 VARCHAR 类型的 NULL。这些补入的 LP 子节点计入计划预算。CONCAT_WS 的公共参数上限和原生变参签名分别校验。
+
+LP 为这些函数调用 `bind_text_scalar`，保留专用 Catalyst 节点、LEFT 和 RIGHT 的替换表达式及 STRPOS 外层转换。读取、类型探测和编译通过 `native_string_binding` 校验节点持有的私有函数定义。带函数定义的文本 REVERSE 参与校验，未附定义的集合操作保留原路径。恢复仍需核对冻结环境和原生内核，目录中同名函数不能代替已选定义。
+
+PostgreSQL 17.4 的 `src/backend/parser/gram.y`、`src/include/catalog/pg_proc.dat` 和 `src/test/regress/sql/strings.sql` 给出语法、重载及例子。DuckDB 2.0.0 的 `src/function/function_list.cpp` 和 `extension/core_functions/function_list.cpp` 登记原生函数族，参数形状可对照 `test/sql/function/string/test_{substring,pad,trim,concat_ws,instr}.test`。项目回归入口包括 `PgParsedTextCallsMatchTheExecutionAdapters`、`scalar_text_family_restore`、`pg_scalar_default_*`、`scalar_type_adaptation` 和 `substring_unsupported_forms`。
 
 [BTRIM](#bound-trim)、[LTRIM](#bound-ltrim) 和 [RTRIM](#bound-rtrim) 的逻辑定义同时声明 `Standard` 和 `ExplicitTrimSet`。声明后，两个参数表示显式字符集，空串和带类型的 NULL 也走这个输入域。签名检查、候选覆盖检查与实际绑定共用 `scalar_arity_domain`。没有声明该输入域的函数保留原有重载选择。
 
 例如 PG 单参候选声明 `space_trim = {InputSlot{0}, FixedText{" "}}`，通过 `ScalarArgumentMap::from<space_trim>()` 传给物理实现。占位模板和实际表达式共用该映射，原生快照保存绑定结果。恢复时重新选取候选、比较快照，并核对重载、槽位、常量类型和值。参数重排只允许稳定、无易变行为且不会抛错的输入，目前仅在 `scalar_argument_mapping` 用例中使用。固定文本插入不改变输入顺序。
 
-[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别、方言及连接的 IEEE 和除零设置查找函数族。未声明限制的配置不参与该族的筛选。对 `MappedOverloads`，先用转换前的实际参数类型匹配签名，再为唯一胜出的签名插入 Cast。输入规则 `PlainText`、`PlainBlob`、`PlainInteger` 和 `PlainBigInt` 分别要求普通 VARCHAR、BLOB、INTEGER 和 BIGINT，`IntegralAsBigInt` 仅接受无注解的整型，类型不同时绑定显式 BIGINT Cast。结果规则 `PlainText`、`PlainBlob`、`PlainDate` 和 `PlainBoolean` 分别保持 VARCHAR、BLOB、DATE 和 BOOLEAN，`BigIntAsInteger` 在原生 BIGINT 节点外绑定 INTEGER Cast。越界沿用原生报错，不做截断。绑定和恢复要求转换后的类型精确匹配，不会再次宽松转换。物理模板按映射后的位置检查实际槽位、常量以及 DuckDB 的参数和返回签名。
+[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)按逻辑身份、参数个数、输入类别和方言选择允许的函数族。分析使用 DuckDB ParsedExpression，LP 使用已绑定的子表达式。用户显式 CAST 必须保留。文本长度和位置的公共 INTEGER 转换位于原生节点之外。
 
-LEFT 和 RIGHT 的长度参数声明为 `ImplicitBigInt`，LPAD 和 RPAD 声明为 `ImplicitInteger`。入口通过 `can_implicitly_cast_native_operand` 将实际参数的字面量或计算类型交给 DuckDB 的 `CastFunctionSet::ImplicitCastCost` 判断。比如能放入 INTEGER 的 BIGINT 字面量可用作填充长度，同类型的列不能直接窄化。这个检查只在选重载时使用，恢复时只认转换后的精确签名。省略填充串时，入口先补空格字面量作为第三个逻辑参数。REPLACE 保持三个文本参数。文本 REVERSE 与数组反转、Spark 的 `reverse_codepoints` 保持各自入口。
+[映射函数绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)直接调用 DuckDB 2.0.0 的 `FunctionBinder::BindFunction`。原生 `src/function/function_binder.cpp` 按实际绑定类型计算隐式转换代价，处理无匹配及歧义。PG 的 REPEAT、SUBSTRING 只接受文本和整型计数，LEFT、RIGHT、LPAD、RPAD 的长度参数按原生规则绑定。入口读取选中重载的参数类型，再将转换写入 Catalyst。别名展开后仍按 `ConstantExpression::FromValue` 区分整数字面量和已定宽的 BIGINT。非 PG 的 REPEAT、SUBSTRING 保留整型计数转 BIGINT 的方言适配。
 
-SUBSTRING 的位置、长度复用 `IntegralAsBigInt`，省略长度时先补原生 BIGINT 默认值。CONCAT_WS 声明首项为 `PlainText`，之后的 `ScalarTextValues` 至少出现一次，可重复。该签名只允许单一候选和原序传参，非文本标量值先转为 VARCHAR。恢复时以实际参数数目核对所有槽位及原生绑定数据。详见 [SUBSTRING](#bound-substring) 和 [CONCAT_WS](#bound-concat-ws)。
+CONCAT_WS 的签名包含可变数量的 ANY，使用引用槽调用 DuckDB 的 `BindConcatWSFunction`，从绑定后的孩子读取目标类型。仅开放标量值。槽位绑定可避免提前执行实际参数和 NULL 折叠消除输入。
 
-[签名选择](../../modules/query/native_planning/src/shared/scalar_signature.hpp)沿用 DuckDB 2.0.0 `src/function/function_binder.cpp` 中 `FunctionOverloads::Cost`、`Candidates` 和 `Select` 的筛选顺序。参数个数或类型不兼容时排除该项。精确匹配代价为零，每个获准的参数转换计一。遍历完全部候选后，最低代价并列或没有匹配项均报错，不按注册顺序决胜。此处只为已声明的适配规则计数，原生重载代价和实际 Cast 仍由 DuckDB 处理。静态注册要求同一族的转换后目标类型序列互异，保证绑定和恢复通过精确类型找回同一实现。核验原生内核、快照或映射失败时直接拒绝，不改选其他候选。
+已适配的模板必须精确匹配固定系统函数。恢复时核对函数身份、参数、返回类型、绑定数据和快照，不能再补隐式转换。真实参数触发 NULL 折叠时仍核对结果类型。HEX 仅开放 VARCHAR、BLOB 和 BIGINT。`scalar_overload_priority` 对照原生计划和结果，`scalar_overload_conflicts` 检查未开放重载，`scalar_native_length_selection` 检查定宽整数与显式转换，`scalar_hex_overload_restore` 检查恢复。
 
-例如 `HEX` 在同一族内声明 VARCHAR、BLOB、BIGINT 三个单参签名。对应 DuckDB 的 `HexFun::GetFunctions` 和 `test/sql/function/string/hex.test`，仅开放已有三种输入。Spark 前端先把有符号整数转为 BIGINT，原生 HEX 不自行接受 INTEGER。带类型的 NULL 按其声明类型选取重载。`scalar_hex_overload_restore` 核对三条签名的恢复和结果。`scalar_overload_priority` 和 `scalar_overload_conflicts` 使用测试候选核对注册顺序、代价、歧义和拒绝路径。
-
-查询内建注册表中的 `NativeScalarKernel::Catalog` 候选必须声明 `MappedOverloads`，编译期检查拒绝缺少签名的目录候选。下表七个逻辑函数在默认、PG、Spark 及 Spark RTRIM 环境中共享各自的物理实现。绑定和恢复时核对固定 DuckDB 2.0.0 的函数族，再检查选中重载的实际槽位和行为。普通目录中同名的函数不能替代已绑定的查询内建函数。
+查询内建注册表中的 `NativeScalarKernel::Catalog` 候选必须声明 `MappedScalar`。下表记录当前开放的计算签名。普通目录中同名的函数不能替代已绑定的查询内建函数。
 
 | 逻辑函数 | 精确签名 | DuckDB 工厂 | 查询入口行为 |
 |---|---|---|---|
@@ -100,6 +140,16 @@ MAKE_DATE 沿用 DuckDB 2.0.0 `extension/core_functions/scalar/date/make_date.cp
 
 <a id="scalar-behavior"></a>
 
+**PG 数值函数的名称和重载**
+
+[数值函数清单](../../modules/foundation/common/include/lemo/common/numeric_scalars.h)登记 16 个公共拼写和参数范围，供 PG 函数准入和公共标量表使用。PG 仍按原函数 OID 做权限检查，保留 NUMERIC 的声明、显式 CAST 和 TRUNC 的精度准入。PG 的单参 `round(float8)` 经适配器写成 `round_even`，该名称仍只在 NativeQuery 专用表中开放。
+
+[数值操作映射](../../modules/query/native_planning/src/shared/mapped_numeric.hpp)按名称和实参数量解析操作。分析构造 DuckDB ParsedExpression，LP 按同一操作构造专用节点。CEILING 与 CEIL 共用 `ceil`，POWER 与 POW 共用 `pow`。单参 LOG 和 LOG10 选择 `log10`，双参 LOG 按底数、真数的顺序选择 `log`，LN 选择 `ln`。原表达式的别名继续用于计划展示。二元数学表达式的占位绑定和实参编译共用物理候选选择，恢复时检查冻结环境、输入、返回类型和内核。
+
+分析普通单参 ROUND 时直接使用 DuckDB 的一参重载。LP 的 Round 节点需要精度子节点，省略时填 INTEGER 零。内部的 `round_even` 在分析和 LP 都补零。DECIMAL 的精度参数参与结果类型解析，原有冻结校验继续生效。运行时精度的 ROUND、TRUNC 和 MOD 的实参绑定与文本函数共用 [FixedScalarFamily](../../modules/query/native_planning/src/catalyst_binding/mapped_scalar.hpp) 的系统目录检查。ROUND 核对完整函数族，TRUNC 和 MOD 将目录选中的重载与固定工厂选中的重载比对。MOD 仍按运算符 `%` 绑定，使用原有的零除和 IEEE 策略。
+
+依据为 PostgreSQL 17.4 的 `pg_proc.dat`、`regress/sql/numeric.sql`，以及 DuckDB 2.0.0 的 `extension/core_functions/scalar/math/numeric.cpp`、`math_functions.hpp`、`src/function/scalar/operator/arithmetic.cpp` 和 `src/function/function_binder.cpp`。上游示例见 `test/sql/function/numeric/test_{pg_math,invalid_math,round,round_even,trunc_precision}.test`。项目用例 `PgNumericSpellingsSelectTheParsedOverload` 核对解析树和参数数量，`pg_scalar_numeric_alias_restore` 在另一连接恢复嵌套表达式，`timestamp_and_numeric_output_types` 核对 PG 结果和字段 OID。
+
 **函数行为和优化资格**
 
 [物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用稳定计算并允许在输入全为常量时尝试折叠。除 CONCAT_WS 和 REGEXP_FULL_MATCH 外均采用严格 NULL 处理。实际参数中的 Cast 等表达式仍可能抛错。
@@ -111,13 +161,13 @@ MAKE_DATE 沿用 DuckDB 2.0.0 `extension/core_functions/scalar/date/make_date.cp
 
 DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`，执行时可能因非法转义报错。物理行为通过 `ScalarErrorGuard::MayThrow` 保守标记该风险，禁止优化器因另一个参数为 NULL 提前消除整个调用。该保护只能增加错误约束。见 [LIKE](#bound-like) 和 `scalar_pattern_behavior`。
 
-固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 检查候选筛选、转换代价和歧义，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
+固定单重载和多重载共用 `MappedScalar`。DuckDB 2.0.0 的 `left_right.cpp` 和 `pad.cpp` 对四个长度相关内核设置 `SetFallible()`，`reverse.cpp` 和 `replace.cpp` 沿用默认错误模式。`scalar_native_length_selection` 对照 DuckDB 检查定宽 BIGINT 拒绝和显式 INTEGER 转换，`scalar_text_family_restore` 覆盖这六个函数组合调用时的签名、行为与跨连接恢复。
 
 对照 DuckDB 2.0.0 的 `BoundFunctionExpression`、`FunctionBinder::BindScalarFunction` 和 `RepeatFun::GetFunctions`，重载属性与表达式整体性质分开核对。绑定模板和恢复模板都必须保留槽位。严格函数绑定真实参数时允许 DuckDB 将调用裁剪为带类型的 NULL。确定性和可抛错性沿用已验证的原生快照，规划定义另存 NULL 传播、折叠许可和额外的错误保护，重选候选时逐项核对。不以占位引用的 `IsFoldable() == false` 推断常量调用的资格。
 
 [表达式合同](catalyst-expressions.md#apply-function-expression)将定义属性与实参合并。Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ApplyFunctionExpression.scala`、`stringExpressions.scala`、`optimizer/expressions.scala` 和 `ConstantFoldingSuite` 的 SPARK-39106 是组合和分支错误处理的依据。Lemo 的 NullPropagation 还要求整个表达式确定且不会抛错。ConstantFolding 经原生编译和实际可折叠性检查后才求值，必经表达式的运行时错误向外抛出，条件分支中保留原表达式及失败标记。绑定或恢复失败不能转为该标记。用例见 `scalar_behavior_qualification`、`scalar_behavior_null_propagation` 和 `scalar_behavior_constant_folding`。
 
-查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。表中的 `native_name` 是已有分析元数据，实际入口由绑定时的候选决定。
+查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。已统一登记的文本和数值函数由操作身份选择原生名，包含按参数个数区分的 LOG。其他函数的实际入口由各自的绑定合同决定。
 
 新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。入口样例和 EXPLAIN 检查遍历 `dialect_profiles`。未标记、Spark 和 PG 保留原用例名 `scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>`。其他身份自动采用 `<版本标记>_scalar_registry_<名称>`。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 
@@ -525,11 +575,20 @@ Worker 的 [native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 
 
 **原有限定运行证据：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数原要求已同型，由既有 CatalystExpressionCompiler 安装真实 DuckDB 类型事实。普通COUNT原单输入Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；Join/Filter子树、分组元组与已绑定HAVING的新增源码及未验证边界见[绑定后聚合作用域](catalyst-catalog.md#bound-count-input-output-scope)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，d2bd3990独立固定快照审查未发现可操作问题。普通无LIMIT Sort、隐藏直接键及限定BIGINT加减排序表达式的新增源码范围与未运行状态见同一terminal owner，不复用上述运行证据。首global ranking Window的[兼容适配](#native-pg-ranking-window)已接入，限定真实PG验证及独立修订复审完成。其余函数/算术（除限定BIGINT加减 Project 输出、WHERE 比较及排序键）/Cast、类型协调、其余Window、未覆盖Aggregate/Sort/Limit、生成器等仍有入口拒绝域；已绑定 Values 的后继源码及未验证状态见[集合输入交接](#bound-values-input)；新增多查询块/FROM/集合的结构适配见[绑定块 owner](#bound-query-block-ingress)，不复用本段运行证据；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
 
-**比较类型接缝（原切片限定验证通过，发布集成未重跑）：** PG → Catalyst adapter 对普通比较和 NULL-safe 比较调用固定 DuckDB 的 `BoundComparisonExpression::BindComparison` 决定比较域，并用现有受管 Cast 及真实 native cast binding 显式转换操作数；不另建类型提升表、不按 SQL 文本或数据集特判。之后仍由严格同型的 CatalystExpressionCompiler 安装真实 DuckDB 比较事实，DuckDB 不接受的类型组合保留其绑定拒绝。 新断言直接消费保留异型操作数的 PG owned 描述，并与真实 DuckDB SQL 比较；不借用原单块运行证据。当前 DTO 仍沿既有 PG C-collation/type 范围，不因此声称其它排序规则或未编码类型已接通。
+<a id="pg-comparison-binding"></a>
+**PG 比较类型绑定**。普通比较、`IS DISTINCT FROM` 和 `NULLIF` 的等值条件共用
+[操作数绑定入口](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp)。
+字面量由 DuckDB `ConstantExpression::FromValue` 构造，显式 Cast 和计算结果保留已绑定的类型。
+固定 DuckDB 2.0.0 的 `ExpressionBinder::CreateBoundComparison` 先识别字面量，再调用
+`TryBindComparison` 选择类型。入口检查绑定后的运算符、BOOLEAN 结果、参数个数和两侧类型，
+从操作数读取比较类型。比如 `7 = 8::SMALLINT` 用 SMALLINT 比较，换成 `(3+4)` 时用 INTEGER。
+[LP 构造](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)
+将所需 Cast 绑定到原操作数，再由 CatalystExpressionCompiler 安装同型比较事实。
+绑定失败直接报错，PG 仍限已有类型及 C 排序规则。非 PG 入口沿用原有按类型绑定的路径。
 
-PG 的 NUMERIC 加、减、乘运算节点没有结果 typmod。Catalyst ingress 将桥接默认的 `DECIMAL(38,0)` 视为待绑定描述，保留 DuckDB 推导的 DECIMAL 精度和小数位。SQL 显式类型转换与 PG 可见结果的类型转换继续作为独立 Cast 节点绑定。
+PG 的 NUMERIC 加、减、乘运算节点没有结果 typmod。没有已观察到的声明时，PG 导出 NUMERIC 类型族，Catalyst ingress 保留 DuckDB 推导的 DECIMAL 精度和小数位。SQL 显式类型转换与 PG 可见结果的类型转换继续作为独立 Cast 节点绑定。
 
-**聚合 NUMERIC 类型接缝（原切片类型及 Cast 结构验证通过）：** PG Aggref 不携带 numeric typmod，现有 owned 描述以 DECIMAL(38,0) 占位；adapter 对该占位调用保留 DuckDB 绑定的真实 Decimal 聚合槽，直到已有 PG 显式 Cast 输出边界，避免先转 scale 0 丢失小数。整数 SUM 的内部 HUGEINT 结果仅在聚合后按既有 PG 公开边界转 DECIMAL(38,0)。发布集成沿用 main 已有的原生结果槽绑定：内部消费者使用 DuckDB 实际类型，仅完整查询的公开结果边界约束 PG 输出声明；不把临时 Aggref 描述当内部转换指令。依据为固定 DuckDB 2.0.0 `extension/core_functions/aggregate/distributive/sum.cpp` 的 `BindDecimalSum`、整数 SUM 签名和 `test/sql/aggregate/aggregates/test_sum.test`；采用真实返回类型与受检 Cast，不移植聚合状态实现。Window 等其它占位入口不在本次修复范围。 新增正式 `catalyst_query_type_coercion` 选择比较与聚合类型场景；原 `catalyst_query_ingress` 全量场景仍保留。原已测快照的完整入口测试在已有三元 AND 拒绝断言失败（adapter 当前明确接受 n-ary Boolean），不因此宣称入口套件通过。 2026-11-26 经正式入口准备、主工程编译链接及 `catalyst_query_type_coercion` 通过；比较覆盖实际 DuckDB SQL 值与 NULL，聚合覆盖 SUM/MIN/MAX 返回类型、显式输出 Cast 及伪造 slot 拒绝，尚不代表聚合值、舍入或越界执行验收。Spark 翻译链路的 SF10 Q3/Q19/Q76/Q78 单轮仍为 0/4，已越过原比较同型与聚合结果类型报错，分别停在后续 CollationTypeCasts 的 Cast 接受域或未支持的标量表达式；这些后续边界不属于本轮类型适配验收。发布时与 main `86df2dd47` 集成，复用其聚合原生结果槽实现，新增共同比较转换覆盖 NULL-safe 比较并计入转换节点预算；聚焦测试适配最终公开输出投影层。上述运行报告属于集成前切片，不代表该新 main 组合已重新运行。
+**聚合 NUMERIC 类型接缝（原切片类型及 Cast 结构验证通过）：** PG Aggref 不携带 numeric typmod。分析请求和执行描述均传递 NUMERIC 类型族。adapter 保留 DuckDB 绑定的真实 Decimal 聚合槽，直到已有 PG 显式 Cast 输出边界，避免先转 scale 0 丢失小数。整数 SUM 的内部 HUGEINT 结果仅在聚合后按既有 PG 公开边界转 DECIMAL(38,0)。发布集成沿用 main 已有的原生结果槽绑定：内部消费者使用 DuckDB 实际类型，仅完整查询的公开结果边界约束 PG 输出声明；不把临时 Aggref 描述当内部转换指令。依据为固定 DuckDB 2.0.0 `extension/core_functions/aggregate/distributive/sum.cpp` 的 `BindDecimalSum`、整数 SUM 签名和 `test/sql/aggregate/aggregates/test_sum.test`；采用真实返回类型与受检 Cast，不移植聚合状态实现。Window 等其它占位入口不在本次修复范围。 新增正式 `catalyst_query_type_coercion` 选择比较与聚合类型场景；原 `catalyst_query_ingress` 全量场景仍保留。原已测快照的完整入口测试在已有三元 AND 拒绝断言失败（adapter 当前明确接受 n-ary Boolean），不因此宣称入口套件通过。 2026-11-26 经正式入口准备、主工程编译链接及 `catalyst_query_type_coercion` 通过；比较覆盖实际 DuckDB SQL 值与 NULL，聚合覆盖 SUM/MIN/MAX 返回类型、显式输出 Cast 及伪造 slot 拒绝，尚不代表聚合值、舍入或越界执行验收。Spark 翻译链路的 SF10 Q3/Q19/Q76/Q78 单轮仍为 0/4，已越过原比较同型与聚合结果类型报错，分别停在后续 CollationTypeCasts 的 Cast 接受域或未支持的标量表达式；这些后续边界不属于本轮类型适配验收。发布时与 main `86df2dd47` 集成，复用其聚合原生结果槽实现，新增共同比较转换覆盖 NULL-safe 比较并计入转换节点预算；聚焦测试适配最终公开输出投影层。上述运行报告属于集成前切片，不代表该新 main 组合已重新运行。
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。固定输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；派生输入按已绑定query边递归构造独立作用域，再按输出位置接父级occurrence/fieldID；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
@@ -550,7 +609,7 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 
 [Builder::scalar_value](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)对至少两个已绑定 BOOLEAN 参数按原顺序逐个适配，再复用既有 `PredicateHelper::build_balanced_predicate` 组成永久二元 And/Or；不扁平化跨不同操作的子树，不去重/排序叶子，不在 adapter 求值或化简。相邻成对构造避免为宽 BoolExpr 生成线性深度链；额外 n-2 个永久连接节点计入已有共享100000 entry预算，原 DTO 深度/每节点宽度检查保留。NOT 仅接受一个实际 BOOLEAN child；`<>` 为 Not(原生已绑定 EqualTo)，distinct_from 为 Not(原生已绑定 EqualNullSafe)，后两者新增的 Not 也计预算。BooleanTest 的双重 Not 保留给原优化器处理，不提前改写原表达式的求值结构。
 
-WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输出；比较先按原生type-only Binder准备共同输入类型及显式Cast，再核验同型绑定，布尔孩子必须确为BOOLEAN。已认证算术在各真实scalar作用域的扩展归[B03](catalyst-rules.md#optimizer-basic-sql-closure)，原位置专用predicate_offsets参数已删除。原子节点和子查询/生成器/类型等未资格叶子仍明确拒绝。Analyzer 承接实际 Not 与 EqualNullSafe，并逐层核作用域、resolved、输入类型和当前原生比较事实；Optimizer Before/After、Task compiler 原本已有这些永久类，不增加绕过它们的执行通道。
+WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输出；比较按 [PG 比较类型绑定](#pg-comparison-binding) 准备共同输入类型及显式 Cast，再核验同型绑定，布尔孩子必须确为BOOLEAN。已认证算术在各真实scalar作用域的扩展归[B03](catalyst-rules.md#optimizer-basic-sql-closure)，原位置专用predicate_offsets参数已删除。原子节点和子查询/生成器/类型等未资格叶子仍明确拒绝。Analyzer 承接实际 Not 与 EqualNullSafe，并逐层核作用域、resolved、输入类型和当前原生比较事实；Optimizer Before/After、Task compiler 原本已有这些永久类，不增加绕过它们的执行通道。
 
 固定依据实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 predicates.scala::PredicateHelper.buildBalancedPredicate、And/Or/Not 的 Boolean/NULL 合同，以及 AstBuilder 的 NEQ→Not(EqualTo)、NSEQ→EqualNullSafe 映射（仅作已有绑定表示到节点的参照，不迁入 parser）。读取 PredicateSuite 的 3VL Not、AND/OR/EqualTo/EqualNullSafe 主题、本项目已有 BooleanSimplification 的原生三值/否定夹具及 LikeSimplification 的平衡重建叶序夹具源码；没有运行它们。计算仍由 CatalystExpressionCompiler 构造 DuckDB BoundConjunction/BoundOperator/BoundComparison，并交原 Task 执行；另读当前固定 DuckDB 2.0.0 execute_conjunction/execute_operator 的 And/Or/Not 向量路径。翻译保持叶子顺序，不承诺 DuckDB optimizer/filter/vector 执行与 Scala interpreted eval 或 PG 的异常/短路次数一致，不引入 C++ 求值内核。
 
@@ -843,7 +902,7 @@ Analyzer 与 Optimizer 的表达式校验现恢复各实际 native 算术定义�
 <a id="native-pg-bigint-filter"></a>
 #### BIGINT 加减表达式的 WHERE 比较
 
-WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用域，支持嵌套算术、显式 Cast/NULL 测试及 CASE/COALESCE 组合；不把算术值直接当 BOOLEAN。比较域由原生 type-only Binder 选择并发布明确 Cast，随后恢复 native comparison 证明。原 BIGINT 列加减整数常量比较继续成立，其余原限制已由 [B03](catalyst-rules.md#optimizer-basic-sql-closure)中逐项资格替代；DOUBLE除法默认门禁按用户确认保留。
+WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用域，支持嵌套算术、显式 Cast/NULL 测试及 CASE/COALESCE 组合；不把算术值直接当 BOOLEAN。比较操作数沿用 [PG 比较类型绑定](#pg-comparison-binding)，随后恢复 native comparison 证明。原 BIGINT 列加减整数常量比较继续成立，其余原限制已由 [B03](catalyst-rules.md#optimizer-basic-sql-closure)中逐项资格替代；DOUBLE除法默认门禁按用户确认保留。
 
 `compile_native_filter` 显式启用 `preserve_checked_arithmetic`；Join在原候选对域另以Required/Wrap保护完整谓词，BOOL子树保护由共用编译器继承。在恢复定义并替换真实槽后，对实际可抛错ANSI二元/unary及DATE算术复用 DuckDB `ExpressionBarrier::Wrap`。不把检查溢出的运算经比较移项消掉，不吞错误，也不关闭整个 DuckDB optimizer；屏障随原生树运输，无新 Task 字段。BOOL子树（含值位置比较及IN降低）也保护含checked算术的操作数，防止Project/CASE中的MoveConstants消掉错误；普通无比较算术Project保持既有优化合同。完整子树/来源/错误边界和未运行状态见[B03 owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
@@ -1189,8 +1248,7 @@ compiler 对实际参数重绑，保默认 NULL 裁剪，认证结果类型/内�
 compiler 在使用结果类型前校验，改为不同精度即使返回类型不变也要求重绑。
 
 两 read 只追加该私有 Apply 资格，generic 同名函数仍拒绝；共同类型探针仅使用计算
-slot，不编译真实精度子查询。PG NUMERIC 的默认 DECIMAL(38,0) 沿已有 rounding
-provisional 交接保原生 DECIMAL scale；HUGEINT 输入沿既有宽整值公共交接，不在内部
+slot，不编译真实精度子查询。PG 未定精度的 NUMERIC 通过类型族交接，保留原生 DECIMAL scale；HUGEINT 输入沿既有宽整值公共交接，不在内部
 先改成 DECIMAL 计算。不新增 SDK 声明出口，复用既有 core math 头。
 
 实际核读 Spark 4.0.1 固定提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
@@ -1274,7 +1332,7 @@ DenseRank 数量和前读、纯 NULL GROUPS、重复/NULL peers；原生表达�
 特殊帧与执行仍归 LP-BOUND-09/10，父目标未关闭。
 
 <a id="bound-mixed-total-quantifier"></a>
-### 直接量词的原生 total 比较转换（LP-BOUND-88，源码已接，运行未验）
+### 直接量词的原生 total 比较转换（LP-BOUND-88，入口与相关整数用例已验证）
 
 扩展 LP-BOUND-86/87 的同类型门槛：直接 = ALL / <> ANY 及相关有序 ANY/ALL
 继续使用标准 Boolean Project/ListQuery/InSubquery，允许原生证明为 total 的共同
@@ -1283,9 +1341,15 @@ DenseRank 数量和前读、纯 NULL GROUPS、重复/NULL peers；原生表达�
 普通 BinaryComparison 的 Binder 在文本等类型上可能不同，不能拿普通比较的结果
 替代该目标。本项先记录真实 ANY pair type，再核重建比较两侧均为该完整目标。
 
-两侧只准原操作数自身或包住原操作数的一层原生 Cast；逐树 fast_equals 保原左值
-与真实 RHS 输出身份。每个新增 Cast 编译后须 IsConsistent、非 IsVolatile、非
-CanThrow；原非叶左值仍先独立证明同样性质且不含子查询/祖先 OuterReference。
+两侧只准原操作数自身或包住原操作数的一层原生 Cast。逐树 fast_equals 保原左值
+与真实 RHS 输出身份。移动到 RHS 的每个 Cast 编译后须 IsConsistent、非 IsVolatile、非
+CanThrow。原非叶左值仍先独立证明同样性质且不含子查询/祖先 OuterReference。
+
+[PG 子查询绑定](#bound-in-subquery-types)确认左值是 INTEGER_LITERAL，且 DuckDB
+`IntegerLiteral::FitsInType` 证明该值能放进目标整数类型时，允许在移动前用 DuckDB
+求出该常量的转换结果。这样行谓词只读取已定型的常量，列、显式 Cast 和一般计算
+均不能借此跳过安全检查。
+
 没有通过证明的解析、窄化、DECIMAL/TIMESTAMP 等转换与普通比较/ANY 目标不一致
 继续拒绝，不因 foldable 或一次值可转就开放。plain 类型、无注释/alias/嵌套与两侧
 文本无 collation/default collation 条件保留。native BoundCastExpression::CastCanThrow
@@ -1295,15 +1359,14 @@ CanThrow；原非叶左值仍先独立证明同样性质且不含子查询/祖�
 BIGINT/DOUBLE 两种比较转换方向、原显式 Cast/COALESCE、实际 owner 捕获和相关
 Filter、两侧目标类型与原生 total 属性、NULL/空集/重复 bag、2^53 舍入边界、公式
 与独立原生量词 SQL 对照。保原同类型/无相关汇总、fallible 左值、文本解析、
-DECIMAL 插入转换及后读拒绝。对照只在
-测试源码中替换输入并求值所构造公式，不执行原子查询 LP/PP；本轮未编译、未运行
-测试。来源继续固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e
+DECIMAL 插入转换及后读拒绝。公式对照不执行原子查询 LP/PP。PG 相关查询的限定执行证据
+见[子查询绑定](#bound-in-subquery-types)。来源继续固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e
 的 InSubquery/ListQuery/OuterReference 以及 DuckDB 2.0.0 的量词和 Cast 源码/测试。
 不新增协议、LP 类、执行阶段或 PP。一般 fallible/volatile owner、多列/嵌套与完整
 类型及执行仍归 LP-BOUND-01/07/10，父目标未关闭。
 
 <a id="bound-correlated-ordered-quantifier"></a>
-### 相关有序 ANY/ALL 的 total 左值（LP-BOUND-87，源码已接，运行未验）
+### 相关有序 ANY/ALL 的 total 左值（LP-BOUND-87，入口与相关整数用例已验证）
 
 补现有 v20 单列直接 <、<=、>、>= ANY/ALL 的相关 RHS 子域。原 dispatcher 无条件
 送往 LP-BOUND-59 的无相关词法汇总，捕获检查因此拒绝相关 RHS。本项先递归收集
@@ -1313,9 +1376,8 @@ LP-BOUND-44/86 的标准 Boolean Project/ListQuery/InSubquery 保留原 RHS 与�
 
 左值继续要求同一完整 plain native 比较域、无注释/alias/嵌套、无 VARCHAR collation，
 Literal/当前 owner 属性或实际原生确定/非易变/不抛错的 scalar 才准入。子查询、祖先
-OuterReference、fallible/volatile 或异型左值仍需其它标准 lowering/owner staging，
-明确拒绝。行比较重建后核 BinaryComparison.left 与原已证明左树 fast_equals，
-右侧无新 Cast；不把 < 等符号误当等值内核。ANY 量化该 BOOLEAN，ALL 在行谓词
+OuterReference、fallible/volatile 左值仍拒绝。异型比较与整数常量转换遵守
+[直接量词的安全检查](#bound-mixed-total-quantifier)。ANY 量化该 BOOLEAN，ALL 在行谓词
 和最终 membership 外各加 Not，保空集/NULL/重复语义。当前 owner 字段保 ExprId
 变成捕获，原相关过滤和 ListQuery 外引用仍在同一词法关系树内。
 
@@ -1332,7 +1394,7 @@ COALESCE、同一真实 owner 身份的捕获出现项、原相关 Filter 与无
 空/NULL/重复 bag；按构造的 Filter 选行并对构造的 BOOLEAN 公式求值，再与独立
 原生量词 SQL 对照。fallible 左值与后读拒绝保持，原无相关汇总矩阵仍在。
 核读固定 test_correlated_any_all.test 及现有量词/属性源码；对照不执行原子查询
-LP 或 PP。依用户要求未编译、未运行测试；一般祖先/异型/多列/复杂 owner、完整
+LP 或 PP。相关整数常量见[子查询绑定](#bound-in-subquery-types)。一般祖先/异型/多列/复杂 owner、完整
 相关 lowering 与执行仍归 LP-BOUND-01/07/10，父目标不关闭。
 
 <a id="bound-total-scalar-quantifier"></a>
@@ -1704,7 +1766,7 @@ FuncExpr 的原生结果类型。本项仅为已观测的 pg_catalog.extract SQL
 这保留 DuckDB 的实际输出类型：TIMESTAMP/TIME epoch 的 DOUBLE 小数不经过
 DECIMAL(38,0)；second 为原生 BIGINT，而非沿 PG NUMERIC 的带小数 second。
 新增时间输入要求 DTO 带原生分析后的结果类型，未准备的 provisional NUMERIC
-明确拒绝；历史 DATE 的独立 NUMERIC Cast 保留，不扩大这一兼容桥到分数结果。
+明确拒绝；只有非 PG 的既有 DATE 固定声明保留独立 NUMERIC Cast。
 NULL field/可证 NULL 源仍由原生默认 NULL 裁剪成 DOUBLE NULL，NULL 字段不编译
 错误源；不改实际非 NULL 源的错误/字段校验或后续一元表达式改 NULL 的已绑定类型。
 
@@ -1747,9 +1809,11 @@ FoldConstantArgument 按其 TryEvaluateScalar 判断 NULL；失败仍留作执�
 
 compiler/两 read 支持 Extract 的 replacement，原参数仍不冒充分析孩子。两 read 对
 私有 Apply 认证，既有 ReplaceExpressions 剥掉 wrapper 后仍核同一资格；不开放
-同名 generic 函数。共同类型探针只认证/重建槽模板，不编译真实子查询。PG NUMERIC
-描述通过独立原生 Cast 桥接 DECIMAL(38,0)，DATE 域的原生数值字段为整值，计算本身
-保 BIGINT/DOUBLE；TIMESTAMP/TIME 的分数结果与已准备原生类型回填见 LP-BOUND-80，全 NUMERIC 域仍未完成。
+同名 generic 函数。共同类型探针只认证/重建槽模板，不编译真实子查询。PG 查询保留 DatePartBind 决定的 BIGINT 或 DOUBLE。
+PG 对整数生成器的整棵参数树跳过逐项观察。LP 仅在绑定该参数期间接受待定 NUMERIC 的实际数值结果，
+包括 DATE 提取和消费该值的 ABS、加法等。外层整数 CAST 直接消费绑定结果，
+生成器入口仍校验整数域，普通投影不继承参数的放宽规则。
+固定精度声明不能替代用户显式 CAST。TIMESTAMP/TIME 仍要求已准备的实际类型，见 LP-BOUND-80。
 
 SDK 独立包按同一固定归档/校验和导出 core_functions/scalar/date_functions.hpp，
 不改变引擎版本/二进制配方或修改旧只读 SDK。实际核读 Spark 4.0.1 固定提交
@@ -2002,11 +2066,11 @@ rpad_lp_ingress 覆盖 codec、默认第三项/二参标准构造、独立值与
 不调用不存在的 DuckDB 二参 builtin，也不把省略 pad 当 NULL。长度为原生 INTEGER，
 源串/pad 为 plain VARCHAR；不改 parser/描述版本，不扩 PP，SDK 复用既有 core string 头。
 
-长度先复用已有 coercion_binding_probe 的计算类型/字面量资格，再查固定 DuckDB
-CastFunctionSet::ImplicitCastCost 到 INTEGER。新只读 helper 不编译/求值真实输入，
-不改已有 coercion callback。原生允许的整数字面量/字符串字面量/小整数按显式绑定
-Cast 接 INTEGER；普通 BIGINT/VARCHAR 列不无条件窄化，超出范围的整数字面量和
-Typed NULL BIGINT 也按原生 overload 资格拒绝。INTEGER 标量子查询仅作为类型 slot，
+长度参数由 `native_operand_binding_type` 保留字面量或已声明的宽度，再由 DuckDB
+`FunctionBinder::BindFunction` 选择重载。入口按实际签名把允许的输入转为 INTEGER，
+不会提前执行表达式。PG 的定宽 BIGINT 即使值很小也不能隐式缩窄，
+普通 VARCHAR 列、超出范围的整数以及带类型的 NULL BIGINT 同样拒绝。
+INTEGER 标量子查询仅作为类型 slot，
 无需提前执行；其它未合格化表达式/annotations 仍按既有探针边界拒绝。
 
 LPAD 只绑定 LpadFun 的 VARCHAR/INTEGER/VARCHAR -> VARCHAR 单
@@ -2244,23 +2308,26 @@ PG 的 scalar_type_adaptation 用例核对列输入下 STRPOS 和 REPEAT 的 EXP
 位置列的 int4 类型、嵌套结果和 NULL。完整环境、类型及组合验收仍归 LP-BOUND-07/10。
 
 <a id="bound-in-list"></a>
-### IN / NOT IN 列表（LP-BOUND-62，部分接线，运行未验）
+### IN / NOT IN 列表（LP-BOUND-62，限定范围已验证）
 
-PG ScalarArrayOpExpr 已导出非空 in/not_in 列表，本项补 Builder 的缺失分支，
-不改变描述版本、PG parser 或 PP。空数组仍由 PG adapter 导出 Boolean；动态数组、
-NULL 数组、多维数组和其它 scalar-array 运算仍拒绝，IN 子查询沿原独立路径。
+PG 前端把 `ScalarArrayOpExpr` 的非空一维静态列表导出为 `in` 或 `not_in`，空数组直接导出布尔值。
+动态数组、NULL 数组、多维数组和其他 scalar-array 运算仍拒绝。IN 子查询沿用独立路径。
 
-使用标准 In(value,list)，NOT IN 包标准 Not；保候选顺序、重复项及三值逻辑。
-先复用 native IN coercion 的完整操作数共同类型查询，再逐项绑定显式 Cast，
-最后按实际类型绑定 In。该查询从既有 durable callback 原样提取，借用连接不转为
-持久 owner；不以通用比较或子查询二元类型规则替代列表的原生规则。
+PG [LP 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)将左值与全部候选按原序交给
+[局部标量绑定](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp)。
+与条件表达式共用字面量转换和已绑定计算的类型槽位。DuckDB 2.0.0 的
+`ExpressionBinder::ResolveCoalesceType` 对列表使用 `TryBindComparison` 并插入转换。
+IN 和 NOT IN 的结果是 BOOLEAN，比较类型取自绑定后的操作数，逐项核对类型和参数个数。
+例如 `7::BIGINT IN (8::SMALLINT, NULL::SMALLINT)` 保留 BIGINT 比较。
+LP 将转换应用到原有子表达式，以标准 In 和外层 Not 保留顺序、重复项及三值逻辑。
+非 PG 方言沿用原有列表类型合并回调。
 
 Spark 4.0.1 predicates.scala 的 In.eval 在 NULL 左值/首次命中后跳过候选；
 固定 DuckDB 2.0.0 execute_operator.cpp 则求值全部候选。既有 compiler 对有风险的
 候选使用 Spark 短路分支，本项仅准入实际编译结果 IsConsistent、非 IsVolatile、
 非 CanThrow 的候选，并要求原生比较绑定自身同样 total/deterministic，保证使用
-既有原生 eager IN 路径。可能失败的候选 Cast 即使位于命中或 NULL 左值之后也
-明确拒绝；不把这部分或一般易变表达式视为已覆盖。左值保实际表达式与一次求值。
+既有原生 eager IN 路径。可折叠的确定性候选若可能抛错，须先成功求出同类型的常量。
+无法证明安全的候选即使位于命中项或 NULL 左值之后也拒绝。左值保留实际表达式与一次求值。
 显式 collation/不合格类型继续服从既有原生资格门禁，不扩函数名或执行内核。
 
 本项实际检查的上游证据：Spark 4.0.1 固定提交
@@ -2271,10 +2338,11 @@ bind_operator_expression.cpp 的 ResolveCoalesceType、execute_operator.cpp 的 
 transformAExprIn（ScalarArrayOpExpr 与含 Var 候选的布尔树分支）。原生适配采用
 DuckDB 列表共同类型和三值结果；标准永久节点及 Spark 其它入口的短路语义保留。
 
-in_list_lp_ingress 断言源码覆盖 codec、标准节点、原生 eager 形状、NULL/匹配/NOT、
-重复值、文本、混合整数共同类型、实际列槽、左值 Cast 与候选失败拒绝。
-未编译、未执行任何测试；完整候选类型域、PG 混合 Var 分支、组合与执行验收
-仍归 LP-BOUND-07/10。
+[入口单测](../../modules/query/native_planning/tests/catalyst_query_test.cpp)的 `type_pg_in_list_binding`
+对照 DuckDB 优化前的 SQL 计划检查每个操作数及实际求值结果。`type_in_list_lp_ingress` 覆盖
+标准节点、重复值、文本、实际列槽和失败拒绝。[PG 回归](../../scripts/pg_native_query_scalars.py)
+覆盖不同标度的 DECIMAL、NULL、计算常量和溢出候选，预备语句覆盖变更参数及 NULL。
+完整候选类型域和含 Var 的混合分支仍归 LP-BOUND-07/10。
 
 <a id="bound-calendar-range"></a>
 ### 固定日历 RANGE 端点（LP-BOUND-61，源码已接，运行未验）
@@ -2662,6 +2730,17 @@ INNER/CROSS/LEFT 沿原节点构造，LEFT 空 RHS 的 NULL 扩展归标准 Late
 按用户要求未编译、运行测试/SQL 或准备依赖，没有运行报告；真实入口/ACL/缓存、
 完整类型/相关组合与执行仍未验，下游未资格仍明确拒绝，父目标不关闭。
 
+<a id="generate-broadcast-01"></a>
+**独立整数序列的广播输入（GENERATE-BROADCAST-01）**
+
+[广播输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)允许独立的整数 ProjectSet 位于探测侧或构建侧。
+参数须可折叠且确定，不带序号、outer 或保留的子输入列。Generate 先在自己的区域消费输入，
+Join 读取已生成的结果。已去关联的带序号序列仍要求完整构建侧，关联参数不适用独立序列规则。
+这沿用固定 Spark 4.0.1 的 GenerateExec 按分区展开和 BroadcastNestedLoopJoinExec 读取完整构建侧的语义，
+局部生成由 DuckDB 执行。[PG 回归](../../scripts/pg_resident_read_cases.py)在默认配置和关闭自动广播时
+分别核对直接 LATERAL 函数和派生 SELECT 的六行结果，另保留 LEFT 空序列补 NULL 的检查。
+普通 Range 的广播发布见 [Range Stage 输出](rdd-core.md#range-stage-exchange-01)。
+
 <a id="bound-lateral-ordinality-proposal"></a>
 <a id="bound-lateral-ordinality"></a>
 #### Generate/LateralJoin：函数 WITH ORDINALITY（LP-BOUND-99）
@@ -2988,13 +3067,24 @@ DECIMAL scale 的拒绝与显式转换、两层 OuterReference 的实际类型/�
 LP/绑定结构，没有执行 scalar 子查询或证明相关 PP/Worker 结果。
 
 <a id="bound-in-subquery-types"></a>
-### IN/NOT IN 的原生比较类型
+### IN/NOT IN 与直接 ANY/ALL 的原生比较类型
+
+PG [子查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)
+按固定 DuckDB 2.0.0 `bind_subquery_expression.cpp` 的顺序确定每一对操作数的比较类型。
+左侧字面量经[局部 Binder](../../modules/query/native_planning/src/catalyst_binding/local_scalar_binding.cpp)
+用 `ConstantExpression::FromValue` 恢复声明所需的转换，再由 `GetExpressionReturnType` 区分
+字面量与已定型的值。显式 CAST、计算结果和列保留实际类型。右侧始终使用已绑定的子查询输出类型，
+即使该列只投影一个常量。比如 `7 IN (SELECT 8::SMALLINT)` 在 SMALLINT 域比较，
+`40000` 和 `(3+4)` 与同一列则用 INTEGER。非 PG 入口保留按类型绑定的路径。
+
+[无相关有序量词](#bound-ordered-quantifier)用此类型对齐左值和极值。
+[投影行谓词的直接量词](#bound-mixed-total-quantifier)另需证明移动求值位置的安全性。
+普通比较、列表 IN 和集合操作各自的类型合并规则不能代替子查询绑定。
 
 PG 的 =ANY 与 <>ALL 保留标准 InSubquery/ListQuery 和 Not 包装，RHS 用标准 Project/Alias
 对齐列，LHS Cast 留在外层字段域；不把外层字段放进 RHS Project。对每个已对应位置，
 由 DuckDB `TryGetMaxLogicalType` 推导实际公共类型并合并注释，再用原生 Cast binder 转换。
-不能用普通比较的 BindComparison、列表 IN 的 COMPARE_IN，或集合操作的 ForceMaxLogicalType
-替代；不兼容类型明确拒绝，不猜一个 VARCHAR/数值目标。
+不兼容类型明确拒绝。
 
 quantified RHS 描述槽与普通已绑定字段一样，继承真实子计划输出的类型；PG 描述仍由
 DTO 校验宽度、类型声明及槽位置。SUM 的内部 HUGEINT 可在任一侧参与比较，不先改成公开
@@ -3015,8 +3105,10 @@ InTypeCoercion.wider_two 仍保留 literal-aware probe、Normalize 和资格范�
 逐列 tuple 类型/槽拒绝、左右 SUM 原生 HUGEINT、类型拒绝后恢复的断言源码。
 标量对照把实际构造的 Cast 放回已知常量夹具，以原生 In 求值对独立 DuckDB SQL；
 这不经过 PP、不执行原始 InSubquery LP，不能当作子查询执行验收。
-另补共享服务的 primitive/no-common/incomplete 输入合同断言。按用户要求未编译、未运行测试；
-完整 PG 组合、相关/volatile 计算、literal-sensitive 全域仍归 LP-BOUND-01/07/10。
+`type_pg_quantified_binding` 直接对照 DuckDB 的 `BoundSubqueryExpression::GetChildTargets`，
+覆盖整数范围、计算和显式转换、文本、DECIMAL、拒绝后恢复以及三种 LP 形态。
+PG 端到端用例 `literal_quantified_targets` 对照含重复、NULL 和空集的相关查询结果。
+完整 PG 组合、易变计算和全部字面量类型仍归 LP-BOUND-01/07/10。
 
 ### 集合操作的 LP 类型对齐
 
@@ -3657,8 +3749,7 @@ foldable precision 沿原生类型解析要求复用 RoundBase。非 foldable De
 描述/类型仍须合法。完整类型/运行继续归 LP-BOUND-07/10。
 
 固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 float8/numeric overload 和既有
-FuncExpr 无结果 NUMERIC typmod 的事实继续适用：仅 round 的通用 DECIMAL(38,0)
-描述可视为占位，实际 precision-dependent scale/carry width 保留，外部 Cast
+FuncExpr 无结果 NUMERIC typmod 的事实继续适用。ROUND 按实参绑定精度和进位宽度，外部 Cast
 与最终输出仍强校验。整数 SUM 的真实 HUGEINT 结果保持到公开 bridge；
 不能在比较/条件消费者前收窄。RoundBase 类型探针先认证冻结 provider，只返回
 实际计算类型槽，不编译真实数值孩子/子查询，也不恢复整数 Literal 特权。
@@ -3805,9 +3896,8 @@ interval 主题是节点依据；固定 DuckDB 2.0.0 `numeric.cpp::SignFun/SignO
 固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 sign 原有 float8/numeric 返回值
 由既有 native preparation 观察真实类型后改写。PG 无 TINYINT OID，
 `plan_adapter.c::native_apply_expression` 已保留显式 SMALLINT RelabelType。
-本次只允许 sign 的 SMALLINT 内层描述匹配真实 TINYINT，仍要求外层 Cast
-落实 PG 边界；缺少转换的最终 SMALLINT 输出与其它类型不匹配继续拒绝。
-不修改协议、PG preparation、函数内核或 PP。
+PG 的 SMALLINT 内层描述只有在已绑定的 Signum 紧接 SMALLINT Cast 时才能对应
+原生 TINYINT。不能依赖其它消费者或更外层的转换掩盖声明冲突。
 
 条件/比较共同类型探测先认证 Signum 的冻结 provider，再返回其计算类型槽；
 不编译真实子查询/aggregate 输入，也不把函数结果当 INTEGER_LITERAL。
@@ -3834,8 +3924,8 @@ CeilOperator/CeilDecimalOperator/GenericRoundFunctionDecimalResolveTypes` 与
 Spark LONG/Decimal p−s+1 的计算类型。测试构造 helper 的 NumericIntegral
 统一用实际 native signature；不再保 CEIL 的旧整数恒等假设。
 
-沿 LP-BOUND-41 的 PG `pg_proc.dat` / `exprTypmod(FuncExpr)` 证据，仅将
-ceil/ceiling 加入通用 DECIMAL(38,0) 占位识别；实际原生 DECIMAL 结果独立保留，
+沿 LP-BOUND-41 的 PG `pg_proc.dat` / `exprTypmod(FuncExpr)` 证据，
+ceil/ceiling 的未定精度结果按 NUMERIC 类型族绑定，保留实际原生 DECIMAL 结果，
 外层显式 Cast 和最终输出 Schema 强校验不变，不放宽其它函数或固定类型
 不匹配。别名只影响显示，不改已冻结 provider 的 kind、输入、输出及环境身份。
 
@@ -3864,11 +3954,9 @@ FLOAT/DOUBLE 保浮点结果（包括 native NaN/Infinity/负零），DECIMAL �
 
 固定 PG 17.4 `pg_proc.dat` 有 float8/numeric 两个 FLOOR 重载；
 `nodeFuncs.c::exprTypmod(FuncExpr)` 只识别 length-coercion，普通函数结果
-无 typmod。当前 ABI 把未限定 NUMERIC 记作 DECIMAL(38,0)。因此 scalar
-接线对“floor + 该通用描述 + 实际原生 DECIMAL 结果”保 provider 的真实
-类型；外层显式 Cast 和最终输出 Schema 继续独立校验。没有把实际 DECIMAL
-强行改成 38,0，也没有放宽普通固定类型不匹配；直接伪装最终 38,0 而没有
-显式转换的描述仍拒绝。未登记函数的未限定 NUMERIC 域未因此开放；CEIL/CEILING 的同类占位接线另见 LP-BOUND-42。
+无 typmod。FLOOR 使用 NUMERIC 类型族保留 provider 的真实结果类型。
+外层显式 Cast 和最终输出 Schema 继续独立校验。直接伪装最终 38,0 而没有
+显式转换的描述仍拒绝。CEIL/CEILING 见 LP-BOUND-42。
 
 断言源码补 codec/analysis、FLOAT/DOUBLE/DECIMAL、零尺度/大数/整数、NULL/
 NaN/Infinity/负零的独立原生 SQL 类型和值对照、动态 Decimal/异型 COALESCE、
@@ -4023,8 +4111,8 @@ With 的执行降低；显式 With replacement 仍受已有未降低表达式门
 PG 已有 NullIfExpr → `null_if` 描述与二参数合同，复用 wire 和 native Binder
 元信息。adapter 将原参数留在标准节点，并按固定 DuckDB 2.0.0
 `default_functions.cpp` 的 `nullif(a,b) AS CASE WHEN a=b THEN NULL ELSE a END`
-构造标准 If/EqualTo/Literal：比较分支复用原生 comparison domain 与显式
-Cast，返回分支保原左参数类型，不把 equality 的共同类型误作结果类型。
+构造标准 If/EqualTo/Literal：比较分支复用 [PG 比较类型绑定](#pg-comparison-binding)
+和显式 Cast，返回分支保原左参数类型，不把 equality 的共同类型误作结果类型。
 NULL 条件由 CASE 当未满足，NULL/NaN/错误及实际向量执行归 DuckDB；不套用
 Spark 默认 With 共享求值策略，不承诺 volatile 左参数只求值一次。
 
@@ -4040,8 +4128,9 @@ macro 及 `test/sql/function/generic/test_null_if.test`（嵌套、字符串、�
 其中没有专门 NullIf case，未将其算成 NullIf 执行证明。新增断言源码覆盖
 codec/标准包装/复制与替换、INT4/BIGINT/DOUBLE/DECIMAL、Unicode/NaN/NULL、
 VARCHAR/整数比较保左类型、动态列编译、转换错误、COALESCE 消费、scalar SUM
-内部宽类型和分析元信息。依用户要求未编译/运行测试或真实 PG/PP，完整
-函数/类型、单次求值配置和执行认证继续留 LP-BOUND-07/10，父目标未关闭。
+内部宽类型和分析元信息。入口单测已验证标准替换节点及比较类型，PG 标量用例已核对
+含 NULL 的列值和异型整数比较结果。完整函数与类型、单次求值配置和执行认证
+仍归 LP-BOUND-07/10。
 
 <a id="bound-sample-admission"></a>
 <a id="bound-sample-bernoulli-proposal"></a>
@@ -4206,7 +4295,7 @@ Boolean 公式中替换有限行值，不执行原子查询 LP；依用户要求
 完整类型、复杂 owner/相关/嵌套组合与执行仍归 LP-BOUND-01/07/10，父目标未关闭。
 
 <a id="bound-ordered-quantifier"></a>
-#### 无相关 RHS 的有序 ANY/ALL（LP 源码已接，下游拒绝，未运行）
+#### 无相关 RHS 的有序 ANY/ALL（LP 入口已验证，下游仍有限制）
 
 LP-BOUND-59 接现有 v20 描述的单列直接 `<、<=、>、>= ANY/ALL`，采用固定
 DuckDB 2.0.0 `plan_subquery.cpp::IsExtremumRewriteValid/PlanExtremumRewrite`。
@@ -4241,7 +4330,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 新增 `ordered_quantified_lp_ingress` 断言源码覆盖八种方向/量词、三个私有汇总槽、
 共享定义和独立 occurrence、fence 不内联、codec、空/NULL/混合 RHS 的公式与原生量词
 独立对照，以及空集跳过 NULL/可出错左值、相关/其余量词的原拒绝及下游拒绝；相关有序 total 左值后继见 LP-BOUND-87。
-公式检查仅替换汇总结果后求值，不执行原 LP/CTE/PP；未编译、运行测试或实际 PG 查询。
+公式检查仅替换汇总结果后求值，不执行原 LP/CTE/PP。比较类型的独立验证见[子查询绑定](#bound-in-subquery-types)。
 复杂 owner/volatile/多列、完整类型与优化执行仍未闭合，不据此关闭父问题。
 
 <a id="bound-pg-lp-gaps"></a>
@@ -4411,8 +4500,8 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |
 | LP-BOUND-90 | 已接线；数值 RANGE 的原生 total 常量控制，运行未验 | 原生纯度/非抛错证明后冻结精确类型，保双端、NULL 与原 ORDER 资格；不扩协议/PP | 五函数/三数值域/双端/方向/前读/SQL 对照及风险控制拒绝断言源码已补，未运行；一般初始化/日历树/特殊帧和执行仍未认证 |
 | LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |
-| LP-BOUND-88 | 已接线；直接量词的原生 total 混合比较转换，运行未验 | ANY 目标与实际比较类型、双侧原操作数身份及插入 Cast 的原生 total 证明；不扩协议/PP | 双方向 BIGINT/DOUBLE、显式/计算左值、捕获/相关过滤、NULL/空重复 bag 与拒绝断言源码已补，未运行；一般类型/owner 与完整执行仍未认证 |
-| LP-BOUND-87 | 已接线；相关单列有序 ANY/ALL 的 total 左值，运行未验 | 标准 Boolean Project/ListQuery/InSubquery 保原相关过滤与捕获，无相关仍沿极值汇总；不扩协议/PP | 八方向量词/原生total左值/身份/NULL与空重复bag/公式oracle及拒绝断言源码已补，未运行；一般相关lowering与完整执行仍未认证 |
+| LP-BOUND-88 | 已接线；直接量词的原生 total 混合比较转换，入口用例已验证 | ANY 目标与实际比较类型、双侧原操作数身份及插入 Cast 的原生 total 证明；不扩协议/PP | 双方向 BIGINT/DOUBLE、显式/计算左值、捕获/相关过滤、NULL/空重复 bag 与拒绝断言通过；一般类型/owner 与完整执行仍未认证 |
+| LP-BOUND-87 | 已接线；相关单列有序 ANY/ALL 的 total 左值，入口用例已验证 | 标准 Boolean Project/ListQuery/InSubquery 保原相关过滤与捕获，无相关仍沿极值汇总；不扩协议/PP | 八方向量词/原生total左值/身份/NULL与空重复bag/公式oracle及拒绝断言通过；一般相关lowering与完整执行仍未认证 |
 | LP-BOUND-86 | 已接线；直接 =ALL / <>ANY 的原生 total 计算左值，运行未验 | 同域原生确定/非易变/不抛错资格，原左表达式身份复核，复用标准三值组合；不扩 PP/协议 | COALESCE/叶子、NULL/空 bag/真实捕获/原生证明及错误拒绝断言源码已补，未运行；一般 owner/异型/嵌套与执行仍未认证 |
 | LP-BOUND-85 | 节点文本合同已接；Range toSQL/simpleString，运行未验 | 源首输出名/optional slices/Some(n) 与显式缺首列边界；不解析或执行重建文本，不扩 PP | 默认/显式/重命名/复制/极值/零列及原始插值断言源码已补，未运行；registry/PG和完整执行仍未认证 |
 | LP-BOUND-84 | 构造适配已接；Range 1–4 Expression 参数，运行未验 | 源 foldable/default/顺序/NULL 合同接固定 native 隐式转换和常量求值，输出标准数值 Range；不扩协议/PG/PP | arity/default/算术/Cast/极值/身份/错误及求值顺序断言源码已补，未运行；registry/PG通用函数与完整执行仍未认证 |
@@ -4423,7 +4512,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-79 | 已接线；直接 =ALL / <>ANY 的同类型 total 叶子，运行未验 | 标准 Boolean Project/ListQuery/InSubquery 保空集/NULL 与 owner 捕获；无转换叶子资格，不扩协议/PP | codec/前读/三值代数/独立 oracle/身份及拒绝断言源码已补，未运行；一般 owner/异型/嵌套及执行仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-78 | 已接线；MOD 标准 Remainder，运行未验 | 固定原生余数/类型协调、IEEE/除零冻结事实、实际 NULL 裁剪及非交换身份；不扩协议/PP | 四组设置/独立值/类型/极值/NULL/错误/行槽/改写/子查询与拒绝断言源码已补，未运行；DECIMAL fallback 旧快照拒绝及全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-77 | 已接线；数值 TRUNC 专用 ApplyFunctionExpression，运行未验 | 固定原生数值内核/DECIMAL 冻结精度与 bind data、primitive 动态精度及 NULL 裁剪，provisional 类型交接；不冒充 TruncDate，不扩协议/PP | codec/独立值/极值/NULL/DECIMAL/行槽/冻结改写/子查询/拒绝断言源码已补，未运行；全类型/环境/执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-76 | 已接线；固定字段/DATE EXTRACT，运行未验 | 标准 Extract、原生 NULL 裁剪及固定字段一元 BIGINT/DOUBLE、私有重绑资格和公共 NUMERIC Cast；不扩协议/PP | codec/独立值/类型/NULL/错误/行槽/改写/真正规则/子查询/拒绝与 SDK 导出断言源码已补，未运行；其它时间输入及全类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-76 | 已接线；固定字段/DATE EXTRACT，运行未验 | 标准 Extract、原生 NULL 裁剪及固定字段一元 BIGINT/DOUBLE、私有重绑资格和生成器原生控制类型，固定 NUMERIC 兼容转换仅用于非 PG 描述 | codec/独立值/类型/NULL/错误/行槽/改写/真正规则/子查询/拒绝与 SDK 导出断言源码已补，未运行；其它时间输入及全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-75 | 节点描述已迁入；Extract 主构造，DATE adapter 见 LP-BOUND-76 | field/source 独立 GC 参数、replacement 唯一分析孩子、SQL alias/身份/换子与既有剥离；不扩 PP/协议 | 元数据/单孩子/未解析原参数/引用/身份/SQL/换子/真正规则与拒绝断言源码已补，未运行；DATE 常量敏感绑定与公共类型交接见 LP-BOUND-76，其余类型/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-74 | 已接线；CONCAT_WS 标准 ConcatWs，运行未验 | 可变参数/仅 separator NULL 性、标量 value 原生 Cast、私有变参内核及原生 bind data 恢复资格；不扩协议/PP | codec/独立值/NULL/空值/行槽/换子/组合/子查询与拒绝断言源码已补；数组 adapter/全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-73 | 已接线；REVERSE 标准 Reverse，运行未验 | 单参数/同型/NULL 与专用原生字素簇定义，保留现有码点/数组路径身份；两 read 与探针先认证，不扩协议/PP | codec/独立值/组合字符/连续反转/空串/NULL/错误/行槽/换子/组合/子查询与伪造拒绝断言源码已补；全类型/环境/执行仍归 LP-BOUND-07/10 |
@@ -4437,10 +4526,10 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-64 | [STRPOS / StringInstr](#bound-instr) | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-63 | [文本 REPEAT / StringRepeat](#bound-repeat) | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-62 | 部分接线；IN/NOT IN 列表，运行未验 | 标准 In/Not、列表原生共同类型和 Cast；仅 total/deterministic 候选保 DuckDB eager 求值，不扩协议/PP | codec/节点/真值/类型/实际槽及候选错误拒绝断言源码已补；风险候选和完整类型/组合仍归 LP-BOUND-07/10 |
+| LP-BOUND-62 | [IN/NOT IN 列表](#bound-in-list)，限定范围已验证 | PG 由 DuckDB Binder 决定比较类型，保留标准 In/Not 和候选求值安全校验 | 入口单测和 PG 列表、预备语句回归通过。完整类型与组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-61 | 部分接线；固定日历 RANGE，运行未验 | 标准 Literal(INTERVAL) 保月份/天/微秒与 NULL，逐端算术资格；复用既有 consumer，NULL 下游仍拒绝 | ABI/codec/类型/方向/双端/边界/混合端点/月末反例及拒绝断言源码已补；混合符号、一般树/初始化、完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-60 | 已接线；安全整数 Cast 的 RANGE 端点，运行未验 | 逐层范围证明与真实原生 Cast 结果认证，保两端实际类型/符号和原算术资格；无协议/PP 扩展 | ABI/codec/参数签名/窄化宽化嵌套/极值/双端方向及拒绝断言源码已补；一般初始化和完整执行仍归 LP-BOUND-09/10 |
-| LP-BOUND-59 | 部分接线；无相关有序 ANY/ALL，运行未验 | 标准 Aggregate/CaseWhen 与词法共享 RHS 汇总保空/NULL/比较方向；无协议/PP 扩展，下游仍拒绝 | 八类结构/公式/身份/fence/拒绝断言源码已补；其它量词/相关/复杂 owner/类型仍归 LP-BOUND-01/07/10 |
+| LP-BOUND-59 | 部分接线；无相关有序 ANY/ALL，入口用例已验证 | 标准 Aggregate/CaseWhen 与词法共享 RHS 汇总保空/NULL/比较方向；无协议/PP 扩展，下游仍拒绝 | 八类结构/公式/身份/fence/拒绝断言源码已补；其它量词/相关/复杂 owner/类型仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-58 | 已接线；无自引用 WITH RECURSIVE，运行未验 | PG 关键字与实际自引用区分，保已绑定前向依赖和现有 CTE 路径；真实递归后续见 LP-BOUND-95 | 五类描述等价断言保留，旧三类拒绝断言由后续更新；完整递归/PP 仍归 LP-BOUND-06 |
 | LP-BOUND-57 | 部分接线；NULL 数值 RANGE 的 LP 字段，下游拒绝，运行未验 | 保 NULL 端点类型与算术资格，不归零/偷换 peer 域；无 PP 扩展 | ABI/codec/两端/类型/错误 ORDER/原生反例与下游拒绝断言源码已补；执行资格及一般初始化仍归 LP-BOUND-09/10 |
 | LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；EXCLUDE 见 LP-BOUND-106；一般初始化、日历与执行仍归 LP-BOUND-09/10 |
@@ -4457,13 +4546,13 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接有序无相关子域见 LP-BOUND-59；其余量词及完整组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
-| LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保浮点/Decimal native 结果和真实输入；仅识别 FLOOR 通用 NUMERIC 占位，显式 Cast/最终输出仍独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 按原生类型和通用数值结果规则校验，别名经 tag 保留，最终输出严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保留浮点或 Decimal 原生结果和真实输入，数值声明、显式 Cast 与最终输出独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-40 | 已接线；CHR codepoint 标准节点入口，运行未验 | 原生 INTEGER overload、字面量转换资格与显式 Cast；保 VARCHAR 计算类型，普通宽列不窄化 | ABI/codec/analysis/Unicode/NUL/NULL/错误/动态/字面量与子查询组合断言源码已补；完整类型、输出与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-39 | 已接线；ASCII 标准节点入口，运行未验 | PG 名称/scalar 合同接既有 Ascii/provider，保 VARCHAR→INTEGER 和 codepoint/NULL 语义 | ABI/codec/analysis/Unicode/空/NUL/动态及拒绝断言源码已补；CHR、完整函数/类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-38 | 已接线；GREATEST 独立标准节点，运行未验 | 独立 Greatest 类与固定 GreaterOp 内核；共同类型、单参数计算身份和 canonical 边界对齐 LEAST | 多类型/NULL/动态/codec/analysis/嵌套/宽 SUM/canonical 与未知内核拒绝断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-37 | 已接线；LEAST 原生共同类型，运行未验 | 同型 plain 标量复用标准 Least/provider，异型显式 Cast、单参数恒等；非 INTEGER canonical 保序 | codec/analysis/多类型/NULL/动态/环境/宽 SUM 与重排边界断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-36 | 已接线；NULLIF 标准 replacement 节点，运行未验 | 固定 DuckDB CASE macro、比较分支原生 Cast，返回保原左类型；原始参数和 replacement 独立 | codec/NULL/多类型/错误/动态/复制/条件消费与 SUM 宽类型断言源码已补；With 初始化配置、完整类型与执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-36 | NULLIF 标准 replacement 节点，入口与 PG 标量用例已验证 | 固定 DuckDB CASE macro、比较分支原生 Cast，返回保原左类型；原始参数和 replacement 独立 | codec/NULL/多类型/错误/动态/复制/条件消费与 SUM 宽类型断言源码已补；With 初始化配置、完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-35 | 已接线；SUBSTRING 标准三元节点，运行未验 | plain 文本与 BIGINT 控制接专用固定原生证明，二参默认按 DuckDB，保零/负/NULL/错误 | codec/节点/原生对照/动态与伪造拒绝断言源码已补；BLOB/regex/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-34 | 已接线；LIKE/NOT LIKE 与完整 ESCAPE 表达式，运行未验 | 固定字符接标准 Like，其余三参接标准 ApplyFunctionExpression 的专用原生证明；Not 保未知逻辑 | metadata/ABI/codec/原生值与错误/NUL区别/同名拒绝及环境断言源码已补；其它regex/collation/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-33 | 已接线；CONCAT / text与bytea的 ||，运行未验 | 独立 scalar 身份接标准 Concat Function/Operator provider，保 NULL policy、实际参数 Cast 和 BLOB 域 | metadata/ABI签名/codec/LP/NULL/Unicode/变参/子查询与拒绝断言源码已补；完整函数类型和执行仍归 LP-BOUND-07/10 |
@@ -4476,7 +4565,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-26 | 已接线；ScalarSubquery/OuterReference 实际类型，运行未验 | 标准访问器沿实际 child/词法属性取得 native 类型，adapter 不以 PG 临时声明收窄；显式 Cast、DTO/作用域和公开桥保持 | 结构断言含 scalar SUM/消费/空域、DECIMAL、两层引用身份及坏签名/宽度/作用域；未执行子查询，通用量词及相关组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-25 | 已接线；冻结 FROM 序列的 ordinality，运行未验 | 复用 Range/Project、DuckDB HUGEINT 中间运算与原常量表/Union，保全局 1-based BIGINT ordinal；不新增 Generator/PP | 结构及标量对照断言含方向、NULL/空/零步长、INT64 边界、最大序号尾行与身份；ProjectSet、多生成器和动态相关域仍归 LP-BOUND-02/03/09 |
 | LP-BOUND-24 | 已接线；普通冻结 LIMIT/OFFSET，运行未验 | 标准 Global/LocalLimit/Offset 保独立非负 BIGINT 计数，原 int4 域不变；native 分析显式配置、宽统计与三条 int4 规则保守处理，不扩 PP | 结构断言含 int4/INT64 边界、零/无上界、混合及规则/统计/拒绝；动态计数、单遍 Resolver 和相关组合仍留 LP-BOUND-04/01 |
-| LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，运行未验 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |
+| LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，入口用例已验证 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-22 | 已接线；冻结数值 RANGE，运行未验 | 标准 RANGE 保符号、两端实际数值类型及逆序空帧；逐端原生 ORDER 算术资格替代 Spark ORDER Cast，默认 Spark/ROWS 不变 | 已补小数/异类型、方向/NULL、资格失效重绑与明确拒绝断言源码；带类型 NULL 见 LP-BOUND-57、安全整数 Cast 见 LP-BOUND-60、固定日历见 LP-BOUND-61；其它非字面量/初始化、日历树、动态 GROUPS 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-21 | 已接线；静态 ROWS，运行未验 | 标准 SpecifiedWindowFrame 保 signed BIGINT 边界；显式原生 ROWS 语义承接逆序空帧，默认 Spark/RANGE 校验不变 | 结构断言含 12 类边界、五类函数、排序/无排序、复制重绑与 int4 外偏移；表达式载体见 LP-BOUND-54；固定 GROUPS 见 LP-BOUND-55；EXCLUDE 见 LP-BOUND-106；动态控制、一般 RANGE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-20 | 已接线；NthValue/Lead/Lag/NTile 控制，运行未验 | 冻结的合法 int4 控制复用标准节点；NTILE 用 Project/Cast 暴露 INTEGER；动态/NULL/非正/未冻结控制及 Lag 最小值用限定四函数的 PG 描述，参数不在 adapter 求值 | 结构断言含标准/PG 路由、可空控制、运行错误事实、导航默认值位置、忽略帧及多 spec 输出转换；特殊帧与 native/公开类型对齐仍归 LP-BOUND-07/09/10 |

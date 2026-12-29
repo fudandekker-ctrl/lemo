@@ -403,6 +403,8 @@ Master 用固定 DuckDB 的 CAST 检验两个端点，成功后在 Hash 分区�
 
 降低 scale 时，沿用 DuckDB 2.0.0 `decimal_cast.cpp` 中 `DecimalScaleDownOperator` 和 `CanScaleDownDecimal` 的原生舍入及越界检查。可转换区间连续，Master 检验精确上下界，Worker 保留原 CAST。COUNT 的 BIGINT 累计边界对应 `count.cpp` 的 `BaseCountFunction` 和 `CountFunctionBase`。
 
+[PG 混精度键回归](../../../scripts/pg_native_query_join_keys.py)核对派生 DECIMAL 键先舍入再比较的结果。另用同一探测侧窄化转换分别连接空表和非空表，检查空结果、溢出及报错后的后续查询。该用例不要求指定 Join 算法。
+
 **剩余范围。** 其他派生值、未准入的伴随聚合和复杂 Join 的求值域仍需单独证明。缺乏证明时，探测侧的可失败转换留在 Join 内求值。
 
 ## 聚合、窗口与顺序

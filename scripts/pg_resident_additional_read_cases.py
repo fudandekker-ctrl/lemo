@@ -12,6 +12,7 @@ import math
 import os
 from test_worker_resources import rpc
 import signal
+import shlex
 import struct
 import subprocess
 import time
@@ -264,7 +265,7 @@ def run_correlated_quantified(*, args, check, evidence, root):
         'equal_any', 'not_equal_any', 'less_any', 'less_equal_any',
         'greater_all', 'greater_equal_all', 'equal_all', 'not_equal_all',
         'in', 'not_in', 'filter_in', 'filter_not_less_all',
-        'filter_unknown_any', 'table_correlated_any_all',
+        'filter_unknown_any', 'table_correlated_any_all', 'literal_quantified_targets',
     ):
         raise ValueError(f'unknown {args.case} subcase: {args.subcase}')
     left='(VALUES (1,1),(1,2),(1,CAST(NULL AS INTEGER)),(2,1),(3,CAST(NULL AS INTEGER)),(4,4),(CAST(NULL AS INTEGER),1)) a(k,v)'
@@ -293,6 +294,10 @@ def run_correlated_quantified(*, args, check, evidence, root):
         if args.subcase not in (None, case_id):
             continue
         check('SELECT a.k,a.v FROM '+left+' '+suffix+' ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+    if args.subcase in (None, 'literal_quantified_targets'):
+        for op in ('IN', 'NOT IN', '= ALL', '<> ANY', '< ANY', '>= ALL'):
+            check(f'SELECT a.k,a.v,1 {op} (SELECT b.v::SMALLINT FROM {right} WHERE b.k=a.k) '
+                  f'FROM {left} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
     if args.subcase in (None, 'table_correlated_any_all'):
         check('SELECT a.id,a.id=ANY(SELECT b.id FROM business.items b WHERE b.active=a.active AND b.id<3),a.id<ALL(SELECT b.id FROM business.items b WHERE b.active=a.active AND b.id<3) FROM business.items a ORDER BY a.id')
     (root/'correlated-quantified-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'strict single-column comparisons over pure correlated relations; per-key NULL and empty input'},indent=2)+'\n')
@@ -698,6 +703,12 @@ def run_extension_assessment(*, args, client, db, literal, peer_endpoint, query,
             supported=[]
             for case_id, (sql,wanted) in [
                 ('integer_execution_target_list', ("SELECT id,generate_series(1,3) FROM business.items WHERE id=0",[('0',str(i)) for i in range(1,4)])),
+                # The fixture's day column is 2026-10-23. Neither the field
+                # nor its numeric consumers get individual PG observations.
+                ('integer_execution_nested_extract', (
+                    "SELECT id,generate_series(1,(abs(EXTRACT(day FROM day))+1)::integer) "
+                    "FROM business.items WHERE id=1",
+                    [('1', str(i)) for i in range(1, 25)])),
                 ('integer_execution_cross_join', ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0",[('0',str(i)) for i in range(1,4)])),
                 ('integer_execution_with_ordinality', ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)])),
             ]:
@@ -1178,6 +1189,7 @@ def run_extension_assessment(*, args, client, db, literal, peer_endpoint, query,
             'bernoulli_descriptor_empty_consumer',
             'prepared_sample',
             'integer_execution_target_list',
+            'integer_execution_nested_extract',
             'integer_execution_cross_join',
             'integer_execution_with_ordinality',
             'row_dependent_descriptor_integer',
@@ -2234,7 +2246,7 @@ def run_native_set_scope(*, args, client, db, file, literal, query, root):
 
 def run_native_subqueries(*, args, client, db, file, literal, query, root):
     known_subcases = (
-        'disjunctive_correlated_count', 'joined_alias_scalar', 'correlated_max', 'correlated_empty_count', 'correlated_null_safe_count', 'nested_outer_reference', 'nested_alias_shadowing', 'materialized_outer_reference', 'correlated_values_max',
+        'disjunctive_correlated_count', 'joined_alias_scalar', 'correlated_numeric_cast', 'correlated_max', 'correlated_empty_count', 'correlated_null_safe_count', 'nested_outer_reference', 'nested_alias_shadowing', 'materialized_outer_reference', 'correlated_values_max',
         'grouped_scalar_cardinality', 'distinct_scalar_cardinality', 'distinct_scalar_overflow', 'distinct_scalar_boundary', 'shared_materialized_scalar', 'empty_scalar', 'scalar_cardinality_session_recovery',
         'row_aggregate_quantified', 'row_sum_quantified', 'row_window_quantified', 'row_having_quantified', 'lazy_projection_quantified', 'scalar_aggregate_quantified', 'scalar_window_quantified', 'scalar_having_quantified', 'exists_and_not_exists', 'filter_in', 'quantified_null_and_empty', 'correlated_any_all', 'row_in',
         'values_scalar', 'derived_values_scalar', 'materialized_values_scalar', 'values_scalar_exists', 'values_scalar_integer_division', 'values_integer_division', 'values_typed_null', 'values_lazy_case', 'values_lazy_coalesce', 'wide_scalar_aggregate', 'values_scalar_limit_zero', 'values_scalar_limit_one',
@@ -2292,6 +2304,8 @@ def run_native_subqueries(*, args, client, db, file, literal, query, root):
         evidence.append({'sql':sql,'rows':len(rows)})
         return description
     scenarios = [
+        ('correlated_numeric_cast', 'SELECT o.user_id, (SELECT o.user_id::numeric) FROM business.orders o '
+                                    'WHERE o.user_id < 4 ORDER BY 1'),
         ('joined_alias_scalar', 'SELECT j.n,(SELECT max(v.m) FROM (VALUES (1,10),(2,20)) v(n,m) WHERE v.n=j.n) FROM ((VALUES (1),(2),(3)) l(n) LEFT JOIN (VALUES (1),(2)) r(n) USING(n)) j ORDER BY j.n'),
         ('row_aggregate_quantified', 'SELECT (count(*),max(user_id))=ANY(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)),(count(*),max(user_id))<>ALL(SELECT k,n FROM (VALUES (4::bigint,3::bigint),(NULL::bigint,3::bigint)) v(k,n)) FROM business.orders WHERE user_id<4'),
         ('row_sum_quantified', 'SELECT (sum(user_id),count(*))=ANY(SELECT s,n FROM (VALUES (6::bigint,4::bigint),(NULL::bigint,4::bigint)) v(s,n)) FROM business.orders WHERE user_id<4'),
@@ -2331,8 +2345,9 @@ def run_native_subqueries(*, args, client, db, file, literal, query, root):
                 assert not rows and len(errors) == 1 and errors[0]['C'] == '0A000' and (
                     'native optimizer attribute escapes its input scope' in errors[0]['M']), (statement, rows, errors)
         else:
-            reference = 'VALUES (3//2),(2) ORDER BY 1' if name == 'values_integer_division' else None
-            subquery_check(sql, reference)
+            subquery_check(sql)
+            if name == 'values_integer_division':
+                subquery_check('SELECT n,3/2 FROM (VALUES (3/2),(2)) v(n) ORDER BY n')
     if args.subcase in (None, 'prepared_correlated_scalar', 'prepared_correlated_scalar_one', 'prepared_correlated_scalar_two'):
         query('PREPARE native_subquery_cached(bigint) AS SELECT o.user_id,(SELECT max(i.amount) FROM business.orders i WHERE i.user_id=o.user_id AND i.user_id<=$1) FROM business.orders o WHERE o.user_id<3 ORDER BY 1')
         for case_id, value in (
@@ -2444,8 +2459,11 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         'null_real', 'null_double', 'null_boolean', 'null_text',
         'null_bytea', 'null_uuid', 'null_date', 'null_time',
         'null_timestamp', 'null_timestamptz', 'decimal_narrow_then_wide', 'decimal_wide_then_narrow',
-        'mixed_columns_common_types', 'aliased_columns_common_types', 'integer_division_result_oid', 'prepared_numeric_reuse',
-        'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal',
+        'mixed_columns_common_types', 'aliased_columns_common_types', 'values_column_coercion',
+        'values_division_binding', 'values_division_parameters', 'values_column_parameters',
+        'integer_division_result_oid', 'prepared_numeric_reuse',
+        'describe_generic_and_custom_plan', 'native_values_plan', 'decimal_rows', 'computed_decimal', 'exact_fraction_38',
+        'conditional_result_binding',
         'division', 'implicit_cte', 'aggregate', 'window',
         'empty_filter', 'null_only_numeric', 'left_join', 'union_all',
         'derived_duplicate_aliases', 'cte_duplicate_aliases', 'row_width', 'derived_row_width',
@@ -2474,6 +2492,23 @@ def run_native_values(*, args, client, db, file, literal, query, root):
             _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
         evidence.append({'sql':sql,'rows':len(rows),'fields':types})
         return rows,types
+    if args.subcase in (None, 'conditional_result_binding'):
+        _, types = native_values_check(
+            "SELECT CASE WHEN i=1 THEN 7::bigint WHEN i=2 THEN n ELSE 3::integer END, "
+            "coalesce(n, 7::bigint), least(n, 7::bigint, 3::integer), greatest(n, 7::bigint, 3::integer) "
+            "FROM (VALUES (1,NULL::smallint),(2,9::smallint),(3,1::smallint)) AS v(i,n) ORDER BY i")
+        assert types == [(20, -1)] * 4, types
+    if args.subcase in (None, 'exact_fraction_38'):
+        fraction = '0.12345678901234567890123456789012345678'
+        _, types = native_values_check(
+            f"VALUES ({fraction}), (-{fraction}), (NULL::numeric) ORDER BY 1 NULLS LAST",
+            f"VALUES ('{fraction}'::DECIMAL(38,38)), ('-{fraction}'::DECIMAL(38,38)), "
+            "(NULL::DECIMAL(38,38)) ORDER BY 1 NULLS LAST")
+        assert types == [(1700, (38 << 16) + 38 + 4)], types
+        _, projection_types = native_values_check(
+            f"SELECT {fraction}, abs(-{fraction}) FROM business.orders LIMIT 1",
+            f"SELECT '{fraction}'::DECIMAL(38,38), '{fraction}'::DECIMAL(38,38)")
+        assert projection_types == types * 2, projection_types
     if args.subcase in (None, 'sort_key_and_null_placement'):
         for sort_key in ('column2', '2'):
             for direction, expected in (
@@ -2713,6 +2748,70 @@ def run_native_values(*, args, client, db, file, literal, query, root):
         )
         assert query('VALUES (1)') == [['1']]
         evidence.append({'sql': sql, 'rows': 0, 'sqlstate': state})
+    if args.subcase in (None, 'values_column_coercion'):
+        # PG preselects BIGINT and REAL from the nominal integer quotient.
+        # Only a user CAST may narrow the actual DOUBLE before column binding.
+        for sql in (
+            'VALUES (3/2), (4::bigint) ORDER BY 1',
+            'VALUES (4::bigint), (3/2) ORDER BY 1',
+            'SELECT n FROM (VALUES (16777217/1), (2::real)) AS v(n) ORDER BY n',
+            'VALUES ((SELECT 3)/2), (4::bigint) ORDER BY 1',
+            'WITH v(n) AS (VALUES (NULL::bigint), (3/2)) SELECT n FROM v ORDER BY n NULLS LAST',
+        ):
+            _, types = native_values_check(sql)
+            assert types == [(701, -1)], (sql, types)
+        _, types = native_values_check(
+            'VALUES (CAST(3/2 AS bigint), (3/2)::real, (3/2)::numeric(8,2)), '
+            '(4::bigint, 4::real, 4::numeric(8,2)) ORDER BY 1')
+        assert types == [(20, -1), (700, -1), (1700, (8 << 16) + 6)], types
+        # The outer BIGINT-to-REAL coercion surrounds a user cast.
+        _, types = native_values_check('VALUES ((3/2)::bigint), (4::real) ORDER BY 1')
+        assert types == [(700, -1)], types
+        _, types = native_values_check(
+            "VALUES (DATE '2024-02-29'), (TIMESTAMP '2024-03-01 12:30:00') ORDER BY 1")
+        assert types == [(1114, -1)], types
+    if args.subcase in (None, 'values_division_binding'):
+        _, types = native_values_check(
+            'VALUES (3/2, (3/2)+1, CAST(3/2 AS numeric(8,2)), 3::numeric(8,2)/2), '
+            '(-5/2, (NULL::integer/2)+1, NULL::numeric(8,2), NULL::numeric(8,2)/2) ORDER BY 1')
+        assert types == [(701, -1), (701, -1), (1700, (8 << 16) + 6), (701, -1)], types
+        _, types = native_values_check('VALUES (CASE WHEN FALSE THEN 1/0 ELSE 3/2 END, 3::real/2::real)')
+        assert types == [(701, -1), (700, -1)], types
+        _, types = native_values_check('VALUES ((SELECT 3)/2), (5/2) ORDER BY 1')
+        assert types == [(701, -1)], types
+        _, types = native_values_check('VALUES (NULLIF(3/2,1)), (NULLIF(2/2,1)) ORDER BY 1 NULLS LAST')
+        assert types == [(701, -1)], types
+        rows, errors, _, _ = client.query('VALUES (1/0)')
+        assert not rows and len(errors) == 1 and errors[0]['C'] == 'XX000', (rows, errors)
+        assert 'division by zero' in errors[0]['M'].lower(), errors
+        native_values_check('VALUES (3/2)')
+    for case_id, sql in (
+        ('values_division_parameters', b'SELECT n FROM (VALUES ($1::integer/2)) AS v(n)'),
+        ('values_column_parameters',
+         b'SELECT n FROM (VALUES (0,$1::integer/2),(1,4::bigint)) AS v(i,n) WHERE i=0'),
+    ):
+        if args.subcase not in (None, case_id):
+            continue
+        statement = case_id.encode() + b'\0'
+        client.socket.sendall(packet(b'P', statement + sql + b'\0' + struct.pack('!HI', 1, 23)) +
+                              packet(b'D', b'S' + statement) + packet(b'S'))
+        _, errors, description, _ = client.read_until(b'Z')
+        assert not errors and description, (sql, errors)
+        assert struct.unpack_from('!I', description, description.index(b'\0', 2) + 7)[0] == 701, description
+        try:
+            for mode in ('force_generic_plan', 'force_custom_plan'):
+                query('SET plan_cache_mode=' + mode)
+                for param, expected in ((b'3', '1.5'), (b'-5', '-2.5'), (None, None)):
+                    value = struct.pack('!i', -1) if param is None else struct.pack('!i', len(param)) + param
+                    bind = b'\0' + statement + struct.pack('!HH', 0, 1) + value + struct.pack('!H', 0)
+                    client.socket.sendall(packet(b'B', bind) + packet(b'D', b'P\0') +
+                                          packet(b'E', b'\0' + struct.pack('!I', 0)) + packet(b'S'))
+                    rows, errors, portal, _ = client.read_until(b'Z')
+                    assert not errors and portal == description, (mode, param, errors, description, portal)
+                    assert rows == [[expected]], (mode, param, rows)
+                    evidence.append({'sql': sql.decode(), 'mode': mode, 'rows': rows})
+        finally:
+            query('SET plan_cache_mode=auto')
     if args.subcase in (None, 'integer_division_result_oid'):
         _,types=native_values_check('SELECT n/2 AS quotient FROM (VALUES (1),(2)) v(n) ORDER BY 1')
         assert types[0][0]==701,types
@@ -3314,8 +3413,8 @@ def run_rank_frames(*, args, db, literal, native_baseline, peer_endpoint, query,
 def run_resident_decimal_bindings(*, args, client, db, failed, query):
     if args.subcase is not None and args.subcase not in (
         'source_precision_and_scale', 'ordered_slice_preserves_decimal', 'null_price_filter',
-        'decimal_aggregates', 'empty_decimal_aggregates', 'decimal_arithmetic',
-        'decimal_sum_overflow', 'wrong_precision_restore', 'wrong_scale_restore',
+        'decimal_aggregates', 'empty_decimal_aggregates', 'decimal_arithmetic', 'observed_projection_typmod',
+        'numeric_projection_binding', 'decimal_sum_overflow', 'wrong_precision_restore', 'wrong_scale_restore',
         'unconstrained_numeric_restore',
     ):
         raise ValueError(f'unknown resident-decimal-bindings subcase: {args.subcase}')
@@ -3335,6 +3434,91 @@ def run_resident_decimal_bindings(*, args, client, db, failed, query):
         assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
     if args.subcase in (None, 'decimal_arithmetic'):
         assert query('SELECT price+1 AS value FROM business.money ORDER BY id')==[['13.34'],['0.99'],[None]]
+    if args.subcase in (None, 'observed_projection_typmod'):
+        # A plain projection uses local binding. A real outer cast must not
+        # round the inner result, even when its target is NUMERIC(38,0).
+        expr = "abs(price::numeric(8,2) + $1::numeric(4,3))"
+        sql = f"SELECT {expr} AS exact, ({expr})::numeric(38,0) AS whole FROM business.money"
+        from pg_native_query_checks import assert_composition
+        # Inspect both computed nodes, not just the public RowDescription.
+        probe = sql.replace("$1", "0.125")
+        wire = query("SELECT pg_catalog.lemo_compile($$" + probe + "$$)")[0][0]
+        nodes = [shlex.split(line) for line in assert_composition(wire) if line.startswith("expression ")]
+        # Nodes are serialized in preorder. Check both ABS calls, the
+        # binary child of each and the explicit parent of the second.
+        calls = [i for i, node in enumerate(nodes) if node[-3] == 'abs']
+        assert len(calls) == 2, nodes
+        for i in calls:
+            assert nodes[i][-1] == '1' and nodes[i + 1][-1] == '2', nodes
+            assert nodes[i][2:6] == nodes[i + 1][2:6] == ['infer', '1', '10', '3'], nodes
+        outer = nodes[calls[1] - 1]
+        assert outer[2:5] == ['1', '38', '0'] and outer[-1] == '1', nodes
+        statement = b"observed_projection\0"
+        client.socket.sendall(packet(b'P', statement + sql.encode() + b'\0' + struct.pack('!HI', 1, 1700)) +
+                              packet(b'D', b'S' + statement) + packet(b'S'))
+        _, errors, description, _ = client.read_until(b'Z')
+        assert not errors and description, (sql, errors)
+        assert struct.unpack_from('!H', description)[0] == 2
+        offset = 2
+        for name, precision, scale in ((b'exact', 10, 3), (b'whole', 38, 0)):
+            end = description.index(b'\0', offset)
+            assert description[offset:end] == name, description
+            _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+            assert (oid, typmod) == (1700, (precision << 16) + scale + 4), (name, oid, typmod)
+            offset = end + 19
+        for param, expected in (
+            (b'0.125', [('12.465', '12'), ('0.115', '0'), (None, None)]),
+            (b'-0.160', [('12.180', '12'), ('0.170', '0'), (None, None)]),
+            (None, [(None, None)] * 3),
+        ):
+            value = struct.pack('!i', -1) if param is None else struct.pack('!i', len(param)) + param
+            bind = b'\0' + statement + struct.pack('!HH', 0, 1) + value + struct.pack('!H', 0)
+            client.socket.sendall(packet(b'B', bind) + packet(b'D', b'P\0') +
+                                  packet(b'E', b'\0' + struct.pack('!I', 0)) + packet(b'S'))
+            rows, errors, portal, _ = client.read_until(b'Z')
+            assert not errors and portal == description, (param, errors, description, portal)
+            assert Counter(map(tuple, rows)) == Counter(expected), (param, rows, expected)
+        # Negation preserves its input typmod. A real subtraction still
+        # binds two arguments, including a literal zero on the left.
+        signed = ("SELECT -price, 0::numeric(8,2) - price::numeric(8,2), "
+                  "CASE WHEN id=1 THEN -price ELSE price END FROM business.money ORDER BY id")
+        rows, errors, description, _ = client.query(signed)
+        assert not errors and description, (signed, errors)
+        assert rows == [['-12.34', '-12.34', '-12.34'], ['0.01', '0.01', '-0.01'], [None] * 3], rows
+        offset = 2
+        for precision in (18, 9, 18):
+            end = description.index(b'\0', offset)
+            _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+            assert (oid, typmod) == (1700, (precision << 16) + 2 + 4), (oid, typmod, precision)
+            offset = end + 19
+    if args.subcase in (None, 'numeric_projection_binding'):
+        projection = ("-price, price/2, id::real/2::real, (id/2)::real, "
+                      "round(-price,1), trunc(price,1), floor(price), ceiling(price), "
+                      "mod(price,2::numeric(18,2))")
+        oracle = db.execute(f"SELECT {projection} FROM money")
+        expected_types = [str(field[1]) for field in oracle.description]
+        expected_rows = Counter(oracle.fetchall())
+        # The same projections use local analysis without DISTINCT and
+        # relational analysis with DISTINCT. The id quotient is unique.
+        for modifier in ("", "DISTINCT "):
+            sql = f"SELECT {modifier}{projection} FROM business.money"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and description, (sql, errors)
+            assert struct.unpack_from('!H', description)[0] == len(expected_types), description
+            offset = 2
+            for typ in expected_types:
+                end = description.index(b'\0', offset)
+                _, _, oid, _, typmod, _ = struct.unpack_from('!IhIhiH', description, end + 1)
+                if typ.startswith('DECIMAL('):
+                    precision, scale = map(int, typ[8:-1].split(','))
+                    expected = (1700, (precision << 16) + scale + 4)
+                else:
+                    expected = ({'FLOAT': 700, 'DOUBLE': 701}[typ], -1)
+                assert (oid, typmod) == expected, (sql, typ, oid, typmod)
+                offset = end + 19
+            actual = Counter(tuple(None if value is None else Decimal(value) if typ.startswith('DECIMAL(')
+                                   else float(value) for value, typ in zip(row, expected_types)) for row in rows)
+            assert actual == expected_rows, (sql, actual, expected_rows)
     if args.subcase in (None, 'decimal_sum_overflow'):
         _,overflow_errors,_,_=client.query('SELECT SUM(wide) FROM business.money_overflow')
         assert overflow_errors, 'DECIMAL SUM overflow silently published a value'

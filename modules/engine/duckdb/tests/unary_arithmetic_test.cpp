@@ -2,6 +2,11 @@
 #include <cmath>
 #include "lemo/execution/planning_heap.hpp"
 #include "../../../../tests/planning_fixture.hpp"
+#include "../../../../tests/native_query_fixture.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/local_scalar_binding.hpp"
+#include <duckdb/execution/expression_executor.hpp>
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
@@ -245,6 +250,72 @@ void boundaries(Fixture &f) {
     rejects([&]{consumer.compiler.compile(frozen);},"binding environment changed");
 }
 } // namespace
+
+TEST(CatalystUnaryArithmetic, LocalAbsBindingMatchesSqlAndNativeTask) {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &) {
+        Fixture f;
+        using E = lemo::ExpressionKind;
+        using T = lemo::LogicalTypeId;
+        const lemo::LogicalType target{T::Decimal, 12, 2};
+        const lemo::LogicalSchema schema{{1, "a", target, true}, {2, "b", {T::Decimal, 8, 3}, true},
+                                         {3, "flag", {T::Boolean}, true}};
+        auto query = lemo::test::scan_query_fixture("scalar_input", lemo::TableDefinition({}, schema));
+        query.dialect = lemo::NativeQueryDialect::Postgres174V1;
+        const auto policy = query.resolve_policy();
+        lemo::configure_binding_dialect(f.connection, policy.profile.id, policy.division);
+        lemo::freeze_native_binding_environment(f.connection);
+        const auto a = lemo::test::query_column(query, 1, "a");
+        const auto b = lemo::test::query_column(query, 1, "b");
+        const auto flag = lemo::test::query_column(query, 1, "flag");
+        auto node = [&](E kind, std::vector<lemo::Expression> args, std::string name = {}) {
+            lemo::BoundExpression value{kind, target, true};
+            value.children = std::move(args);
+            value.name = std::move(name);
+            return std::make_shared<const lemo::BoundExpression>(std::move(value));
+        };
+        lemo::BoundExpression add{E::Add, {T::Decimal, 38, 0}, true};
+        add.children = {a, b};
+        auto rounded = lemo::cast_expression(std::make_shared<const lemo::BoundExpression>(add), target);
+        auto choice = node(E::Case, {flag, rounded, node(E::Coalesce, {a, rounded})});
+        auto root = node(E::Scalar, {choice}, "abs");
+        lemo::test::query_outputs(query, {{"v", root}});
+
+        auto oracle = f.connection.Query(
+            "SELECT a,b,flag,abs(CASE WHEN flag THEN (a+b)::DECIMAL(12,2) "
+            "ELSE coalesce(a,(a+b)::DECIMAL(12,2)) END) FROM (VALUES "
+            "(-1.25::DECIMAL(12,2),0.125::DECIMAL(8,3),true),(-1.25,NULL,false),"
+            "(NULL,0.125,true),(-2.00,0.125,NULL),(NULL,NULL,false)) t(a,b,flag)");
+        if (oracle->HasError()) oracle->ThrowError();
+        auto local = lemo::bind_local_scalar_batch(f.connection, {schema}, {root});
+        check(local[0]->GetReturnType().EqualsIncludingCollation(oracle->GetTypes()[3]), "local ABS type");
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(),
+            {oracle->GetTypes()[0], oracle->GetTypes()[1], oracle->GetTypes()[2]});
+        input.SetChildCardinality(oracle->RowCount());
+        Rows rows;
+        std::vector<d::Value> expected, actual;
+        for (size_t i = 0; i < oracle->RowCount(); ++i) {
+            rows.emplace_back();
+            for (size_t j = 0; j < 3; ++j) {
+                rows.back().push_back(oracle->Collection().GetValue(j, i));
+                input.data[j].SetValue(i, rows.back().back());
+            }
+            expected.push_back(oracle->Collection().GetValue(3, i));
+        }
+        d::ExpressionExecutor executor(*f.connection.context, *local[0]);
+        d::Vector output(local[0]->GetReturnType());
+        executor.ExecuteExpression(input, output);
+        for (size_t i = 0; i < rows.size(); ++i) actual.push_back(output.GetValue(i));
+        check(same_values(actual, expected), "local ABS values, rounding and NULLs");
+        auto logical = lemo::build_catalyst_query(f.connection, query);
+        auto projection = planning_cast<const c::Project>(logical);
+        check(bool(projection), "expected Catalyst scalar projection");
+        check(same_values(execute_branch(f, logical, projection->child(), rows), expected),
+            "Catalyst to native Task ABS types, values, rounding and NULLs");
+    });
+    host.close();
+}
 
 TEST(CatalystUnaryArithmetic, Matrix) {
     e::PlanningHeapHost host;

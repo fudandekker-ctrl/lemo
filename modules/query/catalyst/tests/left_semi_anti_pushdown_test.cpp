@@ -129,6 +129,13 @@ void project_and_union() {
             "Union empty condition copied to every branch");
         auto ambiguous_union = f.joined(union_plan,anti,equal(f.a,a2),second);
         check(rule->apply(ambiguous_union) == ambiguous_union,"Union self-input guard checks every grandchild");
+        const auto list = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+        const auto strict = make<AttributeReference>("items", list)->with_type_annotations(TypeAnnotations::collection(list, false));
+        const auto loose = make<AttributeReference>("more", list)->with_type_annotations(TypeAnnotations::collection(list, true));
+        const auto mixed = make<Union>(make<LocalRelation>(LogicalPlan::Attributes{strict}),
+            make<LocalRelation>(LogicalPlan::Attributes{loose}));
+        const auto guarded = f.joined(mixed, anti, make<IsNotNull>(mixed->output()[0]));
+        check(rule->apply(guarded) == guarded, "semi/anti predicate requires merged element nullability");
         auto repeated = make<Project>(Project::ProjectList{f.a,f.a},f.input);
         auto duplicate_union = make<Union>(repeated,second);
         auto mapped = as<Union>(rule->apply(f.joined(duplicate_union,anti,equal(f.a,f.d))));

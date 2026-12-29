@@ -86,6 +86,23 @@ void native_dynamic_pruning_marker() {
     CatalystExpressionCompiler bound(connection,c::AttributeSeq({attribute}));
     check(bound.compile(marker)->Equals(*bound.compile(attribute)),"DPP child binding uses original input ordinal and compilation scope");
 }
+void bound_reference_type_contract() {
+    d::DuckDB db(nullptr);
+    d::Connection connection(db);
+    const auto type = d::LogicalType::LIST(d::LogicalType::INTEGER);
+    const auto input = planning_node<c::AttributeReference>("items", type, true);
+    const auto strict = c::TypeAnnotations::collection(type, false);
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq({input}));
+    const auto qualified = input->with_qualifier({"consumer"});
+    check(compiler.compile(qualified)->GetReturnType().EqualsIncludingCollation(type),
+        "a qualifier does not change the bound slot");
+    rejects([&] { compiler.compile(input->with_type_annotations(strict)); }, "type differs");
+    rejects([&] { compiler.compile(planning_node<c::BoundReference>(0, type, true, strict)); }, "type differs");
+    rejects([&] { compiler.compile(planning_node<c::BoundReference>(0, type, false)); }, "type differs");
+    // BindReferences obtains the nullable flag from the real input slot.
+    check(compiler.compile(input->with_nullability(false))->GetReturnType().EqualsIncludingCollation(type),
+        "unbound references retain Spark input-slot nullability");
+}
 void native_compilation() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
@@ -534,6 +551,6 @@ void native_collection_boundary(lemo::execution::PlanningHeapHost &host) {
 
 }
 int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_dynamic_pruning_marker(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); bound_reference_type_contract(); native_compilation(); native_dynamic_pruning_marker(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

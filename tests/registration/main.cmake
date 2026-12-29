@@ -170,7 +170,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> "${LEMO_DUCKDB_EXTENSIONS}" "${LEMO_METADATA_BINARY}")
     set_tests_properties(pg_resident_catalog_result_errors PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_subqueries_correlation --subcases
-      disjunctive_correlated_count joined_alias_scalar correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
+      disjunctive_correlated_count joined_alias_scalar correlated_numeric_cast correlated_max correlated_empty_count correlated_null_safe_count nested_outer_reference nested_alias_shadowing materialized_outer_reference correlated_values_max
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-subqueries)
     set_tests_properties(pg_native_subqueries_correlation PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_subqueries_scalar --subcases
@@ -238,13 +238,14 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-generators)
     set_tests_properties(pg_native_generators_composition PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_generators_lateral --subcases
-      left_join_empty_series cross_join_series_sources filter_per_input_ordinality repeat_and_null_bounds
+      left_join_empty_series cross_join_series_sources cross_join_series_sources_no_broadcast
+      filter_per_input_ordinality repeat_and_null_bounds
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-generators)
     set_tests_properties(pg_native_generators_lateral PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_generators_project_set --subcases
       null_control_with_input bare_series_projection series_projection_integer_singleton series_projection_integer_empty
       series_projection_integer_null_start series_projection_bigint_singleton series_projection_bigint_empty series_projection_bigint_null_start
-      carry_input_rows null_control_suppresses_zero_step arithmetic_and_global_order descending_global_order
+      carry_input_rows unary_series_start null_control_suppresses_zero_step arithmetic_and_global_order descending_global_order
       global_order_with_empty_input cast_expanded_value reuse_identical_generators sorted_billion_row_series_limit
       billion_row_series_limit
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-generators)
@@ -290,15 +291,16 @@ macro(lemo_register_integration_tests_part_088)
       untyped_null_derived_rows null_smallint null_integer null_bigint null_numeric
       null_real null_double null_boolean null_text null_bytea
       null_uuid null_date null_time null_timestamp null_timestamptz
-      decimal_narrow_then_wide decimal_wide_then_narrow mixed_columns_common_types aliased_columns_common_types
+      decimal_narrow_then_wide decimal_wide_then_narrow mixed_columns_common_types aliased_columns_common_types values_column_coercion
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_types PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_values_protocol --subcases
+      values_division_binding values_division_parameters values_column_parameters
       integer_division_result_oid prepared_numeric_reuse describe_generic_and_custom_plan native_values_plan
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
     set_tests_properties(pg_native_values_protocol PROPERTIES TIMEOUT 120)
     lemo_add_e2e_workflows(pg_native_values_composition --subcases
-      decimal_rows computed_decimal division implicit_cte aggregate
+      decimal_rows computed_decimal exact_fraction_38 conditional_result_binding division implicit_cte aggregate
       window empty_filter null_only_numeric left_join union_all
       derived_duplicate_aliases cte_duplicate_aliases
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-values)
@@ -580,7 +582,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_distributed_aggregates_consumers PROPERTIES TIMEOUT 240)
     lemo_add_e2e_workflows(pg_native_query_scalars --subcases
       joined_numeric_expressions floating_round_to_even numeric_overflow_and_session_recovery integer_arithmetic double_division_as_numeric
-      decimal_rounding nullif_and_extrema date_fields
+      decimal_rounding comparison_operand_binding nullif_and_extrema date_fields
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_text --subcases
@@ -590,7 +592,8 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars_text PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_membership --subcases
-      computed_constant_in computed_constant_not_in overflowing_candidate overflowing_candidate_null_probe membership_and_distinct
+      computed_constant_in computed_constant_not_in decimal_list_in decimal_list_not_in
+      overflowing_candidate overflowing_candidate_null_probe membership_and_distinct
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars_membership PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_scalars_temporal --subcases
@@ -642,7 +645,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-join-keys)
     set_tests_properties(pg_native_query_join_keys_boundaries PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_join_keys_protocol --subcases
-      date_expression_keys ordered_computed_keys prepared_generic_keys prepared_custom_keys
+      date_expression_keys mixed_decimal_keys ordered_computed_keys prepared_generic_keys prepared_custom_keys
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case native-query-join-keys)
     set_tests_properties(pg_native_query_join_keys_protocol PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_native_query_join_trees --subcases
@@ -1127,7 +1130,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_nested_scalar_errors PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_correlated_quantified --subcases
       equal_any not_equal_any less_any less_equal_any greater_all
-      greater_equal_all equal_all not_equal_all in not_in
+      greater_equal_all equal_all not_equal_all in not_in literal_quantified_targets
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case correlated-quantified)
     set_tests_properties(pg_correlated_quantified PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_correlated_quantified_filter --subcases
@@ -1361,7 +1364,7 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_constant_slice_errors PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_resident_decimal --subcases
       source_precision_and_scale ordered_slice_preserves_decimal null_price_filter decimal_aggregates
-      empty_decimal_aggregates decimal_arithmetic decimal_sum_overflow
+      empty_decimal_aggregates decimal_arithmetic observed_projection_typmod numeric_projection_binding decimal_sum_overflow
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-decimal-bindings)
     set_tests_properties(pg_resident_decimal PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_resident_decimal_mapping --subcases
@@ -1599,7 +1602,11 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_resident_value_text PROPERTIES TIMEOUT 300)
     lemo_add_e2e_workflows(pg_resident_value_aggregates --subcases
       basic_aggregates unsupported_regression_operations aggregate_modifiers ordered_aggregate_rejection
-      typed_aggregates non_numeric_aggregates distinct_distributed_aggregates filtered_and_distinct_aggregates
+      typed_aggregates wide_sum_absolute_value window_over_wide_sum
+      integer_sum_output_boundary nested_sum_arithmetic window_sum_case_arithmetic derived_sum_slots set_sum_slots
+      derived_sum_case mixed_sum_set_rejection scalar_subquery_sum_slot wide_sum_intermediate
+      correlated_outer_sum_slot correlated_join_sum_slot
+      non_numeric_aggregates distinct_distributed_aggregates filtered_and_distinct_aggregates
       distinct_tuple_rejection
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-values)
     set_tests_properties(pg_resident_value_aggregates PROPERTIES TIMEOUT 300)
@@ -2301,7 +2308,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case extension-assessment)
     set_tests_properties(pg_extension_assessment_sampling PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_extension_assessment_series --subcases
-      integer_execution_target_list integer_execution_cross_join integer_execution_with_ordinality row_dependent_descriptor_integer
+      integer_execution_target_list integer_execution_nested_extract integer_execution_cross_join integer_execution_with_ordinality row_dependent_descriptor_integer
       row_dependent_descriptor_bigint row_dependent_descriptor_coalesce row_dependent_descriptor_case_expression row_dependent_descriptor_grouped_target
       row_dependent_descriptor_sorted_slice row_dependent_descriptor_grouping_key row_dependent_descriptor_window_partition scalar_descriptor_coalesce
       scalar_descriptor_greatest scalar_descriptor_least scalar_descriptor_in_case scalar_descriptor_cast_text_to_integer

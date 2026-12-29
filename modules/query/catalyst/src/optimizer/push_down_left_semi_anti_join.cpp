@@ -106,7 +106,8 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
             }
         }
         if (const auto union_plan = CurrentAccess::get().cast<const Union>(join->left())) {
-            if (can_push_through_condition(union_plan->children().to_vector(), condition, *right)) {
+            if (can_push_through_condition(union_plan->children().to_vector(), condition, *right) &&
+                (!condition || (*condition)->references().intersect(union_plan->incompatible_pushdown_attributes()).empty())) {
                 LogicalPlan::Children children;
                 if (!condition) {
                     for (const auto &child : union_plan->children()) children.push_back(join_with_left(*join, child, {}));

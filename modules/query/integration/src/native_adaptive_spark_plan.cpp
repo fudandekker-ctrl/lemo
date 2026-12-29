@@ -343,6 +343,10 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
     // Native profiles without graph admission keep their actual producer.
     // Source cache entries remain untouched, including the winning old Stage.
     if (!replan_admission_enabled_) return StageReuseSelection::Create;
+    // The cache lookup checks producer -> consumer. A tagged occurrence
+    // must additionally retain the exact producer reference in every Alias
+    // for canonicalization, so a nullable widening cannot use this shortcut.
+    if (!shuffle->can_supply_output(cached->shuffle()->output())) return StageReuseSelection::Create;
     if (pending_reoptimized_plan()) return StageReuseSelection::Defer;
     const auto key=cached->plan()->canonicalized();
     if (context()->find_stage(key)!=existing)

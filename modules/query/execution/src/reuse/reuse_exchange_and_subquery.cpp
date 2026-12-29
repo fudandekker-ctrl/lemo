@@ -583,8 +583,11 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                         if (!projected) return {};
                         return projected;
                     }
-                    if (cached != exchange_plan)
-                        return c::NodeFactory<exchange::ReusedExchangeExec>::make(access, exchange_plan->output(), std::move(cached));
+                    if (cached != exchange_plan) {
+                        const auto output = exchange_plan->output();
+                        if (!cached->can_supply_output(output)) return {};
+                        return c::NodeFactory<exchange::ReusedExchangeExec>::make(access, output, std::move(cached));
+                    }
                     return cached;
                 }
             }

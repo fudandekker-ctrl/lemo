@@ -428,7 +428,8 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
     if (auto exchange_plan = access.cast<const exchange::Exchange>(plan)) {
         // The quick cache lookup deliberately precedes child traversal.
         const auto existing = context()->find_stage(exchange_plan->canonicalized());
-        if (existing && context()->session()->sql_conf()->exchange_reuse_enabled()) {
+        if (existing && context()->session()->sql_conf()->exchange_reuse_enabled() &&
+                existing->can_supply_output(exchange_plan->output())) {
             const auto selection = select_stage_reuse(existing,exchange_plan);
             if (selection == StageReuseSelection::Defer) return {plan,false,{}};
             if (selection == StageReuseSelection::Reuse) {
@@ -445,7 +446,7 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
             if (!stage) return {new_plan,false,{}};
             if (context()->session()->sql_conf()->exchange_reuse_enabled()) {
                 const auto cached = context()->cache_stage(stage->plan()->canonicalized(), stage);
-                if (cached != stage) {
+                if (cached != stage && cached->can_supply_output(exchange_plan->output())) {
                     const auto selection = select_stage_reuse(cached,exchange_plan);
                     if (selection == StageReuseSelection::Defer) return {new_plan,false,{}};
                     if (selection == StageReuseSelection::Reuse) stage = reuse_query_stage(cached,exchange_plan);
@@ -721,10 +722,7 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
                 const auto found = std::find_if(actual.begin(), actual.end(), [&](const auto &candidate) {
                     return candidate->expr_id() == attribute->expr_id();
                 });
-                if (found == actual.end() ||
-                        !(*found)->data_type().EqualsIncludingCollation(attribute->data_type()) ||
-                        !c::same_type_annotations((*found)->type_annotations(), attribute->type_annotations()) ||
-                        ((*found)->nullable() && !attribute->nullable()))
+                if (found == actual.end() || !(*found)->can_supply_type(*attribute))
                     throw std::logic_error("AQE physical stage cannot produce its original logical output identity/type");
                 projects.push_back(attribute);
             }

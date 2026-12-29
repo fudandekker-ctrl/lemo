@@ -782,7 +782,7 @@ bool same_scalar_filter(const c::Expression::Ptr &left, const c::Expression::Ptr
     if (const auto attribute = access.cast<const c::Attribute>(right)) {
         const auto target = mapping.get(*attribute);
         return target && access.cast<const c::Attribute>(left)->expr_id() == (*target)->expr_id() &&
-            left->data_type().EqualsIncludingCollation(right->data_type());
+            left->can_supply_type(*right) && (*target)->can_supply_type(*attribute);
     }
     if (access.cast<const c::Literal>(right)) return right->data_type().IsIntegral() && left->fast_equals(*right);
     if (const auto comparison = access.cast<const c::BinaryComparison>(right)) {
@@ -791,6 +791,7 @@ bool same_scalar_filter(const c::Expression::Ptr &left, const c::Expression::Ptr
                 !comparison->left()->data_type().IsIntegral()) return false;
     } else if (!access.cast<const c::And>(right) && !access.cast<const c::IsNotNull>(right)) return false;
     const auto a = left->children(), b = right->children();
+    if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (!same_scalar_filter(a[i], b[i], mapping)) return false;
     return true;
@@ -808,18 +809,23 @@ bool mergeable_scalar_result(const c::Expression::Ptr &value) {
     };
     if (const auto count = function(value, "count_star")) return count->children().empty();
     const auto division = access.cast<const c::Divide>(value);
-    if (!division || division->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    if (!division || !division->binding_matches_input() || division->data_type() != duckdb::LogicalType::DOUBLE)
+        return false;
     const auto left = access.cast<const c::Cast>(division->left());
     const auto right = access.cast<const c::Cast>(division->right());
-    if (!left || !right || left->data_type() != duckdb::LogicalType::DOUBLE ||
-            right->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    const auto matches_average_cast = [&](const auto &cast) {
+        return cast && cast->mode() == c::CastMode::Native && cast->binding_matches_input() &&
+            cast->same_annotated_type(*division);
+    };
+    if (!matches_average_cast(left) || !matches_average_cast(right)) return false;
     const auto decimal = access.cast<const c::MakeDecimal>(left->child());
     const auto count = function(right->child(), "count");
-    if (!decimal || !count || count->children().size() != 1) return false;
+    if (!decimal || !decimal->binding_matches_input() || !count || count->children().size() != 1) return false;
     const auto sum = function(decimal->child(), "sum");
     if (!sum || sum->children().size() != 1) return false;
     const auto unscaled = access.cast<const c::UnscaledValue>(sum->children()[0]);
-    return unscaled && access.cast<const c::Attribute>(unscaled->child()) &&
+    return unscaled && unscaled->binding_matches_input() && access.cast<const c::Attribute>(unscaled->child()) &&
+        unscaled->child()->same_annotated_type(*count->children()[0]) &&
         unscaled->child()->fast_equals(*count->children()[0]);
 }
 }
@@ -881,9 +887,10 @@ std::vector<e::ScalarAggregatePlanner::Group> NativeReadSession::merge_scalar_ag
             auto &bucket = k == end ? fresh : buckets[k];
             if (&*bucket.input != &*input || bucket.fields.size() >= 16) continue;
             const auto target = bucket.scan->output();
+            if (columns.size() != target.size()) continue;
             c::AttributeMap<c::AttributePtr>::Entries entries;
             for (size_t i = 0; i < columns.size(); ++i)
-                entries.emplace_back(columns[i], target.at(i));
+                entries.emplace_back(columns[i], target[i]);
             const c::AttributeMap<c::AttributePtr> mapping(std::move(entries));
             if (!same_scalar_filter(bucket.filter->condition(), filter->condition(), mapping)) continue;
             bool mapped = true;
@@ -891,7 +898,7 @@ std::vector<e::ScalarAggregatePlanner::Group> NativeReadSession::merge_scalar_ag
                     -> std::optional<c::Expression::Ptr> {
                 if (const auto attribute = access.cast<const c::Attribute>(node)) {
                     const auto replacement = mapping.get(*attribute);
-                    if (!replacement || !attribute->data_type().EqualsIncludingCollation((*replacement)->data_type()))
+                    if (!replacement || !(*replacement)->can_supply_type(*attribute))
                         mapped = false;
                     else return *replacement;
                 }

@@ -94,7 +94,7 @@ public:
 private:
     using Subqueries = std::vector<PlanningBorrow<const ScalarSubquery>>;
     static Expression::Ptr extract(const Expression::Ptr &, Subqueries &);
-    Expression::Ptr try_eval(const Expression::Ptr &) const;
+    static Expression::Ptr try_eval(const Expression::Ptr &, const ConstantEvaluator &);
     Expression::Ptr binding_expr(const Expression::Ptr &, const AttributeMap<Expression::Ptr> &) const;
     std::optional<Expression::Ptr> eval_subquery_on_zero_tuples(const Ptr &) const;
     std::pair<Ptr, AttributeMap<AttributePtr>> construct_left_joins(const Ptr &, const Subqueries &) const;

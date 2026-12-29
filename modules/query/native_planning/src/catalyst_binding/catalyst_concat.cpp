@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "../shared/scalar_calls.hpp"
 #include "expression_comparison.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -17,20 +18,35 @@ namespace c=catalyst;namespace d=duckdb;
 namespace {
 using ConcatOp = c::NativeConcatKind;
 using ConcatFactory = decltype(&d::ConcatFun::GetFunction);
+using binding_detail::AdaptedOp;
+struct ConcatProvider {
+    const char *name;
+    ConcatFactory factory;
+
+    constexpr bool valid_for(ConcatOp) const { return name && *name && factory; }
+};
+template<AdaptedOp Op, class Function>
+constexpr ConcatProvider concat_provider() {
+    constexpr auto name = binding_detail::adapted_contract(Op).native_name;
+    static_assert(std::string_view(name) == Function::Name);
+    return {name, Function::GetFunction};
+}
+// The public operator is binary. Optimizer rewrites can produce an n-ary
+// logical node, which is bound as a chain of the same binary operator.
 constexpr udf::LogicalUdf<ConcatOp> concat_ops[] = {
     {ConcatOp::Function, "CONCAT", 0, SIZE_MAX},
     {ConcatOp::Operator, "||", 0, SIZE_MAX},
 };
-constexpr udf::PhysicalUdf<ConcatOp, ConcatFactory> concat_providers[] = {
-    {ConcatOp::Function, d::ConcatFun::GetFunction},
-    {ConcatOp::Operator, d::ConcatOperatorFun::GetFunction},
+constexpr udf::PhysicalUdf<ConcatOp, ConcatProvider> concat_providers[] = {
+    {ConcatOp::Function, concat_provider<AdaptedOp::Concat, d::ConcatFun>()},
+    {ConcatOp::Operator, concat_provider<AdaptedOp::ConcatOperator, d::ConcatOperatorFun>()},
 };
 static_assert(udf::complete(concat_ops, concat_providers));
-ConcatFactory concat_factory(d::Connection &connection, ConcatOp kind, size_t arity) {
-    return udf::select(udf::lookup(concat_ops, kind), arity, binding_detail::udf_facts(connection), concat_providers);
+const ConcatProvider &select_concat(ConcatOp kind, size_t arity, udf::Facts facts) {
+    return udf::select(udf::lookup(concat_ops, kind), arity, facts, concat_providers);
 }
-d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
-    const auto factory = concat_factory(connection, kind, arguments.size());
+d::unique_ptr<d::Expression> bind_template(d::Connection &connection, ConcatOp kind,
+        const std::vector<c::AnnotatedType> &arguments, ConcatFactory factory) {
     if(arguments.empty())return d::make_uniq<d::BoundConstantExpression>(d::Value(""));
     d::unique_ptr<d::Expression> result;
     connection.context->RunFunctionInTransaction([&]{
@@ -44,11 +60,12 @@ d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::NativeCo
         }
     });return result;
 }
-d::LogicalType resolve_type(d::Connection &connection,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
+d::LogicalType resolve_type(d::Connection &connection, ConcatOp kind,
+        const std::vector<c::AnnotatedType> &arguments, ConcatFactory factory) {
     d::LogicalType result=d::LogicalType::VARCHAR;
     if(arguments.empty())return result;
     connection.context->RunFunctionInTransaction([&]{
-        const auto prototype=concat_factory(connection, kind, arguments.size())();
+        const auto prototype = factory();
         d::BoundScalarFunction bound(prototype);
         bound.GetArguments().resize(kind==c::NativeConcatKind::Operator?2:arguments.size(),d::LogicalType::ANY);
         d::vector<d::unique_ptr<d::Expression>> slots;for(size_t i=0;i<arguments.size();++i)slots.push_back(d::make_uniq<d::BoundReferenceExpression>(arguments[i].native_type,i));
@@ -58,13 +75,13 @@ d::LogicalType resolve_type(d::Connection &connection,c::NativeConcatKind kind,c
         prototype.GetResolveTypesCallback()(input);result=bound.GetReturnType();
     });return result;
 }
-bool plain_tree(const d::Expression &expression,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
+bool plain_tree(const d::Expression &expression, const d::ScalarFunction &expected,
+        const std::vector<c::AnnotatedType> &arguments) {
     if(const auto *reference=dynamic_cast<const d::BoundReferenceExpression *>(&expression))return reference->Index()<arguments.size()&&reference->GetReturnType().EqualsIncludingCollation(arguments[reference->Index()].native_type);
     if(arguments.empty())return dynamic_cast<const d::BoundConstantExpression *>(&expression)!=nullptr;
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(&expression);if(!function)return false;
-    const auto expected=kind==c::NativeConcatKind::Operator?d::ConcatOperatorFun::GetFunction():d::ConcatFun::GetFunction();
     if(!(function->Function().GetCallbacks()==expected.GetCallbacks())||!(function->Function().GetProperties()==expected.GetProperties()))return false;
-    for(const auto &child:function->GetChildren())if(!plain_tree(*child,kind,arguments))return false;
+    for(const auto &child:function->GetChildren())if(!plain_tree(*child,expected,arguments))return false;
     return true;
 }
 c::TypeAnnotationsPtr result_annotations(const d::LogicalType &result,const std::vector<c::AnnotatedType> &arguments){
@@ -88,15 +105,14 @@ class Definition final:public c::NativeConcatDefinition{
         auto value_2 = c::qualify_native(c::AnnotatedType{snapshot.properties.type, result_annotations(snapshot.properties.type, value_1.get())});
         auto value_3 = c::qualify_native(std::move(snapshot));
         auto value_4 = plain;
-        auto value_5 = std::string(kind == c::NativeConcatKind::Operator ? "||" : "concat");
+        auto value_5 = std::string(select_concat(kind, value_1.get().size(), {value_3.get().sql_dialect}).name);
         return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5)))};
     }
 public:
     NativeScalarSelection selection() const {
         const auto &op = udf::lookup(concat_ops, kind());
-        const auto factory = udf::select(op, stored_arguments().size(),
-            {stored_snapshot().sql_dialect}, concat_providers);
-        return {op.name, factory == d::ConcatFun::GetFunction ? "main.concat" : "main.||", NativeScalarKernel::Template};
+        const auto &provider = select_concat(kind(), stored_arguments().size(), {stored_snapshot().sql_dialect});
+        return {op.name, std::string("main.") + provider.name, NativeScalarKernel::Template};
     }
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeConcatDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeConcatDefinition::Trace(v); fields_.Trace(v); }
@@ -113,10 +129,15 @@ public:
     bool equals(const c::NativeScalarFunction &other)const override{const auto *node=dynamic_cast<const Definition *>(&other);return node&&stored_kind()==node->stored_kind()&&stored_arguments()==node->stored_arguments()&&stored_result()==node->stored_result()&&stored_plain()==node->stored_plain()&&binding_detail::same_snapshot(stored_snapshot(),node->stored_snapshot());}
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind());}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
-        auto current=bind_template(connection,stored_kind(),stored_arguments());
-        if(plain_tree(*current,stored_kind(),stored_arguments())!=stored_plain()||!binding_detail::same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
-        auto restored=restore_native_expression(connection,stored_snapshot());
-        if(stored_plain()&&!plain_tree(*restored,stored_kind(),stored_arguments()))throw std::invalid_argument("Native Concat restored kernel differs from fixed builtin");
+        const auto factory = select_concat(stored_kind(), stored_arguments().size(), binding_detail::udf_facts(connection)).factory;
+        auto current = bind_template(connection, stored_kind(), stored_arguments(), factory);
+        const auto expected = factory();
+        if (plain_tree(*current, expected, stored_arguments()) != stored_plain() ||
+                !binding_detail::same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
+            throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
+        auto restored = restore_native_expression(connection, stored_snapshot());
+        if (stored_plain() && !plain_tree(*restored, expected, stored_arguments()))
+            throw std::invalid_argument("Native Concat restored kernel differs from fixed builtin");
         return restored;
     }
 private:
@@ -142,10 +163,11 @@ execution::PlanningBorrow<const c::Concat> bind_native_concat(d::Connection &con
         if(id!=d::LogicalTypeId::VARCHAR&&id!=d::LogicalTypeId::BLOB&&id!=d::LogicalTypeId::LIST&&id!=d::LogicalTypeId::ARRAY)throw std::invalid_argument("Concat requires prepared string, binary or array inputs");
         arguments.emplace_back(type,child->type_annotations());
     }
+    const auto factory = select_concat(kind, arguments.size(), binding_detail::udf_facts(connection)).factory;
     if(!arguments.empty()){
         // Ask the engine for its common argument domain; publish required casts
         // in LP rather than hiding coercion inside the frozen function template.
-        const auto target=resolve_type(connection,kind,arguments);
+        const auto target = resolve_type(connection, kind, arguments, factory);
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
         for(size_t i=0;i<children.size();++i)if(!arguments[i].native_type.EqualsIncludingCollation(target)){
             const auto &source=arguments[i].native_type;
@@ -161,7 +183,9 @@ execution::PlanningBorrow<const c::Concat> bind_native_concat(d::Connection &con
         }
         arguments.clear();for(const auto &child:children)arguments.emplace_back(child->data_type(),child->type_annotations());
     }
-    auto native=bind_template(connection,kind,arguments);auto value=c::NodeFactory<Definition>::make(access, kind,arguments,snapshot_native_expression(connection,*native),plain_tree(*native,kind,arguments));
+    auto native = bind_template(connection, kind, arguments, factory);
+    auto value = c::NodeFactory<Definition>::make(access, kind, arguments, snapshot_native_expression(connection, *native),
+        plain_tree(*native, factory(), arguments));
     return c::NodeFactory<c::Concat>::make(access, std::move(children),std::move(value));
 }
 d::unique_ptr<d::Expression> restore_native_concat(d::Connection &connection,const c::Concat &expression){const auto *value=definition(expression);if(!value)throw std::invalid_argument("Concat requires a valid native definition provider");return value->restore(connection);}

@@ -1,4 +1,5 @@
 #include "lemo/cli/metadata_execution.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
@@ -141,7 +142,7 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
             throw ClusterQueryError("0A000", "partition overwrite requires a supported partition specification");
         overwrite_values = MetadataPartitionValues{partition_source,
             bind_partition_values(*statement.overwrite_scope,
-                by_day ? LogicalType{LogicalTypeId::Date} : field->type, planning_runtime)};
+                by_day ? duckdb::LogicalType(duckdb::LogicalType::DATE) : decode_duckdb_type(field->type), planning_runtime)};
         normalize_overwrite_values(*overwrite_values);
     }
     std::optional<MetadataIntegerEquality> delete_equality;

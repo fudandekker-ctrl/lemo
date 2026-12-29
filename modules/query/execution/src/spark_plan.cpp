@@ -164,6 +164,14 @@ void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan, bool
     set_tag_value(inherited ? LOGICAL_PLAN_INHERITED_TAG : LOGICAL_PLAN_TAG, plan);
     for (const auto &child : children()) child->set_logical_link(plan, true);
 }
+bool SparkPlan::can_supply_output(const Attributes &required) const {
+    const auto actual = output();
+    if (actual.size() != required.size()) return false;
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (!actual[i] || !required[i] || !actual[i]->can_supply_type(*required[i])) return false;
+    }
+    return true;
+}
 c::PartitioningPtr SparkPlan::output_partitioning() const {
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<c::UnknownPartitioning>::make(access, 0);

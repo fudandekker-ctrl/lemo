@@ -37,6 +37,7 @@ public:
     std::string sql() const override { return stored_value().ToSQLString(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
+    static execution::PlanningBorrow<const Literal> null_for(const Expression &);
     static execution::PlanningBorrow<const Literal> true_literal();
     static execution::PlanningBorrow<const Literal> false_literal();
 protected:

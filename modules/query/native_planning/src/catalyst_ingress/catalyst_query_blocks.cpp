@@ -102,7 +102,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             if(!input.additional_generators.empty()){
                 NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
                 set.generator.ordinality=false; // The raw input owns the one combined public ordinal.
-                child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&input.schema);
+                const auto schema = decode_duckdb_schema(input.schema);
+                child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&schema);
             }else child=input.lateral?lateral_ordinal_series(input,prefix,left_lateral_rhs):integer_series(input);
         } else if (input.query) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
@@ -235,7 +236,7 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     c::Expression::Children arguments;
     for(const auto &descriptor:{set.generator.start,set.generator.end,set.generator.step}) {
-        auto argument=scalar(descriptor,input);
+        auto argument = series_argument(descriptor, input);
         require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
             "Catalyst ingress ProjectSet arguments require their actual INTEGER/BIGINT domain");
         if(argument->data_type()!=d::LogicalType::BIGINT) {
@@ -257,13 +258,14 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::move(unrequired),false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{generated},seed);
     c::AttributePtr output=generated;
-    if(set.generator.type==LogicalType{LogicalTypeId::Integer}) {
+    const auto result_type = decode_duckdb_type(set.generator.type);
+    if (result_type == d::LogicalType::INTEGER) {
         const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,generated,d::LogicalType::INTEGER));
         const auto alias=c::NodeFactory<c::Alias>::make(access,converted,"__native_series_integer");
         c::Project::ProjectList outputs(input.begin(),input.end());outputs.push_back(alias);
         consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);output=alias->to_attribute();
-    } else require(set.generator.type==LogicalType{LogicalTypeId::BigInt},"Catalyst ingress ProjectSet result domain");
+    } else require(result_type == d::LogicalType::BIGINT,"Catalyst ingress ProjectSet result domain");
     series_slots_.push_back(output);
     return result;
 }
@@ -279,7 +281,7 @@ c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &s
 }
 
 c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet &set,const c::LogicalPlan::Attributes &input,
-        bool expose_ordinal,const LogicalSchema *schema) {
+        bool expose_ordinal,const DuckDBSchema *schema) {
     auto access=execution::CurrentAccess::get();
     require(set.size()>1 && set.size()<=32 && (!schema || schema->size()==set.size()+size_t(expose_ordinal)),"Catalyst parallel integer input dimensions");
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
@@ -289,7 +291,7 @@ c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet
         const auto &description=set.at(slot);require(!description.ordinality,"target SRF cannot expose ordinality");
         c::Expression::Children arguments;
         for(const auto &descriptor:{description.start,description.end,description.step}) {
-            auto argument=scalar(descriptor,input);
+            auto argument = series_argument(descriptor, input);
             require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),"parallel ProjectSet arguments require actual INTEGER/BIGINT");
             if(argument->data_type()!=d::LogicalType::BIGINT)argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
             argument=argument->transform_down([&](const c::Expression::Ptr &value)->std::optional<c::Expression::Ptr>{
@@ -323,7 +325,13 @@ c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet
     // FullOuter owns NULL padding. Public INTEGER conversions occur afterwards.
     c::Project::ProjectList outputs;
     for(size_t slot=0;slot<values.size();++slot){c::Expression::Ptr value=values[slot];
-        if(set.at(slot).type==LogicalType{LogicalTypeId::Integer})value=CatalystExpressionCompiler(connection_,c::AttributeSeq(zipped->output())).bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));
+        const auto target = decode_duckdb_type(set.at(slot).type);
+        require((target == d::LogicalType::INTEGER || target == d::LogicalType::BIGINT) &&
+                (!schema || target.EqualsIncludingCollation(schema->at(slot).type)),
+            "Catalyst parallel series result domain");
+        if (target == d::LogicalType::INTEGER)
+            value = CatalystExpressionCompiler(connection_, c::AttributeSeq(zipped->output())).bind_cast(
+                c::NodeFactory<c::Cast>::make(access, value, target));
         const auto alias=c::NodeFactory<c::Alias>::make(access,value,schema?schema->at(slot).name:"__native_parallel_result_"+std::to_string(slot));outputs.push_back(alias);consume_entries(3);
     }
     if(expose_ordinal){outputs.push_back(c::NodeFactory<c::Alias>::make(access,ordinal,schema?schema->back().name:"__native_parallel_ordinal"));consume_entries(1);}
@@ -410,6 +418,14 @@ c::LogicalPlan::Ptr Builder::check_block_output(const NativeQueryBlock &block,co
     return plan;
 }
 
+// The adapter checks provenance and declares the result. Set inputs
+// carry the same declaration, but only the final projection casts it.
+static bool wide_integer_export(const c::AttributePtr &attribute, const d::LogicalType &target) {
+    const auto &type = attribute->data_type();
+    return type == d::LogicalType::HUGEINT && !type.HasAlias() && !type.HasExtensionInfo() &&
+        !attribute->type_annotations() && target == d::LogicalType::DECIMAL(38, 0);
+}
+
 c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan) {
     auto access=execution::CurrentAccess::get();
     const auto output=plan->output();
@@ -418,11 +434,9 @@ c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c
     for(size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
         const auto target=decode_duckdb_type(block.output_schema[i].type);
-        if (value->data_type()==d::LogicalType::HUGEINT && target==d::LogicalType::DECIMAL(38,0)) {
-            // Existing PG export bridge, after the complete native query.
-            // Internal blocks and consumers must never acquire this cast.
-            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,value,target));
+        if (wide_integer_export(output[i], target)) {
+            value = align_scalar_result(value, c::AnnotatedType(target),
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(output)));
             changed=true;
         }
         require(value->data_type().EqualsIncludingCollation(target),
@@ -530,13 +544,10 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
         require(left_schema.size()==width && right_schema.size()==width,"Catalyst ingress set declared branch width");
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
         for(size_t i=0;i<width;++i) {
-            const auto bridged=[&](const c::AttributePtr &attribute,const LogicalField &declared) {
-                return attribute->data_type()==d::LogicalType::HUGEINT &&
-                    decode_duckdb_type(declared.type)==d::LogicalType::DECIMAL(38,0);
-            };
-            const bool left_bridge=bridged(left_output[i],left_schema[i]),right_bridge=bridged(right_output[i],right_schema[i]);
-            require((left_output[i]->data_type()!=d::LogicalType::HUGEINT || left_bridge) &&
-                (right_output[i]->data_type()!=d::LogicalType::HUGEINT || right_bridge),
+            require((left_output[i]->data_type() != d::LogicalType::HUGEINT ||
+                        wide_integer_export(left_output[i], decode_duckdb_type(left_schema[i].type))) &&
+                    (right_output[i]->data_type() != d::LogicalType::HUGEINT ||
+                        wide_integer_export(right_output[i], decode_duckdb_type(right_schema[i].type))),
                 "native set branch has an invalid public return bridge");
             const auto target=compiler.find_set_operation_type({
                 c::AnnotatedType(left_output[i]->data_type(),left_output[i]->type_annotations()),
@@ -810,7 +821,7 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
             require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
             const auto &descriptor=key.expression;
             const auto expression=scalar(descriptor,input);
-            const bool arithmetic=offset_descriptor(descriptor) && bool(access.cast<const c::BinaryArithmetic>(expression));
+            const bool arithmetic = c::is_bound_bigint_column_offset(*expression);
             c::Expression::Ptr ordering;
             // PG expands a sort target/alias back to its bound expression.
             // Match its actual definition, never its label or ordinal. As in
@@ -847,7 +858,11 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
                         const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):c::AttributePtr{};
                         if(reference && reference->semantic_equals(*value->left())) { selected=output[i];break; }
                     }
-                    ordering=selected?column_offset(descriptor,input,selected):expression;
+                    // Rebase only the attribute. The literal and native definition
+                    // already belong to the bound key, including its original probes.
+                    ordering = selected ? value->with_new_children({selected, value->right()}) : expression;
+                    require(c::is_bound_bigint_column_offset(*ordering),
+                        "Catalyst ingress ORDER BY changed its bound column offset");
                     missing|=!selected;
                 } else { ordering=expression;missing=true; }
             }

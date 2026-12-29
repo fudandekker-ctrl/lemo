@@ -790,7 +790,13 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         if(stage.native_fragment && stage.native_fragment->range_input) {
             const auto count=stage.native_fragment->range_input->partitions;
-            const bool supported_exchanges = std::all_of(stage.exchanges.begin(), stage.exchanges.end(),
+            // A broadcast build publishes one complete output per Range
+            // partition. Broadcast readers must cover all producers below.
+            // It cannot share this output with a partitioned exchange.
+            const bool broadcast = stage.exchanges.size() == 1 &&
+                stage.exchanges.front().kind == ExchangeKind::Broadcast &&
+                stage.exchanges.front().port == 0;
+            const bool supported_exchanges = broadcast || std::all_of(stage.exchanges.begin(), stage.exchanges.end(),
                 [](const auto &exchange) {
                     return exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Hash;
                 });
@@ -802,7 +808,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     << " [stage=" << stage.evidence.original.id << ", node=" << stage.id
                     << ", format=" << stage.native_fragment->format_version << ", partitions=" << count
                     << ", tasks=" << stage.tasks.size() << ", variants=" << stage.native_variants.size()
-                    << ", exchanges=" << stage.exchanges.size() << ", table_output=" << bool(stage.table_output)
+                    << ", exchanges=" << stage.exchanges.size();
+                for (const auto &exchange : stage.exchanges)
+                    detail << ", exchange_kind=" << static_cast<int>(exchange.kind);
+                detail << ", table_output=" << bool(stage.table_output)
                     << ", region=" << stage.definition.region << ", partition_slice=" << stage.definition.partition_domain_slice
                     << ", selected_domain=" << selected_domains.count(stage.id) << ']';
                 require(false, detail.str().c_str());

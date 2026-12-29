@@ -171,6 +171,27 @@ TEST(CatalystUnionProjection, RewriteContracts) {
     });
 }
 
+TEST(CatalystUnionProjection, PushOnlyWhenReferencedColumnsKeepTheirBoundTypes) {
+    lemo::test::physical::owner_run([] {
+        const auto small = planning_node<c::AttributeReference>("price", d::LogicalType::DECIMAL(9, 2));
+        const auto wide = planning_node<c::AttributeReference>("cost", d::LogicalType::DECIMAL(18, 2));
+        const auto key = planning_node<c::AttributeReference>("id", d::LogicalType::INTEGER, false);
+        const auto other = planning_node<c::AttributeReference>("key", d::LogicalType::INTEGER, true);
+        const auto input = planning_node<c::Union>(planning_node<Source>(Attrs{small, key}),
+            planning_node<Source>(Attrs{wide, other}));
+        const auto output = input->output();
+        ASSERT_EQ(output[0]->data_type(), wide->data_type());
+        const auto rule = planning_node<c::PushProjectionThroughUnion>();
+        const auto unsafe = planning_node<c::Project>(c::Project::ProjectList{output[0]}, input);
+        EXPECT_EQ(rule->apply(unsafe), unsafe);
+        const auto safe = planning_node<c::Project>(c::Project::ProjectList{output[1]}, input);
+        const auto pushed = planning_cast<const c::Union>(rule->apply(safe));
+        ASSERT_TRUE(pushed);
+        EXPECT_TRUE(pushed->output()[0]->nullable());
+        EXPECT_EQ(pushed->children()[1]->output()[0]->expr_id(), other->expr_id());
+    });
+}
+
 TEST(CatalystUnionProjection, NativeExecution) {
     lemo::test::physical::owner_run([] {
         native_execution();

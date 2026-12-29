@@ -65,6 +65,10 @@ std::string Literal::code_arguments() const { return quote_json(stored_value().T
 AnyTreeNode::JsonFields Literal::json_fields() const {
     return {{"value", stored_value().IsNull() ? "null" : quote_json(stored_value().ToString())}, {"dataType", quote_json(stored_value().type().ToString())}};
 }
+execution::PlanningBorrow<const Literal> Literal::null_for(const Expression &expression) {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<Literal>::make(access, duckdb::Value(expression.data_type()), expression.type_annotations());
+}
 execution::PlanningBorrow<const Literal> Literal::true_literal() {
     auto access = execution::CurrentAccess::get();
     return access.host_service<Literal>("lemo.catalyst.Literal.true", [](PlanningOwnerAccess &owner) {

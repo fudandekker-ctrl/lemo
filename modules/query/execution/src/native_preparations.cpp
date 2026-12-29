@@ -596,11 +596,11 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                             const auto output = scan->output();
                             if (subquery && key && !subquery->max_num_rows() && subquery->output().size()==1 &&
                                     (key->data_type()==duckdb::LogicalType::INTEGER || key->data_type()==duckdb::LogicalType::BIGINT) &&
-                                    subquery->output().front()->data_type()==key->data_type() &&
+                                    subquery->output().front()->same_annotated_type(*key) &&
                                     std::any_of(output.begin(),output.end(),[&](const auto &column) {
                                         return column->expr_id() == key->expr_id() &&
                                             column->name() == key->name() &&
-                                            column->data_type() == key->data_type();
+                                            column->can_supply_type(*key);
                                     })) {
                                 visit(key);
                                 if (const auto child = access.cast<const adaptive::AdaptiveSparkPlanExec>(subquery->child())) {

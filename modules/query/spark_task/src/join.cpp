@@ -162,8 +162,7 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
     // reference silently become an arbitrary cross-input native predicate.
     for (size_t i = 0; i < left_keys.size(); ++i) {
         const auto &l = left_keys[i], &r = right_keys[i];
-        require(l->resolved() && r->resolved() && l->data_type().EqualsIncludingCollation(r->data_type()) &&
-            c::same_type_annotations(l->type_annotations(), r->type_annotations()), "Native join keys require matching resolved native types; rebind or coerce the logical plan");
+        require(l->resolved() && r->resolved() && l->same_annotated_type(*r), "Native join keys require matching resolved native types; rebind or coerce the logical plan");
         require(l->references().subset_of(join.left()->output_set()) && r->references().subset_of(join.right()->output_set()),
             "Native join key references escape their planned input side");
         auto access = c::CurrentAccess::get();

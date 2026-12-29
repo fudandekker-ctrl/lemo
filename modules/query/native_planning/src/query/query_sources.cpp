@@ -116,7 +116,7 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         const auto position = layout ? layout->logical_to_physical[index] : index;
         const auto type = decode_duckdb_type(field.type);
         const auto bound = [&](int64_t value) {
-            return field.type.kind == LogicalTypeId::Date ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
+            return type == d::LogicalType::DATE ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
                 d::Value::BIGINT(value).DefaultCastAs(type);
         };
         ranges.emplace(static_cast<uint32_t>(position), std::make_pair(bound(*column.minimum), bound(*column.maximum)));

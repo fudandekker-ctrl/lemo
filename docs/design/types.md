@@ -34,15 +34,17 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 后端计算计划使用 `duckdb::LogicalType`，在引擎接口中也称为 `ComputeType`。其复制不携带 Connection、Binder 或运行状态。DuckDB 的 `PhysicalType` 描述内存载荷，由引擎内部及原生向量适配使用。例如 `BIGINT`、`TIME` 和 `TIMESTAMP` 都可使用 `INT64`，但单位、合法运算和文件类型仍由完整描述决定。
 
+PG 与 Catalog 保留 `lemo::LogicalType` 作为声明和兼容编码。接入时核对字段身份、名称、可空性和声明，后续计算、投影、运行时分区过滤及写入分区键使用 DuckDB 原生类型。分析阶段读取尚无精度的 PG NUMERIC 声明时，`declared_type` 以 DuckDB 的 UNKNOWN 表示缺少定型信息，不能把它传给执行槽、字面量或显式 CAST。绑定后的属性、函数签名和恢复检查始终使用实际计算类型。EP 核对扫描列时将 Catalog 声明解码后与实际属性比较，保留排序规则。
+
 Catalog 的[表描述与固定读取](metadata.md#catalog-column-types)已分别使用 `LogicalType` 和 `StorageType`。两者使用独立枚举，覆盖下表 19 种标量，在协议边界校验参数并拒绝内部嵌套类型。表定义只使用逻辑字段，存储字段用于解释具体版本。两者都不持有方言类型。
 
 [元数据写请求和视图](metadata.md#catalog-column-types)、[来源与写入目标](../../modules/query/plan/include/lemo/plan/source_binding.hpp)、[语句结果](../../modules/query/plan/include/lemo/plan/statement.hpp)和[公开结果描述](../../modules/query/api/protocol/include/lemo/protocol/result_batch.hpp)都使用 `LogicalSchema`。PG 的预备语句与 Spark SQL 的描述、结果检查使用相同的字段身份、类型参数和可空性规则。[分析结果](../../modules/query/plan/include/lemo/plan/native_analysis.hpp)将引擎类型名与可选的 `LogicalType` 分开，只有引擎表示的中间值可以没有公共类型。公开结果只允许既有的可空性放宽。
 
 [逻辑类型与存储类型](../../modules/foundation/common/include/lemo/common/table_types.hpp)有各自的枚举和字段类，不能隐式互换。建表和加列请求、`TableDefinition.schema`、`NativeQueryInput.schema`、`NativeQueryBlock.output_schema`、表达式声明和统计信息使用逻辑类型。文件的 `parquet_read_schema`、Task 输入与输出、广播与缓存布局使用 `StorageSchema`。`TableOutput` 同时保留目标表的逻辑定义与固定版本的写入布局，逐字段核对身份、可空性和允许的映射。
 
-默认标量映射由 `scalar_type_mappings` 显式列出逻辑类型与存储类型的配对。两个方向各按自己的枚举键查找，保留精度和小数位数。编译期检查重复键和保留编号，运行时拒绝未登记的类型、非法参数和带子字段的表标量。DuckDB 反向编码只遍历登记的逻辑类型，逐个核对完整计算类型。编号上限只限制解析范围，编号连续或两侧编号相同都不是映射条件。
+默认标量映射由 `scalar_type_mappings` 显式列出逻辑类型与存储类型的配对。[引擎适配](../../modules/engine/duckdb/src/types.cpp)为每一对关联唯一的 DuckDB 类型标识，编译时检查重复和遗漏。公共声明和存储描述分别直接与原生类型转换，Shuffle 无需先构造公共逻辑字段。反向映射检查完整类型、别名、扩展信息、DECIMAL 参数和排序规则，仅凭类型编号或物理宽度相同无法确认兼容。
 
-[校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。标量按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时要按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[旧协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
+[校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。存储树在解码前检查深度、节点数、字段名及每个标量的参数，不依赖 SQL 类型字符串。PG 和 Catalog 的标量声明按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[传输协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
 
 公共标量使用稳定的 `kind/precision/scale` 编码，非 Decimal 类型的两个参数必须为 0。内部 Task 存储还可递归描述 `InternalStruct` 的具名字段和 `InternalList` 的单个无名子类型，两者均未作为公共 SQL 类型开放。`LogicalField` 与 `StorageField` 分别保存字段 ID、名称和 nullable。字段的 nullable 表示是否允许 NULL，表达式的 nullable 表示结果是否可能为 NULL，实际值是否为 NULL 由有效位或协议标记表达。
 
@@ -78,9 +80,9 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 
 查询和任务解码负责结构、版本、类型参数、字段引用及声明一致性；固定 DuckDB Binder 检查具体函数与参数的计算签名，片段重建再次核对固定输入及输出类型。非法声明必须在候选发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。元数据分析上下文不得读取业务行或自动加载外部扩展；绑定上下文不跨其所有者生命周期保存。
 
-显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换。不含本层排序、DISTINCT 或分层求值的直接公开有符号整数 SUM（普通及窗口）在 Describe 和执行共用的原生查询绑定入口建立该边界；内部表达式继续按原生类型求值。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
+PG 输出声明与计算类型分开。DuckDB Binder 决定聚合、窗口和普通表达式的实际类型。直接投影、带排序或 DISTINCT 的整数 SUM 都保留 HUGEINT，分析时不为 PG 套用私有转换函数。用户显式 CAST 按原位置绑定。SIGN 通过相邻的 SMALLINT 转换公开 TINYINT，FLOOR、CEIL 和 TRUNC 复用通用数值结果校验。文本长度、位置和时间字段的公开约定见[绑定参考](../reference/planning-kernel.md)。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
 
-PG adapter 按派生查询的实际输出位置识别整数 SUM 的公开结果。内层列依旧保留原生 HUGEINT，顶层 PG 结果投影使用现有受检 NUMERIC(38,0) 转换。Describe 和 Portal 共用 PG 结果 typmod 映射，包括 DECIMAL 的已声明精度及 UBIGINT 的 NUMERIC(20,0)。
+PG adapter 根据 DuckDB 观察到的计算类型装配表达式。整数 SUM 的公开转换还要核对 PG 已绑定的有符号整数重载。每个查询块按输出位置记录符合条件的 HUGEINT，派生列和标量子查询按词法层级找到所属查询块，再引用对应的输出位置，集合操作要求每个分支的对应列都符合条件。仅有 HUGEINT 类型不能取得公开转换资格。内层声明不提前转换，即使组合表达式的值超过 38 位，外层仍能以原生 HUGEINT 计算。PG 的 NUMERIC(38,0) 输出标记只提供声明。LP 在根查询完成后为这类结果添加受检转换，集合分支仅核对声明，不能提前缩窄。Describe 和 Portal 共用 PG 结果 typmod 映射，包括 DECIMAL 的已声明精度及 UBIGINT 的 NUMERIC(20,0)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 
@@ -239,8 +241,8 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 | 标识/分类/状态 | 已知依据与反证 | 剩余范围、最小下一步与完成条件 |
 |---|---|---|
-| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | [公共类型对照表](../development/capabilities.md#public-scalar-types)已列出 19 种标量的方言名称和受管存储映射，[操作范围](../development/capabilities.md#type-operations)区分已有用例和运行证据 | 继续逐类型核实非空极值文件往返、参数与结果、CAST 源和目标组合、比较与 Hash 分发的一致性、Join、分组、排序和聚合。共用核实归基础能力，Spark 类型及 Parquet 合同关联 TYPE-PUBLIC-EXTENSION，PG 专属合同关联 DIALECT-PG-TYPES。确认缺口另列任务，不先建立新注册框架 |
-| TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | 先核对既有常规Writer、原生COPY、原生存储及复用消费者和证据；对照原承诺判断宽整数、受限STRUCT及合格聚合状态的值/身份无损恢复、同合同路由、Range顺序和错配拒绝是否闭合；具体缺口另列关联修补或补证任务，只覆盖适用AQE、Attempt重试及受支持恢复，不扩大能力声明 |
+| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | [公共类型对照表](../development/capabilities.md#public-scalar-types)已列出 19 种标量的方言名称和受管存储映射，[操作范围](../development/capabilities.md#type-operations)区分已有用例和运行证据 | 19 种类型已有非空边界或代表值的 Parquet 往返验证。继续逐类型核实参数与结果、CAST 源和目标组合、比较与 Hash 分发的一致性、Join、分组、排序和聚合。共用核实归基础能力，Spark 类型及 Parquet 合同关联 TYPE-PUBLIC-EXTENSION，PG 专属合同关联 DIALECT-PG-TYPES。确认缺口另列任务，不先建立新注册框架 |
+| TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | [复合键回归](../../modules/query/native_planning/tests/batch_execution_test.cpp)对常规 Writer、原生 COPY 和原生存储逐桶核对 DuckDB Hash 和行内容，限于含 NULL 的 DECIMAL(38,9)、VARCHAR、UBIGINT 组合。复用消费者仍需核对。对照原承诺判断宽整数、受限STRUCT及合格聚合状态的值/身份无损恢复、同合同路由、Range顺序和错配拒绝是否闭合；具体缺口另列关联修补或补证任务，只覆盖适用AQE、Attempt重试及受支持恢复，不扩大能力声明 |
 | TYPE-PUBLIC-EXTENSION / 未实现目标 / 目标与原则明确、具体范围待核 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 原编号保留，按Spark方言目标核实类型映射、Parquet精度和类型身份，保留公共类型扩展选型及INTERVAL候选但不预定首包；具体缺口确认后形成独立实现范围，无损表示/公共Schema/前端边界/操作准入及版本由执行者调查，共用机制关联基础能力 |
 | DIALECT-PG-TYPES / 证据缺口 / 待核实 | 已有PG类型映射和兼容例外，不等于全部PG类型与计算语义兼容；本项未新增产品验证结论 | 归PG方言，核实类型、numeric精度、OID/typmod、参数/CAST、Describe/Portal和实际返回，区分既有DuckDB基准与PG例外，明确保留或迁移范围；保留原成果，确认缺口另列实现或补证任务 |
 
@@ -249,6 +251,10 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 ## 函数扩展的前置契约（目标，尚未实现）
 
 一般 SQL UDF 注册、原生 UDF 和 UDAF 尚未开放；已有受控 SQL 表达式内联的范围见[函数准入](../reference/sql-foundations.md#函数内联与尚未实现的扩展)。下面保留一般扩展的有效设计前提，不定义当前签名、不排定实现批次，也不授权新运行时或插件加载。当前拒绝范围由[能力矩阵](../development/capabilities.md)维护。
+
+新增计算类型和函数沿用 DuckDB 2.0.0 的 `ExtensionLoader` 接口。已有原生类型直接复用。确需增加类型时通过 `RegisterType` 注册，标量、聚合及窗口函数使用 `RegisterFunction`。转换由 `RegisterCastFunction` 注册，默认代价 -1 表示只允许显式转换。允许隐式转换时必须明确方向和代价。现有共同类型规则不足时使用 `RegisterCombineTypesRule`，由 DuckDB 统一处理类型合并。上游参照 `src/main/extension/extension_loader.cpp`、`extension/json/json_extension.cpp`、`extension/json/json_functions.cpp` 和 `test/sql/json/test_json_cast.test`。
+
+注册归单机引擎初始化，master 分析与规划、worker 执行和恢复使用同一份受控实现。必须在冻结绑定环境前完成注册，并能识别和拒绝版本或实现不一致。现有表达式快照不能单独证明未来扩展的实现身份。接入新的公共类型还须分别完成 PG、Catalog、Shuffle 及存储边界的表示验证。这里规定后续接入方式，当前未开放外部扩展加载或任意 UDF 注册。
 
 | 路径 | 开放之前需要闭合的条件 |
 |---|---|

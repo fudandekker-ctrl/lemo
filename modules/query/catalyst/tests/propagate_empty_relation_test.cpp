@@ -99,6 +99,32 @@ void union_cases(const lemo::NativePlanningConnection &connection) {
     auto mixed = make<Union>(ae, streaming);
     expect_empty(rule->apply(mixed), mixed->output(), true);
 }
+void nested_empty_outputs(const lemo::NativePlanningConnection &connection, lemo::CatalystExpressionCompiler &compiler) {
+    const auto type = d::LogicalType::LIST(d::LogicalType::INTEGER);
+    const auto facts = TypeAnnotations::collection(type, false);
+    const auto metadata = MetadataBuilder().put("source", int64_t(7)).build();
+    const auto field = make<AttributeReference>("items", type, false, metadata, ExprId::new_expr_id(),
+        std::vector<std::string>{"right_side"}, facts);
+    const auto empty = make<LocalRelation>(LogicalPlan::Attributes{field});
+    const auto rule = make<PropagateEmptyRelation>(cast_factory(connection));
+    const auto join = make<Join>(make<OneRowRelation>(), empty, make<LeftOuter>());
+    const auto result = as<const Project>(rule->apply(join));
+    check(result && result->resolved() && result->output().size() == 1 &&
+        result->output()[0]->fast_equals(*field->with_nullability(true)),
+        "outer NULL preserves nested element annotations, qualifier, metadata and ExprId");
+    const auto alias = as<const Alias>(result->project_list()[0]);
+    check(alias && compiler.evaluate_constant(alias->child()).IsNull(),
+        "typed missing side remains a native NULL");
+
+    const auto live = make<Project>(Project::ProjectList{
+        make<Alias>(make<Literal>(d::Value(type), facts), "items")}, make<OneRowRelation>());
+    const auto relaxed = make<LocalRelation>(LogicalPlan::Attributes{
+        make<AttributeReference>("items", type)});
+    const auto combined = make<Union>(live, relaxed);
+    check(!same_type_annotations(combined->output()[0]->type_annotations(), facts),
+        "empty branch contributes nested nullability despite an unchanged first ExprId");
+    check(rule->apply(combined) == combined, "removing an empty child cannot narrow the merged element contract");
+}
 void join_cases(const lemo::NativePlanningConnection &connection, lemo::CatalystExpressionCompiler &compiler) {
     auto a = make<AttributeReference>("a", d::LogicalType::INTEGER, false);
     auto b = make<AttributeReference>("b", d::LogicalType::INTEGER, false);
@@ -251,7 +277,10 @@ int main() {
         host.invoke([&](PlanningOwnerAccess &){
             auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
             lemo::CatalystExpressionCompiler compiler(*connection.get(),AttributeSeq({}));
-            union_cases(connection);join_cases(connection,compiler);unary_and_root(connection);
+            union_cases(connection);
+            nested_empty_outputs(connection, compiler);
+            join_cases(connection,compiler);
+            unary_and_root(connection);
         });
         retained_cast_executor(host,db);
         std::cout << "Empty relation propagation contracts passed\n"; return 0;

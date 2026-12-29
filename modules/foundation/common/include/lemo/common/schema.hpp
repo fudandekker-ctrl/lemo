@@ -10,6 +10,7 @@ std::string type_sql(const StorageType &type);
 std::string type_sql(const LogicalType &type);
 LogicalType widened_integer_type(LogicalType type);
 void validate_schema(const LogicalSchema &schema);
+void validate_storage_type(const StorageType &type);
 void validate_storage_schema(const StorageSchema &schema);
 void validate_table_storage_schema(const StorageSchema &schema);
 const LogicalField &find_column(const LogicalSchema &schema, const std::string &name);

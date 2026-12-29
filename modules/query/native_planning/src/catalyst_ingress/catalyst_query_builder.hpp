@@ -1,6 +1,8 @@
 #pragma once
 
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -11,6 +13,8 @@
 #include <set>
 #include <stdexcept>
 
+namespace lemo { class CatalystExpressionCompiler; }
+namespace lemo::binding_detail { enum class NumericOp; enum class AdaptedOp; }
 namespace lemo::catalyst { enum class NativeFrameDirection; }
 
 namespace lemo::catalyst_ingress_detail {
@@ -30,6 +34,11 @@ inline std::optional<int64_t> frozen_integer_value(const Expression &expression)
     if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
     else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
         value=frozen_integer_value(expression->children[0]);
+    else if (expression->kind == ExpressionKind::Subtract && expression->children.size() == 1) {
+        const auto operand = frozen_integer_value(expression->children[0]);
+        if (!operand || *operand == INT64_MIN) return {};
+        value = -*operand;
+    }
     else if ((expression->kind==ExpressionKind::Add || expression->kind==ExpressionKind::Subtract) &&
             expression->children.size()==2) {
         const auto left=frozen_integer_value(expression->children[0]);
@@ -42,10 +51,10 @@ inline std::optional<int64_t> frozen_integer_value(const Expression &expression)
         value=result;
     }
     if (!value) return {};
-    switch (expression->type.kind) {
-    case LogicalTypeId::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
-    case LogicalTypeId::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
-    case LogicalTypeId::BigInt: break;
+    switch (native_query_detail::declared_type(expression->type).id()) {
+    case d::LogicalTypeId::SMALLINT: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
+    case d::LogicalTypeId::INTEGER: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
+    case d::LogicalTypeId::BIGINT: break;
     default: return {};
     }
     return value;
@@ -60,7 +69,8 @@ inline bool frozen_null_literal(const Expression &expression) {
 inline bool frozen_null_count(const Expression &expression) {
     if (frozen_null_literal(expression)) return true;
     if (!expression) return false;
-    if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+    if ((expression->kind == ExpressionKind::Cast || expression->kind == ExpressionKind::Subtract) &&
+        expression->children.size() == 1)
         return frozen_null_count(expression->children[0]);
     if ((expression->kind!=ExpressionKind::Add && expression->kind!=ExpressionKind::Subtract) ||
         expression->children.size()!=2) return false;
@@ -82,9 +92,13 @@ public:
     c::LogicalPlan::Ptr build(const NativeQuery &query);
 private:
     void consume_entries(size_t count);
+    NativeQueryDialect dialect() const {
+        return query_ ? query_->dialect : NativeQueryDialect::Unspecified;
+    }
     c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
     c::LogicalPlan::Ptr materialized_input(const NativeQuery &,uint32_t);
     c::LogicalPlan::Ptr wrap_ctes(c::LogicalPlan::Ptr);
+    c::AnnotatedType quantified_left_type(const c::Expression::Ptr &);
     c::Expression::Ptr quantified_extremum(const Expression &,bool,c::LogicalPlan::Ptr,
         const c::LogicalPlan::Attributes &);
     c::LogicalPlan::Ptr values(const NativeQueryInput &input);
@@ -95,7 +109,7 @@ private:
     c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr expression_slice(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr parallel_project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
-    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const LogicalSchema * = nullptr);
+    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const DuckDBSchema * = nullptr);
     c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
@@ -104,22 +118,31 @@ private:
     c::LogicalPlan::Ptr recursive_set(const NativeQuery &,const NativeQueryBlock &);
     c::LogicalPlan::Ptr recursive_input(const NativeQueryInput &);
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
-    bool offset_descriptor(const Expression &value) const;
-    c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
-            c::AttributePtr replacement={});
     c::LogicalPlan::Ptr selection_terminal(const NativeQueryBlock &,execution::PlanningBorrow<const c::Project>);
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project);
     c::Expression::Ptr range_window_boundary(NativeWindowBoundary, const Expression &,
         const std::optional<CalendarOffset> &, c::NativeFrameDirection &);
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
-    void coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+    void coerce_comparison_inputs(const BoundExpression &call, c::Expression::Ptr &left, c::Expression::Ptr &right,
             d::ExpressionType operation, const c::LogicalPlan::Attributes &visible);
     bool same_group_descriptor(const Expression &left,const Expression &right);
-    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr series_argument(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
+        const d::LogicalType *cast_target = nullptr);
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_common_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr bind_adapted_scalar(binding_detail::AdaptedOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr bind_numeric_scalar(binding_detail::NumericOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Children align_conditional_results(const BoundExpression &call, const c::Expression &owner,
+        c::Expression::Children values, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr align_scalar_result(c::Expression::Ptr child, const c::AnnotatedType &target,
+        const CatalystExpressionCompiler &compiler);
+    c::Expression::Ptr implicit_integer(c::Expression::Ptr child, const c::LogicalPlan::Attributes &visible,
+        const char *message);
     c::Expression::Children align_scalar_results(c::Expression::Children children, const c::AnnotatedType &target,
         const c::LogicalPlan::Attributes &visible);
     struct OuterScope { Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };
@@ -152,6 +175,7 @@ private:
     // expansion. These are real Project fields, never cached values or names.
     std::vector<std::pair<Expression,c::AttributePtr>> materialized_terminal_keys_;
     c::LogicalPlan::Attributes series_slots_;
+    bool binding_series_argument_ = false;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> aggregate_window_slots_;
 };

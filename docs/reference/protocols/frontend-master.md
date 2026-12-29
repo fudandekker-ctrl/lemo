@@ -37,7 +37,7 @@ ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可�
 
 ### 原生 Query 值信封
 
-PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第二份分析状态。分析 handle 不向执行字段读取器暴露字段，也不能通过缓存执行签名校验；实际查询版本与分析协议版本的准入规则保持不变。
+PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第二份分析状态。分析 handle 不向执行字段读取器暴露字段，也不能通过缓存执行签名校验；查询编码与[分析请求](#共享原生类型分析)分别校验版本。
 
 PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无人读取的顶层 aliases 数组。frontend 与 master 须使用匹配构建；结果签名统一从根查询块读取，不再维护顶层 Schema 镜像。
 
@@ -191,7 +191,6 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 
 C ABI 的 `LemoPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
 `LemoPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
-`LEMO_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
 Portal 重绑检查 DISTINCT ON 键数量、类型与表达式结构；VALUES 保持 input kind、行数、
@@ -249,7 +248,6 @@ PG 导出 scalar/EXISTS/ANY/ALL，IN/NOT IN 沿 PG 已绑定的量化形式和�
 元数据请求必须从完整词法 root 构造 Binder 输入，只观察本次要定型的 scope；
 相关 RHS 不能脱离 owner 单独绑定。唯一 block/input alias 保留多层捕获和同名遮蔽，
 派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE仍不由此开放；受限目标SRF见Query22合同。
-共享分析仍使用 `LEMO_NATIVE_ANALYSIS 1`，现接受 Query18..21，对应 Composition10..13。
 purpose、输出类型和运行载荷隔离合同不变，不在 Describe 阶段执行查询。
 
 master 构造 DuckDB SubqueryExpression，由原生 Binder/去关联生成关系图。
@@ -277,12 +275,12 @@ C ABI 尾部新增布尔 `native_binder_values`；完整 scoped DAG 只要含任
 ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/typmod/coercion，
 再由生产计划核对声明 Schema，不使用另一套 common-type 推导。
 
-相关类型请求保留完整词法 root，只观察目标 VALUES 列：分析模板在 WHERE 放置
+普通 VALUES 用独立的单输入分析请求直接取得列类型。含 SubLink 或外引用时保留完整词法 root，
+通过列探针取得目标 VALUES 列类型。分析模板在 WHERE 放置
 `IS NULL(observer(column)) OR IS NOT NULL(observer(column))` 的恒真类型 probe，
 不添加结果列或改变输出宽度。该 probe 仅存在于 metadata 请求，不执行数据，也不把标量多行错误
 改成成功；缺失或无公开适配的观察结果明确拒绝。按观察的固定类型装配 PG coercion 后，
 生产 Query21 仍交同一 builder/严格结果验收。
-`LEMO_NATIVE_ANALYSIS 1` 现接受 Query18..23（Composition10..15），返回格式不变。
 
 Task22 的特殊子查询闭合域和既有实际图能力门槛不变，不新增 Task 版本；
 Scalar 多行错误、空 RHS 和表达式实际求值仍由固定内核负责。
@@ -290,21 +288,47 @@ VALUES cell SubLinks 沿上述定型交接；复杂量化 owner 的 Parsed Query
 [SubLinks 合同](#原生-sublinks-与词法作用域)，不通过 ROW/相关多列标量子查询包装替代。
 实现和所选验证见[迁移记录](../../work-items/native-planning-completion.md#values-单元格-sublinks-组合)。
 
-### 共享原生类型分析 v1
+### 共享原生类型分析
 
 ```text
-LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "LEMO_NATIVE_ANALYSIS 1 ..."
+LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "LEMO_NATIVE_ANALYSIS 2 ..."
 ```
 
 这是 metadata-only Binder 请求，与 `explain_plan` 的分布规划及普通 Submit/Execute 分开。
 principal 必填且最多 256 字节，独立分析信封最多 512 KiB；没有 Query ID、分区数或执行配置。
 master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来源授权和固定来源校验，
 调用 `analyze_native_query`；不调用普通 PlanResolver、SQL compiler 或 write resolver。
-该链路经 DuckDB `Planner::CreatePlan` 获取绑定类型，不执行 logical-plan 优化或创建 Stage/Task，
+符合条件的 PG 纯投影通过[局部标量绑定](../planning-kernel.md#自有-lp-的局部语义绑定基础)获取类型，其余请求沿用 DuckDB `Planner::CreatePlan`。两条路径均不执行 logical-plan 优化或创建 Stage/Task，
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
-请求外层为 `LEMO_NATIVE_ANALYSIS 1 "LEMO_NATIVE_COMPOSITION ..."`，
-内存模板标记 `native_analysis_only=true`，接受 Native Query18..23（Composition10..15）。Composition10 在每个 input 后
+请求只接受 `LEMO_NATIVE_ANALYSIS 2`。发送端与 master 须同步升级，未知版本直接拒绝。响应独立使用 `LEMO_NATIVE_ANALYSIS_RESULT 1`。
+
+```text
+LEMO_NATIVE_ANALYSIS 2 "<LEMO_NATIVE_COMPOSITION ...>"
+projections <count>
+projection <field_id> "<name>"
+node <kind> <has_type> [<type> <precision> <scale>] "<name>" <integer> <relation_id> <column_id> <child_count>
+```
+
+每个 projection 后按先序写一棵表达式树。内层模板标记 `native_analysis_only=true`，沿用[查询编码](bound-plan.md#查询编码)的结构及来源校验。
+
+- `count=0` 时，完整查询块携带全部投影和输出 Schema，包括合法的零列查询。Spark SQL CLI 的 Describe 共用该编码器，使用完整模板，须与 PG 和 master 同步升级。
+- `count>0` 仅用于 PG 单块纯投影。模板只提供无来源或单一固定基础表的作用域，块内投影与输出 Schema 必须为空。外层字段 ID 和名称分别唯一，列引用核对关系、字段 ID、名称和具体类型。最多 10000 个投影，树深最多 64 层，每节点最多 10000 个子节点，整批最多 100000 个节点。
+- 外层纯投影中的列、带类型字面量、类型明确的 NULL 和显式 CAST 必须携带具体类型。运算、函数、分析数值原文包装及观察器必须省略类型。单参数减号直接表示取负。观察 ID 保存在 integer 字段，沿用下述结构身份约束。投影范围见[局部标量绑定](../planning-kernel.md#自有-lp-的局部语义绑定基础)。
+
+PG 完整分析模板在现有查询块内传递计算节点、聚合和窗口的 PG 类型族。该信息用于核对列、作用域和公开边界，实际计算签名由 DuckDB Binder 确定。类型位置的编码如下。
+
+| 位置 | 编码 |
+|---|---|
+| 计算、观察器、聚合、窗口及子查询结果引用 | 非 NUMERIC 使用 `infer <kind>`。NUMERIC 使用 `infer 1 none` 或带有 PG typmod 的 `infer 1 <precision> <scale>` |
+| 没有 typmod 的 NUMERIC 输出、派生字段、待推导 VALUES 列和这些列的引用 | `infer 1 none`，引用仍须与对应字段匹配 |
+| 固定来源、已定型字段、类型明确的 NULL 和字面量、显式 CAST 目标 | 具体的 `<kind> <precision> <scale>`，不接受 `infer` |
+
+投影的 NUMERIC 声明和计算表达式可以仅有一方携带 typmod，例如隐式 Relabel 公开整数 SUM 或显式转为无约束 NUMERIC。派生输入和子查询引用必须精确匹配投影的字段声明。两侧都带 typmod 时仍须一致。[RANGE 偏移](#原生有类型-range-偏移)保留其私有名义签名，按原文精度构造偏移值。
+
+PG 分析和[执行请求](bound-plan.md#查询编码)中的一元减号只有一个子节点。其他方言的完整模板保留原有类型编码和运算符元数。裸 `1 0 0` 不是合法的 NUMERIC 声明。发送端和 master 必须使用相同布局。
+
+完整模板的 VALUES 布局在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
 Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及更早布局保持不变。
@@ -313,9 +337,9 @@ Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及
 可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同；PG 生产准入和装配范围见下节。
 
 未定标的有限 NUMERIC 用私有 `__lemo_native_analysis_numeric` 保留精确十进制文本，
-nominal DECIMAL(38,0) 仅为载荷占位，不按该类型窄化真实值；尾部零和 scale 保留，
+PG 分析和执行端的 VALUES 单元格只携带类型族和原文，保留尾部零和 scale，
 精确位数及 scale 均受 38 位合同约束，空文本为 typed NULL。
-`infer_numeric_columns` 仅可在分析模板中指定 nominal NUMERIC 列，让原生 Binder 决定整列共同类型。
+`infer_numeric_columns` 仅用于分析。PG 模板要求列下标与待推导的 NUMERIC 列一一对应，由原生 Binder 决定整列共同类型。全 NULL 且无 typmod 的 NUMERIC 列沿用固定的 `DECIMAL(38,0)` 类型化 NULL 合同。
 普通动态分数参数、执行端公共类型及 NUMERIC 输出合同不由此放宽。
 
 分析模板可用私有 `__lemo_native_analysis_expression` 标注正 uint32 观察 ID。
@@ -336,7 +360,7 @@ expression ID "kernel-type" HAS_PUBLIC [TYPE_KIND PRECISION SCALE]
 end
 ```
 
-结果最多 512 KiB；输出字段为 1..10000，字段 type ID 固定 0，保留列顺序/名称；
+结果最多 512 KiB；输出字段为 0..10000，字段 type ID 固定 0，保留列顺序/名称；
 观察结果最多 100000 项，ID 严格递增且唯一。`kernel_type` 为有界、不可执行的内核类型文本，
 不是 PG OID 或 DuckDB 对象序列化；`public_type` 仅在公共 `LogicalType` 能精确表达时存在。
 例如 HUGEINT 保留 opaque 内核类型且无 public_type，不能统一当作 SUM 或偷偷映射 BIGINT。
@@ -362,7 +386,8 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 普通无表 `SELECT 1` 保持 PG 本地分类，不因零来源分析能力改走业务执行。
 
 `lemo_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：
-先分析每个 VALUES input 的整袋共同类型，用合法 PG coercion 装配 coltypes/typmods/collations；
+先在同一次分析中取得每个 VALUES input 的列共同类型和单元格内的计算类型。
+按观察结果自底向上回填运算签名，再用 PG coercion 落实列边界和 coltypes/typmods/collations。
 再刷新派生 Var、CTE 和集合公共列，对当前 scope 的结构化表达式请求真实类型。
 观察结果用于按 PG API 重绑受影响运算符/函数、CASE 等表达式及 sort/group 元数据，
 最后落实公开结果的 OID/NUMERIC typmod 与声明边界。opaque 中间类型留在内核，
@@ -372,7 +397,16 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 相关子查询必须保留完整词法 root，其余 scope 的分析尚未全量迁移。
 
 Query18 的分析与生产 builder 共用 `binder_types` 语义：算术及多态标量返回类型由 DuckDB 决定，
-不根据 PG nominal 类型给中间结果加提示 CAST；`/` 使用原生除法并定型为 DOUBLE，
+不根据 PG nominal 类型给中间结果加提示 CAST。数值 `/` 按 DuckDB 重载返回 FLOAT 或 DOUBLE。
+普通 VALUES、单元格内的 SELECT 和外层投影按各自作用域使用相同的除法重载。
+例如 `VALUES (3/2),(2)` 的列为 DOUBLE，第一行是 `1.5`。除零沿用当前会话的执行策略。
+PG 17.4 的 `transformValuesClause` 会按 PG 初始推导的列类型调用 `coerce_to_common_type`。
+[PG Adapter](../../../modules/frontend/postgres/src/pg/plan_adapter.c)先记录原始函数权限，再在展开 SQL 函数之前检查每个 VALUES 单元格的根节点。
+只有无源码位置、单参数的隐式转换函数，目标与原列 OID 一致、源与目标不同、且通过 PG 目录核实为内置隐式转换时，才取出原操作数。
+范围限于已支持的数值类型之间及 DATE 到 TIMESTAMP。显式 CAST、内部运算的转换、typmod、PG 已定型的常量和参数声明保留。
+DuckDB 2.0.0 的 `Binder::Bind(ExpressionListRef &)` 先绑定各行表达式，再按列调用 `MaxLogicalType`、`NormalizeType` 并落实转换。
+例如 `VALUES (3/2),(4::bigint)` 得到 DOUBLE 列和 `1.5`、`4`，显式写成 `VALUES ((3/2)::bigint),(4::bigint)` 仍返回 BIGINT。
+PG 在解析阶段已经拒绝的类型组合无法进入这一步。
 TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的 CAST 也仍保留。
 旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
 Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。
