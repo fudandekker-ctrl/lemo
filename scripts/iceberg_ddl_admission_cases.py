@@ -44,6 +44,13 @@ def shared_case_group(case):
             return name
     return None
 
+
+def local_ddl_entry(flags):
+    # Even the local entry has a WebHDFS warehouse. Explicit HDFS entries
+    # use their own shared groups and must never join the unified host.
+    return tuple(flags) == ('--sql-ddl-only',)
+
+
 # Local SQL-DDL entry: shared processes, case-specific seeds and checked history.
 LOCAL_DDL_SHARED_CASES = frozenset((*ADD_SHARED_CASES, *CREATE_SHARED_CASES, *DROP_SHARED_CASES,
     'add_column_reject_reader', 'add_column_suspended_portal_lock',

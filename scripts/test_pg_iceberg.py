@@ -25,7 +25,7 @@ from threading import Barrier, Event
 
 import grpc
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
-from iceberg_ddl_admission_cases import LOCAL_DDL_INDEPENDENT_CASES
+from iceberg_ddl_admission_cases import LOCAL_DDL_INDEPENDENT_CASES, local_ddl_entry
 from iceberg_shared_cases import RANGE_READ_CASES
 from test_fixture_cleanup import cleanup_frontend
 from e2e_shared_environment import FixtureTimings, rejection_session, announce_fixture_root
@@ -345,10 +345,13 @@ def main():
             raise ValueError('Shared DDL fixture requires a reviewed SQL DDL environment')
     if shared_reads:
         from iceberg_shared_cases import FULL_PARTITION_CASES, SHARED_ICEBERG_READ_GROUPS
-        if shared_family in FULL_PARTITION_CASES:
+        if shared_family == 'ddl:all':
+            if not local_ddl_entry(sys.argv[5:]):
+                raise ValueError('Unified SQL-DDL host requires the local SQL-DDL entry')
+        elif shared_family in FULL_PARTITION_CASES:
             if any(flag in sys.argv for flag in ('--hdfs', '--real-hdfs', '--webhdfs-read')):
                 raise ValueError('Combined partition seeds require local storage')
-        elif shared_family != 'ddl:all' and shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
+        elif shared_family not in set(SHARED_ICEBERG_READ_GROUPS.values()):
             raise ValueError('Unknown shared Iceberg read group')
     join_cases = None
     if '--shared-join-cases' in sys.argv:

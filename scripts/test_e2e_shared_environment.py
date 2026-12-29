@@ -59,7 +59,7 @@ class SharedSelection(unittest.TestCase):
 
     def test_local_ddl_uses_one_process_identity_and_preserves_other_topologies(self):
         from iceberg_ddl_admission_fixture import shared_admission_command
-        from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES
+        from iceberg_ddl_admission_cases import LOCAL_DDL_SHARED_CASES, local_ddl_entry
         identities = set()
         for case in LOCAL_DDL_SHARED_CASES:
             self.assertFalse(shared_admission_command(command(case)))
@@ -68,6 +68,11 @@ class SharedSelection(unittest.TestCase):
             self.assertEqual(identity[-2:], ('--shared-family', 'ddl:all'))
             identities.add(identity)
         self.assertEqual(len(identities), 1)
+        # The host receives four positional paths followed by the entry flags.
+        self.assertTrue(local_ddl_entry(next(iter(identities))[6:-2]))
+        for extra in ('--hdfs', '--real-hdfs', '--webhdfs-read', '--sql-ddl-only', '--unexpected'):
+            self.assertFalse(local_ddl_entry(['--sql-ddl-only', extra]))
+        self.assertFalse(local_ddl_entry([]))
         for case in ('optional_column_schema_change', 'create_managed_table_lifecycle',
                      'create_crash_before_publication', 'add_column_recover_after_frontend_restart'):
             self.assertIsNone(shared.shared_command(command(case)))
