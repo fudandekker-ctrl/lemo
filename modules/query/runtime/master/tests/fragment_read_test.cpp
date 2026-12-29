@@ -230,6 +230,34 @@ TEST_F(FragmentRead, BroadcastSharesTheCompleteRightInputAcrossProbeTasks) {
     }
     expect_result(plan, matches);
 }
+
+TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
+    auto tables = join_inputs();
+    tables.at("customers").files.push_back(input("c3", "(2,10)"));
+    auto query = joined(tables);
+    auto outer = test::scan_query_fixture("derived", TableDefinition({}, query.native_blocks.front().output_schema));
+    const auto region = test::query_column(outer, 1, "region");
+    const auto amount = test::query_column(outer, 1, "amount");
+    const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    auto &group = outer.native_blocks.front();
+    group.inputs.front().source = 0;
+    group.inputs.front().query = 1;
+    group.aggregation = true;
+    group.groups = {region};
+    group.aggregates = {{"sum", total, {amount}}};
+    test::query_outputs(outer, {{"region", region}, {"total", test::aggregate_reference(total, 1)}});
+    query.native_blocks.push_back(group);
+    query.native_root = 2;
+
+    const auto plan = compile(query, tables);
+    ASSERT_EQ(plan.stages.size(), 4U);
+    EXPECT_EQ(plan.stages[2].exchanges.at(0).single_key(), 2U);
+    for (const auto &task : plan.stages.back().tasks) {
+        ASSERT_TRUE(task.inputs.at(0).shuffle);
+        EXPECT_EQ(task.inputs.front().shuffle->map_end, 4U);
+    }
+    expect_result(plan, "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
+}
 } // namespace
 
 int main(int argc, char **argv) {

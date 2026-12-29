@@ -32907,9 +32907,9 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "验证重复键、NULL 和端口覆盖。换键后分组需单独证明。",
+        "next": "统一验证端口、错误路由拒绝、重复行和分组总额。",
         "acceptance": "重复键、NULL、等桶数不同路由下，行数、分组总额及端口映射均符合设计。",
-        "note": "固定等值内连接按完整输入、双侧 Hash 或显式右侧广播组织。校验错误路由。",
+        "note": "完整输入、双侧 Hash、显式右侧广播及派生表换键分组已写入分支。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
