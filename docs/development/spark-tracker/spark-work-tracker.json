@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先评审片段来源、StageInfo 和指标接口。确认后在隔离夹具中对照同一片段裸 DAG 与附 Job 执行。远程动作失败后的持有责任、Catalog 归档恢复和生产准入分别推进。",
+        "next": "建议在 QueryService 与 MetadataReadManager 的隔离夹具中检查片段 Job 本地成功、取消、动作失败和读取释放。远程发布后持有责任、归档恢复和生产准入另行评审。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 快照继续承载执行 DAG。片段 Job 拟复用现有调度和动作生命周期，采用互斥的来源证明，每轮注册 Stage 指标，每次执行持有结果指标去重记录。尚未修改生产路由或进程内合同。",
+        "note": "EP 承载执行 DAG。隔离片段 Job 绑定同一次编译的来源、指标与结果动作，限定固定快照的单文件过滤投影和本地交付。沿用现有调度、选中与补算，生产路由和 Worker 协议保持不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "fab6bed9508ea20c9221447b805088b6ba28c8e9",
-          "method": "静态核读原生动作绑定、读取日志、Worker 关闭、分区清单及租约路径。对照 Spark 4.0.1 DAGScheduler 与 DAGSchedulerSuite 的回调异常、缺失分区和指标去重。未编译或运行测试。"
+          "revision": "ac01f3d66d87cbf08cb6abb87ae1400c0c6cbbdf",
+          "method": "静态核读片段编译、受检快照、Stage 来源、指标提交和本地结果动作。对照 Spark 4.0.1 DAGScheduler 与 DAGSchedulerSuite 的资源、重复完成和回调异常。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-16 至 18 新增八个待验 IT，覆盖单文件原生动作与读取结束两例、双路径远程游标四例、远程补算及租约释放两例。EXEC-07-19 已细化来源与指标接口提案。两组对照累计五例编译、三十三例执行待验。注册、模块边界、文档和 EXEC-05、EXEC-06 待统一验证。"
+        "delivery": "EXEC-07-20 至 23 新增两例 Stage、一例指标、两例编译和七例执行对照，共十二例待验。两组读对照累计七例编译、四十例执行。注册、模块边界、文档及 EXEC-05、EXEC-06 待统一验证。"
       }
     ],
     "legacy_entries": [
