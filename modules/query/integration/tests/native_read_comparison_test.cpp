@@ -284,6 +284,26 @@ TEST_F(NativeReadExecutionComparison, FilterRejectsEveryRowAcrossBothFiles) {
     compare_results(projection(table), {{"t", table}}, {},
         "SELECT NULL::BIGINT k, NULL::BIGINT a, NULL::BIGINT b WHERE FALSE");
 }
+
+TEST_F(NativeReadExecutionComparison, HashGroupingCombinesNullKeysAndKeepsAllNullSums) {
+    const TableDefinition table({input("first", "(1,2),(2,NULL),(NULL,5)"),
+        input("second", "(1,2),(1,NULL),(2,NULL),(NULL,7)")}, fields);
+    auto query = test::scan_query_fixture("t", table);
+    const auto key = test::query_column(query, 1, "k");
+    const auto value = test::query_column(query, 1, "v");
+    const LogicalType count{LogicalTypeId::BigInt};
+    const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    auto &block = query.native_blocks.front();
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"count_star", count, {}, false, {}}, {"count", count, {value}, false, {}},
+        {"sum", total, {value}, false, {}}};
+    test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference(count, 1, false)},
+        {"non_null_count", test::aggregate_reference(count, 2, false)},
+        {"total", test::aggregate_reference(total, 3)}});
+    compare_results(query, {{"t", table}}, {ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (1,3,2,4),(2,2,0,NULL),(NULL,2,2,12)) t(k,n,non_null_count,total)");
+}
 } // namespace
 
 int main(int argc, char **argv) {
