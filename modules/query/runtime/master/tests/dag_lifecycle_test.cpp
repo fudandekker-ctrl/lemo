@@ -213,7 +213,44 @@ protected:
         dag->replace_unstarted_tasks(snapshot, {0, 1}, [&] { outputs->replace_unstarted_tasks(tracked, {0, 1}); });
     }
 };
-class DagRecoveryContracts : public DagControlContracts {};
+class DagRecoveryContracts : public DagControlContracts {
+protected:
+    // Both 1 and 2 read all maps of the same Hash output. Stage 3 reaches
+    // the same result (4) but has no dependency on the shared producer.
+    void install_fanout() {
+        auto other_reader = plan.stages.at(1);
+        other_reader.id = 2;
+        plan.stages.push_back(std::move(other_reader));
+        auto independent = test::native_partitioned_scan({root / "independent.parquet"}, 1).stages.front();
+        independent.id = 3;
+        independent.exchanges.clear();
+        independent.tasks.front().output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        plan.stages.push_back(std::move(independent));
+
+        PlanStage merge;
+        merge.id = 4;
+        merge.native_fragment = test::native_dependency_fragment(3);
+        PlanTask task;
+        task.id = 0;
+        for (uint32_t slot = 0; slot < 3; ++slot) {
+            const auto &sources = merge.native_fragment->sources;
+            const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &value) {
+                return value.identity == "dependency_" + std::to_string(slot);
+            });
+            if (source == sources.end()) throw std::logic_error("missing merge dependency");
+            task.inputs.push_back({{}, ProducerPartition{slot + 1, 0, 0, 0}});
+            task.input_ports.push_back({source->port, {slot}, PartitionReadKind::Narrow, 0});
+        }
+        task.output_ports.emplace_back();
+        merge.tasks.push_back(std::move(task));
+        plan.result_stage = merge.id;
+        plan.stages.push_back(std::move(merge));
+        snapshot = make_plan_snapshot(plan, "dag-lifecycle");
+        dag.reset();
+        outputs = std::make_unique<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+        dag = std::make_unique<DAGScheduler>(snapshot, *outputs);
+    }
+};
 class DagStageBudgetContracts : public DagControlContracts {
 protected:
     NetworkOptions options() const override {
@@ -382,6 +419,81 @@ TEST_F(DagEventContracts, DeferredFactoriesOwnRequestsAndReleaseThemAfterDispatc
     EXPECT_EQ(sends(0, 2), 1u);
     EXPECT_EQ(factories->size(), 2u); EXPECT_EQ(materialized->load(), 3u); EXPECT_EQ(backend->sent().size(), 3u);
     for (const auto &factory : *factories) EXPECT_TRUE(factory.expired());
+}
+
+TEST_F(DagRecoveryContracts, SharedMapLossRevokesBothBranchesAndMergeButPreservesIndependentInputs) {
+    install_fanout();
+    ASSERT_NO_THROW(execute());
+    ASSERT_TRUE(dag->finished());
+    const auto lost = selection(0, 0).local.identity;
+    const auto independent = outputs->materialization_snapshot(3);
+    const auto old_merge = outputs->inputs(4);
+    const auto old_map = initial_inputs.at({0, 0});
+    ASSERT_TRUE(dag->output_lost(lost, *query, callbacks, "shared map lost before publication"));
+    EXPECT_FALSE(dag->finished());
+    EXPECT_EQ(outputs->missing(0), std::vector<uint32_t>{0});
+    EXPECT_EQ(outputs->find(0, 1), initial_inputs.at({0, 1}).get());
+    EXPECT_EQ(outputs->materialization_snapshot(3), independent);
+    ASSERT_EQ(invalidated.size(), 4u);
+    for (auto stage : {0u, 1u, 2u, 4u}) {
+        EXPECT_FALSE(outputs->ready(stage));
+        EXPECT_EQ(outputs->find(stage, 0), nullptr);
+        EXPECT_EQ(std::count(invalidated.begin(), invalidated.end(), TaskIdentity{"dag-lifecycle", stage, 0, 0}), 1);
+    }
+    ASSERT_NO_THROW(execute());
+    ASSERT_TRUE(dag->finished());
+    EXPECT_FALSE(dag->output_lost(lost, *query, callbacks, "late duplicate loss"));
+    EXPECT_EQ(sends(0, 1), 1u);
+    EXPECT_EQ(sends(3, 0), 1u);
+    EXPECT_EQ(outputs->materialization_snapshot(3), independent);
+    for (auto stage : {0u, 1u, 2u, 4u}) {
+        EXPECT_EQ(sends(stage, 0), 2u);
+        EXPECT_EQ(generation(stage), 2u);
+        EXPECT_EQ(selection(stage, 0).local.identity.attempt_id, 1u);
+    }
+    const auto left = outputs->inputs(1);
+    const auto right = outputs->inputs(2);
+    EXPECT_EQ(left.at({0, 0}), right.at({0, 0}));
+    EXPECT_NE(left.at({0, 0}), old_map);
+    EXPECT_EQ(left.at({0, 1}), initial_inputs.at({0, 1}));
+    const auto current = outputs->inputs(4);
+    EXPECT_NE(current.at({1, 0}), old_merge.at({1, 0}));
+    EXPECT_NE(current.at({2, 0}), old_merge.at({2, 0}));
+    EXPECT_EQ(current.at({3, 0}), old_merge.at({3, 0}));
+}
+
+TEST_F(DagRecoveryContracts, SharedMapLossFencesAnAcceptedButUncollectedMerge) {
+    install_fanout();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    for (;;) {
+        dag->submit_ready(*query, callbacks);
+        const auto events = query->wait_events(deadline);
+        ASSERT_FALSE(events.empty());
+        if (events.front().execution.stage_id != plan.result_stage) {
+            dag->handle_events(*query, callbacks, events, {});
+            query->acknowledge_events();
+            continue;
+        }
+        // The merge cannot start until all three parents have committed.
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
+        ASSERT_EQ(outputs->stage_identities(4), (std::vector<TaskIdentity>{{"dag-lifecycle", 4, 0, 0}}));
+        const auto lost = selection(0, 0).local.identity;
+        ASSERT_TRUE(dag->output_lost(lost, *query, callbacks, "loss while merge awaits collection"));
+        EXPECT_TRUE(outputs->stage_identities(4).empty());
+        dag->handle_events(*query, callbacks, events, {});
+        query->acknowledge_events();
+        EXPECT_FALSE(dag->finished());
+        EXPECT_FALSE(outputs->ready(4));
+        break;
+    }
+    ASSERT_NO_THROW(execute());
+    EXPECT_TRUE(dag->finished());
+    EXPECT_EQ(sends(3, 0), 1u);
+    EXPECT_EQ(sends(4, 0), 2u);
+    EXPECT_EQ(selection(4, 0).local.identity.attempt_id, 1u);
+    EXPECT_EQ(generation(4), 1u);
+    EXPECT_EQ(std::count(completed.begin(), completed.end(), 4u), 1);
 }
 
 TEST_F(DagRecoveryContracts, LateMapCompletionCannotCollectThePendingRepair) {
