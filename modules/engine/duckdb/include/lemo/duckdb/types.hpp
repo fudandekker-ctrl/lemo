@@ -16,6 +16,8 @@ using ComputeType = duckdb::LogicalType;
 ComputeType decode_duckdb_type(const StorageType &encoded);
 duckdb::LogicalType decode_duckdb_type(const LogicalType &encoded);
 LogicalType encode_duckdb_type(const duckdb::LogicalType &type);
+// Check exact scalar carrier compatibility without constructing a public field.
+bool is_duckdb_storage_scalar(const duckdb::LogicalType &type);
 // Restricted internal storage; does not expand public type encoding.
 StorageType encode_duckdb_storage_type(const duckdb::LogicalType &type);
 bool same_duckdb_types(const std::vector<duckdb::LogicalType> &left,

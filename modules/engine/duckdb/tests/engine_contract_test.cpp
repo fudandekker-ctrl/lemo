@@ -77,6 +77,7 @@ TEST_P(EnginePublicType, ExactFixedMapping) {
     const auto &entry = GetParam();
     EXPECT_TRUE(decode_duckdb_type({entry.first}).EqualsIncludingCollation(entry.second));
     EXPECT_EQ(encode_duckdb_type(entry.second).kind, entry.first);
+    EXPECT_TRUE(is_duckdb_storage_scalar(entry.second));
     const auto storage = encode_duckdb_storage_type(entry.second);
     EXPECT_EQ(logical_scalar_type(storage), LogicalType{entry.first});
     EXPECT_TRUE(decode_duckdb_type(storage).EqualsIncludingCollation(entry.second));
@@ -119,6 +120,31 @@ TEST(EngineTypes, PublicEncodingRejectsLossyAndNestedTypes) {
     EXPECT_FALSE(same_duckdb_types({d::LogicalType::INTEGER},{d::LogicalType::BIGINT}));
     EXPECT_FALSE(same_duckdb_types({d::LogicalType::VARCHAR},{d::LogicalType::VARCHAR_COLLATION("nocase")}));
 }
+TEST(EngineTypes, NativeStorageRequiresACompleteExactCarrier) {
+    const auto decimal = d::LogicalType::DECIMAL(38, 18);
+    EXPECT_TRUE(is_duckdb_storage_scalar(decimal));
+    EXPECT_EQ(encode_duckdb_storage_type(decimal), (StorageType{StorageTypeId::Decimal, 38, 18}));
+    for (const auto &type : std::vector<d::LogicalType>{
+            decimal.WithAlias("money"), d::LogicalType::VARCHAR_COLLATION("nocase"),
+            d::LogicalType::HUGEINT, d::LogicalType::DECIMAL(0, 0), d::LogicalType::UNKNOWN}) {
+        EXPECT_FALSE(is_duckdb_storage_scalar(type));
+        EXPECT_THROW(encode_duckdb_storage_type(type), UnsupportedTypeEncoding);
+        EXPECT_THROW(encode_duckdb_type(type), UnsupportedTypeEncoding);
+    }
+    const auto nested = d::LogicalType::LIST(decimal);
+    EXPECT_FALSE(is_duckdb_storage_scalar(nested));
+    const auto encoded = encode_duckdb_storage_type(nested);
+    const auto fields = decode_duckdb_schema(StorageSchema{{9, "amounts", encoded, false}});
+    ASSERT_EQ(fields.size(), 1U);
+    EXPECT_TRUE(fields.front().type.EqualsIncludingCollation(nested));
+    EXPECT_FALSE(fields.front().nullable);
+    EXPECT_THROW(encode_duckdb_schema(fields), UnsupportedTypeEncoding);
+    auto invalid = encoded;
+    invalid.children.front().precision = 294; // Would narrow to 38 in DuckDB's uint8_t constructor.
+    EXPECT_THROW(decode_duckdb_type(invalid), std::invalid_argument);
+    EXPECT_THROW(decode_duckdb_schema(StorageSchema{{9, "amounts", invalid, false}}), std::invalid_argument);
+}
+
 TEST(EngineTypes, StorageNestedShapeAndSchemaMetadataStayExact) {
     const auto native = d::LogicalType::STRUCT({{"xs",d::LogicalType::LIST(d::LogicalType::DECIMAL(9,2))}});
     const auto encoded = encode_duckdb_storage_type(native);

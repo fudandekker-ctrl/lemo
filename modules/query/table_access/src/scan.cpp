@@ -18,6 +18,7 @@
 namespace lemo {
 namespace fs = std::filesystem;
 namespace {
+using Id = duckdb::LogicalTypeId;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("scan planner: ") + message); }
 std::optional<std::string_view> bytes_at(duckdb_vector vector, idx_t row) {
     const auto validity = duckdb_vector_get_validity(vector);
@@ -65,13 +66,13 @@ std::optional<__int128> uuid_bound(std::optional<std::string_view> bytes) {
     // Big-endian signed high, then signed low, matching the Iceberg UUID comparator.
     return *decimal_bound(bytes) ^ (__int128{1} << 63);
 }
-std::optional<__int128> numeric_bound(const std::string &hex, LogicalTypeId kind) {
-    if (kind == LogicalTypeId::Boolean) {
+std::optional<__int128> numeric_bound(const std::string &hex, Id kind) {
+    if (kind == Id::BOOLEAN) {
         if (hex == "00") return 0;
         if (hex == "01") return 1;
         return {};
     }
-    const bool wide = kind == LogicalTypeId::BigInt || kind == LogicalTypeId::Timestamp || kind == LogicalTypeId::TimestampTz || kind == LogicalTypeId::Time;
+    const bool wide = kind == Id::BIGINT || kind == Id::TIMESTAMP || kind == Id::TIMESTAMP_TZ || kind == Id::TIME;
     return partition_bound(hex, wide ? 8 : 4);
 }
 __int128 decimal_partition_value(const void *data, idx_t row, duckdb_type physical_type) {
@@ -83,16 +84,16 @@ __int128 decimal_partition_value(const void *data, idx_t row, duckdb_type physic
 }
 struct ScanPartition {
     int64_t spec_id;
-    LogicalType type;
+    ComputeType type;
     int64_t ordinal;
     std::optional<IcebergPartitionDomain> domain;
 
-    bool uuid_partition() const { return type.kind == LogicalTypeId::Uuid; }
-    bool binary_partition() const { return type.kind == LogicalTypeId::Blob; }
-    bool bytes_partition() const { return binary_partition() || type.kind == LogicalTypeId::Varchar; }
-    bool float_partition() const { return type.kind == LogicalTypeId::Float || type.kind == LogicalTypeId::Double; }
-    bool timestamp_partition() const { return type.kind == LogicalTypeId::Timestamp || type.kind == LogicalTypeId::TimestampTz; }
-    bool decimal_partition() const { return type.kind == LogicalTypeId::Decimal; }
+    bool uuid_partition() const { return type.id() == Id::UUID; }
+    bool binary_partition() const { return type.id() == Id::BLOB; }
+    bool bytes_partition() const { return binary_partition() || type.id() == Id::VARCHAR; }
+    bool float_partition() const { return type.id() == Id::FLOAT || type.id() == Id::DOUBLE; }
+    bool timestamp_partition() const { return type.id() == Id::TIMESTAMP || type.id() == Id::TIMESTAMP_TZ; }
+    bool decimal_partition() const { return type.id() == Id::DECIMAL; }
 };
 StorageType iceberg_type(std::string type) {
     if (type == "int") return {StorageTypeId::Integer};
@@ -313,6 +314,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     require(schema == snapshot.schema, "Iceberg schema differs from Catalog schema");
     std::vector<ScanPartition> partitions;
     if (pinned_snapshot && (retain_partition_values || !domains.empty())) {
+        const DuckDBSchema columns = decode_duckdb_schema(schema);
         executor.query("SELECT json_extract_string(s.value,'$.\"spec-id\"'), "
                        "json_extract_string(f.value,'$.\"source-id\"'), "
                        "json_extract_string(f.value,'$.transform'), f.key, CAST(json_array_length(s.value,'$.fields') AS VARCHAR) "
@@ -323,23 +325,23 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                     const auto id = integer(text(chunk, 1, row));
                     const bool by_day = text(chunk, 2, row) == "day";
-                    const auto field = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
+                    const auto field = std::find_if(columns.begin(), columns.end(), [&](const auto &column) {
                         return column.id == id &&
-                            (column.type.kind == LogicalTypeId::BigInt || column.type.kind == LogicalTypeId::Integer ||
-                             column.type.kind == LogicalTypeId::Date || column.type.kind == LogicalTypeId::Varchar ||
-                             column.type.kind == LogicalTypeId::Boolean || column.type.kind == LogicalTypeId::Decimal ||
-                             column.type.kind == LogicalTypeId::Blob || column.type.kind == LogicalTypeId::Timestamp ||
-                             column.type.kind == LogicalTypeId::TimestampTz || column.type.kind == LogicalTypeId::Float ||
-                             column.type.kind == LogicalTypeId::Double || column.type.kind == LogicalTypeId::Time ||
-                             column.type.kind == LogicalTypeId::Uuid);
+                            (column.type.id() == Id::BIGINT || column.type.id() == Id::INTEGER ||
+                             column.type.id() == Id::DATE || column.type.id() == Id::VARCHAR ||
+                             column.type.id() == Id::BOOLEAN || column.type.id() == Id::DECIMAL ||
+                             column.type.id() == Id::BLOB || column.type.id() == Id::TIMESTAMP ||
+                             column.type.id() == Id::TIMESTAMP_TZ || column.type.id() == Id::FLOAT ||
+                             column.type.id() == Id::DOUBLE || column.type.id() == Id::TIME ||
+                             column.type.id() == Id::UUID);
                     });
-                    if (field == schema.end()) continue;
+                    if (field == columns.end()) continue;
                     const auto values = domains.find(field->id);
                     const auto ordinal = integer(text(chunk, 3, row)) + 1;
                     const bool scalar = text(chunk, 4, row) == "1";
                     const auto spec_id = integer(text(chunk, 0, row));
                     if (by_day) {
-                        if (field->type.kind != LogicalTypeId::Timestamp && field->type.kind != LogicalTypeId::TimestampTz)
+                        if (field->type.id() != Id::TIMESTAMP && field->type.id() != Id::TIMESTAMP_TZ)
                             continue;
                         if (values == domains.end() || values->second.text_values) continue;
                         IcebergPartitionDomain day_domain;
@@ -356,12 +358,12 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                             else
                                 day_domain.intervals.emplace_back(begin, end);
                         }
-                        partitions.push_back({spec_id, {LogicalTypeId::Date}, ordinal, std::move(day_domain)});
+                        partitions.push_back({spec_id, ComputeType::DATE, ordinal, std::move(day_domain)});
                     } else {
-                        if (scalar && (field->type.kind == LogicalTypeId::BigInt || field->type.kind == LogicalTypeId::Integer))
+                        if (scalar && (field->type.id() == Id::BIGINT || field->type.id() == Id::INTEGER))
                             result.integer_identity_partition = field->id;
                         const bool retain = retain_partition_values && result.integer_identity_partition.has_value();
-                        const bool bytes = field->type.kind == LogicalTypeId::Blob || field->type.kind == LogicalTypeId::Varchar;
+                        const bool bytes = field->type.id() == Id::BLOB || field->type.id() == Id::VARCHAR;
                         const bool prune = values != domains.end() && values->second.text_values.has_value() == bytes;
                         if (retain || prune)
                             partitions.push_back({spec_id, field->type, ordinal,
@@ -441,11 +443,11 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                             const auto lower = partition.uuid_partition()
                                 ? uuid_bound(bytes_at(duckdb_data_chunk_get_vector(chunk, lower_column), row))
                                 : partition.decimal_partition() ? decimal_bound(bytes_at(duckdb_data_chunk_get_vector(chunk, lower_column), row))
-                                : numeric_bound(text(chunk, lower_column, row), partition.type.kind);
+                                : numeric_bound(text(chunk, lower_column, row), partition.type.id());
                             const auto upper = partition.uuid_partition()
                                 ? uuid_bound(bytes_at(duckdb_data_chunk_get_vector(chunk, upper_column), row))
                                 : partition.decimal_partition() ? decimal_bound(bytes_at(duckdb_data_chunk_get_vector(chunk, upper_column), row))
-                                : numeric_bound(text(chunk, upper_column, row), partition.type.kind);
+                                : numeric_bound(text(chunk, upper_column, row), partition.type.id());
                             value_may_match = !domain->intervals.empty() &&
                                 (!lower || !upper || *lower > *upper || domain->overlaps(*lower, *upper));
                         }
@@ -501,27 +503,27 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                     const auto kind = type ? duckdb_get_type_id(type) : DUCKDB_TYPE_INVALID;
                     auto physical_type = DUCKDB_TYPE_INVALID;
                     if (partition.decimal_partition() && kind == DUCKDB_TYPE_DECIMAL &&
-                        duckdb_decimal_width(type) == partition.type.precision &&
-                        duckdb_decimal_scale(type) == partition.type.scale)
+                        duckdb_decimal_width(type) == duckdb::DecimalType::GetWidth(partition.type) &&
+                        duckdb_decimal_scale(type) == duckdb::DecimalType::GetScale(partition.type))
                         physical_type = duckdb_decimal_internal_type(type);
                     if (type) duckdb_destroy_logical_type(&type);
                     const bool known_type =
-                        ((partition.type.kind == LogicalTypeId::BigInt && kind == DUCKDB_TYPE_BIGINT) ||
-                         ((partition.type.kind == LogicalTypeId::Integer || partition.type.kind == LogicalTypeId::Date) &&
+                        ((partition.type.id() == Id::BIGINT && kind == DUCKDB_TYPE_BIGINT) ||
+                         ((partition.type.id() == Id::INTEGER || partition.type.id() == Id::DATE) &&
                           kind == DUCKDB_TYPE_INTEGER) ||
-                         (partition.type.kind == LogicalTypeId::Date && kind == DUCKDB_TYPE_DATE) ||
-                         (partition.type.kind == LogicalTypeId::Boolean && kind == DUCKDB_TYPE_BOOLEAN) ||
+                         (partition.type.id() == Id::DATE && kind == DUCKDB_TYPE_DATE) ||
+                         (partition.type.id() == Id::BOOLEAN && kind == DUCKDB_TYPE_BOOLEAN) ||
                          (partition.decimal_partition() && (physical_type == DUCKDB_TYPE_SMALLINT ||
                           physical_type == DUCKDB_TYPE_INTEGER || physical_type == DUCKDB_TYPE_BIGINT ||
                           physical_type == DUCKDB_TYPE_HUGEINT)) ||
                          ((partition.binary_partition() || partition.uuid_partition()) && kind == DUCKDB_TYPE_BLOB) ||
-                         (partition.type.kind == LogicalTypeId::Time &&
+                         (partition.type.id() == Id::TIME &&
                           (kind == DUCKDB_TYPE_TIME || kind == DUCKDB_TYPE_BIGINT)) ||
                          (partition.bytes_partition() && !partition.binary_partition() && kind == DUCKDB_TYPE_VARCHAR) ||
                          (partition.timestamp_partition() && (kind == DUCKDB_TYPE_BIGINT || kind == DUCKDB_TYPE_TIMESTAMP ||
                                                   kind == DUCKDB_TYPE_TIMESTAMP_TZ)) ||
-                         (partition.type.kind == LogicalTypeId::Float && kind == DUCKDB_TYPE_FLOAT) ||
-                         (partition.type.kind == LogicalTypeId::Double && kind == DUCKDB_TYPE_DOUBLE));
+                         (partition.type.id() == Id::FLOAT && kind == DUCKDB_TYPE_FLOAT) ||
+                         (partition.type.id() == Id::DOUBLE && kind == DUCKDB_TYPE_DOUBLE));
                     entry_partitions.push_back({value, kind, physical_type, known_type});
                 }
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {

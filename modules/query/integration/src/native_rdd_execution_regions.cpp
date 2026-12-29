@@ -1,3 +1,4 @@
+#include "lemo/duckdb/types.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -820,7 +821,7 @@ std::vector<p::PhysicalSourcePartition> source_splits(const NativeDataSourcePlan
     require(mapping.size() == scan_output.size() && mapping.size() == schema.size(),
         "native RDD EP requires its explicit complete source slot mapping");
     for (size_t i = 0; i < mapping.size(); ++i)
-        require(mapping[i] == i && encode_duckdb_type(scan_output[i]->data_type()) == schema[i].type &&
+        require(mapping[i] == i && scan_output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(schema[i].type)) &&
             (!schema[i].nullable || scan_output[i]->nullable()),
             "native RDD EP does not support a reordered/pruned or incompatible source slot mapping");
     const auto parts = source.partitions();

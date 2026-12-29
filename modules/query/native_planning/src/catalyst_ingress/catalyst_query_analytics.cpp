@@ -50,12 +50,12 @@ namespace lemo::catalyst_ingress_detail {
 namespace {
 // Check the producer even if no consumer reads the slot, or a later CAST
 // hides the mismatch. AVG may bind to DOUBLE and integer SUM to HUGEINT.
-void check_numeric_slot(const NativeQuery *query, LogicalType type, const d::LogicalType &bound) {
-    if (!query || query->dialect != NativeQueryDialect::Postgres174V1 || type.kind != LogicalTypeId::Decimal) return;
-    if (type == pg_numeric_family)
+void check_numeric_slot(const NativeQuery *query, const d::LogicalType &declared, const d::LogicalType &bound) {
+    if (!query || query->dialect != NativeQueryDialect::Postgres174V1) return;
+    if (declared == d::LogicalType::UNKNOWN)
         require(bound.IsNumeric(), "Catalyst ingress NUMERIC slot has a nonnumeric bound result");
-    else
-        require(bound.EqualsIncludingCollation(decode_duckdb_type(type)),
+    else if (declared.id() == d::LogicalTypeId::DECIMAL)
+        require(bound.EqualsIncludingCollation(declared),
                 "Catalyst ingress NUMERIC slot disagrees with its declared precision");
 }
 
@@ -370,8 +370,9 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool controlled=call.function=="nth_value" || navigation || tile;
         const auto has_narrow_frame_cast=[](auto &&has_cast,const Expression &offset) -> bool {
             if (!offset || offset->kind!=ExpressionKind::Cast || offset->children.size()!=1) return false;
-            if (offset->type.kind!=LogicalTypeId::SmallInt && offset->type.kind!=LogicalTypeId::Integer &&
-                offset->type.kind!=LogicalTypeId::BigInt) return false;
+            const auto target = decode_duckdb_type(offset->type);
+            if (target != d::LogicalType::SMALLINT && target != d::LogicalType::INTEGER &&
+                target != d::LogicalType::BIGINT) return false;
             const auto &child=offset->children[0];
             return (frozen_integer_value(child) && !frozen_integer_value(offset)) || has_cast(has_cast,child);
         };
@@ -695,7 +696,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             const auto converted=c::NodeFactory<c::Alias>::make(access,cast,"__native_window_result_"+std::to_string(window_slots_.size()+1));
             output_conversions.emplace(outputs.size(),converted);exposed=converted->to_attribute();
         }
-        check_numeric_slot(query_, call.type, exposed->data_type());
+        check_numeric_slot(query_, native_query_detail::declared_type(call.type), exposed->data_type());
         window_slots_.push_back(exposed);
         if(aggregate || first_last || (controlled && !tile))aggregate_window_slots_.insert(window_slots_.size());
         outputs.push_back(alias);
@@ -768,7 +769,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
         if (call.filter) filter = scalar(call.filter, input);
         calls.push_back(bind_complete_aggregate(connection_, call.function, std::move(arguments),
             call.distinct, std::move(filter)));
-        check_numeric_slot(query_, call.type, calls.back()->data_type());
+        check_numeric_slot(query_, native_query_detail::declared_type(call.type), calls.back()->data_type());
     }
     const bool rewrite_avg = !d::Optimizer::OptimizerDisabled(*connection_.context,
         d::OptimizerType::AGGREGATE_FUNCTION_REWRITER);
@@ -810,7 +811,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
             return;
         }
         require(block.aggregation && !marker->children.empty() && marker->children.size()<=31 && !marker->nullable && !marker->relation_id && !marker->column_id &&
-            marker->qualifier.empty() && !marker->integer && marker->type == LogicalType{LogicalTypeId::Integer},
+            marker->qualifier.empty() && !marker->integer && decode_duckdb_type(marker->type) == d::LogicalType::INTEGER,
             "Catalyst ingress GROUPING requires a grouping expression and PG INTEGER output");
         for (const auto &entry : grouping_outputs_)
             if (same_group_descriptor(marker,entry.first)) return;

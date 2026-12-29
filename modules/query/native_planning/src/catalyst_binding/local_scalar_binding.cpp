@@ -95,22 +95,33 @@ struct ParsedScalarBatch {
     std::vector<Root> roots;
 };
 
-ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const std::vector<Expression> &roots,
+// Decode PG/Catalog fields once. The binder's slot layout only retains
+// native column types. Empty relations still occupy their original ordinal.
+DuckDBSchema input_fields(const LogicalSchema &schema) {
+    return schema.empty() ? DuckDBSchema{} : decode_duckdb_schema(schema);
+}
+
+std::vector<DuckDBSchema> projection_inputs(const NativeQueryBlock &block) {
+    std::vector<DuckDBSchema> inputs;
+    if (!block.inputs.empty()) inputs.push_back(input_fields(block.inputs.front().schema));
+    return inputs;
+}
+
+ParsedScalarBatch parse_batch(const std::vector<DuckDBSchema> &inputs, const std::vector<Expression> &roots,
                               const std::vector<AnalysisProjection> &projections = {}) {
     if (roots.size() > 100000 || inputs.size() > 10000)
         throw std::invalid_argument("local scalar batch limits");
     ParsedScalarBatch batch;
-    std::vector<const LogicalField *> layout;
+    std::vector<const DuckDBColumn *> layout;
     std::vector<std::unordered_map<uint32_t, size_t>> slots(inputs.size());
     for (size_t i = 0; i < inputs.size(); ++i) {
         const auto &schema = inputs[i];
         if (layout.size() + schema.size() > 100000) throw std::invalid_argument("local scalar input limits");
-        if (!schema.empty()) validate_schema(schema);
         for (const auto &field : schema) {
             slots[i].emplace(field.id, layout.size());
             layout.push_back(&field);
             batch.names.emplace_back("slot_" + std::to_string(batch.types.size()));
-            batch.types.push_back(decode_duckdb_type(field.type));
+            batch.types.push_back(field.type);
         }
     }
     // Generate private names only after resolving field identity. BindContext
@@ -125,7 +136,7 @@ ParsedScalarBatch parse_batch(const std::vector<LogicalSchema> &inputs, const st
         if (found == fields.end()) throw std::invalid_argument("local scalar field identity");
         const auto slot = found->second;
         const auto &field = *layout[slot];
-        if (field.name != value->name || field.type != value->type)
+        if (field.name != value->name || !field.type.EqualsIncludingCollation(decode_duckdb_type(value->type)))
             throw std::invalid_argument("local scalar column signature");
         return d::make_uniq<d::ColumnRefExpression>(d::vector<d::Identifier>{batch.alias, batch.names[slot]});
     };
@@ -250,7 +261,16 @@ duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> bind_local_scalar_batch(
     for (const auto &root : roots)
         if (!local_scalar(root, 0, entries, false))
             throw std::invalid_argument("unsupported local scalar descriptor");
-    return bind_batch(connection, parse_batch(inputs, roots));
+    if (inputs.size() > 10000) throw std::invalid_argument("local scalar batch limits");
+    std::vector<DuckDBSchema> native;
+    native.reserve(inputs.size());
+    size_t columns = 0;
+    for (const auto &schema : inputs) {
+        if (schema.size() > 100000 - columns) throw std::invalid_argument("local scalar input limits");
+        columns += schema.size();
+        native.push_back(input_fields(schema));
+    }
+    return bind_batch(connection, parse_batch(native, roots));
 }
 
 std::optional<duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>>
@@ -259,22 +279,18 @@ native_query_detail::bind_analysis_projection(
     if (!analysis_projection_scope(query)) return {};
     const auto &block = query.native_blocks.front();
     if (block.projections.empty()) return {};
-    std::vector<LogicalSchema> inputs;
-    if (!block.inputs.empty()) inputs.push_back(block.inputs.front().schema);
     std::vector<Expression> roots;
     size_t entries = 0;
     for (const auto &projection : block.projections) {
         if (!local_scalar(projection.expression, 0, entries, true)) return {};
         roots.push_back(projection.expression);
     }
-    return bind_batch(connection, parse_batch(inputs, roots));
+    return bind_batch(connection, parse_batch(projection_inputs(block), roots));
 }
 
 duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>
 native_query_detail::bind_analysis_projection(duckdb::Connection &connection, const NativeAnalysisRequest &request) {
     const auto &block = request.query.native_blocks.front();
-    std::vector<LogicalSchema> inputs;
-    if (!block.inputs.empty()) inputs.push_back(block.inputs.front().schema);
-    return bind_batch(connection, parse_batch(inputs, {}, request.projections));
+    return bind_batch(connection, parse_batch(projection_inputs(block), {}, request.projections));
 }
 } // namespace lemo

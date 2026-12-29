@@ -625,6 +625,29 @@ TEST(NativeAnalysisContract, NumericProjectionBindsWithoutResultHints) {
     EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
 }
 
+TEST(LocalScalarBinding, PendingNumericIsNotADecimalOrACastTarget) {
+    EXPECT_EQ(native_query_detail::declared_type(pg_numeric_family), d::LogicalType::UNKNOWN);
+    EXPECT_EQ(native_query_detail::declared_type({T::Decimal, 38, 0}), d::LogicalType::DECIMAL(38, 0));
+    EXPECT_THROW(native_query_detail::declared_type({T::Decimal, 0, 1}), std::invalid_argument);
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    const LogicalSchema fields{{7, "a", {T::Decimal, 12, 3}}};
+    const auto column = bind_column(2, "s2", fields, "a");
+    auto batch = bind_local_scalar_batch(connection, {{}, fields}, {column});
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch.front()->GetReturnType(), d::LogicalType::DECIMAL(12, 3));
+    EXPECT_EQ(batch.front()->Cast<d::BoundReferenceExpression>().Index(), 0u);
+    auto wrong_scale = fields;
+    wrong_scale.front().type.scale = 4;
+    EXPECT_THROW(bind_local_scalar_batch(connection, {{}, wrong_scale}, {column}), std::invalid_argument);
+    auto invalid = std::make_shared<BoundExpression>();
+    invalid->kind = E::Cast;
+    invalid->type = pg_numeric_family;
+    invalid->nullable = true;
+    invalid->children = {column};
+    EXPECT_THROW(bind_local_scalar_batch(connection, {{}, fields}, {invalid}), std::invalid_argument);
+}
+
 TEST(LocalScalarBinding, FieldIdentityAndBatchLifetime) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);

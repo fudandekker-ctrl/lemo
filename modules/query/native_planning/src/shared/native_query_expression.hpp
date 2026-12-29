@@ -10,6 +10,10 @@ namespace duckdb { class Connection; class Expression; class LogicalType; class 
 namespace lemo::native_query_detail {
 namespace d = duckdb;
 
+// The PG wire marker is a missing declaration. UNKNOWN is only for
+// inspecting descriptors, never a bound type, a literal or a CAST target.
+d::LogicalType declared_type(const LogicalType &type);
+
 // Only after NativeAnalysisRequest and source validation, with the observer
 // registered. No result means the block needs relational binding. Binding
 // errors propagate and must not be retried through a different path.

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -49,10 +51,10 @@ inline std::optional<int64_t> frozen_integer_value(const Expression &expression)
         value=result;
     }
     if (!value) return {};
-    switch (expression->type.kind) {
-    case LogicalTypeId::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
-    case LogicalTypeId::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
-    case LogicalTypeId::BigInt: break;
+    switch (native_query_detail::declared_type(expression->type).id()) {
+    case d::LogicalTypeId::SMALLINT: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
+    case d::LogicalTypeId::INTEGER: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
+    case d::LogicalTypeId::BIGINT: break;
     default: return {};
     }
     return value;
@@ -107,7 +109,7 @@ private:
     c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr expression_slice(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr parallel_project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
-    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const LogicalSchema * = nullptr);
+    c::LogicalPlan::Ptr parallel_integer_series(const NativeQueryProjectSet &,const c::LogicalPlan::Attributes &,bool,const DuckDBSchema * = nullptr);
     c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
@@ -127,7 +129,7 @@ private:
     bool same_group_descriptor(const Expression &left,const Expression &right);
     c::Expression::Ptr series_argument(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
-        const LogicalType *cast_target = nullptr);
+        const d::LogicalType *cast_target = nullptr);
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_common_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_adapted_scalar(binding_detail::AdaptedOp op, const Expression &value,

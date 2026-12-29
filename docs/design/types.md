@@ -34,15 +34,17 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 后端计算计划使用 `duckdb::LogicalType`，在引擎接口中也称为 `ComputeType`。其复制不携带 Connection、Binder 或运行状态。DuckDB 的 `PhysicalType` 描述内存载荷，由引擎内部及原生向量适配使用。例如 `BIGINT`、`TIME` 和 `TIMESTAMP` 都可使用 `INT64`，但单位、合法运算和文件类型仍由完整描述决定。
 
+PG 与 Catalog 保留 `lemo::LogicalType` 作为声明和兼容编码。接入时核对字段身份、名称、可空性和声明，后续计算、投影、运行时分区过滤及写入分区键使用 DuckDB 原生类型。分析阶段读取尚无精度的 PG NUMERIC 声明时，`declared_type` 以 DuckDB 的 UNKNOWN 表示缺少定型信息，不能把它传给执行槽、字面量或显式 CAST。绑定后的属性、函数签名和恢复检查始终使用实际计算类型。EP 核对扫描列时将 Catalog 声明解码后与实际属性比较，保留排序规则。
+
 Catalog 的[表描述与固定读取](metadata.md#catalog-column-types)已分别使用 `LogicalType` 和 `StorageType`。两者使用独立枚举，覆盖下表 19 种标量，在协议边界校验参数并拒绝内部嵌套类型。表定义只使用逻辑字段，存储字段用于解释具体版本。两者都不持有方言类型。
 
 [元数据写请求和视图](metadata.md#catalog-column-types)、[来源与写入目标](../../modules/query/plan/include/lemo/plan/source_binding.hpp)、[语句结果](../../modules/query/plan/include/lemo/plan/statement.hpp)和[公开结果描述](../../modules/query/api/protocol/include/lemo/protocol/result_batch.hpp)都使用 `LogicalSchema`。PG 的预备语句与 Spark SQL 的描述、结果检查使用相同的字段身份、类型参数和可空性规则。[分析结果](../../modules/query/plan/include/lemo/plan/native_analysis.hpp)将引擎类型名与可选的 `LogicalType` 分开，只有引擎表示的中间值可以没有公共类型。公开结果只允许既有的可空性放宽。
 
 [逻辑类型与存储类型](../../modules/foundation/common/include/lemo/common/table_types.hpp)有各自的枚举和字段类，不能隐式互换。建表和加列请求、`TableDefinition.schema`、`NativeQueryInput.schema`、`NativeQueryBlock.output_schema`、表达式声明和统计信息使用逻辑类型。文件的 `parquet_read_schema`、Task 输入与输出、广播与缓存布局使用 `StorageSchema`。`TableOutput` 同时保留目标表的逻辑定义与固定版本的写入布局，逐字段核对身份、可空性和允许的映射。
 
-默认标量映射由 `scalar_type_mappings` 显式列出逻辑类型与存储类型的配对。两个方向各按自己的枚举键查找，保留精度和小数位数。编译期检查重复键和保留编号，运行时拒绝未登记的类型、非法参数和带子字段的表标量。DuckDB 反向编码只遍历登记的逻辑类型，逐个核对完整计算类型。编号上限只限制解析范围，编号连续或两侧编号相同都不是映射条件。
+默认标量映射由 `scalar_type_mappings` 显式列出逻辑类型与存储类型的配对。[引擎适配](../../modules/engine/duckdb/src/types.cpp)为每一对关联唯一的 DuckDB 类型标识，编译时检查重复和遗漏。公共声明和存储描述分别直接与原生类型转换，Shuffle 无需先构造公共逻辑字段。反向映射检查完整类型、别名、扩展信息、DECIMAL 参数和排序规则，仅凭类型编号或物理宽度相同无法确认兼容。
 
-[校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。标量按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时要按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[旧协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
+[校验](../../modules/foundation/common/src/schema.cpp)区分逻辑声明、表文件标量和 Task 存储树。存储树在解码前检查深度、节点数、字段名及每个标量的参数，不依赖 SQL 类型字符串。PG 和 Catalog 的标量声明按原样存取时使用 `scalar_storage_schema` 和 `logical_scalar_schema`。涉及拓宽或版本标记时按[受管表规则](managed-tables.md#内表逻辑类型与-parquet-存储类型)映射。[传输协议](../reference/protocols/transport.md)保留原消息名及编号，接收端根据字段用途选择解码入口。
 
 公共标量使用稳定的 `kind/precision/scale` 编码，非 Decimal 类型的两个参数必须为 0。内部 Task 存储还可递归描述 `InternalStruct` 的具名字段和 `InternalList` 的单个无名子类型，两者均未作为公共 SQL 类型开放。`LogicalField` 与 `StorageField` 分别保存字段 ID、名称和 nullable。字段的 nullable 表示是否允许 NULL，表达式的 nullable 表示结果是否可能为 NULL，实际值是否为 NULL 由有效位或协议标记表达。
 

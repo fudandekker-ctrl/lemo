@@ -102,7 +102,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             if(!input.additional_generators.empty()){
                 NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
                 set.generator.ordinality=false; // The raw input owns the one combined public ordinal.
-                child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&input.schema);
+                const auto schema = decode_duckdb_schema(input.schema);
+                child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&schema);
             }else child=input.lateral?lateral_ordinal_series(input,prefix,left_lateral_rhs):integer_series(input);
         } else if (input.query) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
@@ -257,13 +258,14 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::move(unrequired),false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{generated},seed);
     c::AttributePtr output=generated;
-    if(set.generator.type==LogicalType{LogicalTypeId::Integer}) {
+    const auto result_type = decode_duckdb_type(set.generator.type);
+    if (result_type == d::LogicalType::INTEGER) {
         const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,generated,d::LogicalType::INTEGER));
         const auto alias=c::NodeFactory<c::Alias>::make(access,converted,"__native_series_integer");
         c::Project::ProjectList outputs(input.begin(),input.end());outputs.push_back(alias);
         consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);output=alias->to_attribute();
-    } else require(set.generator.type==LogicalType{LogicalTypeId::BigInt},"Catalyst ingress ProjectSet result domain");
+    } else require(result_type == d::LogicalType::BIGINT,"Catalyst ingress ProjectSet result domain");
     series_slots_.push_back(output);
     return result;
 }
@@ -279,7 +281,7 @@ c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &s
 }
 
 c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet &set,const c::LogicalPlan::Attributes &input,
-        bool expose_ordinal,const LogicalSchema *schema) {
+        bool expose_ordinal,const DuckDBSchema *schema) {
     auto access=execution::CurrentAccess::get();
     require(set.size()>1 && set.size()<=32 && (!schema || schema->size()==set.size()+size_t(expose_ordinal)),"Catalyst parallel integer input dimensions");
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
@@ -323,7 +325,13 @@ c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet
     // FullOuter owns NULL padding. Public INTEGER conversions occur afterwards.
     c::Project::ProjectList outputs;
     for(size_t slot=0;slot<values.size();++slot){c::Expression::Ptr value=values[slot];
-        if(set.at(slot).type==LogicalType{LogicalTypeId::Integer})value=CatalystExpressionCompiler(connection_,c::AttributeSeq(zipped->output())).bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));
+        const auto target = decode_duckdb_type(set.at(slot).type);
+        require((target == d::LogicalType::INTEGER || target == d::LogicalType::BIGINT) &&
+                (!schema || target.EqualsIncludingCollation(schema->at(slot).type)),
+            "Catalyst parallel series result domain");
+        if (target == d::LogicalType::INTEGER)
+            value = CatalystExpressionCompiler(connection_, c::AttributeSeq(zipped->output())).bind_cast(
+                c::NodeFactory<c::Cast>::make(access, value, target));
         const auto alias=c::NodeFactory<c::Alias>::make(access,value,schema?schema->at(slot).name:"__native_parallel_result_"+std::to_string(slot));outputs.push_back(alias);consume_entries(3);
     }
     if(expose_ordinal){outputs.push_back(c::NodeFactory<c::Alias>::make(access,ordinal,schema?schema->back().name:"__native_parallel_ordinal"));consume_entries(1);}

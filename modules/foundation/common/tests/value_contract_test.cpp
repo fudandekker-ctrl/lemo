@@ -92,6 +92,17 @@ TEST(FoundationSchema, InternalTreeRoundTripAndPublicRejection) {
     StorageType scalar{StorageTypeId::BigInt}; scalar.children = {{StorageTypeId::BigInt}};
     EXPECT_THROW(type_sql(scalar), std::invalid_argument);
 }
+TEST(FoundationSchema, StorageValidationChecksNestedScalarParametersBeforeDecoding) {
+    for (const auto &invalid : std::vector<StorageType>{
+            {StorageTypeId::Decimal, 257, 1}, {StorageTypeId::Decimal, 9, 10},
+            {StorageTypeId::BigInt, 1, 0}, {static_cast<StorageTypeId>(999)}}) {
+        StorageType list{StorageTypeId::InternalList};
+        list.children = {invalid};
+        EXPECT_THROW(validate_storage_type(list), std::invalid_argument);
+        EXPECT_THROW(validate_storage_schema({{1, "xs", list}}), std::invalid_argument);
+        EXPECT_THROW(storage_type_suffix(list), std::invalid_argument);
+    }
+}
 TEST(FoundationSchema, DuplicateIdsNamesAndStorageDepthAreRejected) {
     EXPECT_THROW(validate_schema({}), std::invalid_argument);
     EXPECT_THROW(validate_schema({{1, "a", {}, false}, {1, "b", {}, false}}), std::invalid_argument);

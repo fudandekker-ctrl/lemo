@@ -37,6 +37,11 @@
 #include <stdexcept>
 
 namespace lemo::native_query_detail {
+d::LogicalType declared_type(const LogicalType &type) {
+    if (type == pg_numeric_family) return d::LogicalType::UNKNOWN;
+    return decode_duckdb_type(type);
+}
+
 std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract, size_t arity,
         std::optional<TrimPolicy> physical_trim) {
     using binding_detail::TextDefault;
@@ -58,7 +63,6 @@ std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract,
 }
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
 d::unique_ptr<d::ParsedExpression> range_calendar(const CalendarOffset &value,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &factor) {
     require(value.infinity==0,"native RANGE interval infinity is unsupported");
@@ -116,21 +120,21 @@ d::Literal numeric_literal(std::string text, bool range = false) {
 const std::string &numeric_text(const BoundExpression &value) {
     require(value.children.size() == 1 && value.children[0] &&
             value.children[0]->kind == ExpressionKind::TextLiteral && value.children[0]->children.empty() &&
-            value.children[0]->type == LogicalType{LogicalTypeId::Varchar}, "native numeric literal signature");
+            declared_type(value.children[0]->type) == d::LogicalType::VARCHAR, "native numeric literal signature");
     return value.children[0]->name;
 }
 
-d::unique_ptr<d::ParsedExpression> cast_call(const std::string &name, const LogicalType &target,
+d::unique_ptr<d::ParsedExpression> cast_call(const std::string &name, const d::LogicalType &target,
         d::vector<d::unique_ptr<d::ParsedExpression>> args) {
     require(args.size() == 1, "native cast arity");
     if (name == "__lemo_bigint_to_text") {
-        require(target == LogicalType{LogicalTypeId::Varchar}, "native BIGINT to TEXT result type");
+        require(target == d::LogicalType::VARCHAR, "native BIGINT to TEXT result type");
         const d::Identifier function_name(name);
         auto function = d::make_uniq<d::FunctionExpression>(function_name, std::move(args));
         function->SetQualifiedName(d::QualifiedName("system", "main", function_name));
         return function;
     }
-    return d::make_uniq<d::CastExpression>(decode_duckdb_type(target), std::move(args[0]));
+    return d::make_uniq<d::CastExpression>(target, std::move(args[0]));
 }
 
 // Computations have no target type here. DuckDB selects the overload and
@@ -253,7 +257,7 @@ d::Value literal_value(const BoundExpression &value) {
         return numeric_literal(text, range).ToValue();
     }
     require(value.children.empty(), "native literal arity");
-    const auto type = value_type(value.type);
+    const auto type = decode_duckdb_type(value.type);
     switch (value.kind) {
     case E::Null:
         return d::Value(type);
@@ -382,8 +386,9 @@ d::unique_ptr<d::ParsedExpression> NativeExpressionScope::parse_node(
     // Bind the actual overload. A binary zero would widen DECIMAL negation.
     for (const auto &child : value->children)
         args.push_back(parse_child(child));
-    if (value->kind == E::Cast) return cast_call(value->name, value->type, std::move(args));
-    const bool blob = value->children.size() == 1 && value->children.front()->type.kind == LogicalTypeId::Blob;
+    if (value->kind == E::Cast) return cast_call(value->name, decode_duckdb_type(value->type), std::move(args));
+    const bool blob = value->kind == E::Scalar && value->children.size() == 1 &&
+        declared_type(value->children.front()->type) == d::LogicalType::BLOB;
     return scalar_call(value->kind, value->name, std::move(args), blob, dialect_);
 }
 
@@ -405,7 +410,7 @@ d::unique_ptr<d::ParsedExpression> NativeExpressionScope::parse_projection(const
     for (const auto &child : e.children) args.push_back(parse_projection(child));
     if (e.kind == E::Cast) {
         require(e.declaration.has_value(), "missing declared type");
-        return cast_call(e.name, *e.declaration, std::move(args));
+        return cast_call(e.name, decode_duckdb_type(*e.declaration), std::move(args));
     }
     return scalar_call(e.kind, e.name, std::move(args), false, dialect_);
 }

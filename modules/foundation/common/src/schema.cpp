@@ -32,7 +32,7 @@ void check_storage_tree(const StorageType &type, unsigned depth, size_t &nodes) 
         return;
     }
     if (type.kind != StorageTypeId::InternalStruct) {
-        if (!type.children.empty() || !type.child_names.empty()) throw std::invalid_argument("scalar storage has children");
+        validate_table_scalar(type);
         return;
     }
     if (type.precision || type.scale || type.children.empty() || type.children.size() != type.child_names.size())
@@ -96,18 +96,21 @@ void read_children(std::istream &in, StorageType &type, unsigned depth, size_t &
 }
 }
 bool internal_storage_type(const StorageType &type) { return type.kind == StorageTypeId::InternalStruct || type.kind == StorageTypeId::InternalList; }
+void validate_storage_type(const StorageType &type) {
+    size_t nodes = 0;
+    check_storage_tree(type, 0, nodes);
+}
 std::string storage_type_suffix(const StorageType &type) {
-    size_t nodes = 0; check_storage_tree(type, 0, nodes);
+    validate_storage_type(type);
     std::ostringstream out; write_children(out, type); return out.str();
 }
 void read_storage_type_suffix(std::istream &in, StorageType &type) {
     type.child_names.clear(); type.children.clear();
     size_t nodes = 0; read_children(in, type, 0, nodes);
-    nodes = 0; check_storage_tree(type, 0, nodes);
-    (void)type_sql(type);
+    validate_storage_type(type);
 }
 std::string type_sql(const StorageType &type) {
-    size_t nodes = 0; check_storage_tree(type, 0, nodes);
+    validate_storage_type(type);
     if (type.kind == StorageTypeId::InternalList) return type_sql(type.children.at(0)) + "[]";
     if (type.kind == StorageTypeId::InternalStruct) {
         std::string result = "STRUCT(";
@@ -146,13 +149,13 @@ std::string type_sql(const LogicalType &type) {
     }
 }
 namespace {
-template <typename Fields>
-void validate_fields(const Fields &schema) {
+template <typename Fields, typename Validate>
+void validate_fields(const Fields &schema, Validate validate) {
     if (schema.empty() || schema.size() > 10000) throw std::invalid_argument("invalid schema width");
     std::set<uint32_t> ids;
     std::set<std::string> names;
     for (const auto &column : schema) {
-        type_sql(column.type);
+        validate(column.type);
         if (!column.id || column.name.empty() || column.name.find('\0') != std::string::npos ||
             !ids.insert(column.id).second || !names.insert(column.name).second)
             throw std::invalid_argument("invalid/duplicate column ID or name");
@@ -164,11 +167,14 @@ const auto &lookup(const Fields &schema, const std::string &name) {
     throw std::invalid_argument("unknown column " + name);
 }
 }
-void validate_schema(const LogicalSchema &schema) { validate_fields(schema); }
-void validate_storage_schema(const StorageSchema &schema) { validate_fields(schema); }
+void validate_schema(const LogicalSchema &schema) {
+    validate_fields(schema, [](const LogicalType &type) { validate_table_scalar(type); });
+}
+void validate_storage_schema(const StorageSchema &schema) {
+    validate_fields(schema, validate_storage_type);
+}
 void validate_table_storage_schema(const StorageSchema &schema) {
-    for (const auto &field : schema) validate_table_scalar(field.type);
-    validate_fields(schema);
+    validate_fields(schema, [](const StorageType &type) { validate_table_scalar(type); });
 }
 const LogicalField &find_column(const LogicalSchema &schema, const std::string &name) { return lookup(schema, name); }
 const StorageField &find_column(const StorageSchema &schema, const std::string &name) { return lookup(schema, name); }
@@ -180,7 +186,6 @@ std::string sql_identifier(const std::string &name) {
 }
 template <typename Fields>
 static std::string describe(const Fields &schema) {
-    validate_fields(schema);
     std::string result;
     for (const auto &column : schema) {
         if (!result.empty()) result += ", ";
@@ -189,6 +194,12 @@ static std::string describe(const Fields &schema) {
     }
     return result;
 }
-std::string describe_schema(const LogicalSchema &schema) { return describe(schema); }
-std::string describe_schema(const StorageSchema &schema) { return describe(schema); }
+std::string describe_schema(const LogicalSchema &schema) {
+    validate_schema(schema);
+    return describe(schema);
+}
+std::string describe_schema(const StorageSchema &schema) {
+    validate_storage_schema(schema);
+    return describe(schema);
+}
 } // namespace lemo

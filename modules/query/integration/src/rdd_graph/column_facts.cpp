@@ -1,4 +1,5 @@
 #include "column_facts.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "column_binding.hpp"
 #include "region_analysis.hpp"
@@ -254,7 +255,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
                 root->region()->node_name()+", "+type.ToString()+")";
             require(false,message.c_str());
         }
-        (void)encode_duckdb_type(type); // The result descriptor/stream is direct scalar storage.
+        if (!is_duckdb_storage_scalar(type)) throw UnsupportedTypeEncoding(type);
     }
     auto &direct_aliases = facts.direct_aliases;
     auto &wide_union_values = facts.wide_union_values;

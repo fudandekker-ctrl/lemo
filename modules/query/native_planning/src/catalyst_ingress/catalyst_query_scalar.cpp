@@ -218,7 +218,7 @@ c::Expression::Ptr Builder::series_argument(const Expression &value, const c::Lo
 }
 
 c::Expression::Ptr Builder::scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
-        const LogicalType *cast_target) {
+        const d::LogicalType *cast_target) {
     for(const auto &key:materialized_terminal_keys_) {
         const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute){return attribute->expr_id()==key.second->expr_id();});
         if(present!=visible.end() && same_group_descriptor(value,key.first))return *present;
@@ -280,7 +280,7 @@ c::Expression::Ptr Builder::scalar(const Expression &value, const c::LogicalPlan
     // the immediate consumer. A distant CAST cannot repair a stale slot.
     auto access = execution::CurrentAccess::get();
     if (declared == d::LogicalType::SMALLINT && actual == d::LogicalType::TINYINT &&
-            (!pg || (cast_target && *cast_target == value->type))) {
+            (!pg || (cast_target && cast_target->EqualsIncludingCollation(declared)))) {
         const auto sign = access.cast<const c::Signum>(result);
         if (sign && sign->binding_matches_input()) return result;
     }
@@ -397,9 +397,10 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
     }
     if (value->kind == ExpressionKind::Cast) {
         require(value->children.size() == 1, "Catalyst ingress Cast requires one argument");
-        auto child = scalar(value->children[0], visible, &value->type);
+        const auto target = decode_duckdb_type(value->type);
+        auto child = scalar(value->children[0], visible, &target);
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access,std::move(child),decode_duckdb_type(value->type)));
+            c::NodeFactory<c::Cast>::make(access,std::move(child),target));
     }
     if (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract ||
             value->kind==ExpressionKind::Multiply || value->kind==ExpressionKind::Divide) {
@@ -602,10 +603,10 @@ c::Expression::Ptr Builder::bind_numeric_scalar(binding_detail::NumericOp op, co
         } else {
             const auto &descriptor = value->children[1];
             auto literal = descriptor;
-            if (literal->kind == ExpressionKind::Cast && literal->type == LogicalType{LogicalTypeId::Integer} &&
+            if (literal->kind == ExpressionKind::Cast && decode_duckdb_type(literal->type) == d::LogicalType::INTEGER &&
                     literal->children.size() == 1)
                 literal = literal->children[0];
-            const bool frozen = descriptor->type == LogicalType{LogicalTypeId::Integer} &&
+            const bool frozen = native_query_detail::declared_type(descriptor->type) == d::LogicalType::INTEGER &&
                 (literal->kind == ExpressionKind::Integer || literal->kind == ExpressionKind::Null) &&
                 decode_duckdb_type(literal->type).IsIntegral() &&
                 (literal->kind == ExpressionKind::Null || (literal->integer >= INT32_MIN && literal->integer <= INT32_MAX));
@@ -634,7 +635,7 @@ c::Expression::Ptr Builder::bind_adapted_scalar(binding_detail::AdaptedOp op, co
     if (op == Op::DateExtract) {
         const auto &descriptor=value->children[0];
         require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
-            descriptor->type==LogicalType{LogicalTypeId::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
+            decode_duckdb_type(descriptor->type) == d::LogicalType::VARCHAR,"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
         auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
         require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
             !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
@@ -650,12 +651,13 @@ c::Expression::Ptr Builder::bind_adapted_scalar(binding_detail::AdaptedOp op, co
         // Only legacy fixed declarations encode a DATE conversion on
         // the call itself. PG computation descriptors use the common
         // bound-result check and user CASTs stay separate.
-        if (dialect() != NativeQueryDialect::Postgres174V1 &&
-                !result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) {
+        if (dialect() != NativeQueryDialect::Postgres174V1) {
+            const auto declared = decode_duckdb_type(value->type);
+            if (result->data_type().EqualsIncludingCollation(declared)) return result;
             require(source->data_type() == d::LogicalType::DATE &&
-                    value->type == LogicalType{LogicalTypeId::Decimal, 38, 0},
+                    declared == d::LogicalType::DECIMAL(38, 0),
                 "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-            return align_scalar_result(result, c::AnnotatedType(decode_duckdb_type(value->type)),
+            return align_scalar_result(result, c::AnnotatedType(declared),
                 CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
         }
         return result;

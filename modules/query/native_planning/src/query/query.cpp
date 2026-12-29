@@ -79,7 +79,6 @@ void configure_native_query_dialect(duckdb::Connection &connection, const Native
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
 using native_query_detail::NativeExpressionScope;
 void add_distinct_on(d::QueryNode &node, const NativeQueryBlock &block, const NativeExpressionScope &scope) {
     if (block.distinct_on.empty()) return;
@@ -88,7 +87,7 @@ void add_distinct_on(d::QueryNode &node, const NativeQueryBlock &block, const Na
         auto value = scope.parse(key);
         // These keys are expressions. A bare integer would select an output ordinal.
         if (key->kind == ExpressionKind::Integer)
-            value = d::make_uniq<d::CastExpression>(value_type(key->type), std::move(value));
+            value = d::make_uniq<d::CastExpression>(decode_duckdb_type(key->type), std::move(value));
         distinct->distinct_on_targets.push_back(std::move(value));
     }
     node.modifiers.push_back(std::move(distinct));
@@ -105,7 +104,7 @@ void add_order(d::QueryNode &node, const NativeQueryBlock &block, const NativeEx
             // numeric text uses the same literal conversion as DuckDB's binder.
             const auto target = key.expression->type == pg_numeric_family
                 ? value->Cast<d::ConstantExpression>().GetLiteral().ToValue().type()
-                : value_type(key.expression->type);
+                : decode_duckdb_type(key.expression->type);
             value = d::make_uniq<d::CastExpression>(target, std::move(value));
         }
         order->orders.emplace_back(key.descending ? d::OrderType::DESCENDING : d::OrderType::ASCENDING,
@@ -217,7 +216,7 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
     auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(table);
     if(project_payload)for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_value"),d::Identifier(series_alias));
-    if(generator.type.kind==LogicalTypeId::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
+    if(decode_duckdb_type(generator.type) == d::LogicalType::INTEGER)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
     if(generator.ordinality){auto ordinal=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_ordinal"),d::Identifier(series_alias));ordinal->SetAlias(d::Identifier("__lemo_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
     return std::move(output);
 }
@@ -235,10 +234,11 @@ bool is_public_integer_sum_projection(const Expression &value, const NativeQuery
     const auto expression = native_transparent_analysis_expression(value);
     if (!expression || expression->kind != ExpressionKind::Scalar) return false;
     const auto integer_sum = [](const auto &call) {
-        if (call.function != "sum" || call.arguments.size() != 1 ||
-            (call.type != pg_numeric_family && call.type != LogicalType{LogicalTypeId::Decimal, 38, 0})) return false;
-        const auto kind = call.arguments.front()->type.kind;
-        return kind == LogicalTypeId::SmallInt || kind == LogicalTypeId::Integer || kind == LogicalTypeId::BigInt;
+        if (call.function != "sum" || call.arguments.size() != 1) return false;
+        const auto result = native_query_detail::declared_type(call.type);
+        if (result != d::LogicalType::UNKNOWN && result != d::LogicalType::DECIMAL(38, 0)) return false;
+        const auto input = native_query_detail::declared_type(call.arguments.front()->type);
+        return input == d::LogicalType::SMALLINT || input == d::LogicalType::INTEGER || input == d::LogicalType::BIGINT;
     };
     if (expression->name == "__lemo_native_aggregate") {
         return integer_sum(block.aggregates.at(expression->integer - 1));
@@ -445,7 +445,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 const auto &schema=query.native_blocks.at(child-1).output_schema;
                 for(size_t i=0;i<block.output_schema.size();++i) {
                     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(schema[i].name));
-                    if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(value_type(block.output_schema[i].type),std::move(value));
+                    if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(decode_duckdb_type(block.output_schema[i].type),std::move(value));
                     value->SetAlias(d::Identifier(block.output_schema[i].name));cast->select_list.push_back(std::move(value));
                 }
                 if(query.native_analysis_only && block.output_schema.empty()) {

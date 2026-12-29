@@ -74,10 +74,9 @@ private:
     Fields fields_;
 };
 namespace {
-static void set_range(c::ScanColumnStatistics &report, LogicalType type, int64_t low, int64_t high) {
-    const auto native = decode_duckdb_type(type);
+static void set_range(c::ScanColumnStatistics &report, const duckdb::LogicalType &native, int64_t low, int64_t high) {
     const auto endpoint = [&](int64_t value) {
-        return type.kind == LogicalTypeId::Date ?
+        return native == duckdb::LogicalType::DATE ?
             duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(value))) :
             duckdb::Value::Numeric(native, value);
     };
@@ -100,13 +99,13 @@ static const char *add_column_costs(c::ScanStatistics &result, const TableDefini
         if (item.nulls) report.null_count = static_cast<int64_t>(*item.nulls);
         if (item.minimum && item.maximum && item.nulls != costs.rows &&
                 statistics_valid_range(field->type, *item.minimum, *item.maximum))
-            set_range(report, field->type, *item.minimum, *item.maximum);
+            set_range(report, decode_duckdb_type(field->type), *item.minimum, *item.maximum);
         if (report.null_count || report.min)
             result.column_stats.emplace(std::vector<std::string>{field->name}, std::move(report));
     }
     for (const auto &field : source.schema) {
         const auto it = costs.columns.find(field.id);
-        if (it == costs.columns.end() || field.type != LogicalType{LogicalTypeId::BigInt}) continue;
+        if (it == costs.columns.end() || decode_duckdb_type(field.type) != duckdb::LogicalType::BIGINT) continue;
         const auto &sample = it->second;
         const NdvIdentity expected{source.snapshot->table_id, source.snapshot->metadata_uri, "whole-table",
             field.id, field.type, "approx_count_distinct", duckdb::DuckDB::LibraryVersion()};
@@ -153,7 +152,7 @@ public:
     }
     References filter_attributes() const override {
         auto access = execution::CurrentAccess::get();
-        const auto *field = pruning_field();
+        const auto field = pruning_field();
         if (!field) return {};
         return {c::NodeFactory<c::connector::FieldReference>::make(access, std::vector<std::string>{field->name})};
     }
@@ -164,11 +163,11 @@ public:
     }
     void filter(const Predicates &predicates) const override {
         auto access = execution::CurrentAccess::get();
-        const auto *field = pruning_field();
+        const auto field = pruning_field();
         if (!field || selected_input_) return;
         const auto base = access.local(fields_.get<0>());
         const auto &values = fields_.get<4>().get().at(base->table_name()).values;
-        const auto key_type = decode_duckdb_type(field->type);
+        const auto &key_type = field->type;
         std::set<std::string> excluded;
         for (auto predicate : predicates) {
             if (predicate->name() != "IN") continue;
@@ -281,10 +280,11 @@ public:
             if (ndv && *ndv <= uint64_t(INT64_MAX)) report.distinct_count = static_cast<int64_t>(*ndv);
             report.null_count = count(column.null_count, column.null_evidence);
             if (statistics_has_exact_range(column, field.type))
-                set_range(report, field.type, *column.minimum, *column.maximum);
+                set_range(report, decode_duckdb_type(field.type), *column.minimum, *column.maximum);
             if (tracing && !rejected.reason)
                 diagnose_column(column, distinct, report, rejected, missing);
-            if ((field.type.kind == LogicalTypeId::Varchar || field.type.kind == LogicalTypeId::Blob) &&
+            if (const auto type = decode_duckdb_type(field.type);
+                    (type == duckdb::LogicalType::VARCHAR || type == duckdb::LogicalType::BLOB) &&
                     column.average_width && *column.average_width >= 0 && statistics_value_known(column.width_evidence)) {
                 const auto width = std::ceil(*column.average_width);
                 if (std::isfinite(width) && width >= 0 && width < double(std::numeric_limits<int64_t>::max()))
@@ -366,21 +366,24 @@ private:
             if (metric) record.field("column_metric", metric);
         });
     }
-    const LogicalField *pruning_field() const {
+    std::optional<DuckDBColumn> pruning_field() const {
         const auto base = execution::CurrentAccess::get().local(fields_.get<0>());
         const auto &definition = base->definition();
         const auto &catalog = fields_.get<4>().get();
         const auto selected = catalog.find(base->table_name());
-        if (selected == catalog.end() || !definition.snapshot || selected->second.values.empty()) return nullptr;
+        if (selected == catalog.end() || !definition.snapshot || selected->second.values.empty()) return {};
         const auto &snapshot = *definition.snapshot;
         const auto &witness = selected->second.snapshot;
         if (witness.table_id != snapshot.table_id || witness.catalog_revision != snapshot.catalog_revision ||
-            witness.metadata_uri != snapshot.metadata_uri || witness.snapshot_id != snapshot.snapshot_id) return nullptr;
-        const auto field = std::find_if(definition.schema.begin(), definition.schema.end(), [&](const auto &entry) {
-            return entry.id == selected->second.field_id &&
-                (entry.type.kind == LogicalTypeId::Integer || entry.type.kind == LogicalTypeId::BigInt);
-        });
-        return field == definition.schema.end() ? nullptr : &*field;
+            witness.metadata_uri != snapshot.metadata_uri || witness.snapshot_id != snapshot.snapshot_id) return {};
+        for (const auto &field : definition.schema) {
+            if (field.id != selected->second.field_id) continue;
+            auto type = decode_duckdb_type(field.type);
+            if (type == duckdb::LogicalType::INTEGER || type == duckdb::LogicalType::BIGINT)
+                return DuckDBColumn{field.id, field.name, std::move(type), field.nullable};
+            break;
+        }
+        return {};
     }
     Fields fields_;
     mutable cppgc::Member<const NativeFixedInput> selected_input_;
