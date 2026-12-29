@@ -15,6 +15,7 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Before making changes
 
+- 日常讨论中，“前端”默认指 PG 前端。分析、设计、进度更新和交付总结都围绕 [PG 查询链](docs/design/frontend.md) 展开。仅在用户明确询问或当前问题直接涉及 Spark SQL 前端时提及它，不在例行范围说明中反复列为排除项。引用 Spark 的优化器、分布式规划或 AQE 实现时也遵循这一约定。
 - Establish the user-assigned scope from the request and existing authorization; ask only when it is unclear or must expand. Inspect relevant source, dependencies and Git state; preserve existing uncommitted work.
 - Select the primary workflow by the requested outcome using the [project skill index](skills/README.md#按主任务选择); load supporting skills only when their specific work is needed.
 - Read the [standard design](docs/design/README.md) and the detailed contracts relevant to the task. Check [module ownership](docs/reference/modules.md) before changing module boundaries or dependencies.

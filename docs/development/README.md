@@ -1,6 +1,6 @@
 # 研发入口
 
-[PG 前端和 Spark SQL 本地 CLI](../guides/sql.md) 将类型化查询交给 C++ master 规划和调度，由 Worker 内的 DuckDB 执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
+从 [PG 前端与 adapter](../design/frontend.md) 开始了解查询链。C++ master 负责规划和调度，Worker 内的 DuckDB 负责执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
 
 | 阅读目标 | 正文入口 |
 |---|---|

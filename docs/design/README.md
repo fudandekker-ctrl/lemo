@@ -1,8 +1,10 @@
 # Lemo 总体架构
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
-对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
-现有入口为 PostgreSQL 前端（`frontend pg`）和 [Spark SQL 本地 CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)（`frontend spark-sql`）。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。
+对外角色统一为 `frontend`、`master`、`worker`、`metadata`。当前研发主线是 [PostgreSQL 前端](frontend.md)（`frontend pg`）及其端到端查询链。后端借鉴 Spark 的关系优化、分布式规划和 AQE 机制。业务计算以 DuckDB 语义为基准，PG 的兼容行为按前端合同逐项说明。
+
+Spark SQL 前端尚不成熟，现有入口为[本地 CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)（`frontend spark-sql`）。
+
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
