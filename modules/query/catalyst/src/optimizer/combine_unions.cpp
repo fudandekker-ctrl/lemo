@@ -67,15 +67,16 @@ PlanningBorrow<const Union> CombineUnions::flatten_union(const PlanningBorrow<co
         if (const auto u = CurrentAccess::get().cast<const Union>(node)) if (compatible(*u)) { push(u->children()); continue; }
         if (const auto project = CurrentAccess::get().cast<const Project>(node)) {
             auto input = project->child();
+            const auto dedup = CurrentAccess::get().cast<const Deduplicate>(input);
             if (flatten_distinct) {
                 if (const auto distinct = CurrentAccess::get().cast<const Distinct>(input)) input = distinct->child();
-                else if (const auto dedup = CurrentAccess::get().cast<const Deduplicate>(input)) {
-                    const auto u = CurrentAccess::get().cast<const Union>(dedup->child());
-                    if (u && compatible(*u) && all_output_keys(*dedup, *u)) input = u;
-                }
+                else if (dedup) input = dedup->child();
             }
             const auto u = CurrentAccess::get().cast<const Union>(input);
-            if (u && compatible(*u) && !u->children().empty() && deterministic(*project) &&
+            // Only plain and Distinct projections skip an empty Union. A full-key
+            // Deduplicate must reach the helper's first-child validation.
+            if (u && compatible(*u) && deterministic(*project) &&
+                    (dedup ? all_output_keys(*dedup, *u) : !u->children().empty()) &&
                     project->references().intersect(u->incompatible_pushdown_attributes()).empty()) {
                 push(PushProjectionThroughUnion::push_projection_through_union(
                     named_fields(project->project_list()), *u, project->projection_options()));

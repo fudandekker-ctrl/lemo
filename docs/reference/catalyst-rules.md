@@ -690,7 +690,7 @@ extractHintsFromPlan 按原分支从外到内收集 ResolvedHint，穿过 UnaryN
 
 [PushProjectionThroughUnion](../../modules/query/catalyst/include/lemo/catalyst/optimizer/push_projection_through_union.hpp)和[实现](../../modules/query/catalyst/src/optimizer/push_projection_through_union.cpp)直接移植固定 Spark 4.0.1 Optimizer.scala 的完整同名 object，公开 pushProjectionThroughUnion helper，已由 [CombineUnions](#combine-unions) 消费。来源测试是 PushProjectThroughUnionSuite 全文，重点为 SPARK-25450：后续分支不能复用首分支 Alias ExprId，否则常量传播会跨分支污染。完整默认 Optimizer 与集合算子的执行后端仍待接通。
 
-apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT 两项 pattern 门禁。只匹配 Project(Union)，全部投影 deterministic 且 Union 非空时下推；不增加 resolved、nullable、throwable 或未在源码出现的资格门槛。非确定性投影和空 Union 保持原树。该源码不指定 ruleId，因此沿 unknown_rule_id 执行，不为规则虚构 RuleIdCollection 条目。
+apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT 两项 pattern 门禁。只匹配 Project(Union)，要求投影确定且 Union 非空。若投影引用的列在各分支之间缺少相同的绑定类型或嵌套类型注解，则保留原树，避免按位置替换属性时改变表达式类型。该源码不指定 ruleId，因此沿 unknown_rule_id 执行，不为规则虚构 RuleIdCollection 条目。
 
 首分支创建 Project(originalProjectList, firstChild)，完整保留原投影身份。后续各分支按首分支 output 与本分支 output 的位置建立 AttributeMap，仅改写普通表达式树中的 Attribute；缺失映射或列数不一致明确报错，不吞异常当作优化未命中。对改写结果的顶层 Alias 按原 Alias(child,name)() 重建：分配新 ExprId，qualifier、explicitMetadata、nonInheritableMetadataKeys 使用默认值；嵌套 Alias 不额外重置。Union 保留原字段、分支顺序与配置。多层 Project 继续由普通遍历和真实 FixedPoint 批次消费，不借助 SQL 字符串、原生全局规划器或数据物化。
 
@@ -1290,7 +1290,7 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 源分支顺序保留：先尝试相邻 Project 合并，显式 alwaysInline=false、上下两层相关子查询检查；再处理去重/普通 Union，最后处理确定性 Project 穿过它们。Project(Distinct/全键 Deduplicate(Union)) 只有外层去重作用域允许时才下推；普通 Project(Union) 无此要求。复用原 helper 保留首分支 ExprId、按位置重写后续分支并给后续 Alias 新身份。源 Project(Distinct(Union)) 有非空孩子检查，而 Project(Deduplicate(Union)) 无该检查；空描述经后者进入 helper 时按源 head 的失败合同抛错，不冒充合法分析后计划。
 
-C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
+三种投影路径共用 [Union 投影下推](#union-投影下推)的引用类型检查。全键 Deduplicate 也必须保留涉及嵌套元素可空性差异的投影。Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
 本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复在collector `52f37a1d3` 的CombineUnions聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`）；原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
 
