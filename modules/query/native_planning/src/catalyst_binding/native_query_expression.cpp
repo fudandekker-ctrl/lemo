@@ -2,6 +2,7 @@
 #include "../shared/native_sample.hpp"
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/mapped_text.hpp"
+#include "../shared/mapped_numeric.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/decimal.hpp>
 #include <duckdb/common/types/uuid.hpp>
@@ -52,7 +53,6 @@ std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract,
         case TextDefault::None: break;
         }
     }
-    if (name == "round_even") return d::Value::INTEGER(0);
     return {};
 }
 namespace {
@@ -156,6 +156,13 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
         }
         if(function_name=="count_star" || function_name=="count" || function_name=="sum" || function_name=="min" || function_name=="max" || function_name=="avg")
             return d::make_uniq<d::FunctionExpression>(d::Identifier(function_name),std::move(args));
+        if (const auto op = binding_detail::numeric_operation(function_name, args.size())) {
+            // DuckDB has a unary ROUND overload. Only the tie-to-even
+            // adapter needs an explicit scale in the parsed call.
+            if (*op == binding_detail::NumericOp::RoundEven)
+                args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(binding_detail::default_round_scale)));
+            return d::make_uniq<d::FunctionExpression>(d::Identifier(binding_detail::numeric_name(*op)), std::move(args));
+        }
         const auto contract=native_scalar_contract(function_name,args.size());
         const auto &profile = query_dialect_profile(dialect);
         if (auto extra = scalar_trailing_argument(contract, args.size(), profile.trim))

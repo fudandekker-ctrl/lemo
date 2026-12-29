@@ -2,6 +2,7 @@
 #include "lemo/duckdb/binding_environment.hpp"
 #include "mapped_scalar.hpp"
 #include "../shared/mapped_text.hpp"
+#include "../shared/mapped_numeric.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
@@ -64,7 +65,12 @@ using binding_detail::strict_infallible;
 namespace binding_detail {
 duckdb::unique_ptr<duckdb::Expression> MappedScalar::bind(duckdb::Connection &connection, const char *name,
         ScalarInputs inputs, const char *exact_template) const {
-    auto physical = arguments.apply(std::move(inputs));
+    return FixedScalarFamily{name, family, family_check}.bind(connection,
+        arguments.apply(std::move(inputs)), exact_template, require_empty_collation);
+}
+
+duckdb::unique_ptr<duckdb::Expression> FixedScalarFamily::bind(duckdb::Connection &connection,
+        ScalarInputs physical, const char *exact_template, bool require_empty_collation) const {
     duckdb::unique_ptr<duckdb::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry = duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
@@ -136,7 +142,7 @@ duckdb::unique_ptr<duckdb::Expression> MappedScalar::bind(duckdb::Connection &co
             result = binder.BindScalarFunction(function, std::move(physical));
             return;
         }
-        result = binder.BindScalarFunction(entry, std::move(physical), error);
+        result = binder.BindScalarFunction(entry, std::move(physical), error, is_operator);
         if (!result) error.Throw();
     });
     return result;
@@ -280,33 +286,25 @@ duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &conn
         throw std::invalid_argument("Extract native unary slot changed");
     return result;
 }
-duckdb::unique_ptr<duckdb::Expression> bind_trunc_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args) {
-    duckdb::unique_ptr<duckdb::Expression> result;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("trunc")));
-        const auto fixed=duckdb::TruncFun::GetFunctions();
-        if(!entry.internal)throw std::invalid_argument("TRUNC builtin family changed");
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        const auto selected=binder.BindFunction(entry.name,entry.functions,args,{},error);if(!selected.IsValid())error.Throw();
-        const auto expected=binder.BindFunction(entry.name,fixed,args,{},error);if(!expected.IsValid())error.Throw();
-        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());const auto &b=fixed.GetFunctionByOffset(expected.GetIndex());
-        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) ||
-                !a->GetSignature().IsSameOverload(b->GetSignature()))
-            throw std::invalid_argument("TRUNC requires its fixed native builtin");
-        result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
-    });return result;
-}
-enum class TruncOp { Trunc };
-constexpr udf::LogicalUdf<TruncOp> trunc_ops[] = {
-    {TruncOp::Trunc, "TRUNC", 1, 2, udf::domains(udf::Domain::Standard, udf::Domain::RuntimePrecision,
-        udf::Domain::FrozenPrecision)},
+using binding_detail::NumericOp;
+using binding_detail::numeric_name;
+
+// Keep ROUND's complete-family check and TRUNC's selected-overload
+// check for both prepared inputs and compiled arguments.
+constexpr binding_detail::FixedScalarFamily round_family{
+    numeric_name(NumericOp::Round), duckdb::RoundFun::GetFunctions};
+constexpr binding_detail::FixedScalarFamily trunc_family{
+    numeric_name(NumericOp::Trunc), duckdb::TruncFun::GetFunctions, binding_detail::ScalarFamilyCheck::SelectedOverload};
+
+constexpr auto &trunc_contract = binding_detail::numeric_contract(NumericOp::Trunc);
+constexpr udf::LogicalUdf<NumericOp> trunc_ops[] = {
+    {NumericOp::Trunc, "TRUNC", trunc_contract.min_args, trunc_contract.max_args,
+        udf::domains(udf::Domain::Standard, udf::Domain::RuntimePrecision, udf::Domain::FrozenPrecision)},
 };
-constexpr udf::PhysicalUdf<TruncOp, NativeScalarKernel> trunc_providers[] = {
-    {TruncOp::Trunc, NativeScalarKernel::Template},
-    {TruncOp::Trunc, NativeScalarKernel::RuntimePrecision, {udf::Domain::RuntimePrecision}},
-    {TruncOp::Trunc, NativeScalarKernel::FrozenPrecision, {udf::Domain::FrozenPrecision}},
+constexpr udf::PhysicalUdf<NumericOp, NativeScalarKernel> trunc_providers[] = {
+    {NumericOp::Trunc, NativeScalarKernel::Template},
+    {NumericOp::Trunc, NativeScalarKernel::RuntimePrecision, {udf::Domain::RuntimePrecision}},
+    {NumericOp::Trunc, NativeScalarKernel::FrozenPrecision, {udf::Domain::FrozenPrecision}},
 };
 static_assert(udf::complete(trunc_ops, trunc_providers));
 NativeScalarKernel trunc_kernel(udf::Facts facts, size_t arity, bool frozen) {
@@ -317,7 +315,7 @@ NativeScalarKernel trunc_kernel(udf::Facts facts, size_t arity, bool frozen) {
 }
 duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connection,
         const std::vector<catalyst::AnnotatedType> &types,const duckdb::Value *precision) {
-    if(types.empty() || types.size()>2 || !types[0].native_type.IsNumeric() ||
+    if(types.size() < trunc_contract.min_args || types.size() > trunc_contract.max_args || !types[0].native_type.IsNumeric() ||
             (types.size()==2 && types[1].native_type!=duckdb::LogicalType::INTEGER))
         throw std::invalid_argument("TRUNC requires numeric input and optional INTEGER precision");
     const auto kernel = trunc_kernel(binding_detail::udf_facts(connection), types.size(), precision != nullptr);
@@ -331,7 +329,7 @@ duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connec
         if(i==1 && kernel == NativeScalarKernel::FrozenPrecision)args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(*precision));
         else args.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
     }
-    return bind_trunc_arguments(connection,std::move(args));
+    return trunc_family.bind(connection, std::move(args));
 }
 bool round_value_type(const duckdb::LogicalType &type) {
     using Id=duckdb::LogicalTypeId;
@@ -359,25 +357,6 @@ void qualify_round_template(const duckdb::Expression &expression,const std::vect
             throw std::invalid_argument("ROUND callable argument slot/type changed");
     }
 }
-duckdb::unique_ptr<duckdb::Expression> bind_round_arguments(duckdb::Connection &connection,
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
-    duckdb::unique_ptr<duckdb::Expression> expression;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("round")));
-        const auto expected=duckdb::RoundFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("ROUND callable builtin family changed");
-        for(size_t i=0;i<expected.functions.size();++i) {
-            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
-            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
-                !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
-                throw std::invalid_argument("ROUND callable requires the fixed native builtin");
-        }
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
-    });
-    return expression;
-}
 duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connection,
         const std::vector<catalyst::AnnotatedType> &arguments) {
     if(arguments.size()!=2 || !round_value_type(arguments[0].native_type) ||
@@ -390,7 +369,7 @@ duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connec
             throw std::invalid_argument("ROUND callable requires plain complete input types");
         slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
     }
-    auto expression=bind_round_arguments(connection,std::move(slots));
+    auto expression=round_family.bind(connection, std::move(slots));
     qualify_round_template(*expression,arguments);return expression;
 }
 duckdb::unique_ptr<duckdb::Expression> codepoint_reverse_template(duckdb::Connection &connection) {
@@ -545,7 +524,7 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     {Id::Like, {"like_escape", MappedScalar{single_function_family<duckdb::LikeEscapeFun::GetFunction>, binding_detail::pattern_behavior, {}, true}}},
     {Id::NotLike, {"not_like_escape", MappedScalar{single_function_family<duckdb::NotLikeEscapeFun::GetFunction>, binding_detail::pattern_behavior, {}, true}}},
     text_provider(Id::Substring, MappedScalar{duckdb::SubstringFun::GetFunctions, strict_fallible, {}, true}),
-    {Id::Round, {"round", round_template, K::RuntimePrecision}},
+    {Id::Round, {round_family.name, round_template, K::RuntimePrecision}},
     text_provider(Id::Repeat, MappedScalar{duckdb::RepeatFun::GetFunctions, strict_fallible}),
     text_provider(Id::Instr, MappedScalar{single_function_family<duckdb::InstrFun::GetFunction>, strict_infallible, {}, true}),
     text_provider(Id::Replace, MappedScalar{single_function_family<duckdb::ReplaceFun::GetFunction>, strict_infallible}),
@@ -573,7 +552,7 @@ constexpr udf::PhysicalUdf<Id, ScalarProvider> physical_udfs[] = {
     text_provider(Id::Right, MappedScalar{single_function_family<duckdb::RightFun::GetFunction>, strict_fallible}),
     text_provider(Id::Reverse, MappedScalar{single_function_family<duckdb::ReverseFun::GetFunction>, strict_infallible}),
     text_provider(Id::ConcatWs, concat_ws),
-    {Id::Remainder, {"%", catalyst::BinaryArithmeticKind::Remainder}},
+    {Id::Remainder, {numeric_name(NumericOp::Mod), catalyst::BinaryArithmeticKind::Remainder}},
     {Id::Divide, {"/", catalyst::BinaryArithmeticKind::Divide}},
     {Id::IntegralDivide, {"//", catalyst::BinaryArithmeticKind::IntegralDivide}},
     {Id::LambdaIndex, {"CAST", LambdaIndexAdapter::Direct, K::LambdaIndexDirect}, {Domain::ZeroBasedIndex}},
@@ -700,7 +679,7 @@ BoundScalar resolve_scalar(duckdb::Connection &connection, Id id,
     }
     if (auto *bind = std::get_if<ExpressionBinder>(&provider.binder))
         return {(*bind)(connection), provider.kernel, provider.name};
-    const auto *name = id == Id::Mod ? "mod" : provider.name;
+    const auto *name = id == Id::Mod ? binding_detail::numeric_contract(NumericOp::Mod).name : provider.name;
     const auto qualified = std::string("main.") + name;
     if (const auto *mapped = std::get_if<MappedScalar>(&provider.binder)) {
         check_mapped_domain(logical, arguments);
@@ -853,7 +832,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<0>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<1>().get(); }
-    const std::string &debug_name() const override { static const std::string name="trunc";return name; }
+    const std::string &debug_name() const override { static const std::string name = trunc_family.name; return name; }
     bool deterministic() const override { return snapshot().properties.consistent && !snapshot().properties.volatile_expression; }
     bool throwable() const override { return snapshot().properties.can_throw; }
     catalyst::Expression::Ptr precision() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<3>()); }
@@ -1078,7 +1057,7 @@ std::optional<NativeScalarSelection> native_scalar_selection(const catalyst::Nat
     }
     if (const auto *extract = dynamic_cast<const ExtractDefinition *>(&function)) return extract->selection();
     if (const auto *trunc = dynamic_cast<const TruncDefinition *>(&function)) {
-        return NativeScalarSelection{trunc_ops[0].name, "main.trunc", trunc->kernel()};
+        return NativeScalarSelection{trunc_ops[0].name, "main." + trunc->debug_name(), trunc->kernel()};
     }
     if (auto selected = binding_detail::like_selection(function)) return selected;
     if (auto selected = binding_detail::math_selection(function)) return selected;
@@ -1098,7 +1077,8 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
                 return type.IsNumeric() && !type.HasAlias() && !type.HasExtensionInfo();
             })) {
         const duckdb::Identifier identifier(name);
-        if (identifier == "mod") return bind_intrinsic(connection, ScalarId::Mod, std::move(arguments));
+        if (identifier == binding_detail::numeric_contract(NumericOp::Mod).name)
+            return bind_intrinsic(connection, ScalarId::Mod, std::move(arguments));
         for (const auto &entry : physical_udfs)
             if (std::holds_alternative<catalyst::BinaryArithmeticKind>(entry.provider.binder) &&
                     identifier == entry.provider.name)
@@ -1222,7 +1202,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Con
             throw std::invalid_argument("ROUND callable argument type changed");
         native.push_back(std::move(arguments[i]));
     }
-    auto result=bind_round_arguments(connection,std::move(native));
+    auto result=round_family.bind(connection, std::move(native));
     if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
         throw std::invalid_argument("ROUND callable result type changed");
     const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
@@ -1413,7 +1393,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Con
         if(i==1 && definition->precision())native.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(definition->precision_value()));
         else native.push_back(std::move(arguments[i]));
     }
-    auto actual=bind_trunc_arguments(connection,std::move(native));
+    auto actual=trunc_family.bind(connection, std::move(native));
     if(!actual->GetReturnType().EqualsIncludingCollation(definition->result_type().native_type))
         throw std::invalid_argument("TRUNC compiled result type changed");
     if(const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(actual.get())) {

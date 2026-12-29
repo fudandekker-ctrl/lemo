@@ -25,6 +25,19 @@ duckdb::ScalarFunctionSet single_function_family() {
 // the restored template with a fresh binding in the frozen environment.
 enum class ScalarBindData { None, CompareNative };
 enum class ScalarFamilyCheck { Complete, SelectedOverload };
+// Check the fixed system family before invoking a catalog bind callback.
+// Operator syntax and overload qualification are independent of argument
+// layout, logical node kind and the saved expression's runtime policy.
+struct FixedScalarFamily {
+    const char *name;
+    duckdb::ScalarFunctionSet (*family)();
+    ScalarFamilyCheck family_check = ScalarFamilyCheck::Complete;
+    bool is_operator = false;
+
+    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &, ScalarInputs,
+        const char *exact_template = nullptr, bool require_empty_collation = false) const;
+};
+
 struct MappedScalar {
     duckdb::ScalarFunctionSet (*family)();
     binding_detail::ScalarBehavior behavior;

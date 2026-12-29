@@ -1,38 +1,24 @@
 #pragma once
 
 #include "lemo/common/expression.hpp"
+#include "lemo/common/numeric_scalars.h"
 #include "lemo/common/text_scalars.h"
 #include <string_view>
 
 namespace lemo::scalar_detail {
 // Public expression metadata only. Dialect and engine binding stay in native planning.
 inline constexpr ScalarContract common_contracts[] = {
-#define LEMO_TEXT_CONTRACT(id, name, native, min_args, max_args, family) \
+#define LEMO_SCALAR_CONTRACT(id, name, native, min_args, max_args, family) \
     {name, native, min_args, max_args, ScalarFamily::family},
-    LEMO_MAPPED_TEXT_SCALARS(LEMO_TEXT_CONTRACT)
-#undef LEMO_TEXT_CONTRACT
+    LEMO_MAPPED_TEXT_SCALARS(LEMO_SCALAR_CONTRACT)
+    LEMO_MAPPED_NUMERIC_SCALARS(LEMO_SCALAR_CONTRACT)
+#undef LEMO_SCALAR_CONTRACT
     {"greatest", "greatest", 1, 10000, ScalarFamily::Extremum},
     {"least", "least", 1, 10000, ScalarFamily::Extremum},
     {"null_if", "nullif", 2, 2, ScalarFamily::NullIf},
     {"distinct_from", "", 2, 2, ScalarFamily::NullSafeEquality},
     {"date_extract", "date_part", 2, 2, ScalarFamily::DateExtract},
-    {"abs", "abs", 1, 1, ScalarFamily::Absolute},
     {"lower", "translate", 1, 1, ScalarFamily::TextCase},
-    {"round", "round", 1, 2, ScalarFamily::Round},
-    {"floor", "floor", 1, 1, ScalarFamily::NumericIntegral},
-    {"ceil", "ceil", 1, 1, ScalarFamily::NumericIntegral},
-    {"ceiling", "ceil", 1, 1, ScalarFamily::NumericIntegral},
-    {"trunc", "trunc", 1, 2, ScalarFamily::Truncate},
-    {"sqrt", "sqrt", 1, 1, ScalarFamily::NumericUnary},
-    {"cbrt", "cbrt", 1, 1, ScalarFamily::NumericUnary},
-    {"exp", "exp", 1, 1, ScalarFamily::NumericUnary},
-    {"ln", "ln", 1, 1, ScalarFamily::NumericUnary},
-    {"power", "pow", 2, 2, ScalarFamily::NumericBinary},
-    {"pow", "pow", 2, 2, ScalarFamily::NumericBinary},
-    {"log", "log", 1, 2, ScalarFamily::NumericLogarithm},
-    {"log10", "log10", 1, 1, ScalarFamily::NumericUnary},
-    {"sign", "sign", 1, 1, ScalarFamily::NumericSign},
-    {"mod", "%", 2, 2, ScalarFamily::Modulo},
     {"upper", "translate", 1, 1, ScalarFamily::TextCase},
     {"length", "length", 1, 1, ScalarFamily::TextMeasure},
     {"char_length", "length", 1, 1, ScalarFamily::TextMeasure},

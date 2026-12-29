@@ -10432,6 +10432,41 @@ void register_scalar_contract_cases() {
             }
         });
     });
+    register_ingress("pg_scalar_numeric_alias_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const LogicalType dbl{LogicalTypeId::Double}, bigint{LogicalTypeId::BigInt};
+            const auto mod = cases::call("mod", {integer_expression(-10), integer_expression(4)}, bigint);
+            const auto magnitude = cases::call("abs", {mod}, bigint);
+            const auto power = cases::call("power", {cases::real("10"), magnitude}, dbl);
+            const auto decimal_log = cases::call("log", {power}, dbl);
+            const auto base_log = cases::call("log", {cases::real("10"), power}, dbl);
+            const auto truncated = cases::call("trunc", {cases::real("2.56"), integer_control(1)}, dbl);
+            const auto verify = [&](const Expression &call, cases::Inspect inspect, double expected) {
+                SCOPED_TRACE(call->name);
+                auto query = scalar_constant_query(call);
+                query.dialect = NativeQueryDialect::Postgres174V1;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                inspect(*alias->child());
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                auto result = compiler.evaluate_constant(alias->child());
+                ASSERT_EQ(result.type(), d::LogicalType::DOUBLE);
+                EXPECT_DOUBLE_EQ(result.GetValue<double>(), expected);
+            };
+            verify(power, cases::bound<c::Pow>("POW", "main.pow"), 100);
+            verify(decimal_log, cases::bound<c::Log10>("LOG10", "main.log10"), 2);
+            verify(base_log, cases::bound<c::Logarithm>("LOGARITHM", "main.log"), 2);
+            verify(cases::call("round_even", {truncated}, dbl), cases::bound<c::BRound>("BROUND", "main.round_even"), 2);
+            verify(cases::call("round", {truncated}, dbl), cases::bound<c::Round>("ROUND", "main.round"), 3);
+        });
+    });
     register_ingress("scalar_text_family_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             const LogicalType text{LogicalTypeId::Varchar};

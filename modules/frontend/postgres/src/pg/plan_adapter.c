@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "field_contract.h"
+#include "lemo/common/numeric_scalars.h"
 #include "lemo/common/text_scalars.h"
 #include <utils/timestamp.h>
 #include <common/int.h>
@@ -405,16 +406,14 @@ static void scope_relations(QueryScope *scope,List **relations,List **seen);
 /* Check PG call syntax before consulting the shared expression vocabulary.
  * A native alias is not a PG spelling. Overload checks stay on the PG side. */
 static bool supported_scalar_call(const FuncExpr *f,const char *name) {
-    static const struct {const char *name;int min_args,max_args;} text_calls[] = {
-#define LEMO_PG_TEXT_CALL(id, spelling, native, lo, hi, family) {spelling, lo, hi},
-        LEMO_MAPPED_TEXT_SCALARS(LEMO_PG_TEXT_CALL)
-#undef LEMO_PG_TEXT_CALL
+    static const struct {const char *name;int min_args,max_args;} mapped_calls[] = {
+#define LEMO_PG_SCALAR_CALL(id, spelling, native, lo, hi, family) {spelling, lo, hi},
+        LEMO_MAPPED_TEXT_SCALARS(LEMO_PG_SCALAR_CALL)
+        LEMO_MAPPED_NUMERIC_SCALARS(LEMO_PG_SCALAR_CALL)
+#undef LEMO_PG_SCALAR_CALL
     };
     static const char *const other_calls[] = {
-        "extract","abs","concat","lower","round","upper","length",
-        "char_length","octet_length","bit_length","ascii","chr","floor","ceil",
-        "ceiling","trunc","sign","sqrt","cbrt","exp","ln",
-        "log","log10","pow","power","mod",
+        "extract","concat","lower","upper","length","char_length","octet_length","bit_length","ascii","chr",
     };
     if(!name || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE)return false;
     if(f->funcformat!=COERCE_EXPLICIT_CALL && f->funcformat!=COERCE_SQL_SYNTAX)return false;
@@ -425,11 +424,11 @@ static bool supported_scalar_call(const FuncExpr *f,const char *name) {
         if(!positions)lemo_pg_unsupported("SUBSTRING requires text and integer positions");
     }else if(f->funcformat==COERCE_SQL_SYNTAX && strcmp(name,"extract"))return false;
 
-    for(size_t i=0;i<lengthof(text_calls);++i){
-        if(strcmp(name,text_calls[i].name))continue;
+    for(size_t i=0;i<lengthof(mapped_calls);++i){
+        if(strcmp(name,mapped_calls[i].name))continue;
         int arity=list_length(f->args);
-        if(arity<text_calls[i].min_args || arity>text_calls[i].max_args)
-            lemo_pg_unsupported("text function argument count");
+        if(arity<mapped_calls[i].min_args || arity>mapped_calls[i].max_args)
+            lemo_pg_unsupported("scalar function argument count");
         return true;
     }
     for(size_t i=0;i<lengthof(other_calls);++i)

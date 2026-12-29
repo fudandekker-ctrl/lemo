@@ -130,6 +130,16 @@ MAKE_DATE 沿用 DuckDB 2.0.0 `extension/core_functions/scalar/date/make_date.cp
 
 <a id="scalar-behavior"></a>
 
+**PG 数值函数的名称和重载**
+
+[数值函数清单](../../modules/foundation/common/include/lemo/common/numeric_scalars.h)登记 16 个公共拼写和参数范围，供 PG 函数准入和公共标量表使用。PG 仍按原函数 OID 做权限检查，保留 NUMERIC 的声明、显式 CAST 和 TRUNC 的精度准入。PG 的单参 `round(float8)` 经适配器写成 `round_even`，该名称仍只在 NativeQuery 专用表中开放。
+
+[数值操作映射](../../modules/query/native_planning/src/shared/mapped_numeric.hpp)按名称和实参数量解析操作。分析构造 DuckDB ParsedExpression，LP 按同一操作构造专用节点。CEILING 与 CEIL 共用 `ceil`，POWER 与 POW 共用 `pow`。单参 LOG 和 LOG10 选择 `log10`，双参 LOG 按底数、真数的顺序选择 `log`，LN 选择 `ln`。原表达式的别名继续用于计划展示。二元数学表达式的占位绑定和实参编译共用物理候选选择，恢复时检查冻结环境、输入、返回类型和内核。
+
+分析普通单参 ROUND 时直接使用 DuckDB 的一参重载。LP 的 Round 节点需要精度子节点，省略时填 INTEGER 零。内部的 `round_even` 在分析和 LP 都补零。DECIMAL 的精度参数参与结果类型解析，原有冻结校验继续生效。运行时精度的 ROUND、TRUNC 和 MOD 的实参绑定与文本函数共用 [FixedScalarFamily](../../modules/query/native_planning/src/catalyst_binding/mapped_scalar.hpp) 的系统目录检查。ROUND 核对完整函数族，TRUNC 和 MOD 将目录选中的重载与固定工厂选中的重载比对。MOD 仍按运算符 `%` 绑定，使用原有的零除和 IEEE 策略。
+
+依据为 PostgreSQL 17.4 的 `pg_proc.dat`、`regress/sql/numeric.sql`，以及 DuckDB 2.0.0 的 `extension/core_functions/scalar/math/numeric.cpp`、`math_functions.hpp`、`src/function/scalar/operator/arithmetic.cpp` 和 `src/function/function_binder.cpp`。上游示例见 `test/sql/function/numeric/test_{pg_math,invalid_math,round,round_even,trunc_precision}.test`。项目用例 `PgNumericSpellingsSelectTheParsedOverload` 核对解析树和参数数量，`pg_scalar_numeric_alias_restore` 在另一连接恢复嵌套表达式，`timestamp_and_numeric_output_types` 核对 PG 结果和字段 OID。
+
 **函数行为和优化资格**
 
 [物理注册](../../modules/query/native_planning/src/catalyst_binding/catalyst_callable.cpp)中的下列重载均采用稳定计算并允许在输入全为常量时尝试折叠。除 CONCAT_WS 和 REGEXP_FULL_MATCH 外均采用严格 NULL 处理。实际参数中的 Cast 等表达式仍可能抛错。
@@ -147,7 +157,7 @@ DuckDB 2.0.0 的 `LikeEscapeFun` 和 `NotLikeEscapeFun` 虽声明 `CANNOT_ERROR`
 
 [表达式合同](catalyst-expressions.md#apply-function-expression)将定义属性与实参合并。Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ApplyFunctionExpression.scala`、`stringExpressions.scala`、`optimizer/expressions.scala` 和 `ConstantFoldingSuite` 的 SPARK-39106 是组合和分支错误处理的依据。Lemo 的 NullPropagation 还要求整个表达式确定且不会抛错。ConstantFolding 经原生编译和实际可折叠性检查后才求值，必经表达式的运行时错误向外抛出，条件分支中保留原表达式及失败标记。绑定或恢复失败不能转为该标记。用例见 `scalar_behavior_qualification`、`scalar_behavior_null_propagation` 和 `scalar_behavior_constant_folding`。
 
-查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。上述 13 个文本函数的 `native_name` 同时供分析和物理候选使用。其他函数的实际入口由各自的绑定合同决定。
+查询入口的合同来自[公共标量表](../../modules/foundation/common/include/lemo/common/scalar_contracts.hpp)和[原生查询专用表](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)。`scalar_contract` 只查公共表，`native_scalar_contract` 接受两表的并集。编译时拒绝表内和跨表重名、私有标记和倒置的参数个数范围。已统一登记的文本和数值函数由操作身份选择原生名，包含按参数个数区分的 LOG。其他函数的实际入口由各自的绑定合同决定。
 
 新增或调整名称时，在[入口样例](../../modules/query/native_planning/tests/scalar_contract_cases.hpp)中为每个拼写独立指定公共或原生专用范围，提供输入、预期类型、结果和节点检查。运行 `catalyst_query_ingress` 时，`scalar_registry_coverage` 双向核对样例与两张表。入口样例和 EXPLAIN 检查遍历 `dialect_profiles`。未标记、Spark 和 PG 保留原用例名 `scalar_registry_<名称>`、`spark_scalar_registry_<名称>` 和 `pg_scalar_registry_<名称>`。其他身份自动采用 `<版本标记>_scalar_registry_<名称>`。每例在独立连接上应用编解码后的方言并冻结环境，再检查分析和优化器准入、常量求值。有专用定义的节点检查逻辑名及实际入口。组合和结构表达式检查对应节点与结果，例如 `not_in` 必须保留 `Not(In)`。每个拼写都有代表性输入。专项样例还覆盖 BLOB 字节长度、日期边界、DECIMAL 固定精度和同批逐行变化的浮点 ROUND、TRUNC 精度。
 

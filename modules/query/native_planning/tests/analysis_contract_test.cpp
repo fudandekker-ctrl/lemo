@@ -446,6 +446,34 @@ TEST(NativeAnalysisContract, IntegerHintsDoNotChooseDivisionOrNarrowScalarResult
     EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
 }
 
+TEST(NativeAnalysisContract, PgNumericSpellingsSelectTheParsedOverload) {
+    native_query_detail::NativeExpressionScope pg(NativeQueryDialect::Postgres174V1);
+    const auto x = decimal_expression("100.25");
+    const auto n = cast_expression(integer_expression(2), {T::Integer});
+    const auto check = [&](const char *name, std::vector<Expression> args, const char *native, size_t width) {
+        SCOPED_TRACE(name);
+        auto parsed = pg.parse(operation(E::Scalar, std::move(args), name));
+        const auto &call = parsed->Cast<d::FunctionExpression>();
+        EXPECT_TRUE(call.FunctionName() == native);
+        EXPECT_EQ(call.GetArguments().size(), width);
+    };
+    for (auto name : {"ceil", "ceiling"}) check(name, {x}, "ceil", 1);
+    for (auto name : {"pow", "power"}) check(name, {x, n}, "pow", 2);
+    for (auto name : {"log", "log10"}) check(name, {x}, "log10", 1);
+    check("log", {n, x}, "log", 2);
+    check("ln", {x}, "ln", 1);
+    check("mod", {x, n}, "%", 2);
+    for (auto name : {"round", "trunc"}) {
+        check(name, {x}, name, 1);
+        check(name, {x, n}, name, 2);
+    }
+    check("round_even", {cast_expression(x, {T::Double})}, "round_even", 2);
+    for (auto name : {"log10", "ceil", "round_even"})
+        EXPECT_THROW(pg.parse(operation(E::Scalar, {x, n}, name)), std::invalid_argument) << name;
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {x}, "pow")), std::invalid_argument);
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {}, "log")), std::invalid_argument);
+}
+
 TEST(NativeAnalysisContract, PgParsedTextCallsMatchTheExecutionAdapters) {
     const auto text = std::make_shared<const BoundExpression>(
         BoundExpression{E::TextLiteral, {T::Varchar}, false, 0, 0, {}, " abc "});

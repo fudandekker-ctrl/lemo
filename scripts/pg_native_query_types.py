@@ -1212,6 +1212,13 @@ def run_types(*, client, db, file, literal, query, subcase=None):
                    "1969-12-31 23:59:59.999999+00", 1184),
               )
               for key, expected in ((1, value), (0, None))),
+            # At x=1 both natural and decimal logs return zero. Use a column
+            # and non-unit arguments to distinguish the canonical providers.
+            *((f"SELECT {qualifier}{log_name}({qualifier}{power_name}(10::DOUBLE PRECISION, "
+               f"({exponent})::DOUBLE PRECISION)) FROM business.items WHERE id=1", expected, 701)
+              for qualifier in ("", "pg_catalog.")
+              for log_name, power_name in (("LOG", "POWER"), ("LOG10", "POW"))
+              for exponent, expected in (("id+1", "2"), ("NULLIF(id,id)", None))),
             *((f"SELECT {qualifier}LOG(({base})::NUMERIC, ({value})::NUMERIC) "
                "FROM business.items WHERE id=1", expected, 701)
               for qualifier in ("", "pg_catalog.")

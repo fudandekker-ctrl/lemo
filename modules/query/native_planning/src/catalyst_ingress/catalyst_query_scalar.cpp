@@ -6,6 +6,7 @@
 #include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/mapped_text.hpp"
+#include "../shared/mapped_numeric.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -372,6 +373,10 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         case ExpressionKind::IsNull:
         case ExpressionKind::IsNotNull:
             return bind_common_scalar(value, visible);
+        case ExpressionKind::Scalar:
+            if (const auto op = binding_detail::numeric_operation(value->name, value->children.size()))
+                return bind_numeric_scalar(*op, value, visible);
+            [[fallthrough]];
         default:
             return bind_extended_scalar(value, visible);
         }
@@ -530,6 +535,93 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->name == "make_date") return Id::MakeDate;
     if (numeric_text_validation_pattern(value->name)) return Id::FullMatch;
     return {};
+}
+
+// Arity and aliases have been resolved before visiting any operands. Only
+// node construction and the precision-dependent forms need special handling.
+c::Expression::Ptr Builder::bind_numeric_scalar(binding_detail::NumericOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible) {
+    using Op = binding_detail::NumericOp;
+    auto access = execution::CurrentAccess::get();
+    const auto input = scalar(value->children[0], visible);
+    const auto unary = [&](auto node) {
+        if (op == Op::Ceil || op == Op::Log10 || op == Op::Sign)
+            node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS, value->name);
+        return bind_native_unary_math(connection_, node);
+    };
+    switch (op) {
+    case Op::Abs:
+        return bind_native_unary_arithmetic(connection_, c::NodeFactory<c::Abs>::make(access, input));
+    case Op::Ceil: return unary(c::NodeFactory<c::Ceil>::make(access, input));
+    case Op::Floor: return unary(c::NodeFactory<c::Floor>::make(access, input));
+    case Op::Sqrt: return unary(c::NodeFactory<c::Sqrt>::make(access, input));
+    case Op::Cbrt: return unary(c::NodeFactory<c::Cbrt>::make(access, input));
+    case Op::Exp: return unary(c::NodeFactory<c::Exp>::make(access, input));
+    case Op::Ln: return unary(c::NodeFactory<c::Log>::make(access, input));
+    case Op::Log10: return unary(c::NodeFactory<c::Log10>::make(access, input));
+    case Op::Sign: return unary(c::NodeFactory<c::Signum>::make(access, input));
+    case Op::Pow: {
+        auto node = c::NodeFactory<c::Pow>::make(access, input, scalar(value->children[1], visible));
+        node->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS, value->name);
+        return bind_native_binary_math(connection_, node);
+    }
+    case Op::Log:
+        return bind_native_binary_math(connection_,
+            c::NodeFactory<c::Logarithm>::make(access, input, scalar(value->children[1], visible)));
+    case Op::Mod: {
+        auto right = scalar(value->children[1], visible);
+        auto node = c::NodeFactory<c::Remainder>::make(access, input, right, native_division_mode(connection_));
+        node->set_tag_value(c::Remainder::FUNC_ALIAS, value->name);
+        return bind_native_sql_arithmetic(connection_, node);
+    }
+    case Op::Trunc: {
+        c::Expression::Children children{input};
+        c::Expression::Ptr frozen;
+        if (value->children.size() == 2) {
+            auto scale = implicit_integer(scalar(value->children[1], visible), visible,
+                "Catalyst ingress TRUNC precision has no native implicit INTEGER binding");
+            if (input->data_type().id() == d::LogicalTypeId::DECIMAL) {
+                require(scale->foldable(), "Catalyst ingress TRUNC DECIMAL requires frozen precision");
+                frozen = scale;
+            }
+            children.push_back(scale);
+        }
+        std::vector<c::AnnotatedType> types;
+        for (const auto &child : children) types.emplace_back(child->data_type(), child->type_annotations());
+        auto function = bind_native_trunc_function(connection_, std::move(types), frozen);
+        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, function, std::move(children));
+    }
+    case Op::Round:
+    case Op::RoundEven: {
+        c::Expression::Ptr scale;
+        if (value->children.size() == 1) {
+            scale = c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(binding_detail::default_round_scale));
+        } else {
+            const auto &descriptor = value->children[1];
+            auto literal = descriptor;
+            if (literal->kind == ExpressionKind::Cast && literal->type == LogicalType{LogicalTypeId::Integer} &&
+                    literal->children.size() == 1)
+                literal = literal->children[0];
+            const bool frozen = descriptor->type == LogicalType{LogicalTypeId::Integer} &&
+                (literal->kind == ExpressionKind::Integer || literal->kind == ExpressionKind::Null) &&
+                decode_duckdb_type(literal->type).IsIntegral() &&
+                (literal->kind == ExpressionKind::Null || (literal->integer >= INT32_MIN && literal->integer <= INT32_MAX));
+            scale = scalar(descriptor, visible);
+            // DECIMAL resolution needs a constant precision. For primitive
+            // types keep native NULL pruning and runtime argument order.
+            if (!frozen && !(input->data_type().id() == d::LogicalTypeId::DECIMAL && scale->foldable())) {
+                auto function = bind_native_round_function(connection_, {
+                    c::AnnotatedType(input->data_type(), input->type_annotations()),
+                    c::AnnotatedType(scale->data_type(), scale->type_annotations())});
+                return c::NodeFactory<c::ApplyFunctionExpression>::make(access, function, c::Expression::Children{input, scale});
+            }
+        }
+        if (op == Op::RoundEven)
+            return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, input, scale, true));
+        return bind_native_round(connection_, c::NodeFactory<c::Round>::make(access, input, scale, true));
+    }
+    }
+    throw std::logic_error("missing numeric scalar node");
 }
 
 c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible) {
@@ -1150,117 +1242,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         // owns Unicode conversion and authenticates its actual kernel.
         return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
             c::CaseConversionKind::Lower,scalar(value->children[0],visible));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="ceil" || value->name=="ceiling")) {
-        require(value->children.size()==1,"Catalyst ingress CEIL/CEILING arity");
-        const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="mod") {
-        require(value->children.size()==2,"Catalyst ingress MOD arity");
-        auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
-        auto node=c::NodeFactory<c::Remainder>::make(access,left,right,native_division_mode(connection_));
-        node->set_tag_value(c::Remainder::FUNC_ALIAS,std::string("mod"));
-        return bind_native_sql_arithmetic(connection_, node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="trunc") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress TRUNC arity");
-        c::Expression::Children children{scalar(value->children[0],visible)};
-        c::Expression::Ptr frozen;
-        if(value->children.size()==2) {
-            auto scale = implicit_integer(scalar(value->children[1], visible), visible,
-                "Catalyst ingress TRUNC precision has no native implicit INTEGER binding");
-            if(children[0]->data_type().id()==d::LogicalTypeId::DECIMAL) {
-                require(scale->foldable(),"Catalyst ingress TRUNC DECIMAL requires frozen precision");frozen=scale;
-            }
-            children.push_back(scale);
-        }
-        std::vector<c::AnnotatedType> types;for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
-        auto function=bind_native_trunc_function(connection_,std::move(types),frozen);
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,std::move(children));
-    }
-    if (value->kind == ExpressionKind::Scalar && value->name == "round_even") {
-        // The PG adapter uses this unary alias for round(double precision).
-        require(value->children.size() == 1, "Catalyst ingress ROUND_EVEN arity");
-        auto child = scalar(value->children[0], visible);
-        const auto contract = native_scalar_contract(value->name, value->children.size());
-        auto scale = c::NodeFactory<c::Literal>::make(access,
-            native_query_detail::scalar_trailing_argument(contract, value->children.size()).value());
-        return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, child, scale, true));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="round") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");
-        auto child=scalar(value->children[0],visible);
-        c::Expression::Ptr scale=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
-        if(value->children.size()==2) {
-            const auto &descriptor=value->children[1];auto literal=descriptor;
-            if(literal->kind==ExpressionKind::Cast && literal->type==LogicalType{LogicalTypeId::Integer} && literal->children.size()==1)
-                literal=literal->children[0];
-            const bool frozen=descriptor->type==LogicalType{LogicalTypeId::Integer} &&
-                (literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null) &&
-                decode_duckdb_type(literal->type).IsIntegral() &&
-                (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX));
-            scale=scalar(descriptor,visible);
-            // DECIMAL type resolution itself requires a constant precision.
-            // Primitive return types do not: preserve the native binder's
-            // NULL pruning and runtime argument order with a qualified call.
-            if(!frozen && !(child->data_type().id()==d::LogicalTypeId::DECIMAL && scale->foldable())) {
-                auto function=bind_native_round_function(connection_,{
-                    c::AnnotatedType(child->data_type(),child->type_annotations()),c::AnnotatedType(scale->data_type(),scale->type_annotations())});
-                return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,c::Expression::Children{child,scale});
-            }
-        }
-        return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,child,scale,true));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="power" || value->name=="pow")) {
-        require(value->children.size()==2,"Catalyst ingress POWER/POW arity");
-        const auto base=scalar(value->children[0],visible);
-        const auto exponent=scalar(value->children[1],visible);
-        const auto node=c::NodeFactory<c::Pow>::make(access,base,exponent);
-        node->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_binary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="log" && value->children.size()==2) {
-        const auto base=scalar(value->children[0],visible);
-        const auto argument=scalar(value->children[1],visible);
-        return bind_native_binary_math(connection_,c::NodeFactory<c::Logarithm>::make(access,base,argument));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="log" || value->name=="log10")) {
-        require(value->children.size()==1,"Catalyst ingress unary LOG/LOG10 arity");
-        const auto node=c::NodeFactory<c::Log10>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="ln") {
-        require(value->children.size()==1,"Catalyst ingress LN arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Log>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="exp") {
-        require(value->children.size()==1,"Catalyst ingress EXP arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Exp>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="cbrt") {
-        require(value->children.size()==1,"Catalyst ingress CBRT arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Cbrt>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="sqrt") {
-        require(value->children.size()==1,"Catalyst ingress SQRT arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Sqrt>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="sign") {
-        require(value->children.size()==1,"Catalyst ingress SIGN arity");
-        const auto node=c::NodeFactory<c::Signum>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="floor") {
-        require(value->children.size()==1,"Catalyst ingress FLOOR arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Floor>::make(access,scalar(value->children[0],visible)));
-    }
-    if (value->kind==ExpressionKind::Scalar && value->name=="abs") {
-        require(value->children.size()==1,"Catalyst ingress ABS arity");
-        return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::Abs>::make(access,scalar(value->children[0],visible)));
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="not") {
         require(value->children.size()==1,"Catalyst ingress NOT arity");

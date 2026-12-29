@@ -1,6 +1,8 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
+#include "mapped_scalar.hpp"
+#include "../shared/mapped_numeric.hpp"
 #include "../shared/native_query_expression.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/function/scalar/operator_functions.hpp>
@@ -28,7 +30,7 @@ constexpr udf::LogicalUdf<c::UnaryArithmeticKind> unary_logical[] = {
     {c::UnaryArithmeticKind::Minus, "NEGATE", 1, 1},
 };
 constexpr udf::PhysicalUdf<c::UnaryArithmeticKind, const char *> unary_physical[] = {
-    {c::UnaryArithmeticKind::Abs, "abs"},
+    {c::UnaryArithmeticKind::Abs, binding_detail::numeric_name(binding_detail::NumericOp::Abs)},
     {c::UnaryArithmeticKind::Minus, "-"},
 };
 static_assert(udf::complete(unary_logical, unary_physical));
@@ -154,13 +156,16 @@ constexpr udf::LogicalUdf<BinaryOp> binary_ops[] = {
     {BinaryOp::BitwiseOr, "BITWISE_OR", 2, 2},
     {BinaryOp::BitwiseXor, "BITWISE_XOR", 2, 2},
 };
+constexpr binding_detail::FixedScalarFamily remainder_family{
+    binding_detail::numeric_name(binding_detail::NumericOp::Mod), d::OperatorModuloFun::GetFunctions,
+    binding_detail::ScalarFamilyCheck::SelectedOverload, true};
 constexpr udf::PhysicalUdf<BinaryOp, BinaryProvider> binary_providers[] = {
     {BinaryOp::Add, {"+", d::OperatorAddFun::GetFunctions}},
     {BinaryOp::Subtract, {"-", d::OperatorSubtractFun::GetFunctions}},
     {BinaryOp::Multiply, {"*", d::OperatorMultiplyFun::GetFunctions}},
     {BinaryOp::IntegralDivide, {"//", d::OperatorIntegerDivideFun::GetFunctions}},
     {BinaryOp::Divide, {"/", d::OperatorFloatDivideFun::GetFunctions}},
-    {BinaryOp::Remainder, {"%", d::OperatorModuloFun::GetFunctions}},
+    {BinaryOp::Remainder, {remainder_family.name, remainder_family.family}},
     {BinaryOp::BitwiseAnd, {"&", nullptr}},
     {BinaryOp::BitwiseOr, {"|", nullptr}},
     {BinaryOp::BitwiseXor, {"xor", nullptr}},
@@ -652,21 +657,10 @@ d::unique_ptr<d::Expression> compile_native_remainder(d::Connection &connection,
     for(size_t i=0;i<2;++i)
         if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(types[i].native_type))
             throw std::invalid_argument("Remainder compiled operand type changed");
-    d::unique_ptr<d::Expression> actual;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,d::QualifiedName("system","main",d::Identifier("%")));
-        if(!entry.internal)throw std::invalid_argument("Remainder requires fixed native builtin");
-        const auto fixed=d::OperatorModuloFun::GetFunctions();d::FunctionBinder binder(*connection.context);d::ErrorData error;
-        const auto selected=binder.BindFunction(entry.name,entry.functions,arguments,{},error);if(!selected.IsValid())error.Throw();
-        const auto wanted=binder.BindFunction(entry.name,fixed,arguments,{},error);if(!wanted.IsValid())error.Throw();
-        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());const auto &b=fixed.GetFunctionByOffset(wanted.GetIndex());
-        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) || !a->GetSignature().IsSameOverload(b->GetSignature()))
-            throw std::invalid_argument("Remainder requires fixed native builtin");
-        // This bind applies DuckDB's default constant-NULL pruning before any
-        // arithmetic. Keep the frozen kernel: prepared DOUBLE operands can
-        // originate from a DECIMAL fallback with different zero/IEEE rules.
-        actual=binder.BindScalarFunction(entry,std::move(arguments),error,true);if(!actual)error.Throw();
-    });
+    // Bind the actual operator for native constant-NULL pruning. Retain the
+    // frozen kernel because prepared DOUBLE operands may have originated
+    // from a DECIMAL fallback with different zero/IEEE rules.
+    auto actual = remainder_family.bind(connection, std::move(arguments));
     if(!actual->GetReturnType().EqualsIncludingCollation(expression.data_type()))
         throw std::invalid_argument("Remainder compiled result domain changed");
     if(const auto *constant=dynamic_cast<const d::BoundConstantExpression *>(actual.get())) {

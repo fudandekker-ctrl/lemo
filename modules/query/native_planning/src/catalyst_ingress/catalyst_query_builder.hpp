@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 namespace lemo { class CatalystExpressionCompiler; }
+namespace lemo::binding_detail { enum class NumericOp; }
 namespace lemo::catalyst { enum class NativeFrameDirection; }
 
 namespace lemo::catalyst_ingress_detail {
@@ -129,6 +130,8 @@ private:
         const LogicalType *cast_target = nullptr);
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_common_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr bind_numeric_scalar(binding_detail::NumericOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Children align_conditional_results(const BoundExpression &call, const c::Expression &owner,
         c::Expression::Children values, const c::LogicalPlan::Attributes &visible);
