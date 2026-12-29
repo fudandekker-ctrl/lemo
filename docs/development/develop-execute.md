@@ -347,12 +347,18 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 | 分组计数与求和 `a9c56646d` | 一次四桶 Hash | 跨文件合并 NULL 键。全 NULL 值组的行数为 2，非空值数为 0，和为 NULL |
 | 双侧重分区 Join `38d0b2a08` | 两次四桶 Hash | 键 1 的两侧各两行产生四行，键 2 产生一行。NULL 键和未匹配键不输出 |
 | 右侧广播 Join `38d0b2a08` | 一次单桶 Broadcast | 广播端绑定右表的两个文件，保留与双侧重分区相同的五行 |
+| Join 后按客户求和 `ec5444983` | 两次四桶 Hash | 结果 Stage 直接读两侧同号桶，客户总额为 `(1,24),(2,6)` |
+| Join 后按地区求和 `ec5444983` | 三次四桶 Hash | Join 后增加一次地区交换，地区总额为 `(10,27),(20,3)` |
 
 用例按来源端口检查文件出现次数和整文件范围，按各自计划检查输出槽、Exchange 类型与桶数，以及每个任务是否都有一个选中尝试。允许两侧的任务编号和文件组合不同。这些检查仅覆盖单 Worker 的固定读取，未覆盖生产服务的权限、租约、在线修订或多机恢复。生产入口和 Job 来源保持原状。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 和 `native_read_execution_comparison`，各五例。本批只审阅源码、注册配置和差异，尚未编译或运行。
+最后两例使用相同的数据和单层查询结构，只改变分组列和输出名称。在普通 Join 的右表加一条 `(2,10)`，客户 2 的金额 3 同时计入地区 10 和 20。地区 10 还要合并客户 1 的四笔匹配金额。两例总额都是 30，只对总额无法识别分错组。
 
-**下一步对照连续 Exchange。** 复用[按客户连接后按地区求和](#optimized-group)的查询，让不同客户落在同一地区，核对 Join 后换键的分区依赖和最终总额。再用按客户分组的对照区分必要交换与可复用的分区。
+两条路径分别经[生产读口绑定](../../modules/query/integration/src/rdd_graph/read_domains.cpp)和[分支读口生成](../../modules/query/native_planning/src/query/fragment_read.cpp)描述桶范围。三个双侧 Hash Join 用例都沿读口核对生产 Stage、Exchange 和输出端口。每个 Join 任务须从两个不同的来源 Stage 各读同一桶的全部 map。换键时，四个地区分组任务还须各读 Join Stage 的全部 map 中对应的一桶。每轮消费应恰好覆盖桶 0 到 3 各一次。这里的拓扑预期限定在双侧独立来源、强制 Shuffle、四桶和关闭 AQE 的夹具内。
+
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 七例。本批只审阅源码、注册配置和差异，尚未编译或运行。
+
+**下一步对照共享读取。** 先用显式物化 CTE 的同键自连接。[生产规划用例](../../modules/query/integration/tests/native_read_planning_test.cpp)描述共享 Gather，[分支实验](#shared-cte)使用两个读口消费同一个 Hash Exchange。需先核对同一份查询在两侧的实际布局，分别检查来源只生产一份、每个引用都读全所需数据，并比较重复配对和 NULL 键的结果。不能直接套用双侧独立来源的断言。
 
 #### 源码对照与限制
 

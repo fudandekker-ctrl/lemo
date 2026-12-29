@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "对照按客户连接后按地区求和的连续 Exchange，与按客户分组比较分区依赖。统一验证时在 EXEC-06 的选择上增加 native_read_comparison 和 native_read_execution_comparison。",
+        "next": "以物化 CTE 同键自连接对照共享读取，分开核对双方的生产与消费布局，比较重复配对和 NULL 键结果。统一验证时在 EXEC-06 的选择上增加 native_read_comparison 和 native_read_execution_comparison。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。双路径执行对照保留生产 Job 和结果动作，分支直接派发编解码后的 EP。两侧独立核对输入、交换、选中任务和手写结果。生产 Job 来源后续单独决策。",
+        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。生产侧保留 Job 和结果动作，分支直接派发编解码后的 EP。连续交换对照以同一批数据分别按客户和地区分组，检查两侧桶配对、完整 map 范围和手写分组结果。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "38d0b2a080e32b9a0458ecc533b2a798af15d0ec",
-          "method": "静态审阅读取编译和执行对照、十个具名 GoogleTest 用例与注册配置。未编译、运行注册检查或测试。"
+          "revision": "ec5444983b5c4932d75ab07699fc231f7b52830b",
+          "method": "静态审阅双侧 Hash Join 的读口、分组对照与注册配置。五个编译对照和七个执行对照均待统一编译和运行。"
         },
-        "delivery": "d449ad92e 记录表示取舍。04ece80a4 新增五个编译对照。0b9704bb4、a9c56646d、38d0b2a08 新增单表、普通分组与两种 Join 的五个执行对照。两组及 EXEC-05、EXEC-06 新增用例待运行，生产入口未切换。"
+        "delivery": "d449ad92e 记录表示取舍。04ece80a4 新增五个编译对照。0b9704bb4、a9c56646d、38d0b2a08 新增五个执行对照。ec5444983 新增同键分组和换键分组两例，并加强双侧 Hash 依赖检查。以上及 EXEC-05、EXEC-06 新增用例待运行，生产入口未切换。"
       }
     ],
     "legacy_entries": [
