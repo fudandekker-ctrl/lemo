@@ -659,7 +659,12 @@ TEST_F(FragmentRead, SharedJoinUsesOneHashOutputWithTwoCompleteReads) {
     auto incomplete = plan;
     --incomplete.stages.back().tasks.front().inputs.at(1).shuffle->map_end;
     EXPECT_THROW(validate_plan(incomplete), std::exception);
-    expect_result(plan, shared_pairs);
+    ASSERT_EQ(join.shuffle_reads.size(), 1u);
+    ASSERT_EQ(join.shuffle_reads.front().inputs.size(), 2u);
+    ReadTrace trace;
+    ASSERT_NO_FATAL_FAILURE(expect_result(plan, shared_pairs, false, &trace));
+    trace.expect_complete(producer, 8);
+    trace.expect_tasks(join.id, {0});
 }
 
 TEST_F(FragmentRead, SingleTaskKeepsBothReadersInsideDuckDB) {
@@ -1008,7 +1013,20 @@ TEST_F(FragmentRead, IndependentGroupsShareOneHashWriterAndUnionMatchingPartitio
     auto crossed = plan;
     std::swap(crossed.stages[3].tasks[0].inputs[1], crossed.stages[3].tasks[1].inputs[1]);
     EXPECT_THROW(validate_plan(crossed), std::exception);
-    expect_result(plan, grouped_bag);
+    // Either branch would shrink on its own. The paired Narrow consumer
+    // requires both task domains to stay aligned, even with tiny inputs.
+    const auto base = make_plan_snapshot(plan, "paired-readers");
+    const auto source = selected(*base, 0);
+    for (uint32_t stage : {1u, 2u}) {
+        ASSERT_EQ(plan.stages[stage].shuffle_reads.size(), 1u);
+        std::string reason;
+        EXPECT_FALSE(coalesce_shuffle_reads(base->plan(), stage, source, nullptr, 1024 * 1024, &reason));
+        EXPECT_EQ(reason, "unproved-narrow-consumer-domain");
+    }
+    ReadTrace trace;
+    ASSERT_NO_FATAL_FAILURE(expect_result(plan, grouped_bag, false, &trace));
+    trace.expect_complete(writer, 2);
+    for (uint32_t stage : {1u, 2u, 3u}) trace.expect_tasks(stage, {0, 1, 2, 3});
 }
 
 TEST_F(FragmentRead, CompleteGroupedUnionKeepsTheSharedOwnerLocal) {
