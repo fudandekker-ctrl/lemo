@@ -466,6 +466,28 @@ TEST(CatalystOptimizeSubqueries, PreparationPatternsFollowNestedPlanReplacements
     });
 }
 
+TEST(CatalystOptimizeSubqueries, DynamicPruningComparesAnnotatedKeyTypes) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](PlanningOwnerAccess &) {
+        const auto matches = [](AttributePtr probe, AttributePtr build) {
+            return make_node<DynamicPruningSubquery>(probe, source(build), Expression::Children{build},
+                std::vector<int32_t>{0}, true, ExprId::new_expr_id())->resolved();
+        };
+        using Type = duckdb::LogicalType;
+        EXPECT_TRUE(matches(make_node<AttributeReference>("probe", Type::INTEGER, false),
+            make_node<AttributeReference>("build", Type::INTEGER, true)));
+        const auto list = Type::LIST(Type::VARCHAR);
+        const auto strict = make_node<AttributeReference>("probe", list)->with_type_annotations(
+            TypeAnnotations::collection(list, false));
+        const auto loose = make_node<AttributeReference>("build", list)->with_type_annotations(
+            TypeAnnotations::collection(list, true));
+        EXPECT_FALSE(matches(strict, loose));
+        EXPECT_FALSE(matches(make_node<AttributeReference>("probe", Type::VARCHAR_COLLATION("nocase")),
+            make_node<AttributeReference>("build", Type::VARCHAR)));
+        EXPECT_TRUE(matches(strict, strict->with_nullability(false)));
+    });
+}
+
 TEST(CatalystOptimizeSubqueries, DynamicPruningRetainsOptimizedBuild) {
     lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &) { dynamic_pruning_retains_optimized_build(); });

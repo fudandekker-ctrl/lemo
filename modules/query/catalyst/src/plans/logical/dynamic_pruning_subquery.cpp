@@ -33,7 +33,7 @@ bool DynamicPruningSubquery::resolved() const {
         for (const auto &key : keys)
             if (!key->resolved() || !key->references().subset_of(plan()->output_set())) return;
         for (auto index : indices) if (index < 0 || size_t(index) >= keys.size()) return;
-        resolved_ = indices.size() == 1 && child()->data_type() == keys[size_t(indices[0])]->data_type();
+        resolved_ = indices.size() == 1 && child()->same_annotated_type(*keys[size_t(indices[0])]);
     });
     return resolved_;
 }

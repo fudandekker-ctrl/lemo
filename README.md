@@ -1,6 +1,6 @@
 # Lemo
 
-Lemo 是分布式 OLAP SQL 引擎，由 C++ 负责全局规划和调度，DuckDB 负责任务内计算。可以通过[常驻 PostgreSQL 前端](docs/guides/deployment/frontend.md#一次部署常驻运行)提交查询，也可以在可信环境中使用 [Spark SQL 本地 CLI](docs/guides/deployment/frontend.md#spark-sql-本地-cli) 直连 master。
+Lemo 是分布式 OLAP SQL 引擎。用户通过[常驻 PostgreSQL 前端](docs/guides/deployment/frontend.md#一次部署常驻运行)提交查询，C++ 负责全局规划和调度，DuckDB 负责任务内计算。
 
 ## 架构与当前范围
 

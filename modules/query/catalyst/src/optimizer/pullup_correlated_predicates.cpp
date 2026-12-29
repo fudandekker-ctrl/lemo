@@ -34,7 +34,7 @@ std::optional<Expr> conjunction(const Exprs &expressions) {
 }
 bool may_have_count_bug(const Aggregate &aggregate) {
     return aggregate.grouping_expressions().empty() && [&] { const auto planning_range_0 = aggregate.aggregate_expressions(); return std::any_of(planning_range_0.begin(),planning_range_0.end(),[](const auto &e) {
-        return e->exists([](const Expr &node){const auto call=CurrentAccess::get().cast<const AggregateExpression>(node);return call && bool(call->aggregate_function()->default_result());});
+        return e->exists([](const Expr &node){const auto call=CurrentAccess::get().cast<const AggregateExpression>(node);return call && bool(call->aggregate_function()->checked_default_result());});
     }); }();
 }
 }

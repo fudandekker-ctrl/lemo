@@ -44,8 +44,8 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_expand(d::Connection 
         for(const auto &projection:expand.projections()){
             d::vector<d::unique_ptr<d::Expression>> fields;
             for(size_t i=0;i<projection.size();++i){
-                require(projection[i] && projection[i]->resolved() && projection[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-                    c::same_type_annotations(projection[i]->type_annotations(),output[i]->type_annotations()),"Native Expand projection type differs from declared output");
+                require(projection[i] && projection[i]->resolved() && projection[i]->can_supply_type(*output[i]),
+                    "Native Expand projection type differs from declared output");
                 auto field = compiler.compile(projection[i]);
                 // UNNEST evaluates the list for a whole input batch before it
                 // yields a row. Only these artificially grouped projections

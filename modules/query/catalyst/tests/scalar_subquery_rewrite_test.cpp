@@ -492,6 +492,39 @@ TEST(ScalarSubqueryRewrite, NonLiteralZeroTupleValues) {
 TEST(ScalarSubqueryRewrite, ZeroTupleNativeError) {
     with_fixture([](auto &fixture) { zero_tuple_native_error(fixture); });
 }
+TEST(ScalarSubqueryRewrite, ZeroTupleNullKeepsNestedAnnotations) {
+    with_fixture([](auto &) {
+        const auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::DECIMAL(17, 4));
+        const auto column = make<AttributeReference>("items", type, false)->with_type_annotations(
+            TypeAnnotations::collection(type, false));
+        const auto alias = make<Alias>(column, "group_items");
+        const auto aggregate = make<Aggregate>(Expression::Children{column}, Names{column, alias}, relation({column}));
+        const auto values = RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, {});
+        for (const auto &field : aggregate->output()) {
+            const auto value = values.get(*field);
+            ASSERT_TRUE(value);
+            const auto literal = as<Literal>(*value);
+            EXPECT_TRUE(literal->value().IsNull());
+            EXPECT_TRUE(literal->same_annotated_type(*column));
+        }
+    });
+}
+
+TEST(ScalarSubqueryRewrite, ZeroTupleRejectsWrongNativeResultType) {
+    with_fixture([](auto &f) {
+        const auto a = attr("value");
+        const auto count = lemo::bind_native_count(*f.connection, a)->to_aggregate_expression();
+        const auto addition = lemo::bind_native_binary_arithmetic(*f.connection,
+            make<Add>(count, make<Literal>(duckdb::Value::BIGINT(3))));
+        const auto aggregate = make<Aggregate>(Expression::Children{}, Names{make<Alias>(addition, "n")}, relation({a}));
+        const auto wrong = closure<ConstantEvaluator>(std::tuple<>{},
+            [](PlanningOwnerAccess &, const std::tuple<> &, const Expr &) {
+                return ConstantEvaluation::evaluated(duckdb::Value::INTEGER(3));
+            });
+        EXPECT_THROW(RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate, wrong), std::logic_error);
+    });
+}
+
 TEST(ScalarSubqueryRewrite, ZeroTupleStaleBinding) {
     with_fixture([](auto &fixture) { zero_tuple_stale_binding(fixture); });
 }

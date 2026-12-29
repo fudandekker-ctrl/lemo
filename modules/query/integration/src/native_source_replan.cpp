@@ -37,29 +37,11 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
     if (std::equal(actual.begin(),actual.end(),output.begin(),[](const auto &left,const auto &right) {
             return left->fast_equals(*right);
         })) return original;
-    e::ProjectExec::NamedList values;
-    for (size_t i=0;i<actual.size();++i) {
-        if (actual[i]->fast_equals(*output[i])) { values.push_back(actual[i]); continue; }
-        require(actual[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-            (!actual[i]->nullable() || output[i]->nullable()),"source replan input changed its type/nullability proof");
-        // ReusedExchange outputs are positional views of one actual producer.
-        // Retain the original input ExprId in the child reference and issue the
-        // source occurrence's ExprId only on its Alias. No name lookup occurs.
-        auto reference = actual[i]->with_nullability(output[i]->nullable());
-        const auto mapped = reference->with_name(output[i]->name())->with_expr_id(output[i]->expr_id())
-            ->with_qualifier(output[i]->qualifier())->with_metadata(output[i]->metadata());
-        require(mapped->fast_equals(*output[i]),"source replan input changed its type annotations");
-        values.push_back(c::NodeFactory<c::Alias>::make(access,reference,output[i]->name(),output[i]->expr_id(),
-            output[i]->qualifier(),std::optional<c::Metadata>(output[i]->metadata())));
-    }
+    auto values = e::ProjectExec::positional_projection(access, actual, output);
     // Only an actual output-identity change needs a Project. Structural paths
     // distinguish reads; an artificial identity Project would change the native
     // SHJ/Final direct-input contract without changing any source computation.
-    const auto project = c::NodeFactory<e::ProjectExec>::make(access,std::move(values),original);
-    const auto projected = project->output();
-    for (size_t i=0;i<output.size();++i)
-        require(projected[i]->fast_equals(*output[i]),"source replan occurrence adapter lost output identity");
-    return project;
+    return c::NodeFactory<e::ProjectExec>::make(access, std::move(values), original);
 }
 } // namespace
 NativeSourceReplanCompilation::NativeSourceReplanCompilation(e::PlanningOwnerAccess &access,
@@ -162,8 +144,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                     if (cached) {
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(cached);
                         if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no native Shuffle Stage");
-                        const auto binding=registry->replan_input(stage,source_context);
-                        result=boundary(node,stage,binding.reader->partition_specs(),true);
+                        // Admission must still recheck the observed cache owner
+                        // even when this occurrence needs its own producer.
+                        if (stage->can_supply_output(exchange->output())) {
+                            const auto binding = registry->replan_input(stage, source_context);
+                            result = boundary(node, stage, binding.reader->partition_specs(), true);
+                        }
                     }
                 }
             }

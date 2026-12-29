@@ -27,7 +27,7 @@
 |---|---|---|
 | B01 / 首要：子查询完整降低链 | 已沿既有描述接入Scalar/Exists/InSubquery及显式OuterReference；Before递归核对原生绑定/外层作用域，After拒绝残留相关表达式；domain比较、原生First、空输入聚合、Limit/Offset服务已装配。nullable值位置IN使用独立NullableMarkJoin；semi/anti及COUNT/HAVING仍沿原规则。存在性、nullable mark及LeftSingle以完整build接原生dependent-join/布尔量化；计算型build与typed空build复用既有交接。仅源码实现，未编译或运行 | 完成条件为正式入口到PP/RDD/Task的同一机制闭合：TRUE/FALSE/UNKNOWN、空域、标量0/1/>1行及COUNT/HAVING修正；新增/既有断言均待运行。volatile/复杂相关类型和原生域资格仍有限定，不能由节点构造或43文件核对推导任意子查询已支持；见下方实现与资格边界 |
 | B02 / 必要：聚合及降低产物的消费者闭合 | 普通native聚合、DISTINCT重写、Expand、AggUtils和原生状态机制均已有；入口已补完整已准入scalar分组表达式→聚合输出身份，复用源PullOutGroupingExpressions及现有派生key Project。LP准入要求Complete，物理相位另由AggUtils/producer认证；顺序依赖和Expand确定/不抛错门禁保留。源码修改与新增断言未编译未运行；见下方B02范围 | 核对常见COUNT/SUM/AVG/MIN/MAX、全局空输入、nullable分组、HAVING、单/多DISTINCT与FILTER从绑定→重写→Partial/Final或合法Complete→结果类型的完整边界。区分已有守卫、真正缺消费者与尚无运行证据；不预先宣称现有限定均须放开 |
-| B03 / 必要：表达式、类型绑定与准入闭包 | 入口已接通用已绑定Add/Subtract/Multiply、限定整除/Divide、ABS、decimal/浮点/DATE字面量及DATE±day；比较按原生type-only选择目标并显式Cast。CASE/COALESCE/NULL及隐藏计算排序键沿真实槽交接，准入恢复完整定义，Filter/Join保留error barrier。DOUBLE默认除法继续保留既有资格门禁；未认证表达式族仍拒绝，38的日期等role接口不算全算法完成 | 按基本表达式族核对PG已定型描述→永久节点→native绑定/重绑定→Before/After准入→Task编译；先闭合CASE/COALESCE、普通算术/比较、NULL、decimal及常见日期时间类型的实际绑定合同。保留collation、精度、ANSI/TRY、错误/确定性/NULL附件证明；不按函数名字放行或重新解析业务SQL |
+| B03 / 必要：表达式、类型绑定与准入闭包 | 入口已接通用已绑定Add/Subtract/Multiply、限定整除/Divide、ABS、decimal/浮点/DATE字面量及DATE±day；[PG 比较](planning-kernel.md#pg-comparison-binding)由 DuckDB Binder 选择输入类型，LP 保留显式 Cast。CASE/COALESCE/NULL及隐藏计算排序键沿真实槽交接，准入恢复完整定义，Filter/Join保留error barrier。DOUBLE默认除法继续保留既有资格门禁；未认证表达式族仍拒绝，38的日期等role接口不算全算法完成 | 按基本表达式族核对PG已定型描述→永久节点→native绑定/重绑定→Before/After准入→Task编译；先闭合CASE/COALESCE、普通算术/比较、NULL、decimal及常见日期时间类型的实际绑定合同。保留collation、精度、ANSI/TRY、错误/确定性/NULL附件证明；不按函数名字放行或重新解析业务SQL |
 | B04 / 必要：正式入口与批次组合证据 | 正式入口已有LP→Before→Session→Analyzer/Optimizer→PP/RDD/Task交接；本轮补native profile的PlanSubqueries递归准备，并解除已有NAAJ消费者前的旧拒绝。默认批次/终止/非可排除规则已静态核对；运行证据仍缺 | 前三包接缝就绪后，以同一制品、同一query SQLConf及来源快照核对实际Analyzer/Optimizer/PP/RDD/Task计划、来源/输出身份、失败与可选优化关闭路径；保留当前单引擎职责，不能调用另一个planner补失败。该项是集成/证据工作，不再添加零散SQL特判 |
 
 ### B01–B04 第一包复核记录（2026-12-07）
@@ -120,7 +120,7 @@ Task 片段按 DuckDB `STATE_EXPORT` 模式与 `AGGREGATE_STATE` 返回类型识
 |---|---|---|
 | 普通算术→冻结定义 | [Builder](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)接 Add/Subtract/Multiply 的完整左右子树及现有ABS定义；原BIGINT column-offset形状保留等价绑定。不限于单来源P/F、根Alias或WHERE操作数，真实作用域仍必要 | [原native binder](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)继续核对原始/准备后完整域、Literal上下文、精度、callback/快照、ANSI身份和当前环境；不按名字放行，不实现Legacy环绕或TRY |
 | 除法 | 有符号整型由现有BIGINT IntegralDivide与显式输入/输出Cast承接；FLOAT 与 DOUBLE 由同宽 Divide 承接 | IntegralDivide仍须error_on_division_by_zero=true；浮点 Divide 按连接的实际DuckDB配置绑定，包含默认IEEE=true，并在恢复时核对冻结的配置；不改query或Task全局设置。Decimal 除法及其他未认证域仍拒绝 |
-| 字面量/比较/日期类型 | Decimal/Double/DateLiteral按准确声明类型交DuckDB转换；常见timestamp/time/tz类型沿原Cast。异型比较只做原生TryBindComparison类型准备，必要转换成为可遍历永久Cast，随后原binding与Before/After重认证。DATE左操作数±准备好的INTEGER day复用原DateAdd/Sub | 未加入C++值比较/日期计算，不重解析业务SQL。无日期算法的14类role不能据此转为已实现；完整interval/时区运算与函数家族不扩大。非法type/precision/scale或失效定义保持拒绝 |
+| 字面量/比较/日期类型 | Decimal/Double/DateLiteral按准确声明类型交DuckDB转换；常见timestamp/time/tz类型沿原Cast。[PG 比较绑定](planning-kernel.md#pg-comparison-binding)保留字面量和已绑定计算的区别，必要转换成为可遍历永久Cast，随后原binding与Before/After重认证。DATE左操作数±准备好的INTEGER day复用原DateAdd/Sub | 未加入C++值比较/日期计算，不重解析业务SQL。无日期算法的14类role不能据此转为已实现；完整interval/时区运算与函数家族不扩大。非法type/precision/scale或失效定义保持拒绝 |
 | 分支/NULL/聚合/Join | 同一scalar构造路径允许算术嵌套于CASE/COALESCE/NULL测试、聚合参数/分组/HAVING和实际Join域；Analyzer/Before/After按真实子属性递归检查并恢复定义 | CASE/COALESCE仍要求PG已对齐分支类型；普通聚合和Join消费者仍受B01/B02的真实producer/状态/完整域资格。不能把非BOOLEAN值用作Filter |
 | 隐藏排序计算 | 已选计算表达式按实际Alias.child匹配；其它已准入隐藏计算键由原Project新增私有Alias，重复键共享一个实际输出，Sort消费槽后恢复原公开输出。原属性缺列及受控offset路径继续复用源helper | 不以单调性换原列，不更改SpecialLimits阈值/最终offset，不新增阶段/协议。DISTINCT排序仍须已选择相应表达式；一般Range输入域仍需已有sampling/Task资格，LP构造不代表所有来源组合已执行 |
 | 错误及求值域 | [编译器](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)在Filter的preserve_checked_arithmetic环境中，对实际可抛错ANSI二元、unary及DATE算术复用DuckDB ExpressionBarrier；所有BOOL子树（含值位置比较及IN降低）也保护含此类计算的操作数，Join另沿原Required/Wrap保护候选谓词 | 避免本地移项/推送丢失溢出或跨越安全Filter域；保留原CASE/IF分支计算，不吞错误、不关闭整个optimizer。该屏障不承诺同一WHERE书写顺序；普通无比较算术Project保持既有优化合同，不让Project/CASE比较移项消掉原运算错误 |
@@ -690,7 +690,7 @@ extractHintsFromPlan 按原分支从外到内收集 ResolvedHint，穿过 UnaryN
 
 [PushProjectionThroughUnion](../../modules/query/catalyst/include/lemo/catalyst/optimizer/push_projection_through_union.hpp)和[实现](../../modules/query/catalyst/src/optimizer/push_projection_through_union.cpp)直接移植固定 Spark 4.0.1 Optimizer.scala 的完整同名 object，公开 pushProjectionThroughUnion helper，已由 [CombineUnions](#combine-unions) 消费。来源测试是 PushProjectThroughUnionSuite 全文，重点为 SPARK-25450：后续分支不能复用首分支 Alias ExprId，否则常量传播会跨分支污染。完整默认 Optimizer 与集合算子的执行后端仍待接通。
 
-apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT 两项 pattern 门禁。只匹配 Project(Union)，全部投影 deterministic 且 Union 非空时下推；不增加 resolved、nullable、throwable 或未在源码出现的资格门槛。非确定性投影和空 Union 保持原树。该源码不指定 ruleId，因此沿 unknown_rule_id 执行，不为规则虚构 RuleIdCollection 条目。
+apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT 两项 pattern 门禁。只匹配 Project(Union)，要求投影确定且 Union 非空。若投影引用的列在各分支之间缺少相同的绑定类型或嵌套类型注解，则保留原树，避免按位置替换属性时改变表达式类型。该源码不指定 ruleId，因此沿 unknown_rule_id 执行，不为规则虚构 RuleIdCollection 条目。
 
 首分支创建 Project(originalProjectList, firstChild)，完整保留原投影身份。后续各分支按首分支 output 与本分支 output 的位置建立 AttributeMap，仅改写普通表达式树中的 Attribute；缺失映射或列数不一致明确报错，不吞异常当作优化未命中。对改写结果的顶层 Alias 按原 Alias(child,name)() 重建：分配新 ExprId，qualifier、explicitMetadata、nonInheritableMetadataKeys 使用默认值；嵌套 Alias 不额外重置。Union 保留原字段、分支顺序与配置。多层 Project 继续由普通遍历和真实 FixedPoint 批次消费，不借助 SQL 字符串、原生全局规划器或数据物化。
 
@@ -1290,7 +1290,7 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 源分支顺序保留：先尝试相邻 Project 合并，显式 alwaysInline=false、上下两层相关子查询检查；再处理去重/普通 Union，最后处理确定性 Project 穿过它们。Project(Distinct/全键 Deduplicate(Union)) 只有外层去重作用域允许时才下推；普通 Project(Union) 无此要求。复用原 helper 保留首分支 ExprId、按位置重写后续分支并给后续 Alias 新身份。源 Project(Distinct(Union)) 有非空孩子检查，而 Project(Deduplicate(Union)) 无该检查；空描述经后者进入 helper 时按源 head 的失败合同抛错，不冒充合法分析后计划。
 
-C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
+三种投影路径共用 [Union 投影下推](#union-投影下推)的引用类型检查。全键 Deduplicate 也必须保留涉及嵌套元素可空性差异的投影。Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
 本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复在collector `52f37a1d3` 的CombineUnions聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`）；原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
 

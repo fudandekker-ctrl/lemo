@@ -29,7 +29,7 @@ PlanningRDD::Ptr nonnull(PlanningRDD::Ptr value) {
 void validate_projection(const CachedBatchSerializer::Attributes &cache,const CachedBatchSerializer::Attributes &selected) {
     for (const auto &attribute:selected) {
         auto found=std::find_if(cache.begin(),cache.end(),[&](const auto &a){return a->expr_id()==attribute->expr_id();});
-        if (found==cache.end() || (*found)->data_type()!=attribute->data_type())
+        if (found==cache.end() || !(*found)->can_supply_type(*attribute))
             throw std::invalid_argument("cached projection attribute absent or has inconsistent type");
     }
 }
@@ -74,7 +74,10 @@ PlanningBorrow<const catalyst::Literal> extract_literal(Expr expression) {
 int32_t attribute_index(Expr expression,const CachedBatchSerializer::Attributes &attributes,bool reference_only) {
     auto access=catalyst::CurrentAccess::get();auto attribute=access.cast<const catalyst::Attribute>(expression);
     if(!attribute||(reference_only&&!access.cast<const catalyst::AttributeReference>(expression)))return -1;
-    for(size_t i=0;i<attributes.size();++i)if(attributes[i]->expr_id()==attribute->expr_id())return int32_t(i);
+    for (size_t i = 0; i < attributes.size(); ++i) {
+        if (attributes[i]->expr_id() == attribute->expr_id())
+            return attributes[i]->can_supply_type(*attribute) ? int32_t(i) : -1;
+    }
     // Source BindReferences allowFailures drops filters whose stats are absent.
     return -1;
 }
@@ -98,7 +101,8 @@ Prune build_pruning(Expr expression,const CachedBatchSerializer::Attributes &att
         auto index=attribute_index(in->value(),attributes,true);if(index<0||in->list().empty())return {};
         Prune result;
         for(auto item:in->list()) {
-            auto literal=extract_literal(item);if(!literal)return {};
+            auto literal = extract_literal(item);
+            if (!literal || !literal->same_annotated_type(*attributes[index])) return {};
             auto contains=pruning_node(Kind::Contains,index,literal);
             result=result?pruning_node(Kind::Or,-1,{}, {result,contains}):contains;
         }
@@ -106,12 +110,13 @@ Prune build_pruning(Expr expression,const CachedBatchSerializer::Attributes &att
     }
     if(auto starts=access.cast<const catalyst::StartsWith>(expression)) {
         auto index=attribute_index(starts->left(),attributes,true);auto literal=extract_literal(starts->right());
-        return index>=0&&literal?pruning_node(Kind::PrefixRange,index,literal):Prune{};
+        if (index < 0 || !literal || !literal->same_annotated_type(*attributes[index])) return {};
+        return pruning_node(Kind::PrefixRange, index, literal);
     }
     auto compare=access.cast<const catalyst::BinaryComparison>(expression);if(!compare)return {};
     auto index=attribute_index(compare->left(),attributes,true);auto literal=extract_literal(compare->right());bool reversed=false;
     if(index<0||!literal){index=attribute_index(compare->right(),attributes,true);literal=extract_literal(compare->left());reversed=true;}
-    if(index<0||!literal)return {};
+    if (index < 0 || !literal || !literal->same_annotated_type(*attributes[index])) return {};
     if(access.cast<const catalyst::EqualTo>(expression)||access.cast<const catalyst::EqualNullSafe>(expression))return pruning_node(Kind::Contains,index,literal);
     if(access.cast<const catalyst::LessThan>(expression))return pruning_node(reversed?Kind::LiteralLTUpper:Kind::LowerLT,index,literal);
     if(access.cast<const catalyst::LessThanOrEqual>(expression))return pruning_node(reversed?Kind::LiteralLEUpper:Kind::LowerLE,index,literal);

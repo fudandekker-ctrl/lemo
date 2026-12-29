@@ -95,7 +95,7 @@ static int run_contract(AdapterCase scenario) {
         const LemoPgExpr *join_args[]={&id,&right};LemoPgExpr join{LEMO_PG_COMPARE,2,0,0,2,"=",join_args};
         LemoPgOutput joined_outputs[]={{"left_id",&id},{"right_id",&right}};
         if (scenario == AdapterCase::ZeroColumnOutput) {
-            LemoPgNativeBlock empty{};LemoPgQuery zero{};zero.native_binder_types=1;
+            LemoPgNativeBlock empty{};LemoPgQuery zero{};
             zero.native_blocks=zero.native_root=1;zero.native_block=&empty;
             std::unique_ptr<void,decltype(&lemo_pg_plan_free)> handle(lemo_pg_adapt_native_query(&zero,&error),lemo_pg_plan_free);
             check(bool(handle),error.message);
@@ -113,7 +113,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr source{LEMO_PG_NULL,11,0,0,0,nullptr,nullptr};const LemoPgExpr *args[]={&field_name,&source};
             LemoPgExpr extract{LEMO_PG_SCALAR,6,0,0,2,"date_extract",args};LemoPgField field{1,6,0,0,1,"v"};
             LemoPgOutput target{"v",&extract};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle timestamp(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(timestamp),error.message);
             const std::string wire=lemo_pg_plan_wire(timestamp.get());source.type=12;
             Handle time(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(time),error.message);
@@ -127,7 +127,7 @@ static int run_contract(AdapterCase scenario) {
             const LemoPgExpr *args[]={&text,&null};LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,2,"concat",args};
             LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};
             block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
-            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle function(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(function),error.message);
             const std::string wire=lemo_pg_plan_wire(function.get());call.value="concat_operator";
             Handle operation(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(operation),error.message);
@@ -141,10 +141,10 @@ static int run_contract(AdapterCase scenario) {
             const LemoPgExpr *args[]={&number};LemoPgExpr floor{LEMO_PG_SCALAR,1,0,0,1,"floor",args};
             const LemoPgExpr *outer_args[]={&floor};LemoPgExpr cast{LEMO_PG_CAST,1,0,0,1,nullptr,outer_args};cast.precision=9;
             LemoPgField field{1,1,9,0,1,"v"};LemoPgOutput target{"v",&cast};LemoPgNativeBlock block{};
-            block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
+            check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name=="floor" && value->children.at(0)->type==pg_numeric_family,
                 "FLOOR ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             return 0;
         }
@@ -153,7 +153,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr call{LEMO_PG_SCALAR,7,0,0,1,"sign",args};const LemoPgExpr *outer_args[]={&call};
             LemoPgExpr cast{LEMO_PG_CAST,7,0,0,1,nullptr,outer_args};LemoPgField field{1,7,0,0,1,"v"};LemoPgOutput target{"v",&cast};
             LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
-            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::SmallInt} && value->children.at(0)->name=="sign" && value->children.at(0)->type==LogicalType{LogicalTypeId::SmallInt},
@@ -164,7 +164,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"2.25",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,"sqrt",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="sqrt" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
@@ -175,7 +175,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"-27.0",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,"cbrt",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="cbrt" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
@@ -186,7 +186,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"1.0",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,"exp",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="exp" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
@@ -199,11 +199,11 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr call{LEMO_PG_SCALAR,1,0,0,2,"round",args};const LemoPgExpr *outer_args[]={&call};
             LemoPgExpr cast{LEMO_PG_CAST,1,0,0,1,nullptr,outer_args};cast.precision=5;
             LemoPgField field{1,1,5,0,1,"v"};LemoPgOutput target{"v",&cast};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,5,0} && value->children.at(0)->name=="round" &&
-                value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0} && value->children.at(0)->children.at(1)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->children.at(1)->integer==-4,
+                value->children.at(0)->type==pg_numeric_family && value->children.at(0)->children.at(1)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->children.at(1)->integer==-4,
                 "ROUND ABI preserves frozen precision and separates provisional NUMERIC from the explicit carry-width result boundary");
             return 0;
         }
@@ -212,7 +212,7 @@ static int run_contract(AdapterCase scenario) {
             const LemoPgExpr *operands[]={&one,&one};LemoPgExpr precision{LEMO_PG_ARITHMETIC,5,0,0,2,"+",operands};
             const LemoPgExpr *args[]={&number,&precision};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,2,"round",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="round" && value->children.at(1)->kind==ExpressionKind::Add && value->children.at(1)->children.size()==2,
@@ -223,7 +223,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"2.0",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,"ln",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="ln" && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
@@ -236,7 +236,7 @@ static int run_contract(AdapterCase scenario) {
                 LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"64.0",nullptr};number.precision=9;number.scale=2;
                 const LemoPgExpr *args[]={&base,&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,2,alias,args};
                 LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-                LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+                LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
                 check(value->name==alias && value->type==LogicalType{LogicalTypeId::Double} && value->children.size()==2 &&
@@ -249,7 +249,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"64.0",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&base,&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,2,"log",args};
             LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="log" && value->type==LogicalType{LogicalTypeId::Double} && value->children.size()==2 &&
@@ -261,7 +261,7 @@ static int run_contract(AdapterCase scenario) {
                 LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"100.0",nullptr};number.precision=9;number.scale=2;
                 const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,alias,args};
                 LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
-                LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+                LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
                 check(value->name==alias && value->type==LogicalType{LogicalTypeId::Double} && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,9,2},
@@ -275,10 +275,10 @@ static int run_contract(AdapterCase scenario) {
                 const LemoPgExpr *args[]={&number};LemoPgExpr ceil{LEMO_PG_SCALAR,1,0,0,1,alias,args};
                 const LemoPgExpr *outer_args[]={&ceil};LemoPgExpr cast{LEMO_PG_CAST,1,0,0,1,nullptr,outer_args};cast.precision=9;
                 LemoPgField field{1,1,9,0,1,"v"};LemoPgOutput target{"v",&cast};LemoPgNativeBlock block{};
-                block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+                block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
-                check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==LogicalType{LogicalTypeId::Decimal,38,0},
+                check(value->kind==ExpressionKind::Cast && value->type==LogicalType{LogicalTypeId::Decimal,9,0} && value->children.at(0)->name==alias && value->children.at(0)->type==pg_numeric_family,
                     "CEIL/CEILING ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
             }
             return 0;
@@ -287,7 +287,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr number{LEMO_PG_INTEGER,5,0,0,0,"128512",nullptr};const LemoPgExpr *args[]={&number};
             LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,1,"chr",args};LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};
             LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
-            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
             check(value->name=="chr" && value->type==LogicalType{LogicalTypeId::Varchar} && value->children.at(0)->type==LogicalType{LogicalTypeId::Integer} && value->children.at(0)->integer==128512,
@@ -298,7 +298,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"🦆",nullptr};const LemoPgExpr *args[]={&text};
             LemoPgExpr call{LEMO_PG_SCALAR,5,0,0,1,"ascii",args};LemoPgField field{1,5,0,0,1,"v"};LemoPgOutput target{"v",&call};
             LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
-            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));
             const auto value=decoded.native_blocks.at(0).projections.at(0).expression;
@@ -311,7 +311,7 @@ static int run_contract(AdapterCase scenario) {
             const LemoPgExpr *args[]={&text,&pattern,&escape};LemoPgExpr call{LEMO_PG_SCALAR,2,0,0,3,"like",args};
             LemoPgField field{1,2,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};
             block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
-            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle empty(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(empty),error.message);
             const std::string wire=lemo_pg_plan_wire(empty.get());escape.kind=LEMO_PG_NULL;escape.value=nullptr;
             Handle null(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(null),error.message);
@@ -355,7 +355,7 @@ static int run_contract(AdapterCase scenario) {
         LemoPgNativeBlock joined{};joined.inputs=2;joined.input=joined_inputs;joined.joins=joined.join_root=3;joined.join=joined_nodes;
         joined.outputs=2;joined.schema=joined_schema;joined.target=joined_outputs;
         LemoPgQuery q{};q.sources=2;q.bindings=bindings;
-        q.native_blocks=q.native_root=1;q.native_block=&joined;q.native_binder_types=1;
+        q.native_blocks=q.native_root=1;q.native_block=&joined;
         Handle native(lemo_pg_adapt_native_query(&q,&error),lemo_pg_plan_free);check(bool(native),error.message);
         const std::string native_wire=lemo_pg_plan_wire(native.get());const auto native_value=decode_native_query(native_wire);
         check(native_value.native_blocks.at(0).joins.size()==3 &&
@@ -434,7 +434,9 @@ static int run_contract(AdapterCase scenario) {
             LemoPgNativeInput derived{0,1,1,"s1",&output};blocks[1]=blocks[0];blocks[1].input=&derived;blocks[1].distinct=1;blocks[1].cte_mode=LEMO_PG_CTE_NONE;
             LemoPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
             Handle value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(value),error.message);const std::string wire=lemo_pg_plan_wire(value.get());
-            check(decode_native_query(wire).native_blocks.size()==2 && lemo_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
+            const auto source_plan = decode_native_query(wire);
+            check(source_plan.native_blocks.size() == 2 && current_layout_roundtrips(source_plan) &&
+                  lemo_pg_native_signature(wire.c_str(), value.get(), &error), "composition adapter identity/signature");
             blocks[0].parent=2;
             Handle lexical(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(lexical),error.message);
             const auto scoped=decode_native_query(lemo_pg_plan_wire(lexical.get()));
@@ -449,10 +451,6 @@ static int run_contract(AdapterCase scenario) {
                 "cached CTE classification changed silently");
             blocks[0].cte_mode=LEMO_PG_CTE_MATERIALIZED;
             blocks[0].parent=0;
-            auto binder_compose=compose;binder_compose.native_binder_types=1;
-            Handle binder_value(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(bool(binder_value),error.message);
-            check(current_layout_roundtrips(decode_native_query(lemo_pg_plan_wire(binder_value.get()))) && lemo_pg_native_signature(wire.c_str(),binder_value.get(),&error),"source-only Binder type ABI changed its semantic signature");
-            binder_compose.native_binder_types=2;Handle invalid_binder(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(!invalid_binder,"invalid Binder type marker accepted");
             blocks[1].distinct=0;Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed),error.message);check(!lemo_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
             LemoPgNativeBlock set_blocks[3]{blocks[0],blocks[1],{}};
             set_blocks[1].distinct=0;set_blocks[2].left=1;set_blocks[2].right=2;set_blocks[2].outputs=1;set_blocks[2].schema=&output;
@@ -512,7 +510,6 @@ static int run_contract(AdapterCase scenario) {
             rank.function="count_star";rank.start=1;rank.start_offset=2;Handle frame_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(frame_value),error.message);const std::string frame_wire=lemo_pg_plan_wire(frame_value.get());rank.start_offset=4;
             Handle changed_offset(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_offset) && lemo_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
             {
-                const auto saved_binder_types=compose.native_binder_types;compose.native_binder_types=1;
                 const auto saved_orders=rank.orders;const auto *saved_order=rank.order;
                 LemoPgOrder typed_order{&id,0,0};rank.orders=1;rank.order=&typed_order;
                 LemoPgExpr literal{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};const LemoPgExpr *args[]={&literal};
@@ -550,7 +547,7 @@ static int run_contract(AdapterCase scenario) {
                 offset.type=5;Handle changed_range_type(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_range_type),error.message);
                 check(!lemo_pg_native_signature(null_range_wire.c_str(),changed_range_type.get(),&error),"RANGE Cast target types remain part of its cache signature");offset.type=0;
                 rank.frame_unit=0;rank.orders=saved_orders;rank.order=saved_order;
-                rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
+                rank.start_expression=nullptr;rank.start_offset=4;
             }
             LemoPgOrder window_order{&id,0,0};rank.orders=1;rank.order=&window_order;rank.frame_unit=2;rank.exclusion=3;
             Handle groups_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(groups_value),error.message);
@@ -591,19 +588,55 @@ static int run_contract(AdapterCase scenario) {
             return 0;
         }
         if (scenario == AdapterCase::AnalysisHandleIsolation) {
-            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_analysis_numeric",lexeme_args};numeric.precision=38;const LemoPgExpr *cells[]={&numeric};
-            LemoPgField hint{1,1,38,0,1,"v"};uint32_t infer[]={0};LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="v";input.schema=&hint;input.rows=1;input.values=cells;input.infer_numeric_columns=1;input.infer_numeric_column=infer;
-            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};column.precision=38;const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__lemo_native_analysis_expression",children};observer.precision=38;LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_analysis_numeric",lexeme_args};const LemoPgExpr *cells[]={&numeric};
+            LemoPgField hint{1,1,0,0,1,"v"};uint32_t infer[]={0};LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="v";input.schema=&hint;input.rows=1;input.values=cells;input.infer_numeric_columns=1;input.infer_numeric_column=infer;
+            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__lemo_native_analysis_expression",children};LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&hint;block.target=&target;
             LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
-            Handle analysis(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);check(bool(analysis),analysis_error.message);const auto wire=std::string(lemo_pg_plan_wire(analysis.get()));check(decode_native_analysis(wire).query.native_analysis_only && lemo_pg_field_count(analysis.get())==0,"analysis handle is not isolated");
+            Handle analysis(lemo_pg_adapt_native_analysis(&query, &analysis_error), lemo_pg_plan_free);
+            check(bool(analysis), analysis_error.message);
+            const std::string wire = lemo_pg_plan_wire(analysis.get());
+            const auto request = decode_native_analysis(wire);
+            check(request.query.native_analysis_only && current_layout_roundtrips(request.query) &&
+                  request.projections.empty() && lemo_pg_field_count(analysis.get()) == 0,
+                  "VALUES analysis must retain the scoped graph without executable fields");
+            const auto &values = request.query.native_blocks.at(0).inputs.at(0);
+            const auto &cell = values.rows.at(0).at(0);
+            check(values.kind == NativeQueryInputKind::Values && values.schema.at(0).type == pg_numeric_family &&
+                  values.infer_numeric_columns == std::vector<uint32_t>{0} &&
+                  cell->name == "__lemo_native_analysis_numeric" && cell->children.at(0)->name == "1.250",
+                  "VALUES lost its pending column or exact numeric cell");
             LemoPgField hidden{};
             check(!lemo_pg_field(analysis.get(),0,&hidden),"analysis handle exposed executable field");
             check(!lemo_pg_native_signature(native_wire.c_str(),analysis.get(),&analysis_error) &&
                 !strcmp(analysis_error.sqlstate,"0A000"),"analysis handle accepted by executable signature check");
-            query.native_binder_values=1;Handle binder_values(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);
-            check(bool(binder_values) && current_layout_roundtrips(decode_native_analysis(lemo_pg_plan_wire(binder_values.get())).query),"native Binder VALUES ABI/version");query.native_binder_values=0;
-            Handle executable(lemo_pg_adapt_native_query(&query,&analysis_error),lemo_pg_plan_free);check(!executable,"analysis observer accepted by executable adapter");Handle decoded(lemo_pg_decode_plan(wire.c_str(),&analysis_error),lemo_pg_plan_free);check(!decoded,"analysis request accepted by executable decoder");
+            Handle decoded(lemo_pg_decode_plan(wire.c_str(), &analysis_error), lemo_pg_plan_free);
+            check(!decoded, "analysis request accepted by executable decoder");
+
+            // Freeze the column first so an unresolved declaration cannot mask
+            // failures at the inference and observer boundaries.
+            hint.precision = column.precision = observer.precision = 4;
+            hint.scale = column.scale = observer.scale = 3;
+            const LemoPgExpr *operand[] = {&numeric};
+            LemoPgExpr cast{LEMO_PG_CAST, 1, 0, 0, 1, nullptr, operand, 4, 3};
+            cells[0] = &cast;
+            target.expression = &column;
+            Handle pending(lemo_pg_adapt_native_query(&query, &analysis_error), lemo_pg_plan_free);
+            check(!pending, "execution accepted analysis-only VALUES inference");
+            input.infer_numeric_columns = 0;
+            input.infer_numeric_column = nullptr;
+            target.expression = &observer;
+            Handle observed(lemo_pg_adapt_native_query(&query, &analysis_error), lemo_pg_plan_free);
+            check(!observed, "execution accepted an analysis observer");
+            target.expression = &column;
+            Handle executable(lemo_pg_adapt_native_query(&query, &analysis_error), lemo_pg_plan_free);
+            check(bool(executable), analysis_error.message);
+            const auto fixed = decode_native_query(lemo_pg_plan_wire(executable.get()));
+            const auto &bound = fixed.native_blocks.at(0).inputs.at(0);
+            check(!fixed.native_analysis_only && current_layout_roundtrips(fixed) &&
+                  bound.infer_numeric_columns.empty() && bound.rows.at(0).at(0)->kind == ExpressionKind::Cast &&
+                  bound.schema.at(0).type == LogicalType{LogicalTypeId::Decimal, 4, 3},
+                  "execution lost the fixed VALUES declaration or cell cast");
             NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",LogicalType{LogicalTypeId::Decimal,4,3}}}},{{7,"HUGEINT",{}}}};const auto response=encode_native_analysis_result(result);std::unique_ptr<void,decltype(&lemo_pg_native_analysis_result_free)> output(lemo_pg_native_analysis_result(response.c_str(),&analysis_error),lemo_pg_native_analysis_result_free);check(bool(output),analysis_error.message);
             const char *kernel=nullptr;int public_type=0;LemoPgField field{};check(lemo_pg_native_analysis_field(output.get(),0,&field,&kernel,&public_type) && public_type && field.precision==4 && field.scale==3 && std::string(kernel)=="DECIMAL(4,3)","analysis field ABI");check(lemo_pg_native_analysis_expression(output.get(),0,&field,&kernel,&public_type) && !public_type && field.id==7 && std::string(kernel)=="HUGEINT","analysis nonpublic expression ABI");
             return 0;
@@ -630,7 +663,7 @@ static int run_contract(AdapterCase scenario) {
                 block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
                 block.outputs=1;block.schema=&output;block.target=&projection;
                 LemoPgQuery query{};query.sources=1;query.bindings=sources;
-                query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_types=1;
+                query.native_blocks=query.native_root=1;query.native_block=&block;
                 Handle value(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(value),error.message);
                 const auto decoded=decode_native_query(lemo_pg_plan_wire(value.get()));
                 const auto &expression=decoded.native_blocks.at(0).projections.at(0).expression;
@@ -654,7 +687,7 @@ static int run_contract(AdapterCase scenario) {
             const LemoPgExpr *keys[]={&sum,&column};LemoPgOutput target{"v",&column};LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
             block.outputs=1;block.schema=&hint;block.target=&target;block.distinct_on=1;block.distinct_on_expression=keys;
-            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_types=1;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle cached(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(cached),error.message);
             const std::string wire=lemo_pg_plan_wire(cached.get());
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
@@ -846,7 +879,7 @@ static int run_contract(AdapterCase scenario) {
             blocks[1].parent=3;blocks[1].inputs=1;blocks[1].input=&work;blocks[1].joins=blocks[1].join_root=1;blocks[1].join=&leaf;blocks[1].target=&next;
             blocks[2].kind=1;blocks[2].left=1;blocks[2].right=2;blocks[2].recursive=1;blocks[2].cte_mode=LEMO_PG_CTE_MATERIALIZED;blocks[2].parent=4;
             blocks[3].inputs=1;blocks[3].input=&use;blocks[3].joins=blocks[3].join_root=1;blocks[3].join=&leaf;blocks[3].target=&result;
-            LemoPgQuery recursive{};recursive.native_blocks=recursive.native_root=4;recursive.native_block=blocks;recursive.native_binder_types=1;
+            LemoPgQuery recursive{};recursive.native_blocks=recursive.native_root=4;recursive.native_block=blocks;
             Handle adapted(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto wire=std::string(lemo_pg_plan_wire(adapted.get()));const auto decoded=decode_native_query(wire);
             check(decoded.native_blocks.at(2).recursive && decoded.native_blocks.at(1).inputs.at(0).loop==3,
@@ -863,7 +896,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgField output{1,5,0,0,0,"id"};LemoPgOutput target{"id",&id};
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&output;block.target=&target;
-            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
             check(decoded.native_blocks.at(0).inputs.at(0).sample.value().repeatable &&
@@ -881,11 +914,30 @@ static int run_contract(AdapterCase scenario) {
             LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();
             LemoPgNativeJoin leaf{};leaf.source=1;LemoPgField output{1,5,0,0,0,"v"};LemoPgOutput target{"v",&generated};
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&output;block.target=&target;block.project_set=&set;
-            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle handle(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(handle),error.message);
             const std::string wire=lemo_pg_plan_wire(handle.get());auto decoded=decode_native_query(wire);
             check(decoded.native_blocks.at(0).project_set.value().generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI retains source identity");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
+            const LemoPgExpr *args[]{&id};
+            LemoPgExpr negative{LEMO_PG_ARITHMETIC, 5, 0, 0, 1, "-", args};
+            set.generator.start = &negative;
+            Handle analysis(lemo_pg_adapt_native_analysis(&query, &error), lemo_pg_plan_free);
+            check(bool(analysis), error.message);
+            auto request = decode_native_analysis(lemo_pg_plan_wire(analysis.get()));
+            const auto start = request.query.native_blocks.at(0).project_set.value().generator.start;
+            check(start->kind == ExpressionKind::Subtract && start->children.size() == 1 &&
+                  start->children[0]->kind == ExpressionKind::Column, "analysis lost unary generator argument");
+            Handle executable(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
+            check(bool(executable), error.message);
+            auto execution = decode_native_query(lemo_pg_plan_wire(executable.get()));
+            const auto unary = execution.native_blocks.at(0).project_set.value().generator.start;
+            check(unary->kind == ExpressionKind::Subtract && unary->children.size() == 1 &&
+                  unary->children[0]->kind == ExpressionKind::Column, "execution lost unary generator argument");
+            negative.value = "*";
+            Handle invalid(lemo_pg_adapt_native_analysis(&query, &error), lemo_pg_plan_free);
+            check(!invalid, "unary multiplication in generator accepted");
+            set.generator.start = &one;
             set.generator.end = &right;
             Handle escaped(lemo_pg_adapt_native_query(&query, &error), lemo_pg_plan_free);
             check(!escaped, "row generator accepted an unavailable input");
@@ -902,7 +954,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgOutput outputs[]={{"v",&right},{"n",&ordinal}};
             LemoPgNativeBlock block{};block.inputs=2;block.input=inputs;block.joins=block.join_root=3;block.join=nodes;
             block.outputs=2;block.schema=fields;block.target=outputs;
-            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;
             query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
@@ -922,7 +974,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgField fields[]={{1,5,0,0,1,"v"},{2,0,0,0,1,"w"}};LemoPgOutput outputs[]={{"v",&first},{"w",&second}};
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=2;block.schema=fields;block.target=outputs;block.project_set=&set;
-            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
             const auto decoded=decode_native_query(wire);check(decoded.native_blocks.at(0).project_set.value().size()==2 && decoded.native_blocks.at(0).projections.at(1).expression->integer==2 && decoded.native_blocks.at(0).projections.at(1).expression->nullable,"parallel ABI retains slot identity and padding NULLs");
             big.value="20";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"parallel control value rebind changed signature");
@@ -940,7 +992,7 @@ static int run_contract(AdapterCase scenario) {
             LemoPgExpr values[]={{LEMO_PG_COLUMN,5,1,1,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,2,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,3,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,4,0,nullptr,nullptr}};
             LemoPgOutput outputs[]={{"v",&values[0]},{"w",&values[1]},{"z",&values[2]},{"n",&values[3]}};LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=4;block.schema=fields;block.target=outputs;
-            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
             const auto decoded=decode_native_query(wire);check(decoded.native_blocks.at(0).inputs.at(0).series_size()==3,"combined ordinal ABI lost its ordered function list");
             end.value="14";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"combined ordinal literal rebind changed signature");

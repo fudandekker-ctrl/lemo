@@ -1,8 +1,13 @@
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/common/scalar_contracts.hpp"
+#include "lemo/plan/native_scalar.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "../shared/numeric_text_validation.hpp"
-#include "../shared/scalar_signature.hpp"
+#include "../shared/mapped_text.hpp"
+#include "../shared/mapped_numeric.hpp"
+#include "../shared/scalar_calls.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -21,8 +26,6 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
-#include "lemo/plan/native_analysis.hpp"
-#include "lemo/plan/native_range.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -34,7 +37,6 @@
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/main/client_context.hpp>
-#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/settings.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
@@ -58,6 +60,16 @@
 
 namespace lemo::catalyst_ingress_detail {
 
+c::AnnotatedType Builder::quantified_left_type(const c::Expression::Ptr &left) {
+    // DuckDB binds ANY with the LHS expression type and the concrete RHS
+    // column type. A computed operand (including a Cast) stays a typed slot.
+    if (dialect() == NativeQueryDialect::Postgres174V1 && !left->type_annotations()) {
+        if (const auto literal = execution::CurrentAccess::get().cast<const c::Literal>(left))
+            return c::AnnotatedType(native_query_detail::bind_literal_type(connection_, literal->value()));
+    }
+    return c::AnnotatedType(left->data_type(), left->type_annotations());
+}
+
 c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,c::LogicalPlan::Ptr rhs,
         const c::LogicalPlan::Attributes &visible) {
     auto access=execution::CurrentAccess::get();
@@ -75,8 +87,7 @@ c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,
     const auto right=rhs->output().at(0);
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
     const auto target=compiler.find_subquery_comparison_type(
-        c::AnnotatedType(left->data_type(),left->type_annotations()),
-        c::AnnotatedType(right->data_type(),right->type_annotations()));
+        quantified_left_type(left), c::AnnotatedType(right->data_type(),right->type_annotations()));
     require(target.has_value(),"Catalyst ingress ordered quantified operands have no native comparison type");
     for(const auto &type:{left->data_type(),right->data_type(),target->native_type}) {
         require(type.IsComplete() && !type.HasAlias() && !type.IsNested(),
@@ -147,28 +158,67 @@ c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,
     return result;
 }
 
-void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+void Builder::coerce_comparison_inputs(const BoundExpression &call, c::Expression::Ptr &left, c::Expression::Ptr &right,
         d::ExpressionType operation, const c::LogicalPlan::Attributes &visible) {
-    // PG has admitted the operator and retained its typed operands. DuckDB
-    // owns the comparison domain; materialize its required conversions in
-    // the permanent LP before publishing native comparison facts.
     d::LogicalType common;
-    connection_.context->RunFunctionInTransaction([&] {
-        common = d::BoundComparisonExpression::BindComparison(*connection_.context,
-            left->data_type(), right->data_type(), operation);
-    });
-    auto access = execution::CurrentAccess::get();
-    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-    const auto convert = [&](c::Expression::Ptr value) -> c::Expression::Ptr {
-        if (value->data_type().EqualsIncludingCollation(common)) return value;
-        consume_entries(1);
-        return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,common));
-    };
-    left = convert(left);
-    right = convert(right);
+    if (dialect() == NativeQueryDialect::Postgres174V1) {
+        common = bind_pg_common_operand_type(connection_, call, {left, right}).native_type;
+    } else {
+        connection_.context->RunFunctionInTransaction([&] {
+            common = d::BoundComparisonExpression::BindComparison(*connection_.context,
+                left->data_type(), right->data_type(), operation);
+        });
+    }
+    CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
+    if (!left->data_type().EqualsIncludingCollation(common))
+        left = align_scalar_result(left, c::AnnotatedType(common), compiler);
+    if (!right->data_type().EqualsIncludingCollation(common))
+        right = align_scalar_result(right, c::AnnotatedType(common), compiler);
 }
 
-c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+namespace {
+// Non-PG descriptors retain the existing concrete wide-result contract.
+// This is never consulted for PG computations.
+bool accepts_wide_integer(const BoundExpression &value) {
+    using E = ExpressionKind;
+    switch (value.kind) {
+    case E::Add: case E::Subtract: case E::Multiply: case E::Case: case E::Coalesce:
+        return true;
+    case E::Scalar: {
+        const auto *call = scalar_detail::find(scalar_detail::common_contracts, value.name);
+        return call && (call->family == ScalarFamily::NullIf || call->family == ScalarFamily::Extremum ||
+            call->family == ScalarFamily::Round || call->family == ScalarFamily::Truncate ||
+            call->family == ScalarFamily::Modulo);
+    }
+    default: return false;
+    }
+}
+
+bool bound_numeric_definition(const c::Expression::Ptr &result) {
+    auto access = execution::CurrentAccess::get();
+    if (auto binary = access.cast<const c::BinaryArithmetic>(result)) return binary->binding_matches_input();
+    if (auto unary = access.cast<const c::UnaryArithmeticExpression>(result)) return unary->binding_matches_input();
+    if (auto math = access.cast<const c::UnaryMathExpression>(result)) return math->binding_matches_input();
+    if (auto round = access.cast<const c::RoundBase>(result)) return round->binding_matches_input();
+    if (auto call = access.cast<const c::ApplyFunctionExpression>(result)) return call->resolved();
+    return false;
+}
+} // namespace
+
+// The PG adapter skips observation of the entire generator control. Keep
+// this context local to one argument, including nested calls and casts.
+c::Expression::Ptr Builder::series_argument(const Expression &value, const c::LogicalPlan::Attributes &visible) {
+    struct Restore {
+        bool &flag;
+        bool previous;
+        ~Restore() { flag = previous; }
+    } restore{binding_series_argument_, binding_series_argument_};
+    binding_series_argument_ = true;
+    return scalar(value, visible);
+}
+
+c::Expression::Ptr Builder::scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
+        const d::LogicalType *cast_target) {
     for(const auto &key:materialized_terminal_keys_) {
         const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute){return attribute->expr_id()==key.second->expr_id();});
         if(present!=visible.end() && same_group_descriptor(value,key.first))return *present;
@@ -182,79 +232,116 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     }
     auto result=scalar_value(value,visible);
     return lemo::diagnose_compilation("lp.expression.result",__FILE__,__LINE__,[&] {
-        return "expected_type="+decode_duckdb_type(value->type).ToString()+" actual_type="+result->data_type().ToString();
+        const auto expected = value->type == pg_numeric_family ? "NUMERIC" : decode_duckdb_type(value->type).ToString();
+        return "expected_type=" + expected + " actual_type=" + result->data_type().ToString();
     },[&]() -> c::Expression::Ptr {
-    // Sources, bound result slots and subquery references retain their actual native output type.
-    // Their PG markers carry provisional return types, not instructions
-    // to change the DuckDB calculation or narrow the slot for consumers.
+    // Slot identities are checked against the owning scope. Their actual
+    // native output is authoritative for every consumer.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
         (value->kind==ExpressionKind::Scalar && (value->name=="__lemo_native_aggregate" ||
             value->name=="__lemo_native_subquery_column" || value->name=="__lemo_native_subquery" ||
             value->name=="__lemo_native_outer_ref" ||
             (value->name=="__lemo_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
-    if (!bound_slot) {
-        const auto declared = decode_duckdb_type(value->type);
-        // PG describes an integer SUM consumer as NUMERIC. Preserve the
-        // native wide integer through arithmetic and conditional results; the public boundary
-        // already converts HUGEINT to the declared DECIMAL(38,0).
-        const bool wide_integer_result = result->data_type() == d::LogicalType::HUGEINT &&
-            declared == d::LogicalType::DECIMAL(38,0) &&
-            (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
-             value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
-             value->kind == ExpressionKind::Coalesce ||
-             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round" || value->name=="trunc" || value->name=="mod")));
-        // The PG CASE declaration can still carry the original BIGINT type of
-        // a window SUM. Accept the wider result only for an actual bound slot.
-        const bool provisional_window_case = value->kind == ExpressionKind::Case &&
-            declared == d::LogicalType::BIGINT && result->data_type() == d::LogicalType::HUGEINT &&
-            std::any_of(value->children.begin(), value->children.end(), [&](const auto &branch) {
-                if (branch->kind != ExpressionKind::Scalar || branch->name != "__lemo_native_window" ||
-                    branch->integer <= 0 || uint64_t(branch->integer) > window_slots_.size()) return false;
-                const auto slot = size_t(branch->integer);
-                return aggregate_window_slots_.count(slot) &&
-                    window_slots_[slot - 1]->data_type() == d::LogicalType::HUGEINT;
-            });
-        // PG OpExpr and FuncExpr do not carry a NUMERIC result typmod.
-        // Keep the native result behind their provisional DECIMAL(38,0)
-        // descriptor. Explicit and public casts remain separate nodes.
-        const bool decimal_arithmetic = value->kind == ExpressionKind::Add ||
-            value->kind == ExpressionKind::Subtract || value->kind == ExpressionKind::Multiply;
-        const bool decimal_function = value->kind == ExpressionKind::Scalar &&
-            (value->name=="abs" || value->name=="floor" || value->name=="ceil" || value->name=="ceiling" ||
-             value->name=="round" || value->name=="trunc" || value->name=="mod");
-        const bool provisional_numeric_decimal = (decimal_arithmetic || decimal_function) &&
-            declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
-        const bool numeric_literal = value->kind == ExpressionKind::Scalar &&
-            (value->name == "__lemo_native_analysis_numeric" || value->name == "__lemo_native_range_numeric") &&
-            declared == d::LogicalType::DECIMAL(38,0) &&
-            (result->data_type().id() == d::LogicalTypeId::DECIMAL || result->data_type() == d::LogicalType::SQLNULL);
-        // PG has no TINYINT OID. Native preparation retains a separate
-        // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
-        const bool provisional_sign_smallint=value->kind==ExpressionKind::Scalar && value->name=="sign" &&
-            declared==d::LogicalType::SMALLINT && result->data_type()==d::LogicalType::TINYINT;
-        if (!wide_integer_result && !provisional_window_case && !provisional_numeric_decimal && !numeric_literal &&
-                !provisional_sign_smallint &&
-                !result->data_type().EqualsIncludingCollation(declared)) {
-            const auto message = "Catalyst ingress scalar type disagrees with PG descriptor: " +
-                result->node_name() + " declares " + declared.ToString() + ", bound " + result->data_type().ToString();
-            require(false, message.c_str());
+    if (bound_slot) return result;
+
+    const auto &actual = result->data_type();
+    const bool pg = dialect() == NativeQueryDialect::Postgres174V1;
+    const bool pending = pg && value->type == pg_numeric_family;
+    const bool literal = native_query_detail::is_numeric_marker(*value);
+    if (pending) {
+        // Unlike an observed PG result, a control can retain a NUMERIC
+        // family hint even when a nested call (and its parents) bound to
+        // integral types. Explicit casts and the series input stay exact.
+        if (binding_series_argument_) {
+            require(result->resolved() && (actual.IsNumeric() || (literal && actual == d::LogicalType::SQLNULL)),
+                "Catalyst ingress series control requires a bound numeric result");
+            return result;
+        }
+        // Binding has already selected the overload or aligned conditional
+        // operands. No function-name list determines the result domain.
+        require((actual.id() == d::LogicalTypeId::DECIMAL || actual == d::LogicalType::HUGEINT ||
+                 (literal && actual == d::LogicalType::SQLNULL)) && result->resolved(),
+                "Catalyst ingress expected a bound NUMERIC computation");
+        return result;
+    }
+    const auto declared = decode_duckdb_type(value->type);
+    if (actual.EqualsIncludingCollation(declared)) return result;
+
+    const bool numeric_boundary = declared == d::LogicalType::DECIMAL(38,0);
+    if (literal && numeric_boundary &&
+        (actual.id() == d::LogicalTypeId::DECIMAL || actual == d::LogicalType::SQLNULL)) return result;
+    // Other dialects have no PG result-family encoding.
+    if (!pg && numeric_boundary) {
+        if (actual.id() == d::LogicalTypeId::DECIMAL && bound_numeric_definition(result)) return result;
+        if (actual == d::LogicalType::HUGEINT && accepts_wide_integer(*value)) return result;
+    }
+
+    // PG can describe SIGN only as SMALLINT. The prepared Cast must be
+    // the immediate consumer. A distant CAST cannot repair a stale slot.
+    auto access = execution::CurrentAccess::get();
+    if (declared == d::LogicalType::SMALLINT && actual == d::LogicalType::TINYINT &&
+            (!pg || (cast_target && cast_target->EqualsIncludingCollation(declared)))) {
+        const auto sign = access.cast<const c::Signum>(result);
+        if (sign && sign->binding_matches_input()) return result;
+    }
+    // Only unmarked/non-PG descriptors still use BIGINT for this window CASE.
+    // Require that exact bound input, not just a wider result.
+    if (!pg && value->kind == ExpressionKind::Case && declared == d::LogicalType::BIGINT &&
+            actual == d::LogicalType::HUGEINT) {
+        for (const auto &branch : value->children) {
+            if (branch->kind != ExpressionKind::Scalar || branch->name != "__lemo_native_window" ||
+                branch->integer <= 0 || uint64_t(branch->integer) > window_slots_.size()) continue;
+            const auto slot = size_t(branch->integer);
+            if (aggregate_window_slots_.count(slot) && window_slots_[slot - 1]->data_type() == actual) return result;
         }
     }
+    const auto message = "Catalyst ingress scalar type disagrees with PG descriptor: " +
+        result->node_name() + " declares " + declared.ToString() + ", bound " + actual.ToString();
+    require(false, message.c_str());
     return result;
     });
 }
 
-c::Expression::Children Builder::align_scalar_results(c::Expression::Children children,
-    const c::AnnotatedType &target, const c::LogicalPlan::Attributes &visible) {
-    auto access = execution::CurrentAccess::get();
-    CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
-    for (auto &child : children) {
-        if (c::AnnotatedType(child->data_type(), child->type_annotations()) == target) continue;
-        consume_entries(1);
-        auto cast = c::NodeFactory<c::Cast>::make(access, child, target.native_type)
-            ->with_target_annotations(target.annotations);
-        child = compiler.bind_cast(cast);
+c::Expression::Children Builder::align_conditional_results(const BoundExpression &call, const c::Expression &owner,
+        c::Expression::Children values, const c::LogicalPlan::Attributes &visible) {
+    if (dialect() == NativeQueryDialect::Postgres174V1) {
+        const auto target = bind_pg_common_operand_type(connection_, call, values);
+        return align_scalar_results(std::move(values), target, visible);
     }
+    const bool is_case = call.kind == ExpressionKind::Case;
+    const auto target = is_case ? find_native_conditional_common_type(connection_, values, true)
+                                : find_native_function_argument_common_type(connection_, owner, values);
+    require(target.has_value(), is_case ? "Catalyst ingress CASE branches have no native common result type" :
+            call.kind == ExpressionKind::Coalesce ? "Catalyst ingress COALESCE operands have no native common result type" :
+            "Catalyst ingress extremum operands have no native common type");
+    return align_scalar_results(std::move(values), *target, visible);
+}
+
+// Materialize only a target already selected by the binder or a qualified
+// signature. A user-written Cast always goes through bind_common_scalar.
+c::Expression::Ptr Builder::align_scalar_result(c::Expression::Ptr child, const c::AnnotatedType &target,
+        const CatalystExpressionCompiler &compiler) {
+    if (c::AnnotatedType(child->data_type(), child->type_annotations()) == target) return child;
+    consume_entries(1);
+    auto access = execution::CurrentAccess::get();
+    auto cast = c::NodeFactory<c::Cast>::make(access, child, target.native_type);
+    if (target.annotations) cast = cast->with_target_annotations(target.annotations);
+    return compiler.bind_cast(cast);
+}
+
+c::Expression::Ptr Builder::implicit_integer(c::Expression::Ptr child, const c::LogicalPlan::Attributes &visible,
+        const char *message) {
+    if (child->data_type().EqualsIncludingCollation(d::LogicalType::INTEGER) && !child->type_annotations())
+        return child;
+    require(can_implicitly_cast_native_operand(connection_, child, d::LogicalType::INTEGER), message);
+    return align_scalar_result(child, c::AnnotatedType(d::LogicalType::INTEGER),
+        CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
+}
+
+c::Expression::Children Builder::align_scalar_results(c::Expression::Children children,
+        const c::AnnotatedType &target, const c::LogicalPlan::Attributes &visible) {
+    CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
+    for (auto &child : children) child = align_scalar_result(child, target, compiler);
     return children;
 }
 
@@ -264,15 +351,18 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         require(bool(value), "Catalyst ingress missing expression");
         // Dispatch before entering the frame for extended scalar functions.
         switch (value->kind) {
-        case ExpressionKind::Column:
-        case ExpressionKind::Cast:
         case ExpressionKind::Integer:
         case ExpressionKind::DecimalLiteral:
         case ExpressionKind::DoubleLiteral:
         case ExpressionKind::DateLiteral:
         case ExpressionKind::Null:
         case ExpressionKind::BooleanLiteral:
-        case ExpressionKind::TextLiteral:
+        case ExpressionKind::TextLiteral: {
+            auto access = execution::CurrentAccess::get();
+            return c::NodeFactory<c::Literal>::make(access, native_query_detail::literal_value(*value));
+        }
+        case ExpressionKind::Column:
+        case ExpressionKind::Cast:
         case ExpressionKind::Add:
         case ExpressionKind::Subtract:
         case ExpressionKind::Multiply:
@@ -284,6 +374,12 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         case ExpressionKind::IsNull:
         case ExpressionKind::IsNotNull:
             return bind_common_scalar(value, visible);
+        case ExpressionKind::Scalar:
+            if (const auto op = binding_detail::numeric_operation(value->name, value->children.size()))
+                return bind_numeric_scalar(*op, value, visible);
+            if (const auto *call = binding_detail::adapted_call(value->name, value->children.size()))
+                return bind_adapted_scalar(call->op, value, visible);
+            [[fallthrough]];
         default:
             return bind_extended_scalar(value, visible);
         }
@@ -301,99 +397,70 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
     }
     if (value->kind == ExpressionKind::Cast) {
         require(value->children.size() == 1, "Catalyst ingress Cast requires one argument");
-        auto child = scalar(value->children[0],visible);
+        const auto target = decode_duckdb_type(value->type);
+        auto child = scalar(value->children[0], visible, &target);
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access,std::move(child),decode_duckdb_type(value->type)));
-    }
-    if (value->kind==ExpressionKind::Integer) {
-        require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return c::NodeFactory<c::Literal>::make(access, d::Value::BIGINT(value->integer).DefaultCastAs(type));
-    }
-    if (value->kind==ExpressionKind::DecimalLiteral || value->kind==ExpressionKind::DoubleLiteral ||
-            value->kind==ExpressionKind::DateLiteral) {
-        require(value->children.empty(),"Catalyst ingress typed literal arity");
-        const auto type=decode_duckdb_type(value->type);
-        require((value->kind==ExpressionKind::DecimalLiteral && type.id()==d::LogicalTypeId::DECIMAL) ||
-            (value->kind==ExpressionKind::DoubleLiteral && (type==d::LogicalType::DOUBLE || type==d::LogicalType::FLOAT)) ||
-            (value->kind==ExpressionKind::DateLiteral && type==d::LogicalType::DATE),"Catalyst ingress typed literal domain");
-        return c::NodeFactory<c::Literal>::make(access,d::Value(value->name).DefaultCastAs(type));
+            c::NodeFactory<c::Cast>::make(access,std::move(child),target));
     }
     if (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract ||
             value->kind==ExpressionKind::Multiply || value->kind==ExpressionKind::Divide) {
-        require(value->children.size()==2,"Catalyst ingress binary arithmetic arity");
-        const auto &first=value->children[0];
-        if (value->kind==ExpressionKind::Subtract && first->kind==ExpressionKind::Integer &&
-                first->integer==0 && first->children.empty() && first->type==value->type) {
-            const auto type=decode_duckdb_type(first->type);
-            // PG serializes unary minus as subtraction with a synthetic zero.
-            // An Integer descriptor with a floating or decimal type identifies
-            // that zero and cannot represent a SQL binary-subtraction literal.
-            if (type.IsNumeric() && !type.IsIntegral()) {
-                const auto operand=scalar(value->children[1],visible);
-                return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,operand));
-            }
+        const bool unary = value->kind == ExpressionKind::Subtract && value->children.size() == 1;
+        require(unary || value->children.size() == 2, "Catalyst ingress binary arithmetic arity");
+        if (unary) {
+            const auto operand=scalar(value->children.back(),visible);
+            return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,operand));
         }
-        if (offset_descriptor(value)) return column_offset(value,visible);
         auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
         if (value->kind==ExpressionKind::Add && right->data_type()==d::LogicalType::DATE &&
                 left->data_type().IsIntegral())
             std::swap(left,right);
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
         if (left->data_type()==d::LogicalType::DATE &&
                 (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract)) {
-            require(right->data_type()==d::LogicalType::INTEGER || right->data_type()==d::LogicalType::SMALLINT ||
-                right->data_type()==d::LogicalType::TINYINT,"Catalyst ingress DATE arithmetic requires a prepared day count");
-            if (right->data_type()!=d::LogicalType::INTEGER)
-                right=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,right,d::LogicalType::INTEGER));
-            if (value->kind==ExpressionKind::Add) return c::NodeFactory<c::DateAdd>::make(access,left,right);
-            return c::NodeFactory<c::DateSub>::make(access,left,right);
+            // The Catalyst day role is narrower than general integral arithmetic.
+            // Check it before applying the DuckDB DATE +/- INTEGER signature.
+            const auto date = value->kind == ExpressionKind::Add
+                ? c::Expression::Ptr(c::NodeFactory<c::DateAdd>::make(access, left, right))
+                : c::Expression::Ptr(c::NodeFactory<c::DateSub>::make(access, left, right));
+            require(!date->check_input_data_types().is_failure(),
+                "Catalyst ingress DATE arithmetic requires a prepared day count");
+            if (right->data_type() == d::LogicalType::INTEGER) return date;
+            right = implicit_integer(right, visible, "Catalyst ingress DATE arithmetic requires a prepared day count");
+            return date->with_new_children({left, right});
         }
-        if (value->kind != ExpressionKind::Divide && value->type == LogicalType{LogicalTypeId::Decimal,38,0}) {
-            // Freeze exact integral widening before binding. A Cast around
-            // the literal would be folded later, invalidating the frozen
-            // arithmetic definition's proof of the original operand.
-            const auto widen = [&](c::Expression::Ptr &operand, const c::Expression::Ptr &other) {
-                const auto literal = access.cast<const c::Literal>(operand);
-                if (other->data_type() == d::LogicalType::HUGEINT && literal &&
-                        literal->data_type().IsIntegral() && literal->data_type() != d::LogicalType::HUGEINT &&
-                        !literal->type_annotations()) {
-                    operand = c::NodeFactory<c::Literal>::make(access,
-                        literal->value().DefaultCastAs(d::LogicalType::HUGEINT));
-                }
-            };
-            widen(left, right);
-            widen(right, left);
+        if (value->kind == ExpressionKind::Add)
+            return bind_native_sql_arithmetic(connection_, c::NodeFactory<c::Add>::make(access, left, right));
+        if (value->kind == ExpressionKind::Subtract)
+            return bind_native_sql_arithmetic(connection_, c::NodeFactory<c::Subtract>::make(access, left, right));
+        if (value->kind == ExpressionKind::Multiply)
+            return bind_native_sql_arithmetic(connection_, c::NodeFactory<c::Multiply>::make(access, left, right));
+
+        if (dialect() == NativeQueryDialect::Postgres174V1)
+            return bind_native_sql_arithmetic(connection_,
+                c::NodeFactory<c::Divide>::make(access, left, right, native_division_mode(connection_)));
+
+        // Unmarked descriptors still distinguish integral and floating division.
+        CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
+        const auto result=decode_duckdb_type(value->type);
+        const bool integral=result==d::LogicalType::TINYINT || result==d::LogicalType::SMALLINT ||
+            result==d::LogicalType::INTEGER || result==d::LogicalType::BIGINT;
+        require(integral || result==d::LogicalType::FLOAT || result==d::LogicalType::DOUBLE,
+            "Catalyst ingress Divide requires a qualified integral or floating-point result");
+        const auto target=integral?d::LogicalType::BIGINT:result;
+        for (auto *operand : {&left,&right}) {
+            const auto type=(*operand)->data_type();
+            require(integral?(type==d::LogicalType::TINYINT || type==d::LogicalType::SMALLINT ||
+                type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT):type.IsNumeric(),
+                "Catalyst ingress Divide operand domain is not qualified");
+            if (!type.EqualsIncludingCollation(target))
+                *operand=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,*operand,target));
         }
-        execution::PlanningBorrow<const c::BinaryArithmetic> raw;
-        if (value->kind==ExpressionKind::Add) raw=c::NodeFactory<c::Add>::make(access,left,right);
-        else if (value->kind==ExpressionKind::Subtract) raw=c::NodeFactory<c::Subtract>::make(access,left,right);
-        else if (value->kind==ExpressionKind::Multiply) raw=c::NodeFactory<c::Multiply>::make(access,left,right);
-        else {
-            const auto result=decode_duckdb_type(value->type);
-            const bool integral=result==d::LogicalType::TINYINT || result==d::LogicalType::SMALLINT ||
-                result==d::LogicalType::INTEGER || result==d::LogicalType::BIGINT;
-            require(integral || result==d::LogicalType::FLOAT || result==d::LogicalType::DOUBLE,
-                "Catalyst ingress Divide requires a qualified integral or floating-point result");
-            const auto target=integral?d::LogicalType::BIGINT:result;
-            for (auto *operand : {&left,&right}) {
-                const auto type=(*operand)->data_type();
-                require(integral?(type==d::LogicalType::TINYINT || type==d::LogicalType::SMALLINT ||
-                    type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT):type.IsNumeric(),
-                    "Catalyst ingress Divide operand domain is not qualified");
-                if (!type.EqualsIncludingCollation(target))
-                    *operand=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,*operand,target));
-            }
-            raw=integral?execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::IntegralDivide>::make(access,left,right,native_division_mode(connection_))):
-                execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::Divide>::make(access,left,right,native_division_mode(connection_)));
-            auto bound=bind_native_binary_arithmetic(connection_,raw);
-            if (integral && result!=target)
-                return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,bound,result));
-            return bound;
-        }
-        return bind_native_binary_arithmetic(connection_,raw);
+        const auto raw=integral?execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::IntegralDivide>::make(access,left,right,native_division_mode(connection_))):
+            execution::PlanningBorrow<const c::BinaryArithmetic>(c::NodeFactory<c::Divide>::make(access,left,right,native_division_mode(connection_)));
+        auto bound=bind_native_binary_arithmetic(connection_,raw);
+        if (integral && result!=target)
+            return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,bound,result));
+        return bound;
     }
-    if (value->kind==ExpressionKind::Null) { require(value->children.empty(),"Catalyst ingress NULL arity");return c::NodeFactory<c::Literal>::make(access, d::Value(decode_duckdb_type(value->type))); }
-    if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(value->integer!=0)); }
-    if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value(value->name)); }
     if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
         require(value->children.size()>=2,"Catalyst ingress boolean arity");
         // The bound PG representation is n-ary; permanent Spark nodes
@@ -426,9 +493,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
             c::Expression::Children results;
             for(const auto &branch:branches)results.push_back(branch.second);
             results.push_back(fallback);
-            const auto target=find_native_conditional_common_type(connection_,results,true);
-            require(target.has_value(),"Catalyst ingress CASE branches have no native common result type");
-            results=align_scalar_results(std::move(results), *target, visible);
+            results = align_conditional_results(*value, *result, std::move(results), visible);
             for(size_t i=0;i<branches.size();++i)branches[i].second=results[i];
             result=c::NodeFactory<c::CaseWhen>::make(access,branches,results.back());
         }
@@ -446,7 +511,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
         else if (value->name==">") operation=d::ExpressionType::COMPARE_GREATERTHAN;
         else if (value->name==">=") operation=d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
         else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
-        coerce_comparison_inputs(left,right,operation,visible);
+        coerce_comparison_inputs(*value,left,right,operation,visible);
         execution::PlanningBorrow<const c::BinaryComparison> result;
         if(value->name=="=" || value->name=="<>") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
         else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
@@ -465,16 +530,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
 static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression &value) {
     using Id = binding_detail::ScalarId;
     if (value->kind != ExpressionKind::Scalar) return {};
-    if (value->name == "substring") return Id::Substring;
-    if (value->name == "concat_ws") return Id::ConcatWs;
-    if (value->name == "left") return Id::Left;
-    if (value->name == "right") return Id::Right;
-    if (value->name == "reverse") return Id::Reverse;
-    if (value->name == "replace") return Id::Replace;
-    if (value->name == "lpad") return Id::Lpad;
-    if (value->name == "rpad") return Id::Rpad;
-    if (value->name == "repeat") return Id::Repeat;
-    if (value->name == "strpos") return Id::Instr;
+    if (const auto *call = binding_detail::find_text_call(value->name)) return call->id;
     if (value->name == "encode_utf8") return Id::EncodeUtf8;
     if (value->name == "decode_utf8") return Id::DecodeUtf8;
     if (value->name == "hex") return Id::Hex;
@@ -482,37 +538,184 @@ static std::optional<binding_detail::ScalarId> mapped_scalar_id(const Expression
     if (value->name == "unhex") return Id::Unhex;
     if (value->name == "make_date") return Id::MakeDate;
     if (numeric_text_validation_pattern(value->name)) return Id::FullMatch;
-    if (value->name == "btrim") return Id::Trim;
-    if (value->name == "ltrim") return Id::Ltrim;
-    if (value->name == "rtrim") return Id::Rtrim;
     return {};
+}
+
+// Arity and aliases have been resolved before visiting any operands. Only
+// node construction and the precision-dependent forms need special handling.
+c::Expression::Ptr Builder::bind_numeric_scalar(binding_detail::NumericOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible) {
+    using Op = binding_detail::NumericOp;
+    auto access = execution::CurrentAccess::get();
+    const auto input = scalar(value->children[0], visible);
+    const auto unary = [&](auto node) {
+        if (op == Op::Ceil || op == Op::Log10 || op == Op::Sign)
+            node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS, value->name);
+        return bind_native_unary_math(connection_, node);
+    };
+    switch (op) {
+    case Op::Abs:
+        return bind_native_unary_arithmetic(connection_, c::NodeFactory<c::Abs>::make(access, input));
+    case Op::Ceil: return unary(c::NodeFactory<c::Ceil>::make(access, input));
+    case Op::Floor: return unary(c::NodeFactory<c::Floor>::make(access, input));
+    case Op::Sqrt: return unary(c::NodeFactory<c::Sqrt>::make(access, input));
+    case Op::Cbrt: return unary(c::NodeFactory<c::Cbrt>::make(access, input));
+    case Op::Exp: return unary(c::NodeFactory<c::Exp>::make(access, input));
+    case Op::Ln: return unary(c::NodeFactory<c::Log>::make(access, input));
+    case Op::Log10: return unary(c::NodeFactory<c::Log10>::make(access, input));
+    case Op::Sign: return unary(c::NodeFactory<c::Signum>::make(access, input));
+    case Op::Pow: {
+        auto node = c::NodeFactory<c::Pow>::make(access, input, scalar(value->children[1], visible));
+        node->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS, value->name);
+        return bind_native_binary_math(connection_, node);
+    }
+    case Op::Log:
+        return bind_native_binary_math(connection_,
+            c::NodeFactory<c::Logarithm>::make(access, input, scalar(value->children[1], visible)));
+    case Op::Mod: {
+        auto right = scalar(value->children[1], visible);
+        auto node = c::NodeFactory<c::Remainder>::make(access, input, right, native_division_mode(connection_));
+        node->set_tag_value(c::Remainder::FUNC_ALIAS, value->name);
+        return bind_native_sql_arithmetic(connection_, node);
+    }
+    case Op::Trunc: {
+        c::Expression::Children children{input};
+        c::Expression::Ptr frozen;
+        if (value->children.size() == 2) {
+            auto scale = implicit_integer(scalar(value->children[1], visible), visible,
+                "Catalyst ingress TRUNC precision has no native implicit INTEGER binding");
+            if (input->data_type().id() == d::LogicalTypeId::DECIMAL) {
+                require(scale->foldable(), "Catalyst ingress TRUNC DECIMAL requires frozen precision");
+                frozen = scale;
+            }
+            children.push_back(scale);
+        }
+        std::vector<c::AnnotatedType> types;
+        for (const auto &child : children) types.emplace_back(child->data_type(), child->type_annotations());
+        auto function = bind_native_trunc_function(connection_, std::move(types), frozen);
+        return c::NodeFactory<c::ApplyFunctionExpression>::make(access, function, std::move(children));
+    }
+    case Op::Round:
+    case Op::RoundEven: {
+        c::Expression::Ptr scale;
+        if (value->children.size() == 1) {
+            scale = c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(binding_detail::default_round_scale));
+        } else {
+            const auto &descriptor = value->children[1];
+            auto literal = descriptor;
+            if (literal->kind == ExpressionKind::Cast && decode_duckdb_type(literal->type) == d::LogicalType::INTEGER &&
+                    literal->children.size() == 1)
+                literal = literal->children[0];
+            const bool frozen = native_query_detail::declared_type(descriptor->type) == d::LogicalType::INTEGER &&
+                (literal->kind == ExpressionKind::Integer || literal->kind == ExpressionKind::Null) &&
+                decode_duckdb_type(literal->type).IsIntegral() &&
+                (literal->kind == ExpressionKind::Null || (literal->integer >= INT32_MIN && literal->integer <= INT32_MAX));
+            scale = scalar(descriptor, visible);
+            // DECIMAL resolution needs a constant precision. For primitive
+            // types keep native NULL pruning and runtime argument order.
+            if (!frozen && !(input->data_type().id() == d::LogicalTypeId::DECIMAL && scale->foldable())) {
+                auto function = bind_native_round_function(connection_, {
+                    c::AnnotatedType(input->data_type(), input->type_annotations()),
+                    c::AnnotatedType(scale->data_type(), scale->type_annotations())});
+                return c::NodeFactory<c::ApplyFunctionExpression>::make(access, function, c::Expression::Children{input, scale});
+            }
+        }
+        if (op == Op::RoundEven)
+            return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, input, scale, true));
+        return bind_native_round(connection_, c::NodeFactory<c::Round>::make(access, input, scale, true));
+    }
+    }
+    throw std::logic_error("missing numeric scalar node");
+}
+
+c::Expression::Ptr Builder::bind_adapted_scalar(binding_detail::AdaptedOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible) {
+    using Op = binding_detail::AdaptedOp;
+    auto access = execution::CurrentAccess::get();
+    if (op == Op::DateExtract) {
+        const auto &descriptor=value->children[0];
+        require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
+            decode_duckdb_type(descriptor->type) == d::LogicalType::VARCHAR,"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
+        auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
+        require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
+            !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
+            "Catalyst ingress EXTRACT requires plain DATE, TIMESTAMP or TIME source");
+        const auto literal=access.cast<const c::Literal>(field);
+        auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
+        c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
+        if (value->type == pg_numeric_family) {
+            require(binding_series_argument_ && source->data_type() == d::LogicalType::DATE,
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return result;
+        }
+        // Only legacy fixed declarations encode a DATE conversion on
+        // the call itself. PG computation descriptors use the common
+        // bound-result check and user CASTs stay separate.
+        if (dialect() != NativeQueryDialect::Postgres174V1) {
+            const auto declared = decode_duckdb_type(value->type);
+            if (result->data_type().EqualsIncludingCollation(declared)) return result;
+            require(source->data_type() == d::LogicalType::DATE &&
+                    declared == d::LogicalType::DECIMAL(38, 0),
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return align_scalar_result(result, c::AnnotatedType(declared),
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
+        }
+        return result;
+    }
+    if (op == Op::Concat || op == Op::ConcatOperator) {
+        const bool operation = op == Op::ConcatOperator;
+        c::Expression::Children children;
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        for(const auto &descriptor:value->children) {
+            auto child=scalar(descriptor,visible);
+            const auto type=child->data_type();
+            require(!type.IsNested() && !type.HasAlias(),"Catalyst ingress concat requires admitted primitive inputs");
+            if(type.id()!=d::LogicalTypeId::VARCHAR && type.id()!=d::LogicalTypeId::BLOB) {
+                consume_entries(1);
+                child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
+            }
+            children.push_back(std::move(child));
+        }
+        // The existing provider resolves the native primitive domain: ||
+        // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
+        return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
+    }
+    auto child = scalar(value->children.front(), visible);
+    if (op == Op::Lower || op == Op::Upper)
+        return bind_native_case_conversion(connection_, op == Op::Upper ? c::CaseConversionKind::Upper :
+            c::CaseConversionKind::Lower, child);
+    if (op == Op::Chr) {
+        require(child->data_type().IsIntegral(),"Catalyst ingress CHR requires an integral input");
+        // For unmarked calls the provider owns slot casts. Only a literal
+        // needs its value-dependent conversion exposed before slot binding.
+        const auto literal = access.cast<const c::Literal>(child);
+        if (dialect() == NativeQueryDialect::Postgres174V1 || (literal && !literal->value().IsNull()))
+            child = implicit_integer(child, visible, "Catalyst ingress chr argument cannot bind INTEGER");
+        return bind_native_string_unary(connection_,c::NodeFactory<c::Chr>::make(access,child));
+    }
+    const auto measure = binding_detail::text_measure(op, child->data_type().id() == d::LogicalTypeId::BLOB,
+        query_dialect_profile(dialect()).text_length);
+    require(child->data_type().id() == measure.input,
+        op == Op::Ascii ? "Catalyst ingress ASCII requires VARCHAR" :
+        "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
+    c::Expression::Ptr result;
+    if (op == Op::Ascii)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::Ascii>::make(access, child));
+    else if (op == Op::OctetLength)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::OctetLength>::make(access, child));
+    else if (op == Op::BitLength)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::BitLength>::make(access, child));
+    else
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::Length>::make(access, child));
+    if (!measure.cast_to_integer) return result;
+    return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()),
+        CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
 }
 
 c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible) {
     auto access = execution::CurrentAccess::get();
-    const bool range_numeric = value->name == "__lemo_native_range_numeric";
-    if (value->kind == ExpressionKind::Scalar && (range_numeric || value->name == "__lemo_native_analysis_numeric")) {
-        require(value->children.size() == 1 && value->children[0]->kind == ExpressionKind::TextLiteral,
-            "Catalyst ingress numeric literal signature");
-        const auto &text = value->children[0]->name;
-        if (range_numeric)
-            require(canonical_native_range_numeric(text) == text, "noncanonical native RANGE numeric literal");
-        else
-            validate_native_analysis_numeric(text);
-        if (text.empty()) {
-            auto type = range_numeric ? d::LogicalType::DECIMAL(38,0) : d::LogicalType::SQLNULL;
-            return c::NodeFactory<c::Literal>::make(access, d::Value(type));
-        }
-
-        const auto begin = text.front() == '-' ? size_t{1} : size_t{0};
-        const auto dot = text.find('.');
-        const auto scale = dot == std::string::npos ? size_t{0} : text.size() - dot - 1;
-        const auto integral = (dot == std::string::npos ? text.size() : dot) - begin;
-        // The leading zero of a fractional value does not consume precision.
-        const auto precision = std::max(size_t{1}, integral + scale - (text[begin] == '0' ? 1 : 0));
-        const auto type = d::LogicalType::DECIMAL(static_cast<uint8_t>(precision), static_cast<uint8_t>(scale));
-        return c::NodeFactory<c::Literal>::make(access, d::Value(text).DefaultCastAs(type));
-    }
+    if (native_query_detail::is_numeric_marker(*value))
+        return c::NodeFactory<c::Literal>::make(access, native_query_detail::literal_value(*value));
     if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_subquery_column") {
         require(value->children.empty() && value->integer>0 && uint64_t(value->integer)<=quantified_output_.size(),
             "Catalyst ingress quantified output slot has no actual RHS scope");
@@ -621,6 +824,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             // still need owner staging.
             bool total_direct=false;c::Expression::Ptr direct_left;
             std::optional<c::AnnotatedType> direct_target;
+            d::LogicalType direct_left_type;
             if(direct && (ordered_direct || direct->name=="=" || direct->name=="<>")) {
                 const auto left=scalar(direct->children[0],visible);
                 const auto right=plan->output().at(0);
@@ -634,8 +838,10 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                     (right->data_type().id()!=d::LogicalTypeId::VARCHAR || d::StringType::GetCollation(right->data_type()).empty()) &&
                     ((type.id()!=d::LogicalTypeId::VARCHAR && right->data_type().id()!=d::LogicalTypeId::VARCHAR) ||
                         d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())) {
+                    const auto binding = quantified_left_type(left);
+                    direct_left_type = binding.native_type;
                     const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).find_subquery_comparison_type(
-                        c::AnnotatedType(type),c::AnnotatedType(right->data_type()));
+                        binding,c::AnnotatedType(right->data_type()));
                     const bool plain_target=target && !target->annotations && target->native_type.IsComplete() &&
                         !target->native_type.HasAlias() && !target->native_type.IsNested();
                     if(plain_target && leaf)total_direct=true;
@@ -673,18 +879,33 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 // domain, with at most the one native conversion around each
                 // original operand. Prove each inserted cast before relocating
                 // the owner LHS or evaluating an RHS row predicate.
-                const auto total_operand=[&](const c::Expression::Ptr &actual,const c::Expression::Ptr &original) {
-                    if(!direct_target || !(c::AnnotatedType(actual->data_type(),actual->type_annotations())==*direct_target))return false;
-                    if(actual->fast_equals(*original))return true;
-                    const auto cast=access.cast<const c::Cast>(actual);
-                    if(!cast || !cast->child()->fast_equals(*original))return false;
-                    const auto native=CatalystExpressionCompiler(connection_,c::AttributeSeq(predicate_scope)).compile(actual);
-                    const auto facts=native_expression_properties(*native);
-                    return facts.consistent && !facts.volatile_expression && !facts.can_throw;
+                const auto prepare_operand = [&](const c::Expression::Ptr &actual,
+                        const c::Expression::Ptr &original) -> c::Expression::Ptr {
+                    if (!direct_target || !(c::AnnotatedType(actual->data_type(), actual->type_annotations()) == *direct_target))
+                        return {};
+                    if (actual->fast_equals(*original)) return actual;
+                    const auto cast = access.cast<const c::Cast>(actual);
+                    if (!cast || !cast->child()->fast_equals(*original)) return {};
+                    const auto native = CatalystExpressionCompiler(connection_, c::AttributeSeq(predicate_scope)).compile(actual);
+                    const auto facts = native_expression_properties(*native);
+                    if (!facts.consistent || facts.volatile_expression) return {};
+                    if (!facts.can_throw) return actual;
+                    // A narrowing column cast can throw. Only DuckDB's proof for
+                    // this exact integer literal lets us materialize a constant
+                    // before relocation. No fallible cast moves into the RHS.
+                    if (original != direct_left || direct_left_type.id() != d::LogicalTypeId::INTEGER_LITERAL ||
+                        !actual->data_type().IsIntegral() || !d::IntegerLiteral::FitsInType(direct_left_type, actual->data_type()))
+                        return {};
+                    return c::NodeFactory<c::Literal>::make(access, evaluate_native_constant(connection_, *native));
                 };
-                require(comparison && direct_left && total_operand(comparison->left(),direct_left) &&
-                    total_operand(comparison->right(),rhs_output.at(0)),
-                    "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+                require(comparison && direct_left, "Catalyst ingress direct quantifier lost its comparison");
+                const auto lhs = prepare_operand(comparison->left(), direct_left);
+                const auto rhs = prepare_operand(comparison->right(), rhs_output.at(0));
+                require(lhs && rhs, "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+                if (lhs != comparison->left()) {
+                    const auto prepared = comparison->with_new_children({lhs, rhs});
+                    predicate = direct->name == "<>" ? predicate->with_new_children({prepared}) : prepared;
+                }
             }
             // Owner fields remain captures of this new Project, not local
             // inputs of the RHS plan. Existing ancestor OuterReferences and
@@ -719,19 +940,15 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             auto left=scalar(test->children[0],visible);
             auto right=rhs_builder.scalar(test->children[1],plan->output());
             const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).find_subquery_comparison_type(
-                c::AnnotatedType(left->data_type(),left->type_annotations()),
-                c::AnnotatedType(right->data_type(),right->type_annotations()));
+                quantified_left_type(left), c::AnnotatedType(right->data_type(),right->type_annotations()));
             require(target.has_value(),"Catalyst ingress IN operands have no native common comparison type");
-            const auto coerce=[&](c::Expression::Ptr expression,const c::LogicalPlan::Attributes &scope) {
-                if (c::AnnotatedType(expression->data_type(),expression->type_annotations())==*target) return expression;
-                consume_entries(1);
-                auto cast=c::NodeFactory<c::Cast>::make(access,expression,target->native_type)->with_target_annotations(target->annotations);
-                return c::Expression::Ptr(CatalystExpressionCompiler(connection_,c::AttributeSeq(scope)).bind_cast(cast));
-            };
-            // Keep casts in their own lexical sides. The native ANY binder,
-            // rather than PG's provisional declaration, fixes the IN domain.
-            values.push_back(coerce(left,visible));
-            outputs.push_back(c::NodeFactory<c::Alias>::make(access,coerce(right,plan->output()),plan->output()[i]->name()));
+            // Keep casts in their own lexical sides. Only the native ANY
+            // binder selects the comparison domain.
+            values.push_back(align_scalar_result(left, *target,
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(visible))));
+            auto output = align_scalar_result(right, *target,
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(plan->output())));
+            outputs.push_back(c::NodeFactory<c::Alias>::make(access, output, plan->output()[i]->name()));
         }
         plan=c::NodeFactory<c::Project>::make(access,outputs,plan);
         auto list=c::NodeFactory<c::ListQuery>::make(access,plan,outer,c::ExprId::new_expr_id(),int32_t(values.size()));
@@ -794,7 +1011,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(value->children.size()>=2 && value->children.size()<=10000,"Catalyst ingress IN list arity");
         c::Expression::Children children;
         for(const auto &child:value->children)children.push_back(scalar(child,visible));
-        const auto target=find_native_in_common_type(connection_,children);
+        const auto target = dialect() == NativeQueryDialect::Postgres174V1
+            ? std::optional<c::AnnotatedType>(bind_pg_common_operand_type(connection_, *value, children))
+            : find_native_in_common_type(connection_, children);
         require(target.has_value(),"Catalyst ingress IN operands have no native common type");
         children=align_scalar_results(std::move(children), *target, visible);
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
@@ -844,35 +1063,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             c::Expression::Ptr(c::NodeFactory<c::Least>::make(access,children));
         const c::AnnotatedType first(children[0]->data_type(),children[0]->type_annotations());
         const bool aligned=std::all_of(children.begin(),children.end(),[&](const auto &child){return c::AnnotatedType(child->data_type(),child->type_annotations())==first;});
-        const auto target=aligned?std::optional<c::AnnotatedType>(first):find_native_function_argument_common_type(connection_,*node,children);
-        require(target.has_value(),"Catalyst ingress extremum operands have no native common type");
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-        for(auto &child:children)if(!(c::AnnotatedType(child->data_type(),child->type_annotations())==*target)) {
-            consume_entries(1);child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,target->native_type)->with_target_annotations(target->annotations));
-        }
+        if (!aligned) children = align_conditional_results(*value, *node, std::move(children), visible);
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="date_extract") {
-        require(value->children.size()==2,"Catalyst ingress DATE EXTRACT arity");
-        const auto &descriptor=value->children[0];
-        require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
-            descriptor->type==LogicalType{LogicalTypeId::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
-        auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
-        require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
-            !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
-            "Catalyst ingress EXTRACT requires plain DATE, TIMESTAMP or TIME source");
-        const auto literal=access.cast<const c::Literal>(field);
-        auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
-        c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
-        const auto declared=decode_duckdb_type(value->type);
-        if(!result->data_type().EqualsIncludingCollation(declared)) {
-            require(source->data_type()==d::LogicalType::DATE && declared==d::LogicalType::DECIMAL(38,0),
-                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-            consume_entries(1);result=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,result,declared));
-        }
-        return result;
     }
     if (value->kind == ExpressionKind::Scalar && value->name == "reverse_codepoints") {
         require(value->children.size() == 1, "Catalyst ingress REVERSE requires one operand");
@@ -893,39 +1086,18 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         }
         // Defaults and validation patterns are visible children and count towards
         // the plan budget. DuckDB skips a NULL value, not the separator.
-        const auto append_literal = [&](d::Value literal) {
+        const auto contract = native_scalar_contract(value->name, children.size());
+        if (auto extra = native_query_detail::scalar_trailing_argument(contract, children.size())) {
             consume_entries(1);
-            types.emplace_back(literal.type(), nullptr);
-            children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(literal)));
-        };
-        if ((*id == Id::Lpad || *id == Id::Rpad) && children.size() == 2)
-            append_literal(d::Value(" "));
-        if (*id == Id::Substring && children.size() == 2)
-            append_literal(d::Value::BIGINT(std::numeric_limits<uint32_t>::max()));
-        if (*id == Id::ConcatWs && children.size() == 1)
-            append_literal(d::Value(d::LogicalType::VARCHAR));
-        if (*id == Id::FullMatch) {
-            // The public validator takes only the subject. The pattern is
-            // fixed by the spelling, never supplied by the query.
-            require(children.size() == 1, "Catalyst ingress numeric text validation requires one operand");
-            append_literal(d::Value(numeric_text_validation_pattern(value->name)));
+            types.emplace_back(extra->type(), nullptr);
+            children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(*extra)));
         }
-        const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
-            [&](size_t slot, const d::LogicalType &target) {
-                return can_implicitly_cast_native_operand(connection_, children[slot], target);
-            });
-        const auto adapt = [&](c::Expression::Ptr input, const d::LogicalType &target) -> c::Expression::Ptr {
-            if (input->data_type().EqualsIncludingCollation(target)) return input;
-            consume_entries(1);
-            return CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access, input, target));
-        };
-
-        // Only the winning signature may insert casts. Binding below sees
-        // the final slot types and requires an exact match.
+        const auto targets = binding_detail::mapped_scalar_inputs(connection_, *id, types,
+            [&](size_t slot) { return native_operand_binding_type(connection_, children[slot]); });
+        CatalystExpressionCompiler compiler(connection_, c::AttributeSeq(visible));
         types.clear();
         for (size_t i = 0; i < children.size(); ++i) {
-            children[i] = adapt(children[i], signature.input_type(i));
+            children[i] = align_scalar_result(children[i], c::AnnotatedType(targets.at(i)), compiler);
             types.emplace_back(children[i]->data_type(), children[i]->type_annotations());
         }
 
@@ -955,56 +1127,47 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
                 auto valid = c::NodeFactory<c::ApplyFunctionExpression>::make(access, validator,
                     c::Expression::Children{children[0], pattern});
                 auto decoded = apply_catalog("UNHEX", is_native_unhex_function);
-                auto null = c::NodeFactory<c::Literal>::make(access, d::Value(signature.native_result()));
+                auto null = c::Literal::null_for(*decoded);
                 return c::NodeFactory<c::If>::make(access, valid, decoded, null);
             }
+            default: break;
+            }
+            auto definition = binding_detail::bind_text_scalar(connection_, *id, std::move(types));
+            switch (*id) {
             case Id::Substring:
-                return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2],
-                    bind_native_substring_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Substring>::make(access, children[0], children[1], children[2], definition);
             case Id::ConcatWs:
-                return c::NodeFactory<c::ConcatWs>::make(access, std::move(children),
-                    bind_native_concat_ws_function(connection_, std::move(types)));
+                return c::NodeFactory<c::ConcatWs>::make(access, std::move(children), definition);
             case Id::Left:
                 consume_entries(1); // RuntimeReplaceable body
-                return c::NodeFactory<c::Left>::make(access, children[0], children[1],
-                    bind_native_left_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Left>::make(access, children[0], children[1], definition);
             case Id::Right:
                 consume_entries(1); // RuntimeReplaceable body
-                return c::NodeFactory<c::Right>::make(access, children[0], children[1],
-                    bind_native_right_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Right>::make(access, children[0], children[1], definition);
             case Id::Reverse:
-                return c::NodeFactory<c::Reverse>::make(access, children[0],
-                    bind_native_reverse_function(connection_, std::move(types)));
+                return c::NodeFactory<c::Reverse>::make(access, children[0], definition);
             case Id::Replace:
-                return c::NodeFactory<c::StringReplace>::make(access, children[0], children[1], children[2],
-                    bind_native_replace_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringReplace>::make(access, children[0], children[1], children[2], definition);
             case Id::Lpad:
-                return c::NodeFactory<c::StringLPad>::make(access, children[0], children[1], children[2],
-                    bind_native_lpad_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringLPad>::make(access, children[0], children[1], children[2], definition);
             case Id::Rpad:
-                return c::NodeFactory<c::StringRPad>::make(access, children[0], children[1], children[2],
-                    bind_native_rpad_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringRPad>::make(access, children[0], children[1], children[2], definition);
             case Id::Repeat:
-                return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1],
-                    bind_native_repeat_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringRepeat>::make(access, children[0], children[1], definition);
             case Id::Instr:
-                return c::NodeFactory<c::StringInstr>::make(access, children[0], children[1],
-                    bind_native_instr_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringInstr>::make(access, children[0], children[1], definition);
             case Id::Trim:
-                return c::NodeFactory<c::StringTrim>::make(access, std::move(children),
-                    bind_native_trim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrim>::make(access, std::move(children), definition);
             case Id::Ltrim:
-                return c::NodeFactory<c::StringTrimLeft>::make(access, std::move(children),
-                    bind_native_ltrim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrimLeft>::make(access, std::move(children), definition);
             case Id::Rtrim:
-                return c::NodeFactory<c::StringTrimRight>::make(access, std::move(children),
-                    bind_native_rtrim_function(connection_, std::move(types)));
+                return c::NodeFactory<c::StringTrimRight>::make(access, std::move(children), definition);
             default: throw std::invalid_argument("missing mapped scalar node");
             }
         }();
-        require(result->data_type().EqualsIncludingCollation(signature.native_result()),
-            "Catalyst ingress mapped scalar native result changed");
-        return adapt(result, signature.exposed_result());
+        if (contract.family == ScalarFamily::TextPosition)
+            return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()), compiler);
+        return result;
     }
     if(value->kind==ExpressionKind::Coalesce) {
         require(!value->children.empty(),"Catalyst ingress COALESCE requires at least one operand");
@@ -1012,9 +1175,8 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         for(const auto &child:value->children)children.push_back(scalar(child,visible));
         auto result=c::NodeFactory<c::Coalesce>::make(access,children);
         if(result->check_input_data_types().is_failure()) {
-            const auto target=find_native_function_argument_common_type(connection_,*result,children);
-            require(target.has_value(),"Catalyst ingress COALESCE operands have no native common result type");
-            result=c::NodeFactory<c::Coalesce>::make(access,align_scalar_results(std::move(children), *target, visible));
+            children = align_conditional_results(*value, *result, std::move(children), visible);
+            result = c::NodeFactory<c::Coalesce>::make(access, std::move(children));
         }
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress COALESCE result types are not aligned");
         return result;
@@ -1043,46 +1205,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         }
         if(value->name=="not_like") {consume_entries(1);result=c::NodeFactory<c::Not>::make(access,result);}
         return result;
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="concat" || value->name=="concat_operator")) {
-        const bool operation=value->name=="concat_operator";
-        require(operation?value->children.size()==2:!value->children.empty(),"Catalyst ingress concat arity");
-        c::Expression::Children children;
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            const auto type=child->data_type();
-            require(!type.IsNested() && !type.HasAlias(),"Catalyst ingress concat requires admitted primitive inputs");
-            if(type.id()!=d::LogicalTypeId::VARCHAR && type.id()!=d::LogicalTypeId::BLOB) {
-                consume_entries(1);
-                child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
-            }
-            children.push_back(std::move(child));
-        }
-        // The existing provider resolves the native primitive domain: ||
-        // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
-        return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="chr") {
-        require(value->children.size()==1,"Catalyst ingress CHR arity");
-        auto child=scalar(value->children[0],visible);
-        require(child->data_type().IsIntegral(),"Catalyst ingress CHR requires an integral input");
-        if(const auto literal=access.cast<const c::Literal>(child);literal && !literal->value().IsNull() && child->data_type()!=d::LogicalType::INTEGER) {
-            bool accepted=false;
-            connection_.context->RunFunctionInTransaction([&]{
-                accepted=d::CastFunctionSet::ImplicitCastCost(*connection_.context,d::LogicalType::INTEGER_LITERAL(literal->value()),d::LogicalType::INTEGER)>=0;
-            });
-            require(accepted,"Catalyst ingress CHR integer literal cannot bind INTEGER");
-            consume_entries(1);
-            child=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::INTEGER));
-        }
-        return bind_native_string_unary(connection_,c::NodeFactory<c::Chr>::make(access,child));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="ascii") {
-        require(value->children.size()==1,"Catalyst ingress ASCII arity");
-        const auto child=scalar(value->children[0],visible);
-        require(child->data_type().id()==d::LogicalTypeId::VARCHAR,"Catalyst ingress ASCII requires VARCHAR");
-        return bind_native_string_unary(connection_,c::NodeFactory<c::Ascii>::make(access,child));
     }
     if (value->kind == ExpressionKind::Scalar && value->name == "last_day") {
         require(value->children.size() == 1, "Catalyst ingress LAST_DAY requires one operand");
@@ -1120,141 +1242,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, bind_native_date_text_normalization(connection_),
             c::Expression::Children{child});
     }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
-        require(value->children.size()==1,"Catalyst ingress text length requires one operand");
-        const auto child=scalar(value->children[0],visible);
-        require(child->data_type().id()==d::LogicalTypeId::VARCHAR ||
-            (value->name!="char_length" && child->data_type().id()==d::LogicalTypeId::BLOB),
-            "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
-        c::Expression::Ptr result;
-        if(value->name=="octet_length")result=bind_native_string_unary(connection_,c::NodeFactory<c::OctetLength>::make(access,child));
-        else if(value->name=="bit_length")result=bind_native_string_unary(connection_,c::NodeFactory<c::BitLength>::make(access,child));
-        else result=bind_native_string_unary(connection_,c::NodeFactory<c::Length>::make(access,child));
-        // Keep the native BIGINT node. These PG aliases have an established
-        // INTEGER result boundary in the analysis Binder (query.cpp).
-        consume_entries(1);
-        return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access,result,d::LogicalType::INTEGER));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="upper" || value->name=="lower")) {
-        require(value->children.size()==1,"Catalyst ingress case conversion requires one operand");
-        // Keep the standard Spark node; the existing private native provider
-        // owns Unicode conversion and authenticates its actual kernel.
-        return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
-            c::CaseConversionKind::Lower,scalar(value->children[0],visible));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="ceil" || value->name=="ceiling")) {
-        require(value->children.size()==1,"Catalyst ingress CEIL/CEILING arity");
-        const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="mod") {
-        require(value->children.size()==2,"Catalyst ingress MOD arity");
-        auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
-        auto node=c::NodeFactory<c::Remainder>::make(access,left,right,native_division_mode(connection_));
-        node->set_tag_value(c::Remainder::FUNC_ALIAS,std::string("mod"));
-        return bind_native_binary_arithmetic(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="trunc") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress TRUNC arity");
-        c::Expression::Children children{scalar(value->children[0],visible)};
-        c::Expression::Ptr frozen;
-        if(value->children.size()==2) {
-            auto scale=scalar(value->children[1],visible);
-            require(can_implicitly_cast_native_operand(connection_,scale,d::LogicalType::INTEGER),"Catalyst ingress TRUNC precision has no native implicit INTEGER binding");
-            if(scale->data_type()!=d::LogicalType::INTEGER) {
-                consume_entries(1);scale=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(c::NodeFactory<c::Cast>::make(access,scale,d::LogicalType::INTEGER));
-            }
-            if(children[0]->data_type().id()==d::LogicalTypeId::DECIMAL) {
-                require(scale->foldable(),"Catalyst ingress TRUNC DECIMAL requires frozen precision");frozen=scale;
-            }
-            children.push_back(scale);
-        }
-        std::vector<c::AnnotatedType> types;for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
-        auto function=bind_native_trunc_function(connection_,std::move(types),frozen);
-        return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,std::move(children));
-    }
-    if (value->kind == ExpressionKind::Scalar && value->name == "round_even") {
-        // The PG adapter uses this unary alias for round(double precision).
-        require(value->children.size() == 1, "Catalyst ingress ROUND_EVEN arity");
-        auto child = scalar(value->children[0], visible);
-        auto scale = c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(0));
-        return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, child, scale, true));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="round") {
-        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");
-        auto child=scalar(value->children[0],visible);
-        c::Expression::Ptr scale=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
-        if(value->children.size()==2) {
-            const auto &descriptor=value->children[1];auto literal=descriptor;
-            if(literal->kind==ExpressionKind::Cast && literal->type==LogicalType{LogicalTypeId::Integer} && literal->children.size()==1)
-                literal=literal->children[0];
-            const bool frozen=descriptor->type==LogicalType{LogicalTypeId::Integer} &&
-                (literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null) &&
-                decode_duckdb_type(literal->type).IsIntegral() &&
-                (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX));
-            scale=scalar(descriptor,visible);
-            // DECIMAL type resolution itself requires a constant precision.
-            // Primitive return types do not: preserve the native binder's
-            // NULL pruning and runtime argument order with a qualified call.
-            if(!frozen && !(child->data_type().id()==d::LogicalTypeId::DECIMAL && scale->foldable())) {
-                auto function=bind_native_round_function(connection_,{
-                    c::AnnotatedType(child->data_type(),child->type_annotations()),c::AnnotatedType(scale->data_type(),scale->type_annotations())});
-                return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,c::Expression::Children{child,scale});
-            }
-        }
-        return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,child,scale,true));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="power" || value->name=="pow")) {
-        require(value->children.size()==2,"Catalyst ingress POWER/POW arity");
-        const auto base=scalar(value->children[0],visible);
-        const auto exponent=scalar(value->children[1],visible);
-        const auto node=c::NodeFactory<c::Pow>::make(access,base,exponent);
-        node->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_binary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="log" && value->children.size()==2) {
-        const auto base=scalar(value->children[0],visible);
-        const auto argument=scalar(value->children[1],visible);
-        return bind_native_binary_math(connection_,c::NodeFactory<c::Logarithm>::make(access,base,argument));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="log" || value->name=="log10")) {
-        require(value->children.size()==1,"Catalyst ingress unary LOG/LOG10 arity");
-        const auto node=c::NodeFactory<c::Log10>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="ln") {
-        require(value->children.size()==1,"Catalyst ingress LN arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Log>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="exp") {
-        require(value->children.size()==1,"Catalyst ingress EXP arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Exp>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="cbrt") {
-        require(value->children.size()==1,"Catalyst ingress CBRT arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Cbrt>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="sqrt") {
-        require(value->children.size()==1,"Catalyst ingress SQRT arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Sqrt>::make(access,scalar(value->children[0],visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="sign") {
-        require(value->children.size()==1,"Catalyst ingress SIGN arity");
-        const auto node=c::NodeFactory<c::Signum>::make(access,scalar(value->children[0],visible));
-        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
-        return bind_native_unary_math(connection_,node);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="floor") {
-        require(value->children.size()==1,"Catalyst ingress FLOOR arity");
-        return bind_native_unary_math(connection_,c::NodeFactory<c::Floor>::make(access,scalar(value->children[0],visible)));
-    }
-    if (value->kind==ExpressionKind::Scalar && value->name=="abs") {
-        require(value->children.size()==1,"Catalyst ingress ABS arity");
-        return bind_native_unary_arithmetic(connection_,c::NodeFactory<c::Abs>::make(access,scalar(value->children[0],visible)));
-    }
     if (value->kind==ExpressionKind::Scalar && value->name=="not") {
         require(value->children.size()==1,"Catalyst ingress NOT arity");
         auto child=scalar(value->children[0],visible);
@@ -1265,7 +1252,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         require(value->children.size()==2,"Catalyst ingress NULLIF arity");
         const auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
         auto comparison_left=left,comparison_right=right;
-        coerce_comparison_inputs(comparison_left,comparison_right,d::ExpressionType::COMPARE_EQUAL,visible);
+        coerce_comparison_inputs(*value,comparison_left,comparison_right,d::ExpressionType::COMPARE_EQUAL,visible);
         auto comparison=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(
             c::NodeFactory<c::EqualTo>::make(access,comparison_left,comparison_right));
         // Fixed DuckDB nullif macro: CASE WHEN a=b THEN NULL ELSE a END.
@@ -1281,45 +1268,12 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         consume_entries(1); // One bound description becomes Not(EqualNullSafe).
         auto left=scalar(value->children[0],visible);
         auto right=scalar(value->children[1],visible);
-        coerce_comparison_inputs(left,right,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,visible);
+        coerce_comparison_inputs(*value,left,right,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,visible);
         auto equality=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_equality(
             c::NodeFactory<c::EqualNullSafe>::make(access,left,right));
         return c::NodeFactory<c::Not>::make(access,equality);
     }
     throw std::invalid_argument("Catalyst ingress scalar family is not yet supported");
-}
-
-bool Builder::offset_descriptor(const Expression &value) const {
-    return value && (value->kind==ExpressionKind::Add || value->kind==ExpressionKind::Subtract) &&
-        value->type==LogicalType{LogicalTypeId::BigInt} && value->children.size()==2 &&
-        value->children[0] && value->children[0]->kind==ExpressionKind::Column && value->children[0]->children.empty() &&
-        value->children[0]->type==LogicalType{LogicalTypeId::BigInt} && value->children[1] &&
-        value->children[1]->kind==ExpressionKind::Integer && value->children[1]->children.empty() &&
-        (value->children[1]->type.kind==LogicalTypeId::Integer || value->children[1]->type.kind==LogicalTypeId::BigInt);
-}
-
-c::Expression::Ptr Builder::column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
-        c::AttributePtr replacement) {
-    auto access=execution::CurrentAccess::get();
-    require(descriptor && (descriptor->kind==ExpressionKind::Add || descriptor->kind==ExpressionKind::Subtract) &&
-        descriptor->children.size()==2 && descriptor->children[0] && descriptor->children[1] &&
-        descriptor->children[1]->kind==ExpressionKind::Integer && descriptor->children[1]->children.empty() &&
-        (descriptor->children[1]->type.kind==LogicalTypeId::Integer || descriptor->children[1]->type.kind==LogicalTypeId::BigInt) &&
-        decode_duckdb_type(descriptor->type)==d::LogicalType::BIGINT,
-        "Catalyst ingress arithmetic requires BIGINT column +/- integer constant");
-    const auto &column=descriptor->children[0];
-    require(column->kind==ExpressionKind::Column && column->children.empty(),
-        "Catalyst ingress arithmetic requires an actual direct projected attribute");
-    const auto source=access.cast<const c::AttributeReference>(scalar(column,input));
-    require(source && source->data_type()==d::LogicalType::BIGINT && !source->type_annotations(),
-        "Catalyst ingress arithmetic requires BIGINT input");
-    // Validate the PG literal in its declared domain before widening int4.
-    const auto literal=access.cast<const c::Literal>(scalar(descriptor->children[1],input));
-    auto right=c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::BIGINT));
-    const auto left=replacement?replacement:source;
-    if(descriptor->kind==ExpressionKind::Add)
-        return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Add>::make(access,left,right));
-    return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Subtract>::make(access,left,right));
 }
 
 } // namespace lemo::catalyst_ingress_detail

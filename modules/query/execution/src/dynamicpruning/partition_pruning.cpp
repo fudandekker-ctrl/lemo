@@ -112,6 +112,9 @@ PartitionPruning::Ptr PartitionPruning::insert_predicate(c::Expression::Ptr prun
         auto access = c::CurrentAccess::get();
         const auto predicate = c::NodeFactory<c::DynamicPruningSubquery>::make(access, pruning_key, filtering_plan,
             join_keys, std::vector<int32_t>{index}, conf()->dynamic_partition_pruning_reuse_broadcast_only() || !benefit());
+        // A bound equality may compare inputs with different nested NULL
+        // annotations. The optional pruning key must also be reusable as-is.
+        if (!predicate->resolved()) return pruning_plan;
         return c::NodeFactory<c::Filter>::make(access, predicate, pruning_plan);
     }
     return pruning_plan;

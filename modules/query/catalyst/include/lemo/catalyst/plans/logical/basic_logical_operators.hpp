@@ -280,6 +280,7 @@ public:
     bool duplicate_resolved() const;
     bool resolved() const override;
     static Attributes merge_child_outputs(const std::vector<Attributes> &);
+    AttributeSet incompatible_pushdown_attributes() const;
     std::optional<int64_t> max_rows() const override;
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_union(*this); }

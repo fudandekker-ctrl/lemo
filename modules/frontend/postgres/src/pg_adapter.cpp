@@ -7,6 +7,7 @@
 #include <charconv>
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <functional>
@@ -15,27 +16,94 @@ namespace lemo {
 namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
-LogicalType type(uint32_t kind) {
+// PG supplies a type family even when NUMERIC has no typmod. Keep that
+// absence distinct from an explicit NUMERIC(38,0) through native binding.
+std::optional<LogicalType> pg_declaration(uint32_t kind, uint32_t precision, uint32_t scale) {
     require(kind <= unsigned(LogicalTypeId::Last), "unsupported PG adapter type");
     const auto id = static_cast<LogicalTypeId>(kind);
     require(scalar_mapping(id) != nullptr, "unsupported PG adapter type");
-    return id == LogicalTypeId::Decimal ? LogicalType{id, 38, 0} : LogicalType{id};
+    if (id != LogicalTypeId::Decimal) return LogicalType{id};
+    if (!precision) {
+        require(!scale, "PG numeric scale without precision");
+        return std::nullopt;
+    }
+    const LogicalType declared{id, precision, scale};
+    validate_table_scalar(declared);
+    return declared;
 }
+
+LogicalType composition_type(const std::optional<LogicalType> &declaration) {
+    // An unconstrained NUMERIC conversion or typed NULL still needs a concrete domain.
+    return declaration.value_or(LogicalType{LogicalTypeId::Decimal, 38, 0});
+}
+
+// A single PG node under construction. Children have already been exported.
+// No second expression tree or local arithmetic inference is needed.
+struct PgScalar {
+    ExpressionKind kind;
+    std::optional<LogicalType> declaration;
+    std::string name{};
+    int64_t integer = 0;
+    std::vector<Expression> children{};
+
+    Expression into_composition() && {
+        const auto type = computation_result(kind) ? declaration.value_or(pg_numeric_family) :
+            composition_type(declaration);
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            kind, type, true, 0, 0, {}, std::move(name), integer, std::move(children)});
+    }
+};
+
+Expression observed_expression(const LemoPgExpr &observer, Expression child) {
+    const auto declared = pg_declaration(observer.type, observer.precision, observer.scale);
+    require(observer.type == unsigned(child->type.kind) && (!declared || *declared == child->type),
+            "native analysis observer signature/context");
+    // An observer names a child, never a new conversion or result type.
+    return std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Scalar, child->type, true, 0, 0, {}, observer.value, observer.slot, {child}});
+}
+ExpressionKind arithmetic_kind(const LemoPgExpr &e) {
+    const auto op = text(e.value);
+    require(op == "+" || op == "-" || op == "*" || op == "/", "unsupported native arithmetic operator");
+    require(e.children == 2 || ((op == "+" || op == "-") && e.children == 1), "native arithmetic arity");
+    return op == "+" ? ExpressionKind::Add : op == "-" ? ExpressionKind::Subtract :
+           op == "*" ? ExpressionKind::Multiply : ExpressionKind::Divide;
+}
+
+// Typed inputs can include a concrete conversion from the PG storage domain.
+AnalysisExpression declared_input(const Expression &e) {
+    AnalysisExpression input{e->kind, e->type, e->name, e->integer, e->relation_id, e->column_id};
+    for (const auto &child : e->children) input.children.push_back(declared_input(child));
+    return input;
+}
+
 struct Adapter {
     const LemoPgQuery &q;
     std::vector<SourceBinding> seeds;
     unsigned entries=0;
-    bool analysis_only=false;
+    // Analysis remains an analysis request even when the projection batch
+    // falls back to a full graph. Execution never receives an observation sink.
+    NativeAnalysisRequest *const analysis;
     std::vector<LogicalSchema> native_schemas;
     uint32_t native_block_index=0,native_subquery_rhs=0;
-    explicit Adapter(const LemoPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
+    explicit Adapter(const LemoPgQuery &query, NativeAnalysisRequest *request = nullptr)
+        : q(query), analysis(request) {
         require(q.native_blocks && q.sources<=128 && (!q.sources || q.bindings) && q.native_block,"invalid PG query dimensions");
         for(uint32_t i=0;i<q.sources;++i){auto seed=decode_source_binding(text_wire(q.bindings[i]));seeds.push_back(std::move(seed));}
     }
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
     void visit(const LemoPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
+    // The field is already resolved by position against the validated scope.
+    // A derived slot may still have only a PG family during analysis.
+    BoundExpression scoped_column(uint32_t relation, const LogicalField &field) const {
+        return {ExpressionKind::Column, field.type, true, relation, field.id,
+                "s" + std::to_string(relation), field.name, 0, {}};
+    }
     Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
+        return visited_expression(e, depth);
+    }
+    Expression visited_expression(const LemoPgExpr *e, unsigned depth) {
         if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__lemo_native_series_value")){
             require(q.native_blocks && native_block_index && e->slot && !e->relation && !e->children,"native ProjectSet marker ABI");
             const auto &block=q.native_block[native_block_index-1];
@@ -46,63 +114,61 @@ struct Adapter {
                 if(slot<=1+set.additional_generators){owner=&set;break;}slot-=1+set.additional_generators;
             }
             require(owner,"native ProjectSet marker slot ABI");
-            BoundExpression value{ExpressionKind::Scalar,type(e->type),owner->additional_generators!=0};value.name=e->value;value.integer=e->slot;return std::make_shared<const BoundExpression>(std::move(value));
+            const auto declared = pg_declaration(e->type, e->precision, e->scale);
+            return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,
+                composition_type(declared), owner->additional_generators != 0, 0, 0, {}, e->value, e->slot, {}});
         }
         if(e->kind==LEMO_PG_SCALAR && e->value &&
             (!std::strcmp(e->value,"__lemo_native_outer_ref") || !std::strcmp(e->value,"__lemo_native_subquery") || !std::strcmp(e->value,"__lemo_native_subquery_column"))) {
             require(q.native_blocks && e->slot && !e->relation,"native scoped subquery ABI identity");
-            BoundExpression value{ExpressionKind::Scalar,type(e->type),true};value.name=e->value;value.integer=e->slot;
-            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
+            PgScalar value{ExpressionKind::Scalar, pg_declaration(e->type, e->precision, e->scale), e->value, e->slot};
             if(value.name=="__lemo_native_outer_ref") {
                 require(e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
                 auto owner=native_block_index;for(uint32_t level=0;level<e->slot;++level){require(owner && owner<=q.native_blocks,"native outer reference ABI depth");owner=q.native_block[owner-1].parent;}require(owner && owner<=q.native_blocks,"native outer reference ABI owner");
                 const auto &block=q.native_block[owner-1];const auto &column=*e->args[0];require(column.relation && column.relation<=block.inputs && block.input,"native outer reference ABI input");
                 const auto &input=block.input[column.relation-1];auto schema=composition_schema(input.schema,input.fields);
                 require(column.slot && column.slot<=schema.size() && unsigned(schema[column.slot-1].type.kind)==column.type && column.type==e->type,"native outer reference ABI column");
-                auto bound=*bind_column(column.relation,"s"+std::to_string(column.relation),schema,schema[column.slot-1].name);bound.nullable=true;
-                value.type=bound.type;value.children={std::make_shared<const BoundExpression>(std::move(bound))};
+                auto bound = scoped_column(column.relation, schema[column.slot-1]);
+                value.declaration=bound.type;value.children={std::make_shared<const BoundExpression>(std::move(bound))};
             } else {
                 require(!e->children,"native subquery reference ABI arity");
                 if(value.name=="__lemo_native_subquery_column") {
                     require(native_subquery_rhs && native_subquery_rhs<=q.native_blocks,"native quantified column ABI context");const auto &rhs=q.native_block[native_subquery_rhs-1];
-                    auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.type=schema[e->slot-1].type;
+                    auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.declaration=schema[e->slot-1].type;
                 }
             }
-            return std::make_shared<const BoundExpression>(std::move(value));
+            return std::move(value).into_composition();
         }
         if(e->kind==LEMO_PG_COLUMN) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
             const auto &schema=native_schemas[e->relation-1];const auto &field=schema[e->slot-1];
             const auto widened=widened_integer_type(field.type);
             if(unsigned(field.type.kind)!=e->type && unsigned(widened.kind)!=e->type)
-                throw std::invalid_argument("native scoped column type: source="+type_sql(field.type)+" reference="+type_sql(type(e->type)));
-            auto value=*bind_column(e->relation,"s"+std::to_string(e->relation),schema,field.name);value.nullable=true;
+                throw std::invalid_argument("native scoped column type: source="+type_sql(field.type)+" reference="+
+                    type_sql(composition_type(pg_declaration(e->type,e->precision,e->scale))));
+            auto value = scoped_column(e->relation, field);
             auto result=std::make_shared<const BoundExpression>(std::move(value));
             // PG carries compact/unsigned sources in its existing lossless
             // signed domain; keep the fixed source Schema and cast the value.
             return unsigned(field.type.kind)==e->type?result:cast_expression(std::move(result),widened);
         }
-        if(e->kind==LEMO_PG_WINDOW) {
-            require(!e->children && e->slot,"native window reference");
-            BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
-            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
-            value.name="__lemo_native_window";value.integer=e->slot;
-            return std::make_shared<const BoundExpression>(std::move(value));
-        }
-        if(e->kind==LEMO_PG_NATIVE_AGGREGATE) {
-            require(!e->children && e->slot,"native aggregate reference");
-            BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
-            if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
-            value.name="__lemo_native_aggregate";value.integer=e->slot;
-            return std::make_shared<const BoundExpression>(std::move(value));
+        if (e->kind == LEMO_PG_WINDOW || e->kind == LEMO_PG_NATIVE_AGGREGATE) {
+            const bool window = e->kind == LEMO_PG_WINDOW;
+            require(!e->children && e->slot, window ? "native window reference" : "native aggregate reference");
+            return PgScalar{ExpressionKind::Scalar, pg_declaration(e->type, e->precision, e->scale),
+                window ? "__lemo_native_window" : "__lemo_native_aggregate", e->slot}.into_composition();
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_numeric")==0){
-            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
-            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{LogicalTypeId::Decimal,38,0},true};value.name="__lemo_native_analysis_numeric";
+            require(e->type==1 && !e->precision && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
+            auto lexeme = text(e->args[0]->value);
+            validate_native_analysis_numeric(lexeme);
+            BoundExpression value{ExpressionKind::Scalar, pg_numeric_family,
+                                  true, 0, 0, {}, "__lemo_native_analysis_numeric", 0, {}};
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_expression")==0){
-            require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};value.name="__lemo_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
+            require(analysis && e->children == 1 && e->slot, "native analysis observer ABI signature/context");
+            return observed_expression(*e, native_expression(e->args[0], depth + 1));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_range_numeric")==0){
             require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
@@ -117,15 +183,13 @@ struct Adapter {
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
-        BoundExpression value{ExpressionKind::Null,type(e->type),true};
-        if(e->type==unsigned(LogicalTypeId::Decimal) && e->precision)value.type={LogicalTypeId::Decimal,e->precision,e->scale};
-        if(e->kind==LEMO_PG_CAST && value.type.kind==LogicalTypeId::Decimal && e->children==1 &&
-            e->args[0]->kind==LEMO_PG_DECIMAL) {
-            // The declared fixed cast is the public numeric boundary. Bind the
-            // canonical numeric text directly at that boundary instead of first
-            // inferring a narrower/different scale from this Portal's value.
+        PgScalar value{ExpressionKind::Null, pg_declaration(e->type, e->precision, e->scale)};
+        if(e->kind==LEMO_PG_CAST && e->type==unsigned(LogicalTypeId::Decimal) && e->children==1 &&
+            e->args[0] && e->args[0]->kind==LEMO_PG_DECIMAL) {
+            // Export the existing CAST directly from canonical text. A Portal's
+            // particular value must not narrow an explicit numeric target.
             BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},text(e->args[0]->value),0,{}};
-            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),composition_type(value.declaration));
         }
         for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
         switch(e->kind){
@@ -135,20 +199,22 @@ struct Adapter {
         case LEMO_PG_DATE:
         case LEMO_PG_TEXT: {
             const auto literal=text(e->value);
-            const auto target=value.type;
+            require(value.declaration.has_value(), "native text literal type");
+            const auto target=*value.declaration;
             require(e->kind!=LEMO_PG_DATE || target.kind==LogicalTypeId::Date,"native date literal type");
             require(target.kind==LogicalTypeId::Varchar || target.kind==LogicalTypeId::Date || target.kind==LogicalTypeId::Uuid ||
                 target.kind==LogicalTypeId::Blob || target.kind==LogicalTypeId::Timestamp || target.kind==LogicalTypeId::Time ||
                 target.kind==LogicalTypeId::TimestampTz,"native text literal type");
-            value.kind=ExpressionKind::TextLiteral;value.type={LogicalTypeId::Varchar};value.nullable=false;value.name=literal;
-            return cast_expression(std::make_shared<const BoundExpression>(std::move(value)),target);
+            BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},literal,0,std::move(value.children)};
+            return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),target);
         }
         case LEMO_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
         case LEMO_PG_DECIMAL: {
             const auto literal=text(e->value);
-            if(e->precision) {
+            require(e->type == unsigned(LogicalTypeId::Decimal), "native decimal literal type");
+            if(value.declaration) {
                 BoundExpression source{ExpressionKind::TextLiteral,{LogicalTypeId::Varchar},false,0,0,{},literal,0,{}};
-                return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),value.type);
+                return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),*value.declaration);
             }
             if(literal.find('.')!=std::string::npos)return decimal_expression(literal);
             // The admitted unconstrained integral NUMERIC parameter domain is
@@ -168,39 +234,143 @@ struct Adapter {
         case LEMO_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
         case LEMO_PG_CASE:value.kind=ExpressionKind::Case;break;
         case LEMO_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
-        case LEMO_PG_ARITHMETIC:{const auto op=text(e->value);
-            require(op=="+" || op=="-" || op=="*" || op=="/","unsupported native arithmetic operator");
-            require(value.children.size()==2 || ((op=="+" || op=="-") && value.children.size()==1),"native arithmetic arity");
-            value.kind=op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:
-                op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide;
-            if(value.children.size()==1){if(op=="+")return value.children[0];
-                value.children.insert(value.children.begin(),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,value.type,false}));}
-            break;}
+        case LEMO_PG_ARITHMETIC:
+            value.kind = arithmetic_kind(*e);
+            if (value.children.size() == 1 && value.kind == ExpressionKind::Add) return value.children.front();
+            break;
         default:throw std::invalid_argument("unsupported native Query value expression");
         }
-        return std::make_shared<const BoundExpression>(std::move(value));
+        return std::move(value).into_composition();
     }
-    LogicalSchema composition_schema(const LemoPgField *fields,uint32_t count,bool allow_empty=false) {
+    // Pick the descriptor before binding. Unsupported shapes stay in the
+    // complete relational request. Invalid declarations never trigger a retry.
+    std::optional<AnalysisExpression> projection_node(const LemoPgExpr *e, unsigned depth = 0) {
+        visit(e, depth);
+        using E = ExpressionKind;
+        const auto declared = pg_declaration(e->type, e->precision, e->scale);
+        AnalysisExpression node{E::Null};
+        switch (e->kind) {
+        case LEMO_PG_COLUMN: case LEMO_PG_NULL: case LEMO_PG_INTEGER: case LEMO_PG_DECIMAL:
+        case LEMO_PG_DOUBLE: case LEMO_PG_BOOLEAN: case LEMO_PG_TEXT: case LEMO_PG_DATE:
+            require(!e->children, "native projection leaf arity");
+            if (!declared && e->kind != LEMO_PG_COLUMN && e->kind != LEMO_PG_DECIMAL) return {};
+            return declared_input(visited_expression(e, depth));
+        case LEMO_PG_CAST:
+            if (!declared || (e->value && *e->value)) return {};
+            require(e->children == 1 && e->args[0], "native projection CAST operand");
+            if (declared->kind == LogicalTypeId::Decimal && e->args[0]->kind == LEMO_PG_DECIMAL) {
+                return declared_input(visited_expression(e, depth));
+            }
+            node.kind = E::Cast;
+            node.declaration = declared;
+            break;
+        case LEMO_PG_NUMERIC_WIDEN:
+            require(e->children == 1, "native numeric cast arity");
+            return projection_node(e->args[0], depth + 1);
+        case LEMO_PG_COMPARE:
+            require(e->children == 2, "native projection comparison arity");
+            node.kind = E::Compare;
+            node.name = text(e->value);
+            break;
+        case LEMO_PG_CASE: node.kind = E::Case; break;
+        case LEMO_PG_COALESCE: node.kind = E::Coalesce; break;
+        case LEMO_PG_ARITHMETIC:
+            node.kind = arithmetic_kind(*e);
+            if (e->children == 1 && node.kind == E::Add) return projection_node(e->args[0], depth + 1);
+            break;
+        case LEMO_PG_SCALAR:
+            node.kind = E::Scalar;
+            node.name = text(e->value);
+            if (node.name == "__lemo_native_analysis_expression") {
+                require(e->slot && e->children == 1 && e->args[0], "native projection observer signature");
+                const auto &raw = *e->args[0];
+                auto child = projection_node(&raw, depth + 1);
+                if (!child) return {};
+                const auto hint = child->declaration ? child->declaration :
+                    pg_declaration(raw.type, raw.precision, raw.scale);
+                require(e->type == (hint ? unsigned(hint->kind) : raw.type) && (!declared || declared == hint),
+                        "native analysis observer signature/context");
+                node.integer = e->slot;
+                node.children.push_back(std::move(*child));
+                return node;
+            } else if (node.name == "__lemo_native_analysis_numeric") {
+                require(e->type == 1 && !e->precision && !e->scale && e->children == 1 && e->args[0] &&
+                        e->args[0]->kind == LEMO_PG_TEXT && e->args[0]->type == 3, "native analysis numeric ABI signature");
+            } else if (!analysis_projection_function(node.name, e->children)) return {};
+            break;
+        default: return {};
+        }
+        for (uint32_t i = 0; i < e->children; ++i) {
+            auto child = projection_node(e->args[i], depth + 1);
+            if (!child) return {};
+            node.children.push_back(std::move(*child));
+        }
+        return node;
+    }
+
+    bool projection_batch(const LemoPgNativeBlock &b, std::vector<AnalysisProjection> &batch) {
+        require(b.schema, "missing analysis projection schema");
+        const auto start = entries;
+        for (uint32_t i = 0; i < b.outputs; ++i) {
+            const auto &field = b.schema[i];
+            (void)pg_declaration(field.type, field.precision, field.scale);
+            auto name = text(b.target[i].name);
+            require(name == text(field.name), "analysis projection name");
+            auto root = projection_node(b.target[i].expression);
+            if (!root) {
+                entries = start;
+                batch.clear();
+                return false;
+            }
+            batch.push_back({field.id, std::move(name), std::move(*root)});
+        }
+        return true;
+    }
+
+    LogicalSchema composition_schema(const LemoPgField *fields, uint32_t count, bool allow_empty = false,
+                                     const std::vector<BoundProjection> *projections = nullptr) {
         require((allow_empty || count) && count<=10000 && (!count || fields),"native scoped Schema dimensions");LogicalSchema schema;
-        for(uint32_t i=0;i<count;++i){const auto &f=fields[i];auto t=type(f.type);if(f.type==1)t={LogicalTypeId::Decimal,analysis_only && !f.precision?38:f.precision,f.scale};schema.push_back({f.id,text(f.name),t,bool(f.nullable)});}
-        if(!schema.empty())validate_schema(schema);return schema;
+        require(!projections || (analysis && projections->size() == count), "native analysis projection count");
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &f = fields[i];
+            const auto declared = pg_declaration(f.type, f.precision, f.scale);
+            require(analysis || declared, "invalid DECIMAL precision/scale");
+            // A PG output declaration is also the signature seen by derived
+            // inputs and subqueries. Its typmod can differ in presence from
+            // the expression's (implicit relabel or unconstrained CAST).
+            auto type = declared.value_or(pg_numeric_family);
+            if (projections) {
+                // Preserve existing domain changes (e.g. wide integer SUM).
+                const auto projected = (*projections)[i].expression->type;
+                if (type.kind != projected.kind) type = projected;
+            }
+            schema.push_back({f.id, text(f.name), type, bool(f.nullable)});
+        }
+        if (!schema.empty()) {
+            if (analysis) validate_analysis_fields(schema);
+            else validate_schema(schema);
+        }
+        return schema;
     }
     NativeQueryGenerator native_generator(const LemoPgNativeGenerator &g){
         require((g.type==0 || g.type==5) && g.ordinality<=1 && g.start && g.end && g.step,"native generator ABI dimensions");
-        return {type(g.type),native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
+        return {LogicalType{static_cast<LogicalTypeId>(g.type)},native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
     }
     NativeQuery composition_build() {
-        require(q.native_binder_values<=1 && q.native_binder_types<=1,"native relation/VALUES/Binder marker");
         require(q.native_block && q.native_blocks<=128 && q.native_root==q.native_blocks,"native block dimensions");
         NativeQuery result;
         result.dialect = NativeQueryDialect::Postgres174V1;
-        result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
+        result.native_analysis_only = analysis != nullptr;
+        result.native_root = q.native_root;
+        result.relational = LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.recursive<=1,"native recursive UNION ABI");out.recursive=b.recursive;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
             require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
             require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || !b.outputs || b.target),"native block ABI arrays");
             out.kind=static_cast<NativeQueryKind>(b.kind);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;require(b.cte_mode>=LEMO_PG_CTE_NONE && b.cte_mode<=LEMO_PG_CTE_ORDINARY,"native CTE classification ABI");out.materialized=b.cte_mode==LEMO_PG_CTE_MATERIALIZED;out.ordinary_cte=b.cte_mode==LEMO_PG_CTE_ORDINARY;out.join_root=b.join_root;
-            out.output_schema=composition_schema(b.schema,b.outputs,true);native_schemas.clear();
+            const bool analyze_projections = analysis && !b.kind;
+            if (!analyze_projections) out.output_schema = composition_schema(b.schema, b.outputs, true);
+            native_schemas.clear();
             for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields,input.query!=0);native_schemas.push_back(schema);NativeQueryInput value{input.source,input.query,text(input.alias),std::move(schema)};
                 require(input.kind<=3 && input.rows<=10000 && (!input.rows || input.values) && input.infer_numeric_columns<=10000 && (!input.infer_numeric_columns || input.infer_numeric_column),"native input ABI dimensions");value.kind=static_cast<NativeQueryInputKind>(input.kind);
                 require(input.lateral<=1,"native input lateral ABI");value.lateral=input.lateral;value.loop=input.loop;
@@ -224,13 +394,11 @@ struct Adapter {
             if(b.filter)out.filter=native_expression(b.filter);if(b.having)out.having=native_expression(b.having);
             for(uint32_t i=0;i<b.groups;++i)out.groups.push_back(native_expression(b.group[i]));
             for(uint32_t i=0;i<b.orders;++i)out.order.push_back({native_expression(b.order[i].expression),bool(b.order[i].descending),bool(b.order[i].nulls_first)});
-            if(!b.kind)for(uint32_t i=0;i<b.outputs;++i)out.projections.push_back({text(b.target[i].name),native_expression(b.target[i].expression)});
-            if(analysis_only && !b.kind)for(size_t i=0;i<out.projections.size();++i)
-                out.output_schema[i].type=out.projections[i].expression->type;
             require(b.windows<=10000 && (!b.windows || b.window),"native window ABI dimensions");
             for(uint32_t i=0;i<b.windows;++i){const auto &w=b.window[i];NativeQueryWindow window;
                 require(w.arguments<=100 && w.partitions<=10000 && w.orders<=10000 && (!w.arguments || w.argument) && (!w.partitions || w.partition) && (!w.orders || w.order),"native window ABI arrays");
-                window.function=text(w.function);window.type=type(w.type);if(w.type==1)window.type={LogicalTypeId::Decimal,w.precision?w.precision:38,w.scale};
+                window.function=text(w.function);
+                window.type = pg_declaration(w.type, w.precision, w.scale).value_or(pg_numeric_family);
                 for(uint32_t j=0;j<w.arguments;++j)window.arguments.push_back(native_expression(w.argument[j]));
                 for(uint32_t j=0;j<w.partitions;++j)window.partitions.push_back(native_expression(w.partition[j]));
                 for(uint32_t j=0;j<w.orders;++j)window.order.push_back({native_expression(w.order[j].expression),bool(w.order[j].descending),bool(w.order[j].nulls_first)});
@@ -249,8 +417,8 @@ struct Adapter {
             require(b.aggregates<=10000 && (!b.aggregates || b.aggregate),"native aggregate ABI dimensions");
             for(uint32_t i=0;i<b.aggregates;++i){const auto &a=b.aggregate[i];NativeQueryAggregate aggregate;
                 require(a.arguments<=100 && (!a.arguments || a.argument),"native aggregate ABI arrays");
-                aggregate.function=text(a.function);aggregate.type=type(a.type);
-                if(a.type==1)aggregate.type={LogicalTypeId::Decimal,a.precision?a.precision:38,a.scale};
+                aggregate.function=text(a.function);
+                aggregate.type = pg_declaration(a.type, a.precision, a.scale).value_or(pg_numeric_family);
                 aggregate.distinct=bool(a.distinct);
                 for(uint32_t j=0;j<a.arguments;++j)aggregate.arguments.push_back(native_expression(a.argument[j]));
                 if(a.filter)aggregate.filter=native_expression(a.filter);
@@ -266,8 +434,18 @@ struct Adapter {
 
             if(b.limit_expression)out.limit_expression=native_expression(b.limit_expression);if(b.offset_expression)out.offset_expression=native_expression(b.offset_expression);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
+            if (!b.kind) {
+                if (analysis && q.native_blocks == 1 && b.outputs && analysis_projection_scope(result) &&
+                    projection_batch(b, analysis->projections)) continue;
+                auto &block = result.native_blocks.back();
+                for (uint32_t i = 0; i < b.outputs; ++i)
+                    block.projections.push_back({text(b.target[i].name), native_expression(b.target[i].expression)});
+                if (analyze_projections)
+                    block.output_schema = composition_schema(b.schema, b.outputs, true, &block.projections);
+            }
         }
-        if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if (!analysis) validate_native_query(result);
+        return result;
     }
 
 
@@ -335,7 +513,13 @@ void *lemo_pg_adapt_native_query(const LemoPgQuery *q,LemoPgError *error){return
     return lemo::handle(lemo::Adapter(*q).composition_build());
 });}
 void *lemo_pg_adapt_native_analysis(const LemoPgQuery *q,LemoPgError *error){return lemo::guard(error,[&]()->void *{
-    lemo::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<lemo::PlanHandle>();result->plan=lemo::Adapter(*q,true).composition_build();result->wire=lemo::encode_native_analysis({result->plan});return result.release();
+    lemo::require(q && q->native_blocks, "native analysis requires scoped query");
+    lemo::NativeAnalysisRequest request;
+    request.query = lemo::Adapter(*q, &request).composition_build();
+    auto result = std::make_unique<lemo::PlanHandle>();
+    result->wire = lemo::encode_native_analysis(request);
+    result->plan = std::move(request.query);
+    return result.release();
 });}
 void *lemo_pg_native_analysis_result(const char *wire,LemoPgError *error){return lemo::guard(error,[&]()->void *{
     lemo::require(wire && std::strlen(wire)<=512*1024,"native analysis result wire limit");return new lemo::NativeAnalysisResult(lemo::decode_native_analysis_result(wire));
@@ -357,8 +541,8 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
     lemo::require(expected.relational && actual.relational &&
         expected.relational->relations.size()==actual.relational->relations.size(),
         "parameter binding changed native query/source signature");
-    std::function<bool(const lemo::Expression &,const lemo::Expression &)> range_signature;
-    range_signature=[&](const lemo::Expression &a,const lemo::Expression &b){
+    std::function<bool(const lemo::Expression &,const lemo::Expression &)> expression_signature;
+    expression_signature=[&](const lemo::Expression &a,const lemo::Expression &b){
         if(!a || !b)return bool(a)==bool(b);
         // Fixed NUMERIC parameters use a typed NULL in the cached template,
         // and a text-to-DECIMAL literal carrier in this Portal. Both represent
@@ -401,43 +585,66 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
                     (!actual_escape || actual_escape->kind != expected_escape->kind ||
                      actual_escape->name != expected_escape->name)) return false;
         }
-        for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
+        for(size_t j=0;j<a->children.size();++j)if(!expression_signature(a->children[j],b->children[j]))return false;return true;
+    };
+    const auto expressions_match = [&](const auto &left, const auto &right) {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(), expression_signature);
+    };
+    const auto orders_match = [&](const auto &left, const auto &right) {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(), [&](const auto &x, const auto &y) {
+            return x.descending == y.descending && x.nulls_first == y.nulls_first &&
+                expression_signature(x.expression, y.expression);
+        });
     };
     std::function<bool(const lemo::CalendarOffset &,const lemo::CalendarOffset &)> calendar_signature;
     calendar_signature=[&](const lemo::CalendarOffset &a,const lemo::CalendarOffset &b){
         if((a.operation<=1?0:a.operation)!=(b.operation<=1?0:b.operation) || a.arguments.size()!=b.arguments.size() || bool(a.factor)!=bool(b.factor))return false;
-        if(a.factor && !range_signature(*a.factor,*b.factor))return false;
+        if(a.factor && !expression_signature(*a.factor,*b.factor))return false;
         for(size_t j=0;j<a.arguments.size();++j)if(!calendar_signature(a.arguments[j],b.arguments[j]))return false;return true;
     };
-    const auto generator_signature=[&](const lemo::NativeQueryGenerator &a,const lemo::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && range_signature(a.start,b.start) && range_signature(a.end,b.end) && range_signature(a.step,b.step);};
+    const auto generator_signature=[&](const lemo::NativeQueryGenerator &a,const lemo::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && expression_signature(a.start,b.start) && expression_signature(a.end,b.end) && expression_signature(a.step,b.step);};
     lemo::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
-        lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.ordinary_cte==b.ordinary_cte && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.ordinary_cte==b.ordinary_cte && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.grouping_sets==b.grouping_sets && a.has_slice==b.has_slice &&
+            expressions_match(a.groups, b.groups) && orders_match(a.order, b.order) &&
+            expression_signature(a.filter, b.filter) && expression_signature(a.having, b.having),"parameter binding changed native block signature");
         lemo::require(a.projections.size() == b.projections.size(), "parameter binding changed native projection count");
         for (size_t j = 0; j < a.projections.size(); ++j) {
             lemo::require(a.projections[j].name == b.projections[j].name &&
-                range_signature(a.projections[j].expression, b.projections[j].expression),
+                expression_signature(a.projections[j].expression, b.projections[j].expression),
                 "parameter binding changed native projection signature");
         }
         lemo::require(a.recursive==b.recursive,"parameter binding changed native recursive UNION signature");
         lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
-        lemo::require(range_signature(a.limit_expression,b.limit_expression) && range_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
+        lemo::require(expression_signature(a.limit_expression,b.limit_expression) && expression_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
         lemo::require(a.project_set_size()==b.project_set_size(),"parameter binding changed ProjectSet layers");
         for(size_t layer=0;layer<a.project_set_size();++layer){const auto &left=a.project_set_at(layer),&right=b.project_set_at(layer);
             lemo::require(left.phase==right.phase && left.size()==right.size(),"parameter binding changed ProjectSet phase/width");
             for(size_t slot=0;slot<left.size();++slot)lemo::require(generator_signature(left.at(slot),right.at(slot)),"parameter binding changed ProjectSet generator");
         }
         lemo::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
-        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
+        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && expression_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
         lemo::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");
         for(size_t j=0;j<a.distinct_on.size();++j)
-            lemo::require(range_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
+            lemo::require(expression_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
         lemo::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
         for(size_t j=0;j<a.aggregates.size();++j){const auto &x=a.aggregates[j],&y=b.aggregates[j];
-            lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
-                x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
+            lemo::require(x.function==y.function && x.type==y.type && expressions_match(x.arguments, y.arguments) &&
+                x.distinct==y.distinct && expression_signature(x.filter, y.filter),"parameter binding changed native aggregate signature");}
         lemo::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");lemo::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)lemo::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        for (size_t j = 0; j < a.windows.size(); ++j) {
+            const auto &x = a.windows[j], &y = b.windows[j];
+            lemo::require(x.function == y.function && x.type == y.type && expressions_match(x.arguments, y.arguments) &&
+                expressions_match(x.partitions, y.partitions) && orders_match(x.order, y.order) &&
+                x.start == y.start && x.end == y.end && x.frame_unit == y.frame_unit && x.exclusion == y.exclusion &&
+                expression_signature(x.filter, y.filter), "parameter binding changed native window signature");
+            lemo::require(expression_signature(x.start_expression, y.start_expression) &&
+                expression_signature(x.end_expression, y.end_expression) &&
+                bool(x.start_calendar) == bool(y.start_calendar) && bool(x.end_calendar) == bool(y.end_calendar) &&
+                (!x.start_calendar || calendar_signature(*x.start_calendar, *y.start_calendar)) &&
+                (!x.end_calendar || calendar_signature(*x.end_calendar, *y.end_calendar)),
+                "parameter binding changed native RANGE declaration");
+        }
         for(size_t j=0;j<a.inputs.size();++j){const auto &x=a.inputs[j],&y=b.inputs[j];
             lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema && x.lateral==y.lateral && x.loop==y.loop &&
                 x.kind==y.kind && bool(x.generator)==bool(y.generator) && (!x.generator || generator_signature(*x.generator,*y.generator)) && x.rows.size()==y.rows.size() && x.infer_numeric_columns==y.infer_numeric_columns,
@@ -445,16 +652,19 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
             lemo::require(x.additional_generators.size()==y.additional_generators.size(),"parameter binding changed input generator count");
             for(size_t slot=0;slot<x.additional_generators.size();++slot)lemo::require(generator_signature(x.additional_generators[slot],y.additional_generators[slot]),"parameter binding changed input generator signature");
             lemo::require(bool(x.sample)==bool(y.sample) && (!x.sample ||
-                (range_signature(x.sample->percentage,y.sample->percentage) && range_signature(x.sample->repeatable,y.sample->repeatable))),
+                (expression_signature(x.sample->percentage,y.sample->percentage) && expression_signature(x.sample->repeatable,y.sample->repeatable))),
                 "parameter binding changed native sampling signature");
             for(size_t row=0;row<x.rows.size();++row){
                 lemo::require(x.rows[row].size()==y.rows[row].size(),"parameter binding changed native VALUES row width");
                 for(size_t column=0;column<x.rows[row].size();++column)
-                    lemo::require(range_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
+                    lemo::require(expression_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
             }
         }
-        for(size_t j=0;j<a.joins.size();++j)lemo::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
-        for(size_t j=0;j<a.order.size();++j)lemo::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");
+        for (size_t j = 0; j < a.joins.size(); ++j) {
+            const auto &x = a.joins[j], &y = b.joins[j];
+            lemo::require(x.source == y.source && x.left == y.left && x.right == y.right && x.kind == y.kind &&
+                expression_signature(x.condition, y.condition), "parameter binding changed native scoped Join signature");
+        }
     }
     for(size_t i=0;i<expected.relational->relations.size();++i) {
         const auto &a=expected.relational->relations[i],&b=actual.relational->relations[i];

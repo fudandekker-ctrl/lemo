@@ -25,30 +25,42 @@ duckdb::ScalarFunctionSet single_function_family() {
 // the restored template with a fresh binding in the frozen environment.
 enum class ScalarBindData { None, CompareNative };
 enum class ScalarFamilyCheck { Complete, SelectedOverload };
+// Check the fixed system family before invoking a catalog bind callback.
+// Operator syntax and overload qualification are independent of argument
+// layout, logical node kind and the saved expression's runtime policy.
+struct FixedScalarFamily {
+    const char *name;
+    duckdb::ScalarFunctionSet (*family)();
+    ScalarFamilyCheck family_check = ScalarFamilyCheck::Complete;
+    bool is_operator = false;
+
+    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &, ScalarInputs,
+        const char *exact_template = nullptr, bool require_empty_collation = false) const;
+};
+
 struct MappedScalar {
     duckdb::ScalarFunctionSet (*family)();
-    ScalarSignature signature;
     binding_detail::ScalarBehavior behavior;
     ScalarArgumentMap arguments = {};
     bool require_empty_collation = false;
     ScalarBindData bind_data = ScalarBindData::None;
     ScalarFamilyCheck family_check = ScalarFamilyCheck::Complete;
 
-    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &, const char *, ScalarInputs) const;
+    duckdb::unique_ptr<duckdb::Expression> bind(duckdb::Connection &, const char *, ScalarInputs,
+        const char *exact_template = nullptr) const;
     void qualify(const duckdb::Expression &, size_t arity, bool is_template,
         const std::vector<catalyst::AnnotatedType> *prepared = nullptr) const;
 };
 
 // Dedicated Catalyst nodes own their logical annotations, collation and
-// implicit casts. The mapped signature describes the actual kernel slots.
+// implicit casts. DuckDB binds their prepared slots.
 struct FixedScalar {
     const char *name;
     MappedScalar mapped;
 
     template<class Id>
     constexpr bool valid_for(Id) const {
-        return name && *name && mapped.family && mapped.signature.valid() &&
-            mapped.arguments.identity() && !mapped.signature.variadic() && mapped.behavior.valid() &&
+        return name && *name && mapped.family && mapped.arguments.identity() && mapped.behavior.valid() &&
             mapped.bind_data == ScalarBindData::None;
     }
     NativeScalarSelection selection(const char *logical) const {

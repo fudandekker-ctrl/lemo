@@ -208,6 +208,8 @@ ShuffleQueryStageExec::MapStatsPtr ShuffleQueryStageExec::map_stats() const {
 
 PlanningBorrow<const ExchangeQueryStageExec> ShuffleQueryStageExec::new_reuse_instance(int32_t id, Attributes output) const {
     auto access = catalyst::CurrentAccess::get();
+    if (!shuffle()->can_supply_output(output))
+        throw std::invalid_argument("shuffle stage reuse changed positional output types or nullability");
     auto reused = catalyst::NodeFactory<exchange::ReusedExchangeExec>::make(access, std::move(output), shuffle());
     return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id, reused, canonicalized_plan(), native_runtime(), outcome(), publication(), read_source());
 }

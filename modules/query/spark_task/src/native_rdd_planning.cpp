@@ -772,8 +772,7 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
     for (const auto &attribute : scan->output()) {
         const auto slot = std::find_if(attributes.begin(), attributes.end(),
             [&](const auto &candidate) { return candidate->expr_id() == attribute->expr_id(); });
-        require(slot != attributes.end() && (*slot)->data_type() == attribute->data_type() &&
-            (!(*slot)->nullable() || attribute->nullable()), "cache projection differs from its stored column");
+        require(slot != attributes.end() && (*slot)->can_supply_type(*attribute), "cache projection differs from its stored column");
         mapping.push_back(static_cast<uint32_t>(slot - attributes.begin()));
     }
     Partitions parts;
@@ -1017,8 +1016,7 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
         require(attributes.size()==output.size() && same_attributes(layout->business_attributes(),attributes),"native Union requires each actual complete business output");
         for(size_t i=0;i<output.size();++i) {
             require(attributes[i] && output[i] && attributes[i]->resolved() && output[i]->resolved() &&
-                attributes[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-                c::same_type_annotations(attributes[i]->type_annotations(),output[i]->type_annotations()),
+                attributes[i]->same_annotated_type(*output[i]),
                 "native Union requires exact aligned native types/annotations without implicit casts");
             nullable[i]=nullable[i] || attributes[i]->nullable();
         }
@@ -1106,8 +1104,17 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
             !narrow->native_core()->is_checkpointed_and_materialized(),"native broadcast input does not support cached/checkpointed lineage");
         if (const auto generate = access.cast<const e::GenerateExec>(narrow->region())) {
             const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
-            require(complete_build && series && series->lateral_ordinal(),
-                "native broadcast Generate requires its decorrelated ordinal build");
+            // An independent ProjectSet is a computed input on either side.
+            // The Generate region consumes its own seed before the join cutoff.
+            // A decorrelated ordinal series still requires the complete build.
+            bool independent = series && series->project_set() && !series->ordinality() &&
+                !generate->outer() && generate->required_child_output().empty();
+            if (independent) {
+                for (const auto &argument : series->children())
+                    if (!argument->foldable() || !argument->deterministic()) independent = false;
+            }
+            require(independent || (complete_build && series && series->lateral_ordinal()),
+                "native broadcast Generate requires an independent series or a decorrelated ordinal build");
             narrow->validate();
             leaf = narrow->parent();
             continue;
@@ -1288,9 +1295,7 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
         require(reused && reused->child() == exchange && same_attributes(reused->output(),visible) &&
             actual.size() == visible.size() &&
             std::equal(actual.begin(),actual.end(),visible.begin(),[](const auto &producer,const auto &consumer) {
-                return producer->data_type().EqualsIncludingCollation(consumer->data_type()) &&
-                    producer->nullable() == consumer->nullable() &&
-                    c::same_type_annotations(producer->type_annotations(),consumer->type_annotations());
+                return producer->nullable() == consumer->nullable() && producer->same_annotated_type(*consumer);
             }),"native Broadcast reuse requires the installed producer's complete positional output");
     }
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build(),true);
@@ -1309,16 +1314,14 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
         require(!left.empty() && left.size() == right.size(), "native broadcast requires paired computed keys");
         for (size_t i = 0; i < left.size(); ++i)
             require(left[i]->resolved() && right[i]->resolved() && left[i]->deterministic() && right[i]->deterministic() &&
-                left[i]->data_type().EqualsIncludingCollation(right[i]->data_type()) &&
-                c::same_type_annotations(left[i]->type_annotations(), right[i]->type_annotations()),
+                left[i]->same_annotated_type(*right[i]),
                 "native broadcast computed keys changed type or evaluation properties");
         return; // Full predicate remains in DuckDB's Join; no routing slots are claimed.
     }
     const auto left=key_ordinals(false),right=key_ordinals(true);
     require(!left.empty() && left.size()==right.size(),"native broadcast requires nonempty paired keys");
     for(size_t i=0;i<left.size();++i)
-        require(hash->left_keys()[i]->data_type().EqualsIncludingCollation(hash->right_keys()[i]->data_type()) &&
-            c::same_type_annotations(hash->left_keys()[i]->type_annotations(),hash->right_keys()[i]->type_annotations()),
+        require(hash->left_keys()[i]->same_annotated_type(*hash->right_keys()[i]),
             "native broadcast key types/annotations differ");
 }
 NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::boundary_rdd() const {
@@ -1596,8 +1599,7 @@ bool NativeJoinPlanningRDD::matches_hash_input_key(Ptr input,
             const auto child = project->child()->output();
             if (ordinal >= expressions.size() || ordinal >= child.size() ||
                     expressions[ordinal]->expr_id() != attribute->expr_id() ||
-                    !expressions[ordinal]->data_type().EqualsIncludingCollation(attribute->data_type()) ||
-                    !c::same_type_annotations(expressions[ordinal]->type_annotations(), attribute->type_annotations())) return false;
+                    !expressions[ordinal]->can_supply_type(*attribute)) return false;
             auto alias = access.cast<const c::Alias>(expressions[ordinal]);
             auto original = access.cast<const c::AttributeReference>(alias ? alias->child() : c::Expression::Ptr(expressions[ordinal]));
             if (!original || !same_key_reference(*original, *child[ordinal]))

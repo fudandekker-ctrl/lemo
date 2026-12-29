@@ -79,29 +79,40 @@ void configure_native_query_dialect(duckdb::Connection &connection, const Native
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
-d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
 using native_query_detail::NativeExpressionScope;
-using native_query_detail::expression;
-void modifiers(d::QueryNode &node,const std::vector<NativeQueryOrder> &orders,bool slice,
-    const std::optional<uint64_t> &limit,uint64_t offset,bool unqualified=false,const std::vector<NativeQueryWindow> *windows=nullptr,const std::vector<NativeQueryAggregate> *aggregates=nullptr,bool binder_types=false,const NativeExpressionScope *scope=nullptr) {
-    if(!orders.empty()) {
-        auto order=d::make_uniq<d::OrderModifier>();
-        for(const auto &key:orders) {
-            auto value=expression(key.expression,unqualified,windows,aggregates,binder_types,scope);
-            if(value->GetExpressionClass()==d::ExpressionClass::CONSTANT)
-                value=d::make_uniq<d::CastExpression>(value_type(key.expression->type),std::move(value));
-            order->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,std::move(value));
-        }
-        node.modifiers.push_back(std::move(order));
+void add_distinct_on(d::QueryNode &node, const NativeQueryBlock &block, const NativeExpressionScope &scope) {
+    if (block.distinct_on.empty()) return;
+    auto distinct = d::make_uniq<d::DistinctModifier>();
+    for (const auto &key : block.distinct_on) {
+        auto value = scope.parse(key);
+        // These keys are expressions. A bare integer would select an output ordinal.
+        if (key->kind == ExpressionKind::Integer)
+            value = d::make_uniq<d::CastExpression>(decode_duckdb_type(key->type), std::move(value));
+        distinct->distinct_on_targets.push_back(std::move(value));
     }
-    if(slice) {
-        auto bound=d::make_uniq<d::LimitModifier>();
-        if(limit)bound->limit=d::ConstantExpression::FromValue(d::Value::UBIGINT(*limit));
-        bound->offset=d::ConstantExpression::FromValue(d::Value::UBIGINT(offset));
-        node.modifiers.push_back(std::move(bound));
-    }
+    node.modifiers.push_back(std::move(distinct));
 }
+
+void add_order(d::QueryNode &node, const NativeQueryBlock &block, const NativeExpressionScope &scope) {
+    if (block.order.empty()) return;
+    auto order = d::make_uniq<d::OrderModifier>();
+    for (const auto &key : block.order) {
+        auto value = block.kind == NativeQueryKind::Select
+            ? scope.parse(key.expression) : scope.parse_unqualified(key.expression);
+        if (value->GetExpressionClass() == d::ExpressionClass::CONSTANT) {
+            // Protect constants from ordinal interpretation. Unconstrained
+            // numeric text uses the same literal conversion as DuckDB's binder.
+            const auto target = key.expression->type == pg_numeric_family
+                ? value->Cast<d::ConstantExpression>().GetLiteral().ToValue().type()
+                : decode_duckdb_type(key.expression->type);
+            value = d::make_uniq<d::CastExpression>(target, std::move(value));
+        }
+        order->orders.emplace_back(key.descending ? d::OrderType::DESCENDING : d::OrderType::ASCENDING,
+            key.nulls_first ? d::OrderByNullType::NULLS_FIRST : d::OrderByNullType::NULLS_LAST, std::move(value));
+    }
+    node.modifiers.push_back(std::move(order));
+}
+
 // Rank peers over an already formed row domain. ORDER expressions are hidden
 // columns computed by the owning scope once, never reconstructed from SQL.
 d::unique_ptr<d::QueryNode> ties_rows(d::unique_ptr<d::QueryNode> keyed,const std::vector<std::string> &columns,
@@ -166,14 +177,14 @@ void register_streaming_series(d::Connection &connection) {
 std::string series_column(size_t slot){return "__lemo_projectset_value_"+std::to_string(slot+1);}
 d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique_ptr<d::QueryNode> input,const std::vector<std::string> &columns,
     const NativeQueryGenerator &generator,const std::string &input_alias,const std::string &prefix,
-    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool fixed_arguments=true,bool project_payload=true) {
+    const NativeExpressionScope &scope,bool fixed_arguments=true,bool project_payload=true) {
     // Apply the shared signed-row admission without constructing a saved plan.
     // The fixed argument grammar has no sources or volatile operations. Let
     // the kernel bind/fold it; NULL and zero step remain native demand rules.
     // Row arguments belong to the real TABLE input; never bind/fold them in an empty scope.
     if(fixed_arguments)connection.context->RunFunctionInTransaction([&]{
         auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
-        for(const auto &value:{generator.start,generator.end,generator.step})node->select_list.push_back(d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,argument(value)));
+        for(const auto &value:{generator.start,generator.end,generator.step})node->select_list.push_back(d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,scope.parse(value)));
         auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
         d::Planner planner(*connection.context);planner.CreatePlan(std::move(statement));
         require(planner.plan && planner.plan->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"native generator argument binding");
@@ -191,7 +202,7 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
     auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::SubqueryRef>(std::move(input_statement),d::Identifier(input_alias));
     for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(input_alias));value->SetAlias(d::Identifier(name));seed->select_list.push_back(std::move(value));}
     const std::vector<std::string> names={prefix+"_start",prefix+"_end",prefix+"_step"};size_t index=0;
-    for(const auto &value:{generator.start,generator.end,generator.step}){auto expression=d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,argument(value));expression->SetAlias(d::Identifier(names[index++]));seed->select_list.push_back(std::move(expression));}
+    for(const auto &value:{generator.start,generator.end,generator.step}){auto expression=d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,scope.parse(value));expression->SetAlias(d::Identifier(names[index++]));seed->select_list.push_back(std::move(expression));}
     // TABLE input columns are arguments first, followed by the passthrough
     // payload. The factory consumes the first three and projects the rest.
     std::rotate(seed->select_list.begin(),seed->select_list.begin()+columns.size(),seed->select_list.end());
@@ -205,7 +216,7 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
     auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(table);
     if(project_payload)for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_value"),d::Identifier(series_alias));
-    if(generator.type.kind==LogicalTypeId::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
+    if(decode_duckdb_type(generator.type) == d::LogicalType::INTEGER)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__lemo_series_value"));output->select_list.push_back(std::move(value));
     if(generator.ordinality){auto ordinal=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__lemo_series_ordinal"),d::Identifier(series_alias));ordinal->SetAlias(d::Identifier("__lemo_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
     return std::move(output);
 }
@@ -216,17 +227,18 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
-// A bare public integer SUM uses a checked result conversion at the owning
-// SELECT boundary. Preserve the native aggregate in HAVING and in enclosing
-// expressions, where converting it sooner could change arithmetic or errors.
+// Compatibility for descriptors without the PG output-declaration pass.
+// PG observes the native aggregate even at the root. Its adapter checks
+// the signed overload and records only the public output declaration.
 bool is_public_integer_sum_projection(const Expression &value, const NativeQueryBlock &block) {
     const auto expression = native_transparent_analysis_expression(value);
     if (!expression || expression->kind != ExpressionKind::Scalar) return false;
     const auto integer_sum = [](const auto &call) {
-        if (call.function != "sum" || call.arguments.size() != 1 ||
-            !(call.type == LogicalType{LogicalTypeId::Decimal, 38, 0})) return false;
-        const auto kind = call.arguments.front()->type.kind;
-        return kind == LogicalTypeId::SmallInt || kind == LogicalTypeId::Integer || kind == LogicalTypeId::BigInt;
+        if (call.function != "sum" || call.arguments.size() != 1) return false;
+        const auto result = native_query_detail::declared_type(call.type);
+        if (result != d::LogicalType::UNKNOWN && result != d::LogicalType::DECIMAL(38, 0)) return false;
+        const auto input = native_query_detail::declared_type(call.arguments.front()->type);
+        return input == d::LogicalType::SMALLINT || input == d::LogicalType::INTEGER || input == d::LogicalType::BIGINT;
     };
     if (expression->name == "__lemo_native_aggregate") {
         return integer_sum(block.aggregates.at(expression->integer - 1));
@@ -237,14 +249,14 @@ bool is_public_integer_sum_projection(const Expression &value, const NativeQuery
 }
 d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
     const Expression &value, const NativeQueryBlock &block,
-    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &bind) {
-    if (!is_public_integer_sum_projection(value, block)) return bind(value);
+    const NativeExpressionScope &scope) {
+    if (!is_public_integer_sum_projection(value, block)) return scope.parse(value);
 
     // The same observed SUM expression can also occur in HAVING or a
     // larger expression. Keep its observer below the SELECT result cast
     // so a shared observation identity always sees the native SUM type.
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
-    args.push_back(bind(value));
+    args.push_back(scope.parse(value));
     auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(native_query_detail::public_sum_result_name), std::move(args));
     result->SetQualifiedName(d::QualifiedName("system", "main", d::Identifier(native_query_detail::public_sum_result_name)));
     return result;
@@ -254,9 +266,9 @@ d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
 // LP gate; no zip evaluator or eager scalar LIST is installed here.
 d::unique_ptr<d::QueryNode> streaming_project_set(d::Connection &connection,d::unique_ptr<d::QueryNode> input,
         const std::vector<std::string> &columns,const NativeQueryProjectSet &set,const std::string &input_alias,
-        const std::string &prefix,const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool expose_ordinal=false,size_t offset=0) {
+        const std::string &prefix,const NativeExpressionScope &scope,bool expose_ordinal=false,size_t offset=0) {
     if(set.additional_generators.empty()){
-        auto result=streaming_series(connection,std::move(input),columns,set.generator,input_alias,prefix,argument,!native_generator_has_row_arguments(set.generator));
+        auto result=streaming_series(connection,std::move(input),columns,set.generator,input_alias,prefix,scope,!native_generator_has_row_arguments(set.generator));
         result->Cast<d::SelectNode>().select_list.at(columns.size())->SetAlias(d::Identifier(series_column(offset)));return result;
     }
     const std::string position="__lemo_parallel_ordinal";d::unique_ptr<d::TableRef> rhs;std::string rhs_alias;
@@ -264,7 +276,7 @@ d::unique_ptr<d::QueryNode> streaming_project_set(d::Connection &connection,d::u
     for(size_t slot=0;slot<set.size();++slot){
         auto generator=set.at(slot);generator.ordinality=true;
         auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__lemo_parallel_seed"));seed->select_list.push_back(std::move(unit));
-        auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),{"__lemo_parallel_seed"},generator,prefix+"_seed_"+std::to_string(slot),prefix+"_branch_"+std::to_string(slot),argument,false,false);
+        auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),{"__lemo_parallel_seed"},generator,prefix+"_seed_"+std::to_string(slot),prefix+"_branch_"+std::to_string(slot),scope,false,false);
         const auto branch_alias=prefix+"_side_"+std::to_string(slot);
         auto branch=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(branch_alias));branch->column_name_alias.emplace_back(series_column(offset+slot));branch->column_name_alias.emplace_back(position);
         if(!rhs){rhs=std::move(branch);rhs_alias=branch_alias;continue;}
@@ -329,7 +341,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         };
         lexical_columns.emplace_back(id,[&](const Expression &column){return current_column(column);});
         struct ScopeGuard {decltype(lexical_columns) &scopes;~ScopeGuard(){scopes.pop_back();}} scope_guard{lexical_columns};
-        NativeExpressionScope scope;
+        NativeExpressionScope scope(block, query.dialect);
         scope.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
             if(auto hidden=carried(value))return hidden;
             const auto column=[&](const Expression &column,uint32_t owner)->d::unique_ptr<d::ParsedExpression>{
@@ -361,18 +373,18 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     const auto &field=query.native_blocks.at(subquery.query-1).output_schema[0];
                     auto wrapper=d::make_uniq<d::SelectNode>();
                     wrapper->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(rhs_alias));
-                    NativeExpressionScope rhs_scope;
+                    NativeExpressionScope rhs_scope(query.dialect);
                     rhs_scope.special=[&](const Expression &operand)->d::unique_ptr<d::ParsedExpression>{
                         if(operand->kind==ExpressionKind::Scalar && operand->name=="__lemo_native_subquery_column")
                             return d::make_uniq<d::ColumnRefExpression>(d::Identifier(field.name),d::Identifier(rhs_alias));
                         return nullptr;
                     };
-                    auto observed=expression(direct->children[1],false,nullptr,nullptr,true,&rhs_scope);
+                    auto observed=rhs_scope.parse(direct->children[1]);
                     observed->SetAlias(d::Identifier(field.name));wrapper->select_list.push_back(std::move(observed));
                     statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(wrapper);
                 }
                 result->GetSubqueryTypeMutable()=d::SubqueryType::ANY;
-                result->GetChildMutable()=expression(direct->children[0],false,&block.windows,&block.aggregates,true,&scope);
+                result->GetChildMutable()=scope.parse(direct->children[0]);
                 auto comparison=d::OperatorToExpressionType(direct->name);
                 if(subquery.kind==NativeQuerySubqueryKind::All)comparison=d::NegateComparisonExpression(comparison);
                 result->GetComparisonTypeMutable()=comparison;
@@ -381,13 +393,13 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 auto wrapper=d::make_uniq<d::SelectNode>();
                 wrapper->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(rhs_alias));
                 const auto &rhs_schema=query.native_blocks.at(subquery.query-1).output_schema;
-                NativeExpressionScope predicate_scope;
+                NativeExpressionScope predicate_scope(block, query.dialect);
                 predicate_scope.special=[&](const Expression &operand)->d::unique_ptr<d::ParsedExpression>{
                     if(operand->kind==ExpressionKind::Scalar && operand->name=="__lemo_native_subquery_column")
                         return d::make_uniq<d::ColumnRefExpression>(d::Identifier(rhs_schema.at(operand->integer-1).name),d::Identifier(rhs_alias));
                     return scope.special(operand);
                 };
-                wrapper->select_list.push_back(expression(subquery.test,false,&block.windows,&block.aggregates,true,&predicate_scope));
+                wrapper->select_list.push_back(predicate_scope.parse(subquery.test));
                 statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(wrapper);
                 result->GetSubqueryTypeMutable()=d::SubqueryType::ANY;
                 result->GetChildMutable()=d::ConstantExpression::FromValue(d::Value::BOOLEAN(true));
@@ -405,11 +417,8 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 // A quantified comparison and its row predicate both have
                 // native BOOLEAN type. Observe that bound result without
                 // moving any aggregate/window out of its original owner.
-                for(auto observer=observers.rbegin();observer!=observers.rend();++observer){
-                    d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
-                    arguments.push_back(d::ConstantExpression::FromValue(d::Value::BIGINT(*observer)));arguments.push_back(std::move(output));
-                    output=d::make_uniq<d::FunctionExpression>(d::Identifier("__lemo_observe_type"),std::move(arguments));
-                }
+                for (auto observer = observers.rbegin(); observer != observers.rend(); ++observer)
+                    output = native_query_detail::observe_expression(*observer, std::move(output));
             }
             return output;
         };
@@ -436,7 +445,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 const auto &schema=query.native_blocks.at(child-1).output_schema;
                 for(size_t i=0;i<block.output_schema.size();++i) {
                     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(schema[i].name));
-                    if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(value_type(block.output_schema[i].type),std::move(value));
+                    if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(decode_duckdb_type(block.output_schema[i].type),std::move(value));
                     value->SetAlias(d::Identifier(block.output_schema[i].name));cast->select_list.push_back(std::move(value));
                 }
                 if(query.native_analysis_only && block.output_schema.empty()) {
@@ -463,12 +472,12 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     auto statement=d::make_uniq<d::SelectStatement>();
                     if(input.additional_generators.empty())statement->node=streaming_series(connection,std::move(seed),payload,*input.generator,
                         "__lemo_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__lemo_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
-                        [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},!input.lateral,!input.lateral);
+                        scope,!input.lateral,!input.lateral);
                     else{
                         NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
                         statement->node=streaming_project_set(connection,std::move(seed),{},set,
                             "__lemo_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__lemo_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
-                            [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},true);
+                            scope,true);
                     }
                     ref=d::make_uniq<d::SubqueryRef>(std::move(statement));
                 } else if(input.kind==NativeQueryInputKind::Values) {
@@ -479,7 +488,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     for(const auto &row:input.rows) {
                         d::vector<d::unique_ptr<d::ParsedExpression>> entries;
                         for(size_t column=0;column<row.size();++column) {
-                            auto value=expression(row[column],false,&block.windows,&block.aggregates,true,&scope);
+                            auto value=scope.parse(row[column]);
                             entries.push_back(std::move(value));
                         }
                         values->values.push_back(std::move(entries));
@@ -510,12 +519,12 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 auto join=d::make_uniq<d::JoinRef>();
                 join->type=entry.kind==NativeJoinKind::Left?d::JoinType::LEFT:entry.kind==NativeJoinKind::Right?d::JoinType::RIGHT:
                     entry.kind==NativeJoinKind::Full?d::JoinType::OUTER:d::JoinType::INNER;
-                join->left=from(entry.left);join->right=from(entry.right);join->condition=expression(entry.condition,false,&block.windows,&block.aggregates,true,&scope);return std::move(join);
+                join->left=from(entry.left);join->right=from(entry.right);join->condition=scope.parse(entry.condition);return std::move(join);
             };
             if(block.inputs.empty())select->from_table=d::make_uniq<d::EmptyTableRef>();
             else if(block.join_root)select->from_table=from(block.join_root);
             else select->from_table=std::move(inputs.at(0));
-            if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates,true,&scope);
+            if(block.filter)select->where_clause=scope.parse(block.filter);
             if(block.has_project_set_phase(NativeQueryProjectSetPhase::BeforeGroup)){
                 std::vector<std::string> columns;
                 for(size_t input=0;input<block.inputs.size();++input)for(const auto &field:block.inputs[input].schema){
@@ -530,12 +539,12 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     if(layer)for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(raw_input_alias));value->SetAlias(d::Identifier(name));select->select_list.push_back(std::move(value));}
                     raw_input_alias="__lemo_group_seed_"+std::to_string(id)+"_"+std::to_string(layer);
                     auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_project_set(connection,std::move(select),columns,set,
-                        raw_input_alias,"__lemo_project_"+std::to_string(id)+"_"+std::to_string(layer),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},false,generated_series);
+                        raw_input_alias,"__lemo_project_"+std::to_string(id)+"_"+std::to_string(layer),scope,false,generated_series);
                     for(size_t slot=0;slot<set.size();++slot)columns.push_back(series_column(generated_series+slot));generated_series+=set.size();
                     raw_input_alias="__lemo_group_rows_"+std::to_string(id)+"_"+std::to_string(layer);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
                 }
             }
-            for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,true,&scope));
+            for(const auto &group:block.groups)select->groups.group_expressions.push_back(scope.parse(group));
             std::map<size_t,size_t> analysis_group_keys;
             if(query.native_analysis_only)for(size_t group_index=0;group_index<block.groups.size();++group_index) {
                 const auto &group=block.groups[group_index];
@@ -546,7 +555,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 // Register the identical unwrapped key in this non-executed
                 // Describe plan so correlation can bind the original column.
                 analysis_group_keys.emplace(group_index,select->groups.group_expressions.size());
-                select->groups.group_expressions.push_back(expression(semantic,false,&block.windows,&block.aggregates,true,&scope));
+                select->groups.group_expressions.push_back(scope.parse(semantic));
             }
             for(const auto &indices:block.grouping_sets) {
                 d::GroupingSet grouping_set;
@@ -614,7 +623,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 for(const auto &order:block.order)collect(order.expression,id);for(const auto &key:block.distinct_on)collect(key,id);
                 // Only values that SQL already computes at these phases are
                 // materialized. CASE, CAST and other scalar consumers stay late.
-                for(const auto &value:base_values){auto bound=expression(value.value,false,&block.windows,&block.aggregates,true,&scope);bound->SetAlias(d::Identifier(value.name));select->select_list.push_back(std::move(bound));}
+                for(const auto &value:base_values){auto bound=scope.parse(value.value);bound->SetAlias(d::Identifier(value.name));select->select_list.push_back(std::move(bound));}
                 if(base_values.empty()){auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__lemo_owner_unit"));select->select_list.push_back(std::move(unit));}
                 d::unique_ptr<d::QueryNode> pipeline=std::move(select);
                 const auto layer=[&](d::unique_ptr<d::QueryNode> child,const std::string &name){auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(child);auto result=d::make_uniq<d::SelectNode>();result->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(name));return result;};
@@ -629,16 +638,16 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                         for(const auto slot:carried_series)names.push_back(series_column(slot));
                         if(windows)for(const auto &slot:window_values)names.push_back(slot.name);
                         phase_alias="__lemo_project_seed_"+std::to_string(id)+"_"+std::to_string(layer_index);
-                        pipeline=streaming_project_set(connection,std::move(pipeline),names,set,phase_alias,"__lemo_project_"+std::to_string(id)+"_"+std::to_string(layer_index),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},false,generated_series);
+                        pipeline=streaming_project_set(connection,std::move(pipeline),names,set,phase_alias,"__lemo_project_"+std::to_string(id)+"_"+std::to_string(layer_index),scope,false,generated_series);
                         for(size_t slot=0;slot<set.size();++slot)carried_series.push_back(generated_series+slot);generated_series+=set.size();
                     }
                 };
                 phase=1;
-                if(block.having){phase_alias="__lemo_having_"+std::to_string(id);auto having=layer(std::move(pipeline),phase_alias);pass_base(*having);having->where_clause=expression(block.having,false,&block.windows,&block.aggregates,true,&scope);pipeline=std::move(having);}
+                if(block.having){phase_alias="__lemo_having_"+std::to_string(id);auto having=layer(std::move(pipeline),phase_alias);pass_base(*having);having->where_clause=scope.parse(block.having);pipeline=std::move(having);}
                 expand(NativeQueryProjectSetPhase::BeforeWindow,false);
                 if(!window_values.empty()) {
                     phase_alias="__lemo_window_input_"+std::to_string(id);auto windows=layer(std::move(pipeline),phase_alias);pass_base(*windows);
-                    for(const auto &slot:window_values){auto value=expression(slot.value,false,&block.windows,&block.aggregates,true,&scope);value->SetAlias(d::Identifier(slot.name));windows->select_list.push_back(std::move(value));}
+                    for(const auto &slot:window_values){auto value=scope.parse(slot.value);value->SetAlias(d::Identifier(slot.name));windows->select_list.push_back(std::move(value));}
                     pipeline=std::move(windows);
                 }
                 phase=2;
@@ -646,48 +655,37 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 if(after_order){
                     phase_alias="__lemo_order_seed_"+std::to_string(id);auto ordered=layer(std::move(pipeline),phase_alias);pass_base(*ordered);
                     for(const auto &slot:window_values){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(slot.name),d::Identifier(phase_alias));value->SetAlias(d::Identifier(slot.name));ordered->select_list.push_back(std::move(value));}
-                    if(!block.distinct_on.empty()){
-                        auto distinct=d::make_uniq<d::DistinctModifier>();for(const auto &key:block.distinct_on){auto value=expression(key,false,&block.windows,&block.aggregates,true,&scope);if(key->kind==ExpressionKind::Integer)value=d::make_uniq<d::CastExpression>(value_type(key->type),std::move(value));distinct->distinct_on_targets.push_back(std::move(value));}ordered->modifiers.push_back(std::move(distinct));
-                    }
-                    modifiers(*ordered,block.order,false,{},0,false,&block.windows,&block.aggregates,true,&scope);pipeline=std::move(ordered);
+                    add_distinct_on(*ordered, block, scope);
+                    add_order(*ordered, block, scope);
+                    pipeline = std::move(ordered);
                 }
                 expand(NativeQueryProjectSetPhase::AfterOrder,true);
                 if(positive_ties && !block.distinct){
                     phase_alias="__lemo_ties_seed_"+std::to_string(id);auto keyed=layer(std::move(pipeline),phase_alias);pass_base(*keyed);
                     std::vector<std::string> names;if(base_values.empty())names.push_back("__lemo_owner_unit");for(const auto &slot:base_values)names.push_back(slot.name);for(const auto slot:carried_series)names.push_back(series_column(slot));
                     for(const auto &slot:window_values){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(slot.name),d::Identifier(phase_alias));value->SetAlias(d::Identifier(slot.name));keyed->select_list.push_back(std::move(value));names.push_back(slot.name);}
-                    for(size_t key=0;key<block.order.size();++key){const auto name="__lemo_tie_key_"+std::to_string(id)+"_"+std::to_string(key);auto value=expression(block.order[key].expression,false,&block.windows,&block.aggregates,true,&scope);value->SetAlias(d::Identifier(name));keyed->select_list.push_back(std::move(value));tie_keys.push_back(name);}
-                    if(!block.distinct_on.empty() && !distinct_on_done){auto distinct=d::make_uniq<d::DistinctModifier>();for(const auto &key:block.distinct_on){auto value=expression(key,false,&block.windows,&block.aggregates,true,&scope);if(key->kind==ExpressionKind::Integer)value=d::make_uniq<d::CastExpression>(value_type(key->type),std::move(value));distinct->distinct_on_targets.push_back(std::move(value));}keyed->modifiers.push_back(std::move(distinct));modifiers(*keyed,block.order,false,{},0,false,&block.windows,&block.aggregates,true,&scope);distinct_on_done=true;}
+                    for(size_t key=0;key<block.order.size();++key){const auto name="__lemo_tie_key_"+std::to_string(id)+"_"+std::to_string(key);auto value=scope.parse(block.order[key].expression);value->SetAlias(d::Identifier(name));keyed->select_list.push_back(std::move(value));tie_keys.push_back(name);}
+                    if (!block.distinct_on.empty() && !distinct_on_done) {
+                        add_distinct_on(*keyed, block, scope);
+                        add_order(*keyed, block, scope);
+                        distinct_on_done = true;
+                    }
                     pipeline=ties_rows(std::move(keyed),names,tie_keys,block.order,block.offset,*block.limit,"__lemo_ties_"+std::to_string(id));ties_applied=true;
                 }
                 phase_alias="__lemo_owner_final_"+std::to_string(id);select=layer(std::move(pipeline),phase_alias);
                 if(ties_applied)ties_alias=phase_alias;
-            } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,true,&scope);
+            } else if(block.having)select->having=scope.parse(block.having);
             for(size_t i=0;i<block.projections.size();++i) {
-                const auto bind = [&](const Expression &projection) {
-                    return expression(projection, false, &block.windows, &block.aggregates,
-                                      true, &scope);
-                };
-                auto value = !staged &&
-                    block.order.empty() && !block.distinct && block.distinct_on.empty() &&
-                    (id==query.native_root)
-                    ? bind_public_sum_projection(block.projections[i].expression, block, bind)
-                    : bind(block.projections[i].expression);
+                const bool legacy_sum_projection = query.dialect != NativeQueryDialect::Postgres174V1 &&
+                    !staged && block.order.empty() && !block.distinct && block.distinct_on.empty() &&
+                    id == query.native_root;
+                auto value = legacy_sum_projection
+                    ? bind_public_sum_projection(block.projections[i].expression, block, scope)
+                    : scope.parse(block.projections[i].expression);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
             }
             if(block.distinct)select->AddDistinct();
-            if(!block.distinct_on.empty() && !distinct_on_done) {
-                auto distinct=d::make_uniq<d::DistinctModifier>();
-                for(const auto &key:block.distinct_on) {
-                    auto target=expression(key,false,&block.windows,&block.aggregates,true,&scope);
-                    // OrderBinder treats bare integer constants as output ordinals.
-                    // These owned keys are expressions; keep constant identity with a CAST.
-                    if(key->kind==ExpressionKind::Integer)
-                        target=d::make_uniq<d::CastExpression>(value_type(key->type),std::move(target));
-                    distinct->distinct_on_targets.push_back(std::move(target));
-                }
-                select->modifiers.push_back(std::move(distinct));
-            }
+            if (!distinct_on_done) add_distinct_on(*select, block, scope);
             if(query.native_analysis_only && block.output_schema.empty() && select->select_list.empty()) {
                 auto unit=d::ConstantExpression::FromValue(d::Value::INTEGER(1));unit->SetAlias(d::Identifier(native_query_detail::zero_width_analysis_column));select->select_list.push_back(std::move(unit));
             }
@@ -700,28 +698,40 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 auto name="__lemo_tie_key_"+std::to_string(id)+"_"+std::to_string(key);while(std::find(names.begin(),names.end(),name)!=names.end())name+="_";
                 d::unique_ptr<d::ParsedExpression> value;
                 if(block.kind==NativeQueryKind::Select){size_t column=0;while(column<block.projections.size() && owner_value_key(block.projections[column].expression)!=owner_value_key(block.order[key].expression))++column;require(column<block.projections.size(),"DISTINCT WITH TIES order must reference an output expression");value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(block.output_schema[column].name),d::Identifier(alias));}
-                else value=expression(block.order[key].expression,true,&block.windows,&block.aggregates,true,&scope);
+                else value=scope.parse_unqualified(block.order[key].expression);
                 value->SetAlias(d::Identifier(name));keyed->select_list.push_back(std::move(value));tie_keys.push_back(name);
             }
             auto filtered=ties_rows(std::move(keyed),names,tie_keys,block.order,block.offset,*block.limit,"__lemo_ties_"+std::to_string(id));ties_alias="__lemo_ties_final_"+std::to_string(id);auto source=d::make_uniq<d::SelectStatement>();source->node=std::move(filtered);auto projected=d::make_uniq<d::SelectNode>();projected->from_table=d::make_uniq<d::SubqueryRef>(std::move(source),d::Identifier(ties_alias));for(const auto &name:names){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(ties_alias));value->SetAlias(d::Identifier(name));projected->select_list.push_back(std::move(value));}result=std::move(projected);ties_applied=true;
         }
-        if(ties_applied)ties_order(*result,tie_keys,block.order,ties_alias);
-        else modifiers(*result,after_order?std::vector<NativeQueryOrder>{}:block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,true,&scope);
-        if(block.limit_expression || block.offset_expression) {
-            NativeExpressionScope counts;
-            counts.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
-                if(value->kind!=ExpressionKind::Scalar || value->name!="__lemo_native_subquery")return nullptr;
-                const auto &subquery=block.subqueries.at(size_t(value->integer-1));
-                require(subquery.kind==NativeQuerySubqueryKind::Scalar,"native slice requires a scalar subquery");
-                auto statement=d::make_uniq<d::SelectStatement>();statement->node=build(subquery.query);
-                auto result=d::make_uniq<d::SubqueryExpression>();result->GetSubqueryTypeMutable()=d::SubqueryType::SCALAR;
-                result->SubqueryMutable()=std::move(statement);return result;
-            };
-            // The ordinary modifier already owns the single LimitModifier.
-            // Replace only its requested role, retaining the other frozen one.
-            auto &limit=result->modifiers.back()->Cast<d::LimitModifier>();
-            if(block.limit_expression)limit.limit=expression(block.limit_expression,false,nullptr,nullptr,true,&counts);
-            if(block.offset_expression)limit.offset=expression(block.offset_expression,false,nullptr,nullptr,true,&counts);
+        if (ties_applied) {
+            ties_order(*result, tie_keys, block.order, ties_alias);
+        } else {
+            if (!after_order) add_order(*result, block, scope);
+            if (block.has_slice) {
+                // Each count is either a scalar expression or a frozen value.
+                // A slice has its own scope, without row or aggregate slots.
+                NativeExpressionScope counts(query.dialect);
+                if (block.limit_expression || block.offset_expression) {
+                    counts.special = [&](const Expression &value) -> d::unique_ptr<d::ParsedExpression> {
+                        if (value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_subquery")
+                            return nullptr;
+                        const auto &subquery = block.subqueries.at(size_t(value->integer - 1));
+                        require(subquery.kind == NativeQuerySubqueryKind::Scalar, "native slice requires a scalar subquery");
+                        auto statement = d::make_uniq<d::SelectStatement>();
+                        statement->node = build(subquery.query);
+                        auto scalar = d::make_uniq<d::SubqueryExpression>();
+                        scalar->GetSubqueryTypeMutable() = d::SubqueryType::SCALAR;
+                        scalar->SubqueryMutable() = std::move(statement);
+                        return scalar;
+                    };
+                }
+                auto bound = d::make_uniq<d::LimitModifier>();
+                if (block.limit_expression) bound->limit = counts.parse(block.limit_expression);
+                else if (block.limit) bound->limit = d::ConstantExpression::FromValue(d::Value::UBIGINT(*block.limit));
+                if (block.offset_expression) bound->offset = counts.parse(block.offset_expression);
+                else bound->offset = d::ConstantExpression::FromValue(d::Value::UBIGINT(block.offset));
+                result->modifiers.push_back(std::move(bound));
+            }
         }
         for(auto cte_id:reachable) {
             const auto &definition=query.native_blocks[cte_id-1];
@@ -748,12 +758,6 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
 }
 }
 namespace native_query_detail {
-d::unique_ptr<d::ParsedExpression> scalar_expression(const Expression &value) {
-    return expression(value);
-}
-d::unique_ptr<d::ParsedExpression> partition_literal_expression(const Expression &literal) {
-    return expression(literal, false, nullptr, nullptr, true);
-}
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
 } // namespace native_query_detail
 

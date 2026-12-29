@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "../shared/native_query_expression.hpp"
 #include "../shared/binding_selection.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_least.hpp"
@@ -30,6 +31,21 @@ constexpr udf::PhysicalUdf<Extremum, ExtremumProvider> providers[] = {
     {Extremum::Greatest, {"greatest", d::GreatestFun::GetFunctions}},
 };
 static_assert(udf::complete(extrema, providers));
+d::ScalarFunctionCatalogEntry &checked_builtin(d::Connection &connection, const ExtremumProvider &provider) {
+    const std::string label = provider.name;
+    auto fixed = provider.functions();
+    auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+        d::QualifiedName(d::Identifier("system"), d::Identifier("main"), d::Identifier(provider.name)));
+    if (!entry.internal || entry.functions.Size() != fixed.Size()) throw std::invalid_argument(label+" native overload family changed");
+    for (d::idx_t i = 0; i < fixed.Size(); ++i) {
+        const auto &actual = entry.functions.GetFunctionByOffset(i);
+        const auto &expected = fixed.GetFunctionByOffset(i);
+        if (!(actual->GetCallbacks() == expected->GetCallbacks()) || !(actual->GetProperties() == expected->GetProperties()) ||
+            !actual->GetSignature().IsSameOverload(expected->GetSignature()))
+            throw std::invalid_argument(label+" requires the fixed native builtin before invoking bind callbacks");
+    }
+    return entry;
+}
 template<Extremum op, class Expression>
 std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connection &connection, const Expression &expression) {
     const auto &provider = udf::select(udf::lookup(extrema, op), expression.children().size(),
@@ -48,17 +64,7 @@ std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connec
     connection.context->RunFunctionInTransaction([&] {
         if(type.id()==d::LogicalTypeId::VARCHAR && !d::Settings::Get<d::DefaultCollationSetting>(*connection.context).empty())
             throw std::invalid_argument(label+" VARCHAR requires an empty default collation");
-        auto fixed = provider.functions();
-        auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
-            d::QualifiedName(d::Identifier("system"), d::Identifier("main"), d::Identifier(provider.name)));
-        if (!entry.internal || entry.functions.Size() != fixed.Size()) throw std::invalid_argument(label+" native overload family changed");
-        for (d::idx_t i = 0; i < fixed.Size(); ++i) {
-            const auto &actual = entry.functions.GetFunctionByOffset(i);
-            const auto &expected = fixed.GetFunctionByOffset(i);
-            if (!(actual->GetCallbacks() == expected->GetCallbacks()) || !(actual->GetProperties() == expected->GetProperties()) ||
-                !actual->GetSignature().IsSameOverload(expected->GetSignature()))
-                throw std::invalid_argument(label+" requires the fixed native builtin before invoking bind callbacks");
-        }
+        auto &entry = checked_builtin(connection, provider);
         d::vector<d::unique_ptr<d::Expression>> arguments;
         for (size_t i = 0; i < expression.children().size(); ++i)
             arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(type, i));
@@ -80,6 +86,15 @@ std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connec
     return {std::move(result), std::move(binding)};
 }
 }
+void native_query_detail::check_extremum_builtin(d::Connection &connection, const BoundExpression &call) {
+    const auto &name = call.name;
+    const auto op = name == "least" ? Extremum::Least : Extremum::Greatest;
+    const auto &provider = udf::select(udf::lookup(extrema, op), call.children.size(),
+                                       binding_detail::udf_facts(connection), providers);
+    if (name != provider.name) throw std::invalid_argument("unknown native extremum");
+    checked_builtin(connection, provider);
+}
+
 execution::PlanningBorrow<const c::Least> bind_native_least(d::Connection &connection, const execution::PlanningBorrow<const c::Least> &expression) {
     if (!expression) throw std::invalid_argument("null Least expression");
     auto prepared = prepare<Extremum::Least>(connection, *expression);

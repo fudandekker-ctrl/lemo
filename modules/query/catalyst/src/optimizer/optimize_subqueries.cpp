@@ -161,9 +161,8 @@ bool same_filters(const LogicalPlan::Ptr &previous, const LogicalPlan::Ptr &inpu
 LogicalPlan::Ptr bind_single_output(const LogicalPlan::Ptr &optimized, const AttributePtr &expected) {
     auto access = CurrentAccess::get();
     const auto output = optimized->output();
-    if (output.size() != 1 || !output.front()->data_type().EqualsIncludingCollation(expected->data_type()) ||
-            output.front()->nullable() != expected->nullable() ||
-            !same_type_annotations(output.front()->type_annotations(), expected->type_annotations())) return {};
+    if (output.size() != 1 || !output.front()->same_annotated_type(*expected) ||
+            output.front()->nullable() != expected->nullable()) return {};
     const auto copy = optimized->clone();
     if (output.front()->fast_equals(*expected)) return copy;
     if (!access.cast<const Aggregate>(copy) && !access.cast<const Project>(copy)) return {};

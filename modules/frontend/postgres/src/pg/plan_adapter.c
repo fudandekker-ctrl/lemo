@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "field_contract.h"
+#include "lemo/common/scalar_calls.h"
 #include <utils/timestamp.h>
 #include <common/int.h>
 #include <utils/fmgroids.h>
@@ -88,6 +89,43 @@ void lemo_pg_check_function_permissions(List *functions) {
         if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
     }
 }
+static bool native_numeric_oid(Oid type) {
+    return type == INT2OID || type == INT4OID || type == INT8OID ||
+        type == NUMERICOID || type == FLOAT4OID || type == FLOAT8OID;
+}
+
+/* PG 17.4 transformValuesClause calls coerce_to_common_type once per
+ * cell. Undo only that outer coercion, before SQL inlining can expose
+ * a function body's own return cast. Original ACLs are already captured.
+ * DuckDB binds the column, then native_prepare_values_rte installs its
+ * final declaration. Leave typed constants, typmods and inner casts alone. */
+static void native_values_operands(RangeTblEntry *rte) {
+    ListCell *rowcell;
+    foreach(rowcell, rte->values_lists) {
+        List *row = lfirst(rowcell);
+        ListCell *cell, *column;
+        forboth(cell, row, column, rte->coltypes) {
+            Node *value = lfirst(cell);
+            if (!IsA(value, FuncExpr)) continue;
+            FuncExpr *cast = (FuncExpr *)value;
+            Oid target = lfirst_oid(column);
+            if (cast->funcformat != COERCE_IMPLICIT_CAST || cast->location != -1 ||
+                cast->funcresulttype != target || list_length(cast->args) != 1)
+                continue;
+            Node *operand = linitial(cast->args);
+            Oid source = exprType(operand);
+            if (source == target ||
+                !((native_numeric_oid(source) && native_numeric_oid(target)) ||
+                  (source == DATEOID && target == TIMESTAMPOID)))
+                continue;
+            Oid function = InvalidOid;
+            if (find_coercion_pathway(target, source, COERCION_IMPLICIT, &function) == COERCION_PATH_FUNC &&
+                function == cast->funcid && get_func_namespace(function) == PG_CATALOG_NAMESPACE)
+                lfirst(cell) = operand;
+        }
+    }
+}
+
 /* PG expands table-free immutable SQL expressions; the owned adapter then
  * handles the resulting tree exactly like caller-written expressions. */
 typedef struct SqlInlineContext {List **checks;List *active;unsigned depth;} SqlInlineContext;
@@ -99,6 +137,11 @@ static Node *expand_sql_functions(Node *node,void *opaque) {
     if(IsA(node,Query)){
         Query *query=(Query *)node;SqlInlineContext nested=*context;
         nested.checks=&query->externalFunctionChecks;++nested.depth;
+        ListCell *cell;
+        foreach(cell, query->rtable) {
+            RangeTblEntry *rte = lfirst(cell);
+            if (rte->rtekind == RTE_VALUES) native_values_operands(rte);
+        }
         query=query_tree_mutator(query,expand_sql_functions,&nested,QTW_DONT_COPY_QUERY);
         if(context->checks!=nested.checks)*context->checks=list_concat_unique_oid(*context->checks,list_copy(query->externalFunctionChecks));
         return (Node *)query;
@@ -204,13 +247,21 @@ static FuncExpr *native_target_series_call(Node *node){
 static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
-/* The adapter inserts this relabel only on a public result. Clauses that
- * reference the same target entry must still bind its native expression. */
-static bool native_result_relabel(const RelabelType *relabel) {
-    return relabel->relabelformat == COERCE_SQL_SYNTAX && relabel->location == -1 &&
-        relabel->resulttype == NUMERICOID &&
-        (relabel->resulttypmod == ((20 << 16) + VARHDRSZ) ||
-         relabel->resulttypmod == ((38 << 16) + VARHDRSZ));
+/* Adapter-owned result metadata, never a user CAST. The output schema
+ * carries the public typmod. Clauses consume the underlying expression. */
+typedef enum NativeResultRelabel {
+    NATIVE_RESULT_NONE,
+    NATIVE_RESULT_HUGEINT,
+    NATIVE_RESULT_UBIGINT
+} NativeResultRelabel;
+
+static NativeResultRelabel native_result_relabel(const RelabelType *relabel) {
+    if (relabel->relabelformat != COERCE_SQL_SYNTAX || relabel->location != -1 ||
+        relabel->resulttype != NUMERICOID)
+        return NATIVE_RESULT_NONE;
+    if (relabel->resulttypmod == ((38 << 16) + VARHDRSZ)) return NATIVE_RESULT_HUGEINT;
+    if (relabel->resulttypmod == ((20 << 16) + VARHDRSZ)) return NATIVE_RESULT_UBIGINT;
+    return NATIVE_RESULT_NONE;
 }
 
 static Node *native_clause_expr(SortGroupClause *clause, List *targets) {
@@ -263,12 +314,24 @@ typedef struct QueryScope {
     struct QueryScope *native_source_owner;
     const char *cte_name;
     const LemoPgField *bound_cte_column;
+    /* Only outputs observed as HUGEINT with a signed SUM source qualify. */
+    Bitmapset *wide_sum_outputs;
     bool converted;
     uint32 native_id,native_loop_id;bool native_materialized,native_recursive;
     int relation_ids[257];
     struct QueryScope *children[257];
     struct QueryScope *recursive_input[257];
 } QueryScope;
+
+/* Use the same lexical owner for column export, declaration refresh and
+ * result eligibility. Relation numbers are local to the owning query. */
+static QueryScope *native_var_scope(QueryScope *scope, const Var *var) {
+    for (Index level = 0; level < var->varlevelsup; ++level) {
+        if (!scope->parent) lemo_pg_unsupported("native outer scope depth");
+        scope = scope->parent;
+    }
+    return scope;
+}
 
 typedef struct NativeSubLinkScope {SubLink *link;QueryScope *scope;} NativeSubLinkScope;
 typedef struct NativeObservation {Node *node;const LemoPgExpr *semantic;uint32 id;LemoPgField field;bool public_type;const char *kernel_type;} NativeObservation;
@@ -314,7 +377,6 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
 static void native_prepare_query_types(ParseState *pstate,Query *query);
 static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context);
 static LemoPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context);
-static bool native_integer_sum_call(Node *node);
 static bool supported_join(JoinType type) {
     return type==JOIN_SEMI || type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
 }
@@ -340,6 +402,36 @@ static void native_collect_sublinks(QueryScope *scope,List **seen){
     foreach(cell,scope->native_sublinks)native_collect_sublinks(((NativeSubLinkScope *)lfirst(cell))->scope,seen);
 }
 static void scope_relations(QueryScope *scope,List **relations,List **seen);
+/* Check PG call syntax before consulting the shared expression vocabulary.
+ * A native alias is not a PG spelling. Overload checks stay on the PG side. */
+static const char *mapped_scalar_call(const FuncExpr *f,const char *name) {
+    static const struct {const char *name;int min_args,max_args;} mapped_calls[] = {
+#define LEMO_PG_SCALAR_CALL(id, spelling, native, lo, hi, family) {spelling, lo, hi},
+        LEMO_SCALAR_FUNCTIONS(LEMO_PG_SCALAR_CALL)
+#undef LEMO_PG_SCALAR_CALL
+    };
+    if(!name || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE)return NULL;
+    if(f->funcformat!=COERCE_EXPLICIT_CALL && f->funcformat!=COERCE_SQL_SYNTAX)return NULL;
+    if(!strcmp(name,"substring")){
+        bool positions=(f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
+                       (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3);
+        if(!positions && f->funcformat==COERCE_SQL_SYNTAX)return NULL;
+        if(!positions)lemo_pg_unsupported("SUBSTRING requires text and integer positions");
+    }else if(f->funcformat==COERCE_SQL_SYNTAX && strcmp(name,"extract"))return NULL;
+
+    /* Only PG EXTRACT can produce the date_extract descriptor. */
+    if(!strcmp(name,LEMO_DATE_EXTRACT_NAME))return NULL;
+    if(!strcmp(name,"extract"))name=LEMO_DATE_EXTRACT_NAME;
+    for(size_t i=0;i<lengthof(mapped_calls);++i){
+        if(strcmp(name,mapped_calls[i].name))continue;
+        int arity=list_length(f->args);
+        if(arity<mapped_calls[i].min_args || arity>mapped_calls[i].max_args)
+            lemo_pg_unsupported("scalar function argument count");
+        return mapped_calls[i].name;
+    }
+    return NULL;
+}
+
 static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth);
 static void children(LemoPgExpr *out,List *args,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(LemoPgExpr *)*out->children);
@@ -364,8 +456,16 @@ static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth){
     if(context->block.scope && context->block.native_series_nodes)context->block.native_series_phase=native_available_series_phase(node,context->block.scope->query,saved_phase);
     LemoPgExpr *value=owned_expr_impl(node,context,depth);
     context->block.native_series_phase=saved_phase;
-    const bool numeric_literal=node && IsA(node,Const) && exprType(node)==NUMERICOID;
-    const bool structural=node && (IsA(node,OpExpr) || IsA(node,FuncExpr) || IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,CoalesceExpr) || IsA(node,CaseExpr) || IsA(node,MinMaxExpr) || IsA(node,RelabelType));
+    /* Standalone VALUES already exports numeric literals losslessly. Only
+     * computations need signatures there. Lexical analysis observes all nodes. */
+    const bool numeric_literal = !context->native_values_cells && node && IsA(node, Const) &&
+        exprType(node) == NUMERICOID;
+    /* PG tags NULLIF separately from OpExpr. Its result follows the bound
+     * first argument, even when equality coerces both inputs. */
+    const bool structural = node && (IsA(node, OpExpr) || IsA(node, NullIfExpr) ||
+        IsA(node, FuncExpr) || IsA(node, Aggref) || IsA(node, WindowFunc) ||
+        IsA(node, CoalesceExpr) || IsA(node, CaseExpr) || IsA(node, MinMaxExpr) ||
+        IsA(node, RelabelType));
     if(!context->analysis.native_analysis || (context->native_values_cells && !context->analysis.native_values_probe) || context->native_generator_args || context->native_sample_args || context->block.scope!=context->analysis.observation_scope || value->kind==LEMO_PG_NUMERIC_WIDEN || (!numeric_literal && !structural && !IsA(node,SubLink) && !context->analysis.native_lexical_analysis))return value;
     uint32 id=0;ListCell *cell;foreach(cell,context->analysis.observations){NativeObservation *o=lfirst(cell);if(native_semantic_equal(o->semantic,value,0)){id=o->id;break;}}
     if(!id){if(context->analysis.next_observation>=100000)lemo_pg_unsupported("native observation budget");id=++context->analysis.next_observation;}
@@ -379,7 +479,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         Const *c=(Const *)node;
         /* An unconstrained NUMERIC NULL contributes no fixed scale to native
          * common-type inference. Fixed typmods and real CASTs keep their path. */
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
     }
     if(context->block.scope && IsA(node,Var)){
         Var *var=(Var *)node;
@@ -507,7 +607,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         Var *v=(Var *)node;
 
         if(v->varlevelsup){
-            QueryScope *ancestor=context->block.scope;for(unsigned i=0;i<v->varlevelsup;++i){ancestor=ancestor->parent;if(!ancestor)lemo_pg_unsupported("native outer scope depth");}
+            QueryScope *ancestor = native_var_scope(context->block.scope, v);
             if(v->varno<=0 || v->varno>list_length(ancestor->query->rtable) || v->varattno<=0)lemo_pg_unsupported("native outer column identity");
             uint32 relation=0;ListCell *cell;int index=0;foreach(cell,ancestor->query->rtable){RangeTblEntry *r=lfirst(cell);++index;if(r->rtekind!=RTE_JOIN)++relation;if(index==v->varno)break;}
             if(rt_fetch(v->varno,ancestor->query->rtable)->rtekind==RTE_JOIN){
@@ -527,10 +627,11 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
     if(IsA(node,RelabelType) && exprType(node)==TEXTOID && !OidIsValid(exprCollation(node)) && exprType((Node *)((RelabelType *)node)->arg)==TEXTOID)
         return owned_expr((Node *)((RelabelType *)node)->arg,context,depth+1);
     out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
-    /* CASE/COALESCE can expose a fixed typmod after Binder-directed PG
-     * boundary assembly even without an outer cast node. Preserve that
-     * declaration just as for Vars and casts; do not infer a new type. */
-    slot_numeric_typmod(out,exprType(node),exprTypmod(node));
+    /* PG exprTypmod inherits matching branch typmods. They describe
+     * the operands' public fields, not a declaration on the computation.
+     * The output schema and any enclosing CAST keep their own typmods. */
+    if (!IsA(node, CaseExpr) && !IsA(node, CoalesceExpr) && !IsA(node, MinMaxExpr))
+        slot_numeric_typmod(out, exprType(node), exprTypmod(node));
     if(exprType(node)==TEXTOID && !lc_collate_is_c(exprCollation(node)))lemo_pg_unsupported("text requires C collation");
     if(IsA(node,Const)){
         Const *c=(Const *)node;
@@ -625,7 +726,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         if(name && !strcmp(name,"||") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE &&
             func_strict(o->opfuncid) && list_length(o->args)==2 && (exprType(node)==TEXTOID || exprType(node)==BYTEAOID)){
             /* Do not alias strict || to the NULL-skipping concat function. */
-            out->kind=LEMO_PG_SCALAR;out->value="concat_operator";children(out,o->args,context,depth);return out;
+            out->kind=LEMO_PG_SCALAR;out->value=LEMO_CONCAT_OPERATOR_NAME;children(out,o->args,context,depth);return out;
         }
         if(name && !strcmp(name,"%") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE && func_strict(o->opfuncid)){
             out->kind=LEMO_PG_SCALAR;out->value="mod";children(out,o->args,context,depth);return out;
@@ -636,15 +737,9 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
          * descriptor, including the operand's numeric typmod. */
         if(!strcmp(name,"+") && list_length(o->args)==1)
             return owned_expr(linitial(o->args),context,depth+1);
-        const bool wide_arithmetic=!strcmp(name,"+") || !strcmp(name,"-") || !strcmp(name,"*");
-        out->kind=(wide_arithmetic || !strcmp(name,"/"))?LEMO_PG_ARITHMETIC:LEMO_PG_COMPARE;
+        const bool arithmetic=!strcmp(name,"+") || !strcmp(name,"-") || !strcmp(name,"*") || !strcmp(name,"/");
+        out->kind=arithmetic?LEMO_PG_ARITHMETIC:LEMO_PG_COMPARE;
         out->value=name;
-        if(wide_arithmetic && o->opresulttype==INT8OID && list_length(o->args)==2 &&
-            (native_integer_sum_call(linitial(o->args)) || native_integer_sum_call(lsecond(o->args)))){
-            /* A native SUM keeps its wide accumulator result when consumed
-             * by ordinary arithmetic. Describe verifies the actual type. */
-            out->type=1;out->precision=38;out->scale=0;
-        }
         children(out,o->args,context,depth);
     }else if(IsA(node,BoolExpr)){
         BoolExpr *b=(BoolExpr *)node;
@@ -671,21 +766,12 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         NullTest *n=(NullTest *)node;if(n->argisrow)lemo_pg_unsupported("row NULL test");out->kind=n->nulltesttype==IS_NULL?LEMO_PG_IS_NULL:LEMO_PG_IS_NOT_NULL;children(out,list_make1(n->arg),context,depth);
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
-        char *name=get_func_name(f->funcid);
-        if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL ||
-             (f->funcformat==COERCE_SQL_SYNTAX && (!strcmp(name,"extract") ||
-              (!strcmp(name,"substring") &&
-               ((f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
-                (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3)))))) &&
-            (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"bit_length") || !strcmp(name,"ascii") || !strcmp(name,"chr") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"sqrt") || !strcmp(name,"cbrt") || !strcmp(name,"exp") || !strcmp(name,"ln") || !strcmp(name,"log") || !strcmp(name,"log10") || !strcmp(name,"pow") || !strcmp(name,"power") || !strcmp(name,"mod"))){
-            if(!strcmp(name,"substring") && f->funcid!=F_SUBSTRING_TEXT_INT4 &&
-                f->funcid!=F_SUBSTRING_TEXT_INT4_INT4)
-                lemo_pg_unsupported("SUBSTRING requires text and integer positions");
-            if(!strcmp(name,"extract")){
-                if(list_length(f->args)!=2 || !IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
+        const char *name=mapped_scalar_call(f,get_func_name(f->funcid));
+        if(name){
+            if(!strcmp(name,LEMO_DATE_EXTRACT_NAME)){
+                if(!IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
                 Oid source=exprType(lsecond(f->args));
                 if(source!=DATEOID && source!=TIMESTAMPOID && source!=TIMEOID)lemo_pg_unsupported("EXTRACT requires DATE, TIMESTAMP or TIME input");
-                name="date_extract";
             }
             if((!strcmp(name,"lower") || !strcmp(name,"upper")) && !lc_ctype_is_c(f->inputcollid))lemo_pg_unsupported("LOWER requires C character classification");
             if(!strcmp(name,"trunc") && f->funcresulttype==NUMERICOID && list_length(f->args)==2){
@@ -715,8 +801,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             out->kind=LEMO_PG_CAST;children(out,f->args,context,depth);return out;
         }
         if(f->funcformat==COERCE_EXPLICIT_CALL || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE ||
-            (source!=INT2OID && source!=INT4OID && source!=INT8OID && source!=NUMERICOID && source!=FLOAT4OID && source!=FLOAT8OID) ||
-            (f->funcresulttype!=INT2OID && f->funcresulttype!=INT4OID && f->funcresulttype!=INT8OID && f->funcresulttype!=NUMERICOID && f->funcresulttype!=FLOAT4OID && f->funcresulttype!=FLOAT8OID) ||
+            !native_numeric_oid(source) || !native_numeric_oid(f->funcresulttype) ||
             (list_length(f->args)!=1 && !(f->funcresulttype==NUMERICOID && list_length(f->args)==2)))lemo_pg_unsupported(psprintf("function or explicit cast unsupported: %s source=%u target=%u args=%d form=%d",get_func_name(f->funcid),source,f->funcresulttype,list_length(f->args),f->funcformat));
         out->kind=(f->funcformat==COERCE_IMPLICIT_CAST && f->funcresulttype==NUMERICOID && typmod<0)?LEMO_PG_NUMERIC_WIDEN:LEMO_PG_CAST;
         if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ){out->precision=((typmod-VARHDRSZ)>>16)&65535;out->scale=(typmod-VARHDRSZ)&2047;}
@@ -746,10 +831,26 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         /* PG can already emit a no-op relabel when dropping a NUMERIC
          * typmod. No declared scale means no new rounding boundary. */
         bool unbounded_numeric=cast->resulttype==NUMERICOID && cast->resulttypmod<VARHDRSZ;
-        if(native_result_relabel(cast) || (cast->relabelformat==COERCE_EXPLICIT_CAST && !unbounded_numeric)){
+        const NativeResultRelabel result_relabel = native_result_relabel(cast);
+        /* HUGEINT stays native through the last relational operator. The
+         * LP root owns its checked export, including for a bare SUM.
+         * UBIGINT keeps its existing top-level conversion. */
+        if (result_relabel == NATIVE_RESULT_HUGEINT ||
+            (result_relabel == NATIVE_RESULT_UBIGINT && context->block.scope && context->block.scope->parent))
+            return owned_expr((Node *)cast->arg, context, depth + 1);
+        if (result_relabel == NATIVE_RESULT_UBIGINT || (cast->relabelformat == COERCE_EXPLICIT_CAST && !unbounded_numeric)) {
             out->kind=LEMO_PG_CAST;children(out,list_make1(cast->arg),context,depth);return out;
         }
-        return owned_expr((Node *)cast->arg,context,depth+1);
+        LemoPgExpr *child=owned_expr((Node *)cast->arg,context,depth+1);
+        /* An implicit same-type relabel can carry the observed result typmod
+         * of an OpExpr/FuncExpr. Never push an explicit CAST into its operand. */
+        if(cast->relabelformat==COERCE_IMPLICIT_CAST && cast->resulttype==NUMERICOID &&
+           cast->resulttypmod>=VARHDRSZ && child->type==out->type && !child->precision &&
+           (child->kind==LEMO_PG_ARITHMETIC || child->kind==LEMO_PG_SCALAR)){
+            child->precision=out->precision;
+            child->scale=out->scale;
+        }
+        return child;
     }else if(IsA(node,WindowFunc)){
         return native_window_value((WindowFunc *)node,context);
     }
@@ -987,11 +1088,11 @@ static Node *refresh_derived_var(Node *node,void *opaque) {
     QueryScope *scope=opaque;Query *query=scope->query;
     if(!node || IsA(node,Query))return node;
     if(IsA(node,Var)){
-        Var *v=copyObject((Var *)node);QueryScope *binding=scope;
+        Var *v=copyObject((Var *)node);
         /* Correlated Vars keep their lexical identity, but use the converted
          * field type of that same ancestor binding. No expression is pulled
          * across a query boundary and varlevelsup/varno/attno remain unchanged. */
-        for(unsigned level=0;level<v->varlevelsup;++level){if(!binding->parent)lemo_pg_unsupported("outer derived binding scope");binding=binding->parent;}
+        QueryScope *binding = native_var_scope(scope, v);
         query=binding->query;
         if(query->setOperations){
             /* Set-result Vars name output positions, not the left branch's
@@ -1101,12 +1202,76 @@ static char *overwrite_partition_values(Query *q) {
     } PG_FINALLY(); {lemo_pg_plan_free(owned);} PG_END_TRY();
     return wire;
 }
+/* Keep PG assignment coercions outside the source query. Pushing them into
+ * its target list could change DISTINCT, ordering or which rows reach LIMIT.
+ * The source has already been typed by the Binder, so bind the copied Vars
+ * to its current output declarations, not PG's pre-analysis typmods. */
+static Query *insert_source_query(Query *insert, RangeTblEntry *source, Relation relation) {
+    ListCell *cell;
+    int column = 0;
+    bool project = false;
+    List *targets = copyObject(insert->targetList);
+    foreach(cell, targets) {
+        TargetEntry *target = lfirst_node(TargetEntry, cell);
+        Form_pg_attribute attr = TupleDescAttr(RelationGetDescr(relation), column);
+        Expr *input = target->expr;
+        ++column;
+        if (target->resjunk || target->resno != column || attr->attisdropped ||
+            attr->attgenerated || attr->attidentity)
+            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
+        if (IsA(input, FuncExpr)) {
+            FuncExpr *cast = (FuncExpr *)input;
+            int32 typmod;
+            if (attr->atttypid != NUMERICOID || attr->atttypmod < VARHDRSZ ||
+                cast->funcid != F_NUMERIC_NUMERIC_INT4 || cast->funcresulttype != NUMERICOID ||
+                cast->funcformat != COERCE_IMPLICIT_CAST || cast->funcretset ||
+                list_length(cast->args) != 2 || !exprIsLengthCoercion((Node *)cast, &typmod) ||
+                typmod != attr->atttypmod)
+                lemo_pg_unsupported("INSERT requires a matching NUMERIC target conversion");
+            input = linitial(cast->args);
+            project = true;
+        }
+        if (!IsA(input, Var))
+            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
+        Var *var = (Var *)input;
+        if (var->varlevelsup || var->varattno != column || var->vartype != attr->atttypid ||
+            var->varno <= 0 || var->varno > list_length(insert->rtable) ||
+            rt_fetch(var->varno, insert->rtable) != source)
+            lemo_pg_unsupported("INSERT requires exact ordered target types");
+        var->varno = var->varnosyn = 1;
+    }
+    if (!project) return copyObject(source->subquery);
+    foreach(cell, targets) {
+        TargetEntry *target = lfirst_node(TargetEntry, cell);
+        Var *var = IsA(target->expr, Var) ? (Var *)target->expr :
+            linitial_node(Var, ((FuncExpr *)target->expr)->args);
+        NativeOutputDeclaration field = native_output_declaration(source->subquery,
+            get_tle_by_resno(source->subquery->targetList, var->varattno));
+        if (field.type != var->vartype)
+            lemo_pg_unsupported("INSERT source type changed during binding");
+        var->vartypmod = field.typmod;
+        var->varcollid = field.collation;
+    }
+    Query *select = makeNode(Query);
+    RangeTblRef *ref = makeNode(RangeTblRef);
+    ref->rtindex = 1;
+    select->commandType = CMD_SELECT;
+    select->queryId = source->subquery->queryId;
+    select->rtable = list_make1(copyObject(source));
+    select->jointree = makeFromExpr(list_make1(ref), NULL);
+    select->targetList = targets;
+    /* Collect the assignment function as well as the original checks kept
+     * by the input query, including functions already inlined there. */
+    lemo_pg_capture_function_permissions(select, false);
+    return select;
+}
+
 /* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
  * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
 static PlannedStmt *plan_native_query(Query *q);
 static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type previous) {
     RangeTblEntry *target,*source=NULL,*target_copy;RTEPermissionInfo *permission;Relation relation;
-    Query *select;PlannedStmt *planned;ListCell *cell;int index=0,column=0;const char *names[1];
+    Query *select;PlannedStmt *planned;ListCell *cell;int index=0;const char *names[1];
     void *volatile context=NULL;char *binding=NULL;char *overwrite=NULL;
     if(!q->resultRelation || q->returningList || q->onConflict || q->hasSubLinks ||
        q->hasModifyingCTE || q->withCheckOptions || q->override!=OVERRIDING_NOT_SET ||
@@ -1132,21 +1297,14 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
         lemo_pg_unsupported("INSERT target triggers/rules/check constraints are unsupported");
     if(list_length(q->targetList)!=RelationGetDescr(relation)->natts)
         lemo_pg_unsupported("INSERT must provide all target columns");
-    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);Var *v;Form_pg_attribute attr;
-        ++column;attr=TupleDescAttr(RelationGetDescr(relation),column-1);
-        if(t->resjunk || t->resno!=column || !IsA(t->expr,Var) || attr->attisdropped || attr->attgenerated || attr->attidentity)
-            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
-        v=(Var *)t->expr;
-        if(v->varlevelsup || v->varattno!=column || v->vartype!=attr->atttypid ||
-           rt_fetch(v->varno,q->rtable)!=source)lemo_pg_unsupported("INSERT requires exact ordered target types without coercion");
-    }
+    select=insert_source_query(q,source,relation);
     table_close(relation,AccessShareLock);
     names[0]=lemo_pg_mapped_source(target->relid);context=lemo_pg_read_sources(names,1);
     PG_TRY();{
         if(lemo_pg_context_count(context)!=1)lemo_pg_unsupported("INSERT target context count");
         binding=pstrdup(lemo_pg_context_binding(context,0));verify_mapping(target->relid,binding);
     }PG_FINALLY();{lemo_pg_context_free(context);}PG_END_TRY();
-    select=copyObject(source->subquery);select->canSetTag=true;
+    select->canSetTag=true;
     planned=lemo_pg_business(select) ? lemo_pg_plan_business(select,text,options,params,previous) : plan_native_query(select);
     planned->commandType=CMD_INSERT;planned->canSetTag=q->canSetTag;
     planned->stmt_location=q->stmt_location;planned->stmt_len=q->stmt_len;
@@ -1297,35 +1455,15 @@ static bool query_has_sublink(Node *node,void *unused) {
     if(IsA(node,SubLink))return true;
     return expression_tree_walker(node,query_has_sublink,NULL);
 }
-/* Integer SUM uses the same public result domain for a group or a window. */
+/* The original pg_proc identity survives metadata updates to argument
+ * and result types. Only these signed overloads own the PG export contract. */
 static bool native_integer_sum_call(Node *node) {
-    if (!node) return false;
     Oid function = InvalidOid;
-    Node *argument = NULL;
-    if (IsA(node,Aggref)) {
-        Aggref *sum = (Aggref *)node;
-        function = sum->aggfnoid;
-        if (list_length(sum->args) == 1)
-            argument = (Node *)linitial_node(TargetEntry,sum->args)->expr;
-    } else if (IsA(node,WindowFunc)) {
-        WindowFunc *sum = (WindowFunc *)node;
-        if (sum->winagg) function = sum->winfnoid;
-        if (list_length(sum->args) == 1) argument = linitial(sum->args);
-    }
-    if (!argument || !OidIsValid(function) || get_func_namespace(function) != PG_CATALOG_NAMESPACE)
-        return false;
-    const char *name = get_func_name(function);
-    if (!name || strcmp(name,"sum")) return false;
-    Oid type = exprType(argument);
-    return type == INT2OID || type == INT4OID || type == INT8OID;
-}
-/* Composed results can still require the checked public boundary after Describe. */
-static bool native_integer_sum(Node *node,void *unused){
-    if (!node) return false;
-    check_stack_depth();
-    if (native_integer_sum_call(node)) return true;
-    if(IsA(node,Query))return query_tree_walker((Query *)node,native_integer_sum,NULL,QTW_EXAMINE_SORTGROUP);
-    return expression_tree_walker(node,native_integer_sum,unused);
+    if (IsA(node, Aggref))
+        function = ((Aggref *)node)->aggfnoid;
+    else if (IsA(node, WindowFunc) && ((WindowFunc *)node)->winagg)
+        function = ((WindowFunc *)node)->winfnoid;
+    return function == F_SUM_INT2 || function == F_SUM_INT4 || function == F_SUM_INT8;
 }
 void lemo_pg_capture_function_permissions(Query *query,bool rewritten) {
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);
@@ -1483,8 +1621,6 @@ static LemoPgExpr *native_aggregate_value(Aggref *aggregate,PlanContext *context
     if(!context->block.scope || !context->block.native_aggregates)native_unsupported("unsupported_aggregate_scope","native aggregate requires SELECT scope");
     uint32 slot=1;ListCell *cell;foreach(cell,context->block.native_aggregate_nodes){if(equal(aggregate,lfirst(cell)))break;++slot;}
     LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_NATIVE_AGGREGATE;out->type=owned_type(aggregate->aggtype);out->slot=slot;
-    if (native_integer_sum_call((Node *)aggregate)) out->type=1;
-    if(out->type==1){out->precision=38;out->scale=0;}
     if(slot<=context->block.native_aggregate_count)return out;
     if(context->block.native_aggregate_count>=10000)native_unsupported("unsupported_aggregate_count","native aggregate call limit");
     const char *name=get_func_name(aggregate->aggfnoid);
@@ -1516,11 +1652,6 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
     if(!context->block.scope || !context->block.native_windows)native_unsupported("unsupported_window_scope","native window requires SELECT scope");
     uint32 slot=1;ListCell *cell;foreach(cell,context->block.native_window_nodes){if(equal(window,lfirst(cell)))break;++slot;}
     LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_WINDOW;out->type=owned_type(window->wintype);out->slot=slot;
-    /* The lexical Binder probe exports the PG-declared type to the
-     * consumer of a CTE/derived input. DuckDB still binds the real SUM
-     * overload and observes its HUGEINT result before PG types are refreshed. */
-    if (native_integer_sum_call((Node *)window) && !context->analysis.native_lexical_analysis) out->type=1;
-    if(out->type==1){out->precision=38;out->scale=0;}
     const char *name=get_func_name(window->winfnoid);
     if(name && !strcmp(name,"stddev"))name="stddev_samp";
     if(name && !strcmp(name,"variance"))name="var_samp";
@@ -1528,10 +1659,8 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
     bool ranking=!window->winagg && name && (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist"));
     bool lag_lead=!window->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead"));
     bool value_window=!window->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value") || !strcmp(name,"ntile"));
-    if(out->type==1 && !context->analysis.native_lexical_analysis && (lag_lead || value_window) && window->args){
-        int32 typmod=exprTypmod(linitial(window->args));
-        if(typmod>=VARHDRSZ){typmod-=VARHDRSZ;out->precision=(typmod>>16)&65535;out->scale=typmod&2047;}
-    }
+    /* A value window has no result typmod of its own. A derived argument
+     * can expose NUMERIC(38,0) while its actual SUM slot is HUGEINT. */
     bool pair=window->winagg && name && (pair_statistical_name(name) || !strcmp(name,"regr_count"));
     bool single=window->winagg && name && (!strcmp(name,"count") || !strcmp(name,"sum") || !strcmp(name,"min") || !strcmp(name,"max") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"stddev_pop") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"bool_and") || !strcmp(name,"bool_or"));
     if(get_func_namespace(window->winfnoid)!=PG_CATALOG_NAMESPACE || !name || window->runCondition || (!ranking && !lag_lead && !value_window && !pair && !single) || (window->aggfilter && !window->winagg))
@@ -1633,7 +1762,7 @@ static void native_bind_recursive_inputs(NativeComposeBuild *build){
 }
 static LemoPgField native_field(Oid oid,int32 typmod,uint32 position,bool hint) {
     LemoPgField field;memset(&field,0,sizeof(field));field.id=position;field.type=owned_type(oid);field.nullable=1;field.name=psprintf("__pg_col_%u",position);
-    if(oid==NUMERICOID){if(typmod<VARHDRSZ){if(!hint)native_unsupported("numeric_output_typmod","native scoped NUMERIC output requires a fixed typmod");typmod=((38<<16)|0)+VARHDRSZ;}typmod-=VARHDRSZ;field.precision=(typmod>>16)&65535;field.scale=typmod&2047;}
+    if(oid==NUMERICOID){if(typmod<VARHDRSZ){if(!hint)native_unsupported("numeric_output_typmod","native scoped NUMERIC output requires a fixed typmod");return field;}typmod-=VARHDRSZ;field.precision=(typmod>>16)&65535;field.scale=typmod&2047;}
     return field;
 }
 static LemoPgField *native_target_fields(Query *query,uint32 *count,bool hint) {
@@ -1652,7 +1781,13 @@ static void native_values_input(RangeTblEntry *r,PlanContext *context,LemoPgNati
     for(uint32 col=0;col<width;++col){Oid type=list_nth_oid(r->coltypes,col);int32 typmod=list_nth_int(r->coltypmods,col);fields[col]=native_field(type,typmod,col+1,context->analysis.native_analysis);
         if(context->analysis.native_analysis && type==NUMERICOID && typmod<VARHDRSZ){bool all_null=true;
             foreach(rowcell,r->values_lists){Node *v=list_nth((List *)lfirst(rowcell),col);if(!IsA(v,Const) || !((Const *)v)->constisnull){all_null=false;break;}}
-            if(!all_null)infer[input->infer_numeric_columns++]=col;else typed_null_columns[col]=true;
+            if (!all_null) infer[input->infer_numeric_columns++] = col;
+            else {
+                /* An all-NULL column has no numeric witness. Keep its typed
+                 * NULL contract instead of letting the binder select INTEGER. */
+                fields[col].precision = 38;
+                typed_null_columns[col] = true;
+            }
         }
     }
     input->schema=fields;input->infer_numeric_column=infer;const LemoPgExpr **values=palloc0(sizeof(*values)*width*rows);bool saved=context->native_values_cells;context->native_values_cells=true;
@@ -1948,13 +2083,6 @@ static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
     foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;
 }
-static bool native_has_binder_values(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);ListCell *cell;
-    foreach(cell,scope->query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_VALUES)return true;}
-    foreach(cell,scope->ctes)if(native_has_binder_values(lfirst(cell),seen))return true;
-    for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_has_binder_values(scope->children[i],seen))return true;
-    foreach(cell,scope->native_sublinks)if(native_has_binder_values(((NativeSubLinkScope *)lfirst(cell))->scope,seen))return true;return false;
-}
 static bool native_refresh_sublink(Node *node,void *opaque){
     QueryScope *scope=opaque;if(!node || IsA(node,Query))return false;
     if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;ListCell *cell;foreach(cell,scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);if(item->link->subselect==link->subselect){item->link=link;break;}}return native_refresh_sublink(link->testexpr,opaque);}
@@ -1969,14 +2097,44 @@ static void native_scope_parents(QueryScope *scope,NativeComposeBuild *build,Lis
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_scope_parents(scope->children[i],build,seen);
     foreach(cell,scope->native_sublinks)native_scope_parents(((NativeSubLinkScope *)lfirst(cell))->scope,build,seen);
 }
+/* Both adapters consume the same scope graph. Resolve recursive references
+ * and lexical parents after all block IDs have been assigned. */
+static uint32 native_compose_scope(QueryScope *scope, NativeComposeBuild *build) {
+    uint32 root = native_scope_value(scope, build);
+    native_bind_recursive_inputs(build);
+    List *seen = NIL;
+    if (native_needs_lexical_graph(scope, &seen)) {
+        seen = NIL;
+        native_scope_parents(scope, build, &seen);
+    }
+    return root;
+}
+
+/* The caller owns the bindings and blocks until the synchronous ABI call returns. */
+static LemoPgQuery native_query_view(PlanContext *context, const LemoPgNativeBlock *blocks,
+                                     uint32 count, uint32 root) {
+    LemoPgQuery query = {0};
+    query.sources = context->sources;
+    query.bindings = context->sources ? context->bindings : NULL;
+    query.native_blocks = count;
+    query.native_root = root;
+    query.native_block = blocks;
+    return query;
+}
+
 static void *native_composition_value(Query *query,PlanContext *context,List *seeds) {
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);
     if (context->validating && !seeds) seeds = planning_bindings(query, relations);
     get_bindings(relations,seeds,context);
-    NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
-    LemoPgError error;void *result=lemo_pg_adapt_native_query(&out,&error);if(!result)lemo_pg_abi_error(&error);return result;
+    NativeComposeBuild build = {0};
+    build.context = context;
+    uint32 root = native_compose_scope(scope, &build);
+    LemoPgQuery out = native_query_view(context, build.blocks, build.count, root);
+    LemoPgError error;
+    void *result = lemo_pg_adapt_native_query(&out, &error);
+    if (!result) lemo_pg_abi_error(&error);
+    return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response. */
 typedef struct NativeApplyContext {ParseState *pstate;QueryScope *scope;List *observations;} NativeApplyContext;
@@ -1992,71 +2150,81 @@ static Node *native_declared_boundary(ParseState *pstate,Node *value,const LemoP
     Node *mapped=coerce_to_target_type(pstate,value,exprType(value),oid,typmod,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,-1);
     if(!mapped)native_unsupported("unsupported_public_boundary","native Binder result cannot be represented by a PG declaration");assign_expr_collations(pstate,mapped);return mapped;
 }
-static bool native_sum_public_boundary(Node *value,const char *kernel,LemoPgField *field){
-    if(!kernel || strcmp(kernel,"HUGEINT") || !native_integer_sum(value,NULL))return false;
-    field->type=1;field->precision=38;field->scale=0;return true;
-}
-/* Follow only actual derived output positions and the SUM metadata relabel. */
-static bool native_derived_integer_sum(QueryScope *scope, Node *value) {
-    while (value && IsA(value, Var)) {
-        check_stack_depth();
-        Var *var = (Var *)value;
-        if (scope->query->setOperations || var->varlevelsup || var->varno == 0 ||
-            var->varno > list_length(scope->query->rtable) || var->varattno <= 0)
+/* Only check eligibility for the existing public conversion. The Binder
+ * has already determined the result type. Never search a child query for
+ * an unrelated SUM, or use a filter or CASE condition as a value source. */
+static bool native_sum_source(Node *node, void *opaque) {
+    QueryScope *scope = opaque;
+    if (!node || IsA(node, Query)) return false;
+    check_stack_depth();
+    if (IsA(node, Var)) {
+        Var *var = (Var *)node;
+        QueryScope *owner = native_var_scope(scope, var);
+        if (var->varno <= 0 || var->varno > list_length(owner->query->rtable) || var->varattno <= 0)
             return false;
-        scope = scope->children[var->varno];
-        if (!scope) return false;
-        TargetEntry *target = get_tle_by_resno(scope->query->targetList, var->varattno);
-        if (!target || target->resjunk) return false;
-        value = (Node *)target->expr;
-        if (IsA(value, RelabelType) && ((RelabelType *)value)->relabelformat == COERCE_IMPLICIT_CAST)
-            value = (Node *)((RelabelType *)value)->arg;
-        if (native_integer_sum_call(value)) return true;
+        if (rt_fetch(var->varno, owner->query->rtable)->rtekind == RTE_JOIN) {
+            Var *local = copyObject(var);
+            local->varlevelsup = 0;
+            return native_sum_source(flatten_join_alias_vars(NULL, owner->query, (Node *)local), owner);
+        }
+        QueryScope *child = owner->children[var->varno];
+        return child && bms_is_member(var->varattno, child->wide_sum_outputs);
     }
-    return false;
-}
-
-static bool native_references_derived_integer_sum(Node *value, void *opaque) {
-    if (!value || IsA(value, Query) || IsA(value, SubLink)) return false;
-    check_stack_depth();
-    if (IsA(value, Var)) return native_derived_integer_sum((QueryScope *)opaque, value);
-    return expression_tree_walker(value, native_references_derived_integer_sum, opaque);
-}
-
-static bool native_set_integer_sum_slot(QueryScope *scope, Node *node, int resno) {
-    check_stack_depth();
-    if (!node) return false;
-    if (IsA(node, SetOperationStmt)) {
-        SetOperationStmt *set=(SetOperationStmt *)node;
-        return native_set_integer_sum_slot(scope,set->larg,resno) &&
-            native_set_integer_sum_slot(scope,set->rarg,resno);
-    }
-    if (!IsA(node,RangeTblRef)) return false;
-    const int index=((RangeTblRef *)node)->rtindex;
-    if (index<=0 || index>list_length(scope->query->rtable) || !scope->children[index]) return false;
-    QueryScope *child=scope->children[index];
-    if (child->query->setOperations)
-        return native_set_integer_sum_slot(child,child->query->setOperations,resno);
-    TargetEntry *target=get_tle_by_resno(child->query->targetList,resno);
-    if (!target || target->resjunk) return false;
-    Node *value=(Node *)target->expr;
-    if (IsA(value,RelabelType) && ((RelabelType *)value)->relabelformat==COERCE_IMPLICIT_CAST)
-        value=(Node *)((RelabelType *)value)->arg;
-    return native_integer_sum_call(value);
-}
-
-static bool native_set_sum_public_boundary(QueryScope *scope, Node *set, int resno,
-        const char *kernel, LemoPgField *field) {
-    if (!kernel || strcmp(kernel,"HUGEINT") || !native_set_integer_sum_slot(scope,set,resno))
+    if (IsA(node, SubLink)) {
+        SubLink *link = (SubLink *)node;
+        if (link->subLinkType != EXPR_SUBLINK) return false;
+        ListCell *cell;
+        foreach(cell, scope->native_sublinks) {
+            NativeSubLinkScope *child = lfirst(cell);
+            if (child->link->subselect == link->subselect)
+                return bms_is_member(1, child->scope->wide_sum_outputs);
+        }
         return false;
-    field->type=1;
-    field->precision=38;
-    field->scale=0;
+    }
+    if (native_integer_sum_call(node)) return true;
+    if (IsA(node, Aggref))
+        return native_sum_source((Node *)((Aggref *)node)->args, scope);
+    if (IsA(node, WindowFunc))
+        return native_sum_source((Node *)((WindowFunc *)node)->args, scope);
+    if (IsA(node, CaseExpr)) {
+        CaseExpr *expr = (CaseExpr *)node;
+        ListCell *cell;
+        foreach(cell, expr->args)
+            if (native_sum_source((Node *)lfirst_node(CaseWhen, cell)->result, scope)) return true;
+        return native_sum_source((Node *)expr->defresult, scope);
+    }
+    return expression_tree_walker(node, native_sum_source, scope);
+}
+
+static bool native_set_sum_slot(QueryScope *scope, Node *node, int position) {
+    check_stack_depth();
+    if (IsA(node, SetOperationStmt)) {
+        SetOperationStmt *set = (SetOperationStmt *)node;
+        return native_set_sum_slot(scope, set->larg, position) &&
+            native_set_sum_slot(scope, set->rarg, position);
+    }
+    if (!IsA(node, RangeTblRef)) return false;
+    int index = ((RangeTblRef *)node)->rtindex;
+    if (index <= 0 || index > list_length(scope->query->rtable) || !scope->children[index]) return false;
+    return bms_is_member(position, scope->children[index]->wide_sum_outputs);
+}
+
+static bool native_sum_public_boundary(QueryScope *scope, Node *set, TargetEntry *target,
+                                       int position, const char *kernel, LemoPgField *field) {
+    if (!kernel || strcmp(kernel, "HUGEINT")) return false;
+    if (set) {
+        if (!native_set_sum_slot(scope, set, position)) return false;
+    } else if (!target || !native_sum_source((Node *)target->expr, scope)) return false;
+    field->type = 1;
+    field->precision = 38;
+    field->scale = 0;
+    /* An intermediate set probe must not publish a column of its owner. */
+    if (target) scope->wide_sum_outputs = bms_add_member(scope->wide_sum_outputs, target->resno);
     return true;
 }
 
 static void native_read_scope_fields(void *result, QueryScope *scope, uint32 count,
-                                     LemoPgField *fields, bool *result_casts) {
+                                     LemoPgField *fields) {
     if (lemo_pg_native_analysis_field_count(result) != count)
         native_unsupported("analysis_result_width", "native Binder result width changed");
     uint32 i = 0;
@@ -2068,16 +2236,9 @@ static void native_read_scope_fields(void *result, QueryScope *scope, uint32 cou
         int public_type = 0;
         if (!lemo_pg_native_analysis_field(result, i, &fields[i], &kernel, &public_type))
             lemo_pg_unsupported("missing native analysis result field");
-        Node *value = (Node *)target->expr;
-        if (!public_type && !native_sum_public_boundary(value, kernel, &fields[i]) &&
-                !native_set_sum_public_boundary(scope,scope->query->setOperations,i+1,kernel,&fields[i])) {
-            if (!kernel || strcmp(kernel, "HUGEINT") || !native_references_derived_integer_sum(value, scope))
-                native_unsupported("unsupported_public_type", psprintf("native result type %s needs an explicit public CAST", kernel));
-            fields[i].type = 1;
-            fields[i].precision = 38;
-            fields[i].scale = 0;
-            result_casts[i] = !scope->parent;
-        }
+        if (!public_type && !native_sum_public_boundary(scope, scope->query->setOperations,
+                                                        target, i + 1, kernel, &fields[i]))
+            native_unsupported("unsupported_public_type", psprintf("native result type %s needs an explicit public CAST", kernel));
         fields[i].name = pstrdup(fields[i].name);
         ++i;
     }
@@ -2139,50 +2300,110 @@ static bool native_values_outer_reference(Node *node,void *unused){
     if(IsA(node,Var))return ((Var *)node)->varlevelsup>0;
     return expression_tree_walker(node,native_values_outer_reference,unused);
 }
-static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,RangeTblEntry *r){
-    if(query_has_sublink((Node *)r->values_lists,NULL) || native_values_outer_reference((Node *)r->values_lists,NULL)){
-        uint32 width=list_length(r->coltypes);PlanContext context;memset(&context,0,sizeof(context));context.analysis.native_values_probe_scope=scope;context.analysis.native_values_probe=r;context.analysis.native_values_probe_ids=palloc0(sizeof(uint32)*width);
-        LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope, &context, NULL);
-        PG_TRY();{
-            for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;
-                if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native VALUES expression analysis response");
-                for(uint32 col=0;col<width;++col)if(field.id==context.analysis.native_values_probe_ids[col]){if(!public_type)native_unsupported("unsupported_values_public_type",psprintf("native VALUES column type %s needs an explicit public CAST",kernel));fields[col]=field;found[col]=true;}
-                ListCell *item;
-                foreach(item,context.analysis.observations){
-                    NativeObservation *observation=lfirst(item);
-                    if(observation->id==field.id){
-                        observation->field=field;
-                        observation->public_type=public_type!=0;
-                    }
+/* Independent rows need only their own ExpressionList and column projections.
+ * Use the same cell observations as a VALUES input in a lexical query. */
+static void *native_describe_values(RangeTblEntry *r, PlanContext *context) {
+    LemoPgNativeInput input = {0};
+    input.alias = "s1";
+    native_values_input(r, context, &input);
+    LemoPgExpr *columns = palloc0(sizeof(*columns) * input.fields);
+    LemoPgOutput *targets = palloc0(sizeof(*targets) * input.fields);
+    for (uint32 i = 0; i < input.fields; ++i) {
+        columns[i].kind = LEMO_PG_COLUMN;
+        columns[i].relation = 1;
+        columns[i].slot = i + 1;
+        columns[i].type = input.schema[i].type;
+        columns[i].precision = input.schema[i].precision;
+        columns[i].scale = input.schema[i].scale;
+        targets[i].name = input.schema[i].name;
+        targets[i].expression = &columns[i];
+    }
+    LemoPgNativeJoin leaf = {0};
+    leaf.source = 1;
+    LemoPgNativeBlock block = {0};
+    block.inputs = 1;
+    block.input = &input;
+    block.joins = block.join_root = 1;
+    block.join = &leaf;
+    block.outputs = input.fields;
+    block.schema = input.schema;
+    block.target = targets;
+    LemoPgQuery query = native_query_view(context, &block, 1, 1);
+    return lemo_pg_describe_native(&query);
+}
+
+static void native_prepare_values_rte(ParseState *pstate, QueryScope *scope, RangeTblEntry *r) {
+    const uint32 width = list_length(r->coltypes);
+    const bool lexical = query_has_sublink((Node *)r->values_lists, NULL) ||
+        native_values_outer_reference((Node *)r->values_lists, NULL);
+    PlanContext context = {0};
+    context.analysis.native_values_probe = r;
+    LemoPgField *fields = palloc0(sizeof(*fields) * width);
+    void *volatile result;
+    if (lexical) {
+        context.analysis.native_values_probe_scope = scope;
+        context.analysis.native_values_probe_ids = palloc0(sizeof(uint32) * width);
+        result = native_describe_scope(scope, &context, NULL);
+    } else {
+        context.validating = true;
+        context.analysis.native_analysis = true;
+        context.block.scope = scope;
+        result = native_describe_values(r, &context);
+    }
+    PG_TRY(); {
+        if (!lexical) native_read_fields(result, width, fields);
+        for (uint32 i = 0; i < lemo_pg_native_analysis_expression_count(result); ++i) {
+            LemoPgField field;
+            const char *kernel = NULL;
+            int public_type = 0;
+            if (!lemo_pg_native_analysis_expression(result, i, &field, &kernel, &public_type))
+                lemo_pg_unsupported("native VALUES expression analysis response");
+            if (lexical) {
+                for (uint32 col = 0; col < width; ++col) {
+                    if (field.id != context.analysis.native_values_probe_ids[col]) continue;
+                    if (!public_type)
+                        native_unsupported("unsupported_values_public_type",
+                            psprintf("native VALUES column type %s needs an explicit public CAST", kernel));
+                    fields[col] = field;
                 }
             }
-            for(uint32 i=0;i<width;++i)if(!found[i])lemo_pg_unsupported("native VALUES column analysis response missing");
-        }PG_FINALLY();{lemo_pg_native_analysis_result_free(result);}PG_END_TRY();
-        r->coltypes=NIL;r->coltypmods=NIL;r->colcollations=NIL;
-        for(uint32 i=0;i<width;++i){r->coltypes=lappend_oid(r->coltypes,lemo_pg_output_type(fields[i].type));r->coltypmods=lappend_int(r->coltypmods,native_declared_typmod(&fields[i]));r->colcollations=lappend_oid(r->colcollations,fields[i].type==3?C_COLLATION_OID:InvalidOid);}
-        NativeApplyContext apply={pstate,scope,context.analysis.observations};
-        ListCell *rowcell;
-        foreach(rowcell,r->values_lists){
-            List *row=lfirst(rowcell);
-            for(uint32 i=0;i<width;++i){
-                Node *value=native_apply_expression(list_nth(row,i),&apply);
-                list_nth_cell(row,i)->ptr_value=native_declared_boundary(pstate,value,&fields[i]);
+            ListCell *item;
+            foreach(item, context.analysis.observations) {
+                NativeObservation *observation = lfirst(item);
+                if (observation->id != field.id) continue;
+                observation->field = field;
+                observation->public_type = public_type != 0;
+                observation->kernel_type = pstrdup(kernel);
             }
         }
-        return;
+        if (lexical) {
+            for (uint32 i = 0; i < width; ++i)
+                if (!fields[i].id) lemo_pg_unsupported("native VALUES column analysis response missing");
+        }
+    } PG_FINALLY(); {
+        lemo_pg_native_analysis_result_free(result);
+    } PG_END_TRY();
+
+    r->coltypes = NIL;
+    r->coltypmods = NIL;
+    r->colcollations = NIL;
+    for (uint32 i = 0; i < width; ++i) {
+        r->coltypes = lappend_oid(r->coltypes, lemo_pg_output_type(fields[i].type));
+        r->coltypmods = lappend_int(r->coltypmods, native_declared_typmod(&fields[i]));
+        r->colcollations = lappend_oid(r->colcollations, fields[i].type == 3 ? C_COLLATION_OID : InvalidOid);
     }
-    PlanContext context;memset(&context,0,sizeof(context));context.validating=true;context.analysis.native_analysis=true;context.block.scope=scope;
-    LemoPgNativeInput input;memset(&input,0,sizeof(input));input.alias="s1";native_values_input(r,&context,&input);
-    LemoPgExpr *columns=palloc0(sizeof(*columns)*input.fields);LemoPgOutput *targets=palloc0(sizeof(*targets)*input.fields);
-    for(uint32 i=0;i<input.fields;++i){columns[i].kind=LEMO_PG_COLUMN;columns[i].relation=1;columns[i].slot=i+1;columns[i].type=input.schema[i].type;columns[i].precision=input.schema[i].precision;columns[i].scale=input.schema[i].scale;targets[i].name=input.schema[i].name;targets[i].expression=&columns[i];}
-    LemoPgNativeJoin leaf;memset(&leaf,0,sizeof(leaf));leaf.source=1;
-    LemoPgNativeBlock block;memset(&block,0,sizeof(block));block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=input.fields;block.schema=input.schema;block.target=targets;
-    LemoPgQuery query;memset(&query,0,sizeof(query));query.native_blocks=query.native_root=1;query.native_block=&block;query.native_binder_values=1;
-    LemoPgField *fields=palloc0(sizeof(*fields)*input.fields);void *volatile result=lemo_pg_describe_native(&query);
-    PG_TRY();{native_read_fields(result,input.fields,fields);}PG_FINALLY();{lemo_pg_native_analysis_result_free(result);}PG_END_TRY();
-    r->coltypes=NIL;r->coltypmods=NIL;r->colcollations=NIL;
-    for(uint32 i=0;i<input.fields;++i){Oid oid=lemo_pg_output_type(fields[i].type);r->coltypes=lappend_oid(r->coltypes,oid);r->coltypmods=lappend_int(r->coltypmods,native_declared_typmod(&fields[i]));r->colcollations=lappend_oid(r->colcollations,fields[i].type==3?C_COLLATION_OID:InvalidOid);}
-    ListCell *rowcell;foreach(rowcell,r->values_lists){List *row=lfirst(rowcell);for(uint32 i=0;i<input.fields;++i)list_nth_cell(row,i)->ptr_value=native_declared_boundary(pstate,list_nth(row,i),&fields[i]);}
+    /* Bind each computation before imposing the common column type. A column
+     * cast cannot recover a quotient already truncated by integer division. */
+    NativeApplyContext apply = {pstate, scope, context.analysis.observations};
+    ListCell *rowcell;
+    foreach(rowcell, r->values_lists) {
+        List *row = lfirst(rowcell);
+        for (uint32 i = 0; i < width; ++i) {
+            Node *value = list_nth(row, i);
+            if (apply.observations) value = native_apply_expression(value, &apply);
+            list_nth_cell(row, i)->ptr_value = native_declared_boundary(pstate, value, &fields[i]);
+        }
+    }
 }
 static void native_reset_scope_ids(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);scope->native_id=0;scope->native_loop_id=0;ListCell *cell;foreach(cell,scope->native_sublinks)native_reset_scope_ids(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)native_reset_scope_ids(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_reset_scope_ids(scope->children[i],seen);
@@ -2337,49 +2558,86 @@ static void *native_describe_scope(QueryScope *scope, PlanContext *context, Lemo
         native_project_description(scope, relations, context);
     }
     context->validating=true;context->analysis.native_analysis=true;context->analysis.observation_scope=observe?observed_scope:NULL;
-    seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root = native_scope_value(scope, &build);
-    native_bind_recursive_inputs(&build);
     seen = NIL;
-    if (native_needs_lexical_graph(scope, &seen)) {
-        seen = NIL;
-        native_scope_parents(scope, &build, &seen);
-    }
+    native_reset_scope_ids(scope, &seen);
+    NativeComposeBuild build = {0};
+    build.context = context;
+    uint32 root = native_compose_scope(scope, &build);
     if (cte_body) root = native_cte_description_root(&build, root);
-    LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    LemoPgQuery query = native_query_view(context, build.blocks, build.count, root);
     if (observe && observed_scope == lexical_root)
         remember_analysis_bindings(lexical_root->query, relations, context);
     void *result=lemo_pg_describe_native(&query);
     lemo_pg_startup_phase("frontend.describe_scope",startup_begin,query.sources,query.native_blocks);return result;
 }
-static Node *native_apply_expression(Node *node,void *opaque){
-    NativeApplyContext *context=opaque;if(!node || IsA(node,Query))return node;
-    Node *value=expression_tree_mutator(node,native_apply_expression,opaque);NativeObservation *observed=NULL;ListCell *cell;
-    foreach(cell,context->observations){NativeObservation *entry=lfirst(cell);if(entry->node==node){observed=entry;break;}}
-    if(!observed || !observed->public_type)return value; // Opaque intermediates stay inside the native kernel.
+static NativeObservation *native_observation(List *observations, Node *node) {
+    ListCell *cell;
+    foreach(cell, observations) {
+        NativeObservation *entry = lfirst(cell);
+        if (entry->node == node) return entry;
+    }
+    return NULL;
+}
+
+static Node *native_apply_expression(Node *node, void *opaque) {
+    NativeApplyContext *context = opaque;
+    if (!node || IsA(node, Query)) return node;
+    Node *value = expression_tree_mutator(node, native_apply_expression, opaque);
+    NativeObservation *observed = native_observation(context->observations, node);
+    ListCell *cell;
+    if (!observed) return value;
+    /* PG has no HUGEINT OID. Preserve its observed computation as the
+     * unqualified numeric family, without casting operands or assigning
+     * the public precision. Export eligibility is checked per output. */
+    const bool wide = !observed->public_type && observed->kernel_type &&
+        !strcmp(observed->kernel_type, "HUGEINT");
+    if (!wide && !observed->public_type) return value;
+    const Oid result_oid = wide ? NUMERICOID : lemo_pg_output_type(observed->field.type);
     /* These nodes retain their original PG identity for syntax, ACL and
      * dependencies. Only the native Binder owns the post-adaptation signature;
      * externalExecution prevents evaluating this metadata tree in PG. */
     if(IsA(value,OpExpr) || IsA(value,DistinctExpr) || IsA(value,NullIfExpr)){
-        ((OpExpr *)value)->opresulttype=lemo_pg_output_type(observed->field.type);
+        ((OpExpr *)value)->opresulttype=result_oid;
     }else if(IsA(value,FuncExpr)){
         FuncExpr *function=(FuncExpr *)value;
         /* Explicit/implicit CAST forms keep their declared destination. */
         const bool extract_syntax=function->funcformat==COERCE_SQL_SYNTAX &&
             get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(function->funcid),"extract");
         if(function->funcformat==COERCE_EXPLICIT_CALL || extract_syntax)
-            function->funcresulttype=lemo_pg_output_type(observed->field.type);
+            function->funcresulttype=result_oid;
     }else if(IsA(value,Aggref)){
-        ((Aggref *)value)->aggtype=lemo_pg_output_type(observed->field.type);
+        ((Aggref *)value)->aggtype=result_oid;
     }else if(IsA(value,WindowFunc)){
-        ((WindowFunc *)value)->wintype=lemo_pg_output_type(observed->field.type);
-    }else if(IsA(value,CaseExpr)){
-        CaseExpr *expression=(CaseExpr *)value;expression->casetype=lemo_pg_output_type(observed->field.type);foreach(cell,expression->args){CaseWhen *arm=lfirst(cell);arm->result=(Expr *)native_declared_boundary(context->pstate,(Node *)arm->result,&observed->field);}expression->defresult=(Expr *)native_declared_boundary(context->pstate,(Node *)expression->defresult,&observed->field);
-    }else if(IsA(value,CoalesceExpr)){
-        CoalesceExpr *expression=(CoalesceExpr *)value;expression->coalescetype=lemo_pg_output_type(observed->field.type);foreach(cell,expression->args)lfirst(cell)=native_declared_boundary(context->pstate,lfirst(cell),&observed->field);
-    }else if(IsA(value,MinMaxExpr)){
-        MinMaxExpr *expression=(MinMaxExpr *)value;expression->minmaxtype=lemo_pg_output_type(observed->field.type);foreach(cell,expression->args)lfirst(cell)=native_declared_boundary(context->pstate,lfirst(cell),&observed->field);
+        ((WindowFunc *)value)->wintype=result_oid;
+    } else if (IsA(value, CaseExpr)) {
+        ((CaseExpr *)value)->casetype = result_oid;
+    } else if (IsA(value, CoalesceExpr)) {
+        ((CoalesceExpr *)value)->coalescetype = result_oid;
+    } else if (IsA(value, MinMaxExpr)) {
+        ((MinMaxExpr *)value)->minmaxtype = result_oid;
     }
+    if (wide) return value;
+    if (IsA(value, CaseExpr)) {
+        CaseExpr *expression = (CaseExpr *)value;
+        foreach(cell, expression->args) {
+            CaseWhen *arm = lfirst(cell);
+            arm->result = (Expr *)native_declared_boundary(context->pstate, (Node *)arm->result, &observed->field);
+        }
+        expression->defresult = (Expr *)native_declared_boundary(context->pstate,
+            (Node *)expression->defresult, &observed->field);
+    } else if (IsA(value, CoalesceExpr) || IsA(value, MinMaxExpr)) {
+        List *args = IsA(value, CoalesceExpr) ? ((CoalesceExpr *)value)->args : ((MinMaxExpr *)value)->args;
+        foreach(cell, args)
+            lfirst(cell) = native_declared_boundary(context->pstate, lfirst(cell), &observed->field);
+    }
+    /* PG has no typmod field on ordinary operators and functions. The
+     * backend has already bound this exact result, so record its metadata
+     * without manufacturing a numeric rounding operation. User coercions
+     * and conversions to a different declared type keep their own nodes. */
+    if(observed->field.type==1 && exprType(value)==NUMERICOID && exprTypmod(value)<VARHDRSZ &&
+       (IsA(value,OpExpr) || (IsA(value,FuncExpr) && ((FuncExpr *)value)->funcformat==COERCE_EXPLICIT_CALL)))
+        return (Node *)makeRelabelType((Expr *)value,NUMERICOID,native_declared_typmod(&observed->field),
+                                       InvalidOid,COERCE_IMPLICIT_CAST);
     value=native_declared_boundary(context->pstate,value,&observed->field);
     if(observed->field.type==14){
         /* TINYINT has a SMALLINT PG declaration. Changing funcresulttype
@@ -2447,7 +2705,7 @@ static void native_prepare_set_types(ParseState *pstate,QueryScope *owner,Node *
         for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;
             if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native set probe analysis response");
             for(uint32 col=0;col<width;++col)if(field.id==context.analysis.native_set_probe_ids[col]){
-                if(!public_type && !native_set_sum_public_boundary(owner,node,col+1,kernel,&field))
+                if(!public_type && !native_sum_public_boundary(owner,node,NULL,col+1,kernel,&field))
                     native_unsupported("unsupported_set_public_type","native set result needs an explicit public CAST");
                 fields[col]=field;found[col]=true;
             }
@@ -2473,21 +2731,38 @@ static bool native_unbounded_numeric_parameter(Node *node,void *unused){
 /* Analyze using the shared query exporter. Copy borrowed result metadata before
  * releasing the analysis handle; this step does not rewrite PG declarations. */
 static void native_analyze_scope(QueryScope *scope,PlanContext *context,
-                                 uint32 outputs,LemoPgField *fields,bool *result_casts,bool sublinks,
+                                 uint32 outputs,LemoPgField *fields,bool sublinks,
                                  QueryScope *lexical_root){
     Query *query=scope->query;ListCell *cell;
     void *volatile result = native_describe_scope(scope, context, fields);
     if (!result) return; /* Direct reference to an already observed CTE column. */
     PG_TRY();{
-        if(!sublinks || scope==lexical_root)native_read_scope_fields(result,scope,outputs,fields,result_casts);
+        if(!sublinks || scope==lexical_root)native_read_scope_fields(result,scope,outputs,fields);
         for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native expression analysis response");ListCell *item;foreach(item,context->analysis.observations){NativeObservation *observation=lfirst(item);if(observation->id==field.id){observation->field=field;observation->public_type=public_type!=0;observation->kernel_type=pstrdup(kernel);}}}
     }PG_FINALLY();{lemo_pg_native_analysis_result_free(result);}PG_END_TRY();
-    if(sublinks && scope!=lexical_root){uint32 position=0;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;NativeObservation *found=NULL;ListCell *item;foreach(item,context->analysis.observations){NativeObservation *candidate=lfirst(item);if(candidate->node==(Node *)target->expr){found=candidate;break;}}if(!found)native_unsupported("missing_subquery_observation",psprintf("native scoped output %u has no Binder observation",position+1));if(!found->public_type && !native_sum_public_boundary((Node *)target->expr,found->kernel_type,&found->field))native_unsupported("unsupported_subquery_public_type",psprintf("native scoped output %u type %s needs an explicit public CAST",position+1,found->kernel_type?found->kernel_type:"unknown"));fields[position++]=found->field;}}
+    if (sublinks && scope != lexical_root) {
+        uint32 position = 0;
+        foreach(cell, query->targetList) {
+            TargetEntry *target = lfirst(cell);
+            if (target->resjunk) continue;
+            NativeObservation *found = native_observation(context->analysis.observations, (Node *)target->expr);
+            if (!found)
+                native_unsupported("missing_subquery_observation",
+                    psprintf("native scoped output %u has no Binder observation", position + 1));
+            fields[position] = found->field;
+            if (!found->public_type && !native_sum_public_boundary(scope, query->setOperations, target,
+                    position + 1, found->kernel_type, &fields[position]))
+                native_unsupported("unsupported_subquery_public_type",
+                    psprintf("native scoped output %u type %s needs an explicit public CAST", position + 1,
+                        found->kernel_type ? found->kernel_type : "unknown"));
+            ++position;
+        }
+    }
 }
 
 /* Apply backend types to PG metadata after source and child declarations are ready. */
 static void native_apply_scope_types(ParseState *pstate,QueryScope *scope,
-                                     List *observations,LemoPgField *fields,const bool *result_casts,bool sublinks){
+                                     List *observations,LemoPgField *fields){
     Query *query=scope->query;ListCell *cell;Query *updated;
     uint32 public_index=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
         if(fields[public_index++].type==1 && native_unbounded_numeric_parameter((Node *)entry->expr,NULL))
@@ -2497,30 +2772,15 @@ static void native_apply_scope_types(ParseState *pstate,QueryScope *scope,
     foreach(cell,query->targetList){
         TargetEntry *entry=lfirst(cell);
         if(entry->resjunk)continue;
-        const bool result_cast = result_casts[position];
+        const bool wide = bms_is_member(entry->resno, scope->wide_sum_outputs);
         LemoPgField *field=&fields[position++];
         Node *value=(Node *)entry->expr;
-        if (result_cast || (!scope->parent && field->type == 18)) {
+        if ((!scope->parent && field->type == 18) || (wide && !query->setOperations)) {
             entry->expr = (Expr *)makeRelabelType(entry->expr, NUMERICOID, lemo_pg_output_typmod(field),
                                                 InvalidOid, COERCE_SQL_SYNTAX);
-            continue;
+        } else {
+            entry->expr = (Expr *)native_declared_boundary(pstate, value, field);
         }
-        if (!sublinks && !query->hasTargetSRFs && !query->sortClause && !query->distinctClause &&
-            field->type == 1 && field->precision == 38 && field->scale == 0 &&
-            native_integer_sum_call(value)) {
-            // Record the native public result in the PG metadata tree. The
-            // aggregate/window descriptor still identifies the original call.
-            if (IsA(value,Aggref)) ((Aggref *)value)->aggtype = NUMERICOID;
-            else ((WindowFunc *)value)->wintype = NUMERICOID;
-            RelabelType *metadata=makeNode(RelabelType);
-            metadata->arg=entry->expr;
-            metadata->resulttype=NUMERICOID;
-            metadata->resulttypmod=lemo_pg_output_typmod(field);
-            metadata->resultcollid=InvalidOid;
-            metadata->relabelformat=COERCE_IMPLICIT_CAST;
-            metadata->location=-1;
-            entry->expr=(Expr *)metadata;
-        }else entry->expr=(Expr *)native_declared_boundary(pstate,value,field);
     }
     List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));foreach(cell,clauses){SortGroupClause *key=lfirst(cell);TargetEntry *target=get_sortgroupclause_tle(key,query->targetList);bool descending=OidIsValid(key->sortop) && !strcmp(get_opname(key->sortop),">");Oid lt,eq,gt;get_sort_group_operators(exprType((Node *)target->expr),true,true,true,&lt,&eq,&gt,&key->hashable);key->eqop=eq;if(OidIsValid(key->sortop))key->sortop=descending?gt:lt;}
 }
@@ -2540,8 +2800,7 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
     uint32 outputs=0;
     foreach(cell,query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++outputs;
     LemoPgField *fields=palloc0(sizeof(*fields)*outputs);
-    bool *result_casts = palloc0(sizeof(*result_casts) * outputs);
-    native_analyze_scope(scope,&context,outputs,fields,result_casts,sublinks,lexical_root);
+    native_analyze_scope(scope,&context,outputs,fields,sublinks,lexical_root);
     if(scope->native_recursive) {
         // Full-graph RecursiveCTENode analysis owns the anchor type. A partial
         // ordinary set probe would infer a two-sided common type or remove the
@@ -2555,11 +2814,11 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
             if(IsA(entry->expr,Var)){Var *var=(Var *)entry->expr;var->vartype=list_nth_oid(set->colTypes,col);var->vartypmod=list_nth_int(set->colTypmods,col);var->varcollid=list_nth_oid(set->colCollations,col);}++col;
         }
     }
-    native_apply_scope_types(pstate,scope,context.analysis.observations,fields,result_casts,sublinks);
+    native_apply_scope_types(pstate,scope,context.analysis.observations,fields);
     /* Preserve only exact fixed-width public Binder declarations in the
      * current analysis graph. Do not retain borrowed names or result handles. */
     if (scope->cte_name && !scope->native_materialized && !scope->native_recursive &&
-        outputs == 1 && !result_casts[0] && (fields[0].type == 0 || fields[0].type == 5 ||
+        outputs == 1 && (fields[0].type == 0 || fields[0].type == 5 ||
         fields[0].type == 6 || fields[0].type == 7 || fields[0].type == 8)) {
         fields[0].name = NULL;
         scope->bound_cte_column = fields;

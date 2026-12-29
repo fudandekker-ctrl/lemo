@@ -50,6 +50,8 @@ public:
     virtual std::optional<std::vector<std::string>> vector_types() const { return {}; }
     PlanningBorrow<const catalyst::LogicalPlan> logical_link() const;
     void set_logical_link(PlanningBorrow<const catalyst::LogicalPlan>) const;
+    // Reuse is positional. The consumer may expose different names and ExprIds.
+    bool can_supply_output(const Attributes &required) const;
     virtual catalyst::PartitioningPtr output_partitioning() const;
     virtual std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const;
     virtual std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const;

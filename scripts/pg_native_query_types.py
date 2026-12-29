@@ -1212,6 +1212,13 @@ def run_types(*, client, db, file, literal, query, subcase=None):
                    "1969-12-31 23:59:59.999999+00", 1184),
               )
               for key, expected in ((1, value), (0, None))),
+            # At x=1 both natural and decimal logs return zero. Use a column
+            # and non-unit arguments to distinguish the canonical providers.
+            *((f"SELECT {qualifier}{log_name}({qualifier}{power_name}(10::DOUBLE PRECISION, "
+               f"({exponent})::DOUBLE PRECISION)) FROM business.items WHERE id=1", expected, 701)
+              for qualifier in ("", "pg_catalog.")
+              for log_name, power_name in (("LOG", "POWER"), ("LOG10", "POW"))
+              for exponent, expected in (("id+1", "2"), ("NULLIF(id,id)", None))),
             *((f"SELECT {qualifier}LOG(({base})::NUMERIC, ({value})::NUMERIC) "
                "FROM business.items WHERE id=1", expected, 701)
               for qualifier in ("", "pg_catalog.")
@@ -1367,6 +1374,7 @@ def run_types(*, client, db, file, literal, query, subcase=None):
                   ("CONCAT_WS(label)", 1, ""),
                   ("CONCAT_WS(label)", 0, None),
                   ("CONCAT(label, label)", 0, ""),
+                  ("CONCAT(UPPER(CHR((id+96)::INTEGER)), NULL::TEXT, label)", 1, "A你好"),
               )),
             *(((
                 f"SELECT {qualifier}REPEAT('你😀'::TEXT, "
@@ -1444,6 +1452,12 @@ def run_types(*, client, db, file, literal, query, subcase=None):
                   ("SUBSTRING(label,1,0)", 1, ""),
                   ("label", 0, None),
               )),
+            ("SELECT UPPER(CHR((id+96)::INTEGER)) || NULL::TEXT || label FROM business.items WHERE id=1", None, 25),
+            ("SELECT ASCII(LOWER(CHR((id+64)::INTEGER))) FROM business.items WHERE id=1", "97", 23),
+            *((f"SELECT {function}(CONCAT(NULL::TEXT, label, 'A')) FROM business.items WHERE id=1", expected, 23)
+              for function, expected in (("LENGTH", "3"), ("CHAR_LENGTH", "3"), ("OCTET_LENGTH", "7"), ("BIT_LENGTH", "56"))),
+            *((f"SELECT CAST({expression} AS INTEGER) FROM business.items WHERE id=1", "2026", 23)
+              for expression in ("EXTRACT(YEAR FROM day)", "pg_catalog.extract('year', day)")),
             *((f"SELECT {function}(label) FROM business.items WHERE id={key}", expected, 23)
               for function, length in (
                   ("LENGTH", "2"), ("CHAR_LENGTH", "2"), ("OCTET_LENGTH", "6"), ("BIT_LENGTH", "48"),

@@ -56,7 +56,7 @@ bool RemoveRedundantProjects::is_redundant(const ProjectExec &project, const Spa
         // Spark compares numeric ids. Cross-instance C++ plans additionally
         // require their full ExprId identity; a collision keeps the Project.
         if (output[i]->expr_id() != child_output[i]->expr_id() ||
-            (!output[i]->nullable() && child_output[i]->nullable())) return false;
+            !child_output[i]->can_supply_type(*output[i])) return false;
     }
     return true;
 }

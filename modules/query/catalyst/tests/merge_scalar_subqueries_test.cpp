@@ -90,6 +90,60 @@ TEST(MergeScalarSubqueries, NativeStructPreservesFieldsAndScalarExpressionIdenti
     });
 }
 
+TEST(MergeScalarSubqueries, PackNullExtendedFieldsFromMergedOuterJoin) {
+    with_fixture([](PlanningOwnerAccess &access, Fixture &f, auto) {
+        auto x = make<AttributeReference>("x", duckdb::LogicalType::INTEGER, false);
+        auto y = make<AttributeReference>("y", duckdb::LogicalType::DECIMAL(12, 3), false);
+        auto right = make<LocalRelation>(LogicalPlan::Attributes{x, y});
+        auto left = make<LocalRelation>(LogicalPlan::Attributes{f.a});
+        const auto scalar = [&](AttributePtr column) {
+            auto branch = make<Project>(Project::ProjectList{column}, right);
+            auto join = make<Join>(left, branch, make<LeftOuter>());
+            return make<ScalarSubquery>(make<Project>(Project::ProjectList{join->output().at(1)}, join));
+        };
+        auto host = make<Project>(Project::ProjectList{make<Alias>(scalar(x), "first"),
+            make<Alias>(scalar(y), "second")}, make<OneRowRelation>());
+        auto result = access.cast<const WithCTE>(make<MergeScalarSubqueries>(f.binder)->apply(host));
+        ASSERT_TRUE(result);
+        ASSERT_EQ(result->cte_defs().size(), 1u);
+        auto packed = access.cast<const Project>(result->cte_defs()[0]->child());
+        ASSERT_TRUE(packed);
+        auto alias = access.cast<const Alias>(packed->project_list()[0]);
+        ASSERT_TRUE(alias);
+        auto structure = access.cast<const CreateNamedStruct>(alias->child());
+        ASSERT_TRUE(structure);
+        ASSERT_EQ(structure->children().size(), 4u);
+        EXPECT_TRUE(structure->children()[1]->nullable());
+        EXPECT_TRUE(structure->children()[3]->nullable());
+        EXPECT_TRUE(structure->children()[1]->same_annotated_type(*x));
+        EXPECT_TRUE(structure->children()[3]->same_annotated_type(*y));
+        EXPECT_TRUE(structure->binding_matches_input());
+    });
+}
+
+TEST(MergeScalarSubqueries, KeepDifferentNullabilityOnTheSameInputSlotSeparate) {
+    with_fixture([](PlanningOwnerAccess &access, Fixture &f, auto) {
+        auto key = make<AttributeReference>("id", duckdb::LogicalType::INTEGER, false);
+        auto input = make<LocalRelation>(LogicalPlan::Attributes{key});
+        const auto scalar = [&](bool nullable) {
+            return make<ScalarSubquery>(make<Project>(Project::ProjectList{key->with_nullability(nullable)}, input));
+        };
+        for (bool first_nullable : {false, true}) {
+            auto host = make<Project>(Project::ProjectList{make<Alias>(scalar(first_nullable), "first"),
+                make<Alias>(scalar(!first_nullable), "second")}, make<OneRowRelation>());
+            auto result = access.cast<const Project>(make<MergeScalarSubqueries>(f.binder)->apply(host));
+            ASSERT_TRUE(result);
+            for (size_t i = 0; i < 2; ++i) {
+                auto alias = access.cast<const Alias>(result->project_list()[i]);
+                ASSERT_TRUE(alias);
+                auto query = access.cast<const ScalarSubquery>(alias->child());
+                ASSERT_TRUE(query);
+                EXPECT_EQ(query->plan()->output()[0]->nullable(), i == 0 ? first_nullable : !first_nullable);
+            }
+        }
+    });
+}
+
 TEST(MergeScalarSubqueries, OptionalBindingAndConfigurationPreserveInput) {
     with_fixture([](PlanningOwnerAccess &, Fixture &f, auto conf) {
         EXPECT_EQ(make<MergeScalarSubqueries>()->apply(f.input), f.input);

@@ -34,6 +34,13 @@ std::string mode_name(AggregateMode mode) {
     throw std::invalid_argument("invalid AggregateMode");
 }
 }
+PlanningBorrow<const Literal> AggregateFunction::checked_default_result() const {
+    if (!resolved()) throw std::invalid_argument("empty-input aggregate requires current native binding");
+    const auto value = default_result();
+    if (value && !value->can_supply_type(*this))
+        throw std::logic_error("aggregate default does not match the bound result type");
+    return value;
+}
 PlanningBorrow<const AggregateExpression> AggregateFunction::to_aggregate_expression(bool distinct,std::optional<Ptr> filter) const {
     auto access = execution::CurrentAccess::get();
     return NodeFactory<AggregateExpression>::make(access, access.cast<const AggregateFunction>(self()), AggregateMode::Complete, distinct, std::move(filter));

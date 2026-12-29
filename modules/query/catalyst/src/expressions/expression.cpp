@@ -43,6 +43,13 @@ bool Expression::deterministic() const {
     std::call_once(deterministic_once_, [&] { deterministic_ = std::all_of(children().begin(), children().end(), [](const auto &c) { return c->deterministic(); }); });
     return deterministic_;
 }
+bool Expression::same_annotated_type(const Expression &other) const {
+    return data_type().EqualsIncludingCollation(other.data_type()) &&
+        same_type_annotations(type_annotations(), other.type_annotations());
+}
+bool Expression::can_supply_type(const Expression &required) const {
+    return (required.nullable() || !nullable()) && same_annotated_type(required);
+}
 bool Expression::throwable() const {
     std::call_once(throwable_once_, [&] { throwable_ = std::any_of(children().begin(), children().end(), [](const auto &c) { return c->throwable(); }); });
     return throwable_;

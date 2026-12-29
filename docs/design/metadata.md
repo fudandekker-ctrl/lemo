@@ -32,7 +32,7 @@
 
 ### 初始化迁移与现有执行边界
 
-内表种子初始化使用标准 CREATE TABLE 与全列、精确类型的 INSERT SELECT。单个 SELECT 输入可以没有业务表来源，仍交给同一原生规划链；DuckDB／RDD 的 OneRow、Values 及既有 Worker Writer 承担计算与写出。VALUES、DEFAULT、RETURNING、ON CONFLICT 及隐式目标列转换不随初始化开放。权限、自动提交、目标约束、操作身份和原事务确认合同保持。
+内表种子初始化使用标准 CREATE TABLE 与全列、精确类型的 INSERT SELECT。单个 SELECT 输入可以没有业务表来源，仍交给同一原生规划链；DuckDB／RDD 的 OneRow、Values 及既有 Worker Writer 承担计算与写出。PG 对同类型列的定标遵循[NUMERIC 目标精度转换](../reference/frontend.md#insert-target-projection-followup)。VALUES、DEFAULT、RETURNING、ON CONFLICT 及其他隐式目标列转换仍不支持。权限、自动提交、目标约束、操作身份和原事务确认合同保持。
 
 已有批量 Parquet 数据通过[标准文件导入作业](../guides/tables/internal.md#批量-parquet-初始化)初始化，不展开为巨大的字面量查询。导入清单是单次写作业的输入描述，不是另一个表目录；计算仍归 Worker DuckDB，提交及回收归原 metastore 事务。该适配复用固定 Spark 4.0.1 的 DataFrameReader 显式 Schema/多路径来源及 FileFormatWriter 的子计划→分区 Task→完整输出后提交语义；实读 `DataFrameReaderWriterSuite` 的显式 Schema/路径配置及 `FileFormatWriterSuite` 的空文件、查询 Schema 和 namespace insert 测试。未迁移 Hadoop committer，未运行上游测试；精确 Attempt 和 Unknown 恢复保持本项目既有合同。
 

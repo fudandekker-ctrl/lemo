@@ -36,9 +36,16 @@ LogicalPlan::Ptr PropagateEmptyRelationBase::empty(const Ptr &plan) const {
 }
 Project::ProjectList PropagateEmptyRelationBase::null_value_project_list(const Ptr &plan) const {
     Project::ProjectList expressions;
+    auto access = CurrentAccess::get();
     for (const auto &attribute : plan->output()) {
-        auto value = cast([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::SQLNULL)); }(), attribute->data_type());
-        expressions.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, std::move(value), attribute->name(), attribute->expr_id()); }());
+        auto value = cast(NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::SQLNULL)),
+            attribute->data_type());
+        // The native NULL cast carries no nested field metadata. Restore the
+        // original field description while the outer join widens nullability.
+        if (!same_type_annotations(value->type_annotations(), attribute->type_annotations()))
+            value = value->with_target_annotations(attribute->type_annotations());
+        expressions.push_back(NodeFactory<Alias>::make(access, std::move(value), attribute->name(),
+            attribute->expr_id(), attribute->qualifier(), std::optional<Metadata>(attribute->metadata())));
     }
     return expressions;
 }
@@ -55,9 +62,15 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
         Ptr next = remaining.size() == 1 ? remaining.front() :
             [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, std::move(remaining), false, false, u->options()); }();
         const auto before = u->output(), after = next->output();
-        const auto width = std::min(before.size(), after.size());
+        // An empty branch can still contribute nested annotations to the
+        // merged Union schema. Aliasing alone cannot restore a different type.
+        const auto width = before.size();
+        if (width != after.size()) return {};
         bool same_ids = true;
-        for (size_t i = 0; i < width; ++i) if (before[i]->expr_id() != after[i]->expr_id()) { same_ids = false; break; }
+        for (size_t i = 0; i < width; ++i) {
+            if (!after[i]->can_supply_type(*before[i])) return {};
+            if (before[i]->expr_id() != after[i]->expr_id()) same_ids = false;
+        }
         if (same_ids) return next;
         Project::ProjectList aliases;
         for (size_t i = 0; i < width; ++i) {

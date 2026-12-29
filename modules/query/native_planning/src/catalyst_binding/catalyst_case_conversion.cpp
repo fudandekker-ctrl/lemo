@@ -1,6 +1,7 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "mapped_scalar.hpp"
+#include "../shared/scalar_calls.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
@@ -15,17 +16,14 @@ namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 using namespace binding_detail;
-using P = ScalarParameter;
-using R = ScalarResult;
 constexpr udf::LogicalUdf<c::CaseConversionKind> case_conversion_logical[] = {
     {c::CaseConversionKind::Upper, "UPPER", 1, 1},
     {c::CaseConversionKind::Lower, "LOWER", 1, 1},
 };
 using Kind = c::CaseConversionKind;
-constexpr ScalarSignature case_signature{{P::PlainText}, R::PlainText};
 constexpr udf::PhysicalUdf<Kind, FixedScalar> case_conversion_physical[] = {
-    {Kind::Upper, {"upper", {single_function_family<d::UpperFun::GetFunction>, case_signature, strict_infallible}}},
-    {Kind::Lower, {"lower", {single_function_family<d::LowerFun::GetFunction>, case_signature, strict_infallible}}},
+    {Kind::Upper, {adapted_contract(AdaptedOp::Upper).native_name, {single_function_family<d::UpperFun::GetFunction>, strict_infallible}}},
+    {Kind::Lower, {adapted_contract(AdaptedOp::Lower).native_name, {single_function_family<d::LowerFun::GetFunction>, strict_infallible}}},
 };
 static_assert(udf::complete(case_conversion_logical, case_conversion_physical));
 

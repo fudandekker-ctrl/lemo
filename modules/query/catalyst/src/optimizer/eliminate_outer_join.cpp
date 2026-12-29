@@ -38,7 +38,7 @@ bool EliminateOuterJoin::can_filter_out_null(const Expression::Ptr &expression) 
         if (!reference) return {};
         if (!reference->nullable())
             throw std::logic_error("unsupported nonnullable all-null input qualification in EliminateOuterJoin");
-        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(reference->data_type()), reference->type_annotations()); }();
+        return Literal::null_for(*reference);
     });
     const auto result = options_value().evaluate(null_input);
     if (result.error() || !result.value()) return false;

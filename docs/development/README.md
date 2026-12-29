@@ -1,6 +1,6 @@
 # 研发入口
 
-[PG 前端和 Spark SQL 本地 CLI](../guides/sql.md) 将类型化查询交给 C++ master 规划和调度，由 Worker 内的 DuckDB 执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
+从 [PG 前端与 adapter](../design/frontend.md) 开始了解查询链。C++ master 负责规划和调度，Worker 内的 DuckDB 负责执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
 
 | 阅读目标 | 正文入口 |
 |---|---|
@@ -23,7 +23,6 @@
 
 | 问题 | 唯一正文 |
 |---|---|
-| PG INSERT 目标列的 NUMERIC 隐式转换 | [前端待核查](../reference/frontend.md#insert-target-projection-followup) |
 | 查询结果获取 | [PG 单批预取](../design/frontend.md#pg-result-prefetch)、[Web 按需预览](../design/frontend.md#web-result-preview) |
 | 集合查询历史失败的字段身份与空输入证据 | [RDD 证据边界](../reference/rdd-core.md#generic-set-scope-producer-occurrence) |
 | 子查询约束的日期广播裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-subquery-partition-pruning) |

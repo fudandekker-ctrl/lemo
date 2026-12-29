@@ -56,7 +56,6 @@ PlanningBorrow<const AttributeReference> fresh_attribute(const Expr &expr, bool 
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, expr->sql(), expr->data_type(), nullable, Metadata{},
         ExprId::new_expr_id(), std::vector<std::string>{}, expr->type_annotations()); }();
 }
-Expr nullify(const Expr &expr) { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(expr->data_type()), expr->type_annotations()); }(); }
 void append_unique(Expression::Children &result, const Expr &expr) {
     if (std::none_of(result.begin(), result.end(), [&](const auto &e) { return e->fast_equals(*expr); })) result.push_back(expr);
 }
@@ -76,8 +75,7 @@ PlanningBorrow<const AggregateExpression> copy_aggregate(const PlanningBorrow<co
 }
 void validate_function(const PlanningBorrow<const AggregateFunction> &function, const Expr &child) {
     if (!function || function->children().size() != 1 || function->children()[0] != child ||
-        !function->resolved() || !function->data_type().EqualsIncludingCollation(child->data_type()) ||
-        !same_type_annotations(function->type_annotations(), child->type_annotations()))
+        !function->resolved() || !function->same_annotated_type(*child))
         throw std::logic_error("RewriteDistinctAggregates received incompatible native aggregate binding");
 }
 }
@@ -182,13 +180,13 @@ PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const Plannin
         const Expr group_id = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(index + 1))); }();
         Expression::Children projection;
         for (const auto &expr : distinct_children)
-            projection.push_back(group.key.contains(expr) ? projected_input(expr) : nullify(expr));
+            projection.push_back(group.key.contains(expr) ? projected_input(expr) : Literal::null_for(*expr));
         projection.push_back(group_id);
         for (const auto &filter : filters) {
             const bool active = std::any_of(group.aggregates.begin(), group.aggregates.end(), [&](const auto &expr) {
                 return expr->filter() && (*expr->filter())->fast_equals(*filter);
             });
-            projection.push_back(active ? projected_input(filter) : nullify(filter));
+            projection.push_back(active ? projected_input(filter) : Literal::null_for(*filter));
         }
         distinct_projections.push_back(std::move(projection));
         for (const auto &expr : group.aggregates) {
@@ -229,7 +227,7 @@ PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const Plannin
         auto op = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, copy_aggregate(expr, function, false, filter), expr->sql()); }();
         regular_operators.push_back(op);
         Expr result = first(op->to_attribute())->to_aggregate_expression(false, equality(gid, regular_id));
-        if (auto default_result = function->default_result()) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, Expression::Children{result, default_result}); }();
+        if (auto default_result = function->checked_default_result()) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, Expression::Children{result, default_result}); }();
         transformations[expr] = result;
     }
     LogicalPlan::Attributes expand_output = group_attrs;
@@ -240,15 +238,15 @@ PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const Plannin
     if (!regular.empty()) {
         const auto groups_view = plan->grouping_expressions();
         Expression::Children projection(groups_view.begin(), groups_view.end());
-        for (const auto &expr : distinct_children) projection.push_back(nullify(expr));
+        for (const auto &expr : distinct_children) projection.push_back(Literal::null_for(*expr));
         projection.push_back(regular_id);
-        for (const auto &filter : filters) projection.push_back(nullify(filter));
+        for (const auto &filter : filters) projection.push_back(Literal::null_for(*filter));
         projection.insert(projection.end(), regular_children.begin(), regular_children.end()); projections.push_back(std::move(projection));
     }
     for (const auto &distinct_projection : distinct_projections) {
         const auto groups_view = plan->grouping_expressions();
         Expression::Children projection(groups_view.begin(), groups_view.end()); projection.insert(projection.end(), distinct_projection.begin(), distinct_projection.end());
-        for (const auto &expr : regular_children) projection.push_back(nullify(expr));
+        for (const auto &expr : regular_children) projection.push_back(Literal::null_for(*expr));
         projections.push_back(std::move(projection));
     }
     auto expand = [&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, projections, expand_output, expand_input); }();

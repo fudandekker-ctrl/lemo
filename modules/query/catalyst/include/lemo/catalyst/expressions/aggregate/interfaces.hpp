@@ -34,6 +34,7 @@ public:
     virtual BufferAttributes agg_buffer_attributes() const = 0;
     virtual BufferAttributes input_agg_buffer_attributes() const = 0;
     virtual PlanningBorrow<const Literal> default_result() const { return {}; }
+    PlanningBorrow<const Literal> checked_default_result() const;
     // Native semantic evidence; unknown functions retain DISTINCT.
     virtual bool duplicate_agnostic() const { return false; }
     // Qualified EliminateSorts fact; unknown aggregate families retain ordering.

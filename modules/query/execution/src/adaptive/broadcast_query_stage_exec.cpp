@@ -38,6 +38,8 @@ catalyst::Statistics BroadcastQueryStageExec::get_runtime_statistics() const {
 }
 PlanningBorrow<const ExchangeQueryStageExec> BroadcastQueryStageExec::new_reuse_instance(int32_t id, Attributes output) const {
     auto access = catalyst::CurrentAccess::get();
+    if (!broadcast()->can_supply_output(output))
+        throw std::invalid_argument("broadcast stage reuse changed positional output types or nullability");
     auto reused = catalyst::NodeFactory<exchange::ReusedExchangeExec>::make(access, std::move(output), broadcast());
     return catalyst::NodeFactory<BroadcastQueryStageExec>::make(access, id, reused, canonicalized_plan(), native_runtime(), outcome(), publication());
 }

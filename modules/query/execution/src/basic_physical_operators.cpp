@@ -25,6 +25,28 @@
 #include <unordered_map>
 namespace lemo::execution {
 namespace c = catalyst;
+ProjectExec::NamedList ProjectExec::positional_projection(PlanningOwnerAccess &access,
+        const Attributes &actual, const Attributes &required) {
+    if (actual.size() != required.size())
+        throw std::invalid_argument("positional projection changed output width");
+    NamedList values;
+    values.reserve(actual.size());
+    for (size_t i = 0; i < actual.size(); ++i) {
+        const auto &source = actual[i], &target = required[i];
+        if (!source || !target || !source->can_supply_type(*target))
+            throw std::invalid_argument("positional projection changed type or nullability");
+        if (source->fast_equals(*target)) {
+            values.push_back(source);
+            continue;
+        }
+        auto alias = c::NodeFactory<c::Alias>::make(access, source->with_nullability(target->nullable()),
+            target->name(), target->expr_id(), target->qualifier(), std::optional<c::Metadata>(target->metadata()));
+        if (!alias->to_attribute()->fast_equals(*target))
+            throw std::invalid_argument("positional projection lost output identity");
+        values.push_back(std::move(alias));
+    }
+    return values;
+}
 ProjectExec::Prepared ProjectExec::prepare(PlanningOwnerAccess &access, NamedList projects, Ptr child,
         c::AliasProjectionOptions options) {
     StoredProjects stored;

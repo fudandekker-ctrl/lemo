@@ -1,6 +1,7 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "mapped_scalar.hpp"
+#include "../shared/scalar_calls.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
 #include <core_functions/scalar/string_functions.hpp>
@@ -15,8 +16,6 @@ namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 using namespace binding_detail;
-using P = ScalarParameter;
-using R = ScalarResult;
 std::string default_collation(d::Connection &connection){
     std::string result;connection.context->RunFunctionInTransaction([&]{result=d::Settings::Get<d::DefaultCollationSetting>(*connection.context);});return result;
 }
@@ -28,22 +27,24 @@ constexpr udf::LogicalUdf<c::StringUnaryKind> string_logical[] = {
     {c::StringUnaryKind::Chr, "CHR", 1, 1},
 };
 using Kind = c::StringUnaryKind;
-constexpr ScalarSignature text_size{{P::PlainText}, R::PlainBigInt};
-constexpr ScalarSignature blob_size{{P::PlainBlob}, R::PlainBigInt};
-constexpr FixedScalar octets{"octet_length", {d::OctetLengthFun::GetFunctions, blob_size, strict_infallible}};
+constexpr const char *measure_name(AdaptedOp op, bool blob = false, TextLengthPolicy policy = TextLengthPolicy::Length) {
+    return text_measure(op, blob, policy).native_name;
+}
+constexpr FixedScalar octets{measure_name(AdaptedOp::OctetLength, true),
+    {d::OctetLengthFun::GetFunctions, strict_infallible}};
 constexpr udf::PhysicalUdf<Kind, FixedScalar> string_physical[] = {
-    {Kind::Length, {"length", {d::LengthFun::GetFunctions, text_size, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {measure_name(AdaptedOp::Length, false, TextLengthPolicy::Length), {d::LengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::Length; })}},
-    {Kind::Length, {"char_length", {d::LengthFun::GetFunctions, text_size, strict_infallible}}, {udf::Domain::Standard,
+    {Kind::Length, {measure_name(AdaptedOp::Length, false, TextLengthPolicy::CharLength), {d::LengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Standard,
         udf::DialectSet::where([](const auto &p) { return p.text_length == TextLengthPolicy::CharLength; })}},
     {Kind::Length, octets, {udf::Domain::Binary}},
     {Kind::OctetLength, octets},
-    {Kind::OctetLength, {"strlen", {single_function_family<d::StrlenFun::GetFunction>, text_size, strict_infallible}},
+    {Kind::OctetLength, {measure_name(AdaptedOp::OctetLength), {single_function_family<d::StrlenFun::GetFunction>, strict_infallible}},
         {udf::Domain::Text}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, text_size, strict_infallible}}},
-    {Kind::BitLength, {"bit_length", {d::BitLengthFun::GetFunctions, blob_size, strict_infallible}}, {udf::Domain::Binary}},
-    {Kind::Ascii, {"ascii", {single_function_family<d::ASCIIFun::GetFunction>, {{P::PlainText}, R::PlainInteger}, strict_infallible}}},
-    {Kind::Chr, {"chr", {single_function_family<d::ChrFun::GetFunction>, {{P::PlainInteger}, R::PlainText}, strict_fallible}}},
+    {Kind::BitLength, {measure_name(AdaptedOp::BitLength), {d::BitLengthFun::GetFunctions, strict_infallible}}},
+    {Kind::BitLength, {measure_name(AdaptedOp::BitLength), {d::BitLengthFun::GetFunctions, strict_infallible}}, {udf::Domain::Binary}},
+    {Kind::Ascii, {measure_name(AdaptedOp::Ascii), {single_function_family<d::ASCIIFun::GetFunction>, strict_infallible}}},
+    {Kind::Chr, {adapted_contract(AdaptedOp::Chr).native_name, {single_function_family<d::ChrFun::GetFunction>, strict_fallible}}},
 };
 static_assert(udf::complete(string_logical, string_physical));
 

@@ -36,7 +36,7 @@ TEST_F(ParquetContract, GroupDistinctCountsStayWithinFooterBudget) {
     for (const auto &g : source.file_row_groups.at(file.string())) EXPECT_TRUE(g.distinct.empty());
 }
 
-struct TypeCase {const char *name,*sql;LogicalType expected;};
+struct TypeCase {const char *name,*sql;LogicalType expected;const char *low,*high;};
 class ParquetType : public ParquetContract,public testing::WithParamInterface<TypeCase> {};
 TEST_P(ParquetType, ScalarSchemaMapsExactPublicTypeAndOrdinalIdentity) {
     const auto &value=GetParam();const auto file=parquet(std::string("SELECT CAST(NULL AS ")+value.sql+") AS field");
@@ -49,16 +49,49 @@ TEST_P(ParquetType, ScalarSchemaMapsExactPublicTypeAndOrdinalIdentity) {
     EXPECT_EQ(source.statistics->rows,1u);
     EXPECT_EQ(source.statistics->columns.at(1).null_count,1u);
 }
+TEST_P(ParquetType, NonNullBoundaryValuesRoundTripWithTheirDeclaredType) {
+    const auto &value = GetParam();
+    auto row = [&](int ordinal, const char *literal) {
+        return "SELECT " + std::to_string(ordinal) + " AS pos, CAST(" + sql_string(literal) +
+            " AS " + value.sql + ") AS field";
+    };
+    const auto expected = row(1, value.low) + " UNION ALL " + row(2, value.high);
+    const auto file = parquet(expected);
+    const auto source = inspect_parquet_files({file});
+    ASSERT_EQ(source.schema.size(), 2u);
+    EXPECT_EQ(source.schema[1].type, value.expected);
+    ASSERT_TRUE(source.statistics);
+    EXPECT_EQ(source.statistics->rows, 2u);
+    EXPECT_EQ(source.statistics->columns.at(2).null_count, 0u);
+    // Match positions as well as values. The footer alone cannot detect a
+    // lost sign, a rounded decimal or timestamp, or a truncated byte string.
+    const auto actual = "read_parquet(" + sql_string(file.string()) + ")";
+    EXPECT_EQ(db_->query("SELECT * FROM " + actual).rows, 2u);
+    EXPECT_EQ(db_->query("(" + expected + ") EXCEPT ALL SELECT * FROM " + actual).rows, 0u);
+}
 INSTANTIATE_TEST_SUITE_P(PublicParquetTypes,ParquetType,testing::Values(
-    TypeCase{"BigInt","BIGINT",{}},TypeCase{"Integer","INTEGER",{LogicalTypeId::Integer}},
-    TypeCase{"SmallInt","SMALLINT",{LogicalTypeId::SmallInt}},TypeCase{"TinyInt","TINYINT",{LogicalTypeId::TinyInt}},
-    TypeCase{"UTinyInt","UTINYINT",{LogicalTypeId::UTinyInt}},TypeCase{"USmallInt","USMALLINT",{LogicalTypeId::USmallInt}},
-    TypeCase{"UInteger","UINTEGER",{LogicalTypeId::UInteger}},TypeCase{"UBigInt","UBIGINT",{LogicalTypeId::UBigInt}},
-    TypeCase{"Boolean","BOOLEAN",{LogicalTypeId::Boolean}},TypeCase{"Varchar","VARCHAR",{LogicalTypeId::Varchar}},
-    TypeCase{"Blob","BLOB",{LogicalTypeId::Blob}},TypeCase{"Uuid","UUID",{LogicalTypeId::Uuid}},TypeCase{"Date","DATE",{LogicalTypeId::Date}},
-    TypeCase{"Time","TIME",{LogicalTypeId::Time}},TypeCase{"Timestamp","TIMESTAMP",{LogicalTypeId::Timestamp}},
-    TypeCase{"TimestampTz","TIMESTAMPTZ",{LogicalTypeId::TimestampTz}},TypeCase{"Float","FLOAT",{LogicalTypeId::Float}},
-    TypeCase{"Double","DOUBLE",{LogicalTypeId::Double}},TypeCase{"Decimal","DECIMAL(38,9)",{LogicalTypeId::Decimal,38,9}}),
+    TypeCase{"BigInt","BIGINT",{}, "-9223372036854775808","9223372036854775807"},
+    TypeCase{"Integer","INTEGER",{LogicalTypeId::Integer}, "-2147483648","2147483647"},
+    TypeCase{"SmallInt","SMALLINT",{LogicalTypeId::SmallInt}, "-32768","32767"},
+    TypeCase{"TinyInt","TINYINT",{LogicalTypeId::TinyInt}, "-128","127"},
+    TypeCase{"UTinyInt","UTINYINT",{LogicalTypeId::UTinyInt}, "0","255"},
+    TypeCase{"USmallInt","USMALLINT",{LogicalTypeId::USmallInt}, "0","65535"},
+    TypeCase{"UInteger","UINTEGER",{LogicalTypeId::UInteger}, "0","4294967295"},
+    TypeCase{"UBigInt","UBIGINT",{LogicalTypeId::UBigInt}, "0","18446744073709551615"},
+    TypeCase{"Boolean","BOOLEAN",{LogicalTypeId::Boolean}, "false","true"},
+    TypeCase{"Varchar","VARCHAR",{LogicalTypeId::Varchar}, "","中文🍋"},
+    TypeCase{"Blob","BLOB",{LogicalTypeId::Blob}, "",R"(\x00\x80\xFF)"},
+    TypeCase{"Uuid","UUID",{LogicalTypeId::Uuid},
+             "00000000-0000-0000-0000-000000000000","ffffffff-ffff-ffff-ffff-ffffffffffff"},
+    TypeCase{"Date","DATE",{LogicalTypeId::Date}, "0001-01-01","9999-12-31"},
+    TypeCase{"Time","TIME",{LogicalTypeId::Time}, "00:00:00","23:59:59.999999"},
+    TypeCase{"Timestamp","TIMESTAMP",{LogicalTypeId::Timestamp}, "0001-01-01","9999-12-31 23:59:59.999999"},
+    TypeCase{"TimestampTz","TIMESTAMPTZ",{LogicalTypeId::TimestampTz},
+             "1969-12-31 23:59:59.999999+00","2000-02-29 23:59:59.000001+08"},
+    TypeCase{"Float","FLOAT",{LogicalTypeId::Float}, "-3.4028234663852886e38","3.4028234663852886e38"},
+    TypeCase{"Double","DOUBLE",{LogicalTypeId::Double}, "-1.7976931348623157e308","1.7976931348623157e308"},
+    TypeCase{"Decimal","DECIMAL(38,9)",{LogicalTypeId::Decimal,38,9},
+             "-99999999999999999999999999999.999999999","99999999999999999999999999999.999999999"}),
     [](const testing::TestParamInfo<TypeCase> &value){return value.param.name;});
 TEST_F(ParquetContract, FooterFactsUseFixedRowsAndPhysicalFileSize) {
     const auto file=parquet("SELECT i::BIGINT k FROM range(5000) t(i)");
