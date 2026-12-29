@@ -81,11 +81,11 @@ std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::sh
     require(bool(rdd),"native Job Stage has no actual RDD provenance");
     qualify_metadata(*rdd,context,profile);
     auto value=std::make_shared<scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
-        rdd->id(),rdd->creation_site(),{},profile->id(),rdd->output_deterministic_level(),{}});
-    value->rdd_infos.push_back(storage::RDDInfo::from_rdd(*rdd));
+        scheduler::RddOrigin{rdd->id(), {}},rdd->creation_site(),profile->id(),rdd->output_deterministic_level(),{}});
+    std::get<scheduler::RddOrigin>(value->origin).rdd_infos.push_back(storage::RDDInfo::from_rdd(*rdd));
     for(const auto &ancestor:rdd->get_narrow_ancestors()) {
         qualify_metadata(*ancestor,context,profile);
-        value->rdd_infos.push_back(storage::RDDInfo::from_rdd(*ancestor));
+        std::get<scheduler::RddOrigin>(value->origin).rdd_infos.push_back(storage::RDDInfo::from_rdd(*ancestor));
     }
     // Register fresh accumulators with the original real host. A Context owns
     // neither the RDD planning services nor its DuckDB compilation database.
@@ -183,7 +183,8 @@ CompiledQuery compile_exchange_graph(std::vector<CompiledQuery> branches) {
         const auto start = job->stages.size();
         for (const auto &stage : part.stages) {
             if (!first && stage.id == part.result_stage && !stage.exchange) continue;
-            require(stage.provenance && job->stages.size() < size_t(INT32_MAX),
+            require(stage.provenance && std::holds_alternative<scheduler::RddOrigin>(stage.provenance->origin) &&
+                job->stages.size() < size_t(INT32_MAX),
                 "native Exchange graph requires source Stage provenance and bounded identities");
             auto id = int32_t(job->stages.size());
             if (stage.exchange) id = sources.emplace(*stage.exchange, id).first->second;
@@ -204,7 +205,8 @@ CompiledQuery compile_exchange_graph(std::vector<CompiledQuery> branches) {
             } else {
                 require(merged.execution_stage == stage.execution_stage && merged.output_port == stage.output_port &&
                     merged.broadcast == stage.broadcast && merged.shuffle_id == stage.shuffle_id &&
-                    merged.parents == parents && merged.provenance->rdd_id == stage.provenance->rdd_id,
+                    merged.parents == parents && std::get<scheduler::RddOrigin>(merged.provenance->origin).rdd_id ==
+                        std::get<scheduler::RddOrigin>(stage.provenance->origin).rdd_id,
                     "shared Exchange producer changed its source lineage");
             }
         }
@@ -359,19 +361,20 @@ std::shared_ptr<const NativeJobShape> capture_result_shape(const NativeJobCompil
     if (stage.id || !stage.parents.empty() || stage.broadcast || stage.exchange || stage.shuffle_id ||
             !stage.provenance) return {};
     const auto &p = *stage.provenance;
-    if (p.rdd_infos.empty() || p.rdd_infos.size() > 128 || !p.rdd_infos.front() ||
-            p.rdd_infos.front()->id != p.rdd_id) return {};
+    const auto *source = std::get_if<scheduler::RddOrigin>(&p.origin);
+    if (!source || source->rdd_infos.empty() || source->rdd_infos.size() > 128 || !source->rdd_infos.front() ||
+            source->rdd_infos.front()->id != source->rdd_id) return {};
     auto shape = std::make_shared<NativeJobShape>();
     shape->profile = p.profile_id;
     if (!only_call_site(*job.properties)) return {};
     native_result_stage_detail::Budget budget(32 * 1024);
     std::map<int32_t, size_t> ids;
-    for (const auto &info : p.rdd_infos) {
+    for (const auto &info : source->rdd_infos) {
         if (!info || info->scope || info->is_barrier || info->is_cached() ||
                 !budget.charge(info->name.size()) || !budget.charge(info->parent_ids.size(), sizeof(size_t)) ||
                 !ids.emplace(info->id, ids.size()).second) return {};
     }
-    for (const auto &info : p.rdd_infos) {
+    for (const auto &info : source->rdd_infos) {
         NativeJobShape::Node node{info->name, info->num_partitions, {}, info->output_deterministic_level};
         for (auto parent : info->parent_ids) {
             if (!ids.count(parent)) return {};
@@ -393,12 +396,12 @@ std::shared_ptr<const NativeJobCompilation> bind_result_shape(const NativeJobSha
     const auto env = SparkEnv::get();
     const auto &label = env && env->event_log_callsite_long_form() ? site.long_form : site.short_form;
     auto provenance = std::make_shared<scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
-        ids.front(), site, {}, profile->id(), shape.nodes.front().level, {}});
+        scheduler::RddOrigin{ids.front(), {}}, site, profile->id(), shape.nodes.front().level, {}});
     for (size_t i = 0; i < ids.size(); ++i) {
         const auto &node = shape.nodes[i];
         std::vector<int32_t> parents;
         for (auto index : node.parents) parents.push_back(ids.at(index));
-        provenance->rdd_infos.push_back(std::make_shared<const storage::RDDInfo>(ids[i],
+        std::get<scheduler::RddOrigin>(provenance->origin).rdd_infos.push_back(std::make_shared<const storage::RDDInfo>(ids[i],
             node.name, node.partitions, storage::StorageLevel::none(), false, std::move(parents),
             label, std::nullopt, node.level));
     }

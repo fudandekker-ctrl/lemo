@@ -187,7 +187,7 @@ struct Fixture {
         auto context = std::make_shared<Context>();
         auto actual = std::make_shared<Input>(context,zero_result?0:6);
         auto provenance = std::make_shared<const s::NativeStageProvenance>(s::NativeStageProvenance{
-            actual->id(), actual->creation_site(), {storage::RDDInfo::from_rdd(*actual)}, 1,
+            s::RddOrigin{actual->id(), {storage::RDDInfo::from_rdd(*actual)}}, actual->creation_site(), 1,
             actual->output_deterministic_level(), [context] {
                 auto metrics = std::make_shared<executor::TaskMetrics>();
                 metrics->register_with_context(*context); return metrics;
@@ -600,14 +600,14 @@ void listener_and_terminal_cleanup() {
         const auto job = f.begin();
         const auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage);
         const auto parent = std::dynamic_pointer_cast<s::ShuffleMapStage>(result->parents.at(0));
-        const auto metadata = result->native_input()->provenance().rdd_infos.front();
+        const auto metadata = std::get<s::RddOrigin>(result->native_input()->provenance().origin).rdd_infos.front();
         check(parent->is_available(), "native availability delegates original selected map outputs");
         const auto error = std::make_exception_ptr(std::runtime_error(reason));
         f.outputs->retire(); // Real original Shuffle scope fences dynamic readers.
         f.owner->close(error);
         check(!result->active_job() && result->job_ids.empty() && parent->job_ids.empty() && f.state->failure == error && f.state->failures == 1,
             "approved terminal close removes source backlinks and memberships before failure handoff");
-        check(job->final_stage == result && result->parents.at(0) == parent && result->native_input()->provenance().rdd_infos.front() == metadata &&
+        check(job->final_stage == result && result->parents.at(0) == parent && std::get<s::RddOrigin>(result->native_input()->provenance().origin).rdd_infos.front() == metadata &&
             result->native_input()->num_partitions() == 2 && parent->shuffle_id() == 79 && job->num_finished == 0,
             "retained external source objects keep actual parents, frozen provenance and readable static domain");
         rejects([&] { parent->num_available_outputs(); });

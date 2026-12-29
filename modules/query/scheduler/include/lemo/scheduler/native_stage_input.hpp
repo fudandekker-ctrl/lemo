@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 namespace lemo::executor { class TaskMetrics; }
@@ -26,10 +27,19 @@ public:
     virtual void validate_binding() const = 0;
     virtual const std::vector<NativeExecutionPartition> &partitions() const = 0;
 };
-struct NativeStageProvenance {
-    int32_t rdd_id = 0;
-    util::CallSite call_site;
+struct RddOrigin {
+    int32_t rdd_id;
     std::vector<std::shared_ptr<const storage::RDDInfo>> rdd_infos;
+};
+// Coordinates for diagnostics only. The Job owner authenticates the exact
+// provenance object against its compilation before constructing a Stage.
+struct FragmentOrigin {
+    uint32_t execution_stage;
+    uint32_t output_port;
+};
+struct NativeStageProvenance {
+    std::variant<RddOrigin, FragmentOrigin> origin;
+    util::CallSite call_site;
     int32_t profile_id = 0;
     rdd::DeterministicLevel determinism = rdd::DeterministicLevel::DETERMINATE;
     // Must create fresh registered metrics from the real registration context,

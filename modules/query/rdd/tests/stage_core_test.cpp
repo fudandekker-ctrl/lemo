@@ -193,8 +193,8 @@ public:
     std::optional<std::vector<int32_t>> find_missing_partitions() const override { return missing; }
 };
 s::NativeStageProvenance provenance(const std::shared_ptr<Input> &input, const std::shared_ptr<Context> &context) {
-    s::NativeStageProvenance p{input->id(), {"native result", "compiled actual RDD"},
-        {lemo::storage::RDDInfo::from_rdd(*input)}, 7, input->output_deterministic_level(),
+    s::NativeStageProvenance p{s::RddOrigin{input->id(), {lemo::storage::RDDInfo::from_rdd(*input)}},
+        {"native result", "compiled actual RDD"}, 7, input->output_deterministic_level(),
         [context] {
             auto metrics = std::make_shared<lemo::executor::TaskMetrics>();
             metrics->register_with_context(*context);
@@ -207,7 +207,7 @@ void native_nodes() {
     auto actual = std::make_shared<Input>(context, 4);
     std::weak_ptr<Input> weak_rdd = actual;
     auto p = provenance(actual, context);
-    auto external_info = std::const_pointer_cast<lemo::storage::RDDInfo>(p.rdd_infos.front());
+    auto external_info = std::const_pointer_cast<lemo::storage::RDDInfo>(std::get<s::RddOrigin>(p.origin).rdd_infos.front());
     auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}});
     auto input = std::make_shared<s::NativeStageInput>(p, domain);
     auto result = std::make_shared<s::ResultStage>(40, input, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 8);
@@ -219,7 +219,7 @@ void native_nodes() {
         "native Task identity and optional anchor remain separate from dense execution partition");
     external_info->name = "mutated external metadata";
     result->latest_info()->rdd_infos.front()->name = "mutated observation";
-    check(input->provenance().rdd_infos.front()->name == "input", "native provenance deeply freezes mutable RDDInfo");
+    check(std::get<s::RddOrigin>(input->provenance().origin).rdd_infos.front()->name == "input", "native provenance deeply freezes mutable RDDInfo");
     rejects([&] { result->rdd(); }, "no runtime RDD");
     rejects([&] { result->func(); }, "no RDD function");
     rejects([&] { result->make_new_stage_attempt(1); }, "observes master");
@@ -303,6 +303,51 @@ TEST(StageCore, Attempts) {
 
 TEST(StageCore, NativeNodes) {
     native_nodes();
+}
+
+TEST(StageCore, FragmentObservesFreshMetricsWithoutRddMetadata) {
+    auto context = std::make_shared<Context>();
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
+    s::NativeStageProvenance source{s::FragmentOrigin{41, 3}, {"projection", "fixed read"}, 7,
+        r::DeterministicLevel::DETERMINATE, [context] {
+            auto metrics = std::make_shared<lemo::executor::TaskMetrics>();
+            metrics->register_with_context(*context);
+            return metrics;
+        }};
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    s::ResultStage stage(4, input, {0}, {}, 8);
+    stage.observe_native_attempt(1, 1);
+    const auto first = stage.latest_info();
+    ASSERT_TRUE(first->fragment);
+    EXPECT_EQ(first->fragment->execution_stage, 41u);
+    EXPECT_EQ(first->fragment->output_port, 3u);
+    EXPECT_TRUE(first->rdd_infos.empty());
+    EXPECT_EQ(first->resource_profile_id, 7);
+    ASSERT_TRUE(first->task_metrics);
+    stage.observe_native_attempt(2, 1);
+    const auto second = stage.latest_info();
+    EXPECT_NE(first->task_metrics, second->task_metrics);
+    EXPECT_EQ(stage.native_round(), 2u);
+    EXPECT_TRUE(second->fragment);
+    EXPECT_TRUE(second->rdd_infos.empty());
+    const auto registrations = context->cleanup->registered.size();
+    domain->invalid = true;
+    rejects([&] { stage.observe_native_attempt(3, 1); }, "snapshot mismatch");
+    EXPECT_EQ(context->cleanup->registered.size(), registrations);
+    EXPECT_EQ(stage.latest_info(), second);
+}
+
+TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    rejects([&] { s::ShuffleMapStage map(4, input, {}, 8, 11, std::make_shared<Availability>()); },
+        "single parentless Result");
+    source.determinism = r::DeterministicLevel::INDETERMINATE;
+    rejects([&] { s::NativeStageInput invalid(source, domain); }, "deterministic input");
+    EXPECT_TRUE(context->cleanup->registered.empty());
 }
 
 TEST(StageCore, NativeShuffleGuardsEachReadAndAcceptsUnorderedUniqueIndices) {

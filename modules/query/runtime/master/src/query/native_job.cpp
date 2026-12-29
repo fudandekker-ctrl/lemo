@@ -245,6 +245,8 @@ struct NativeJobExecution::StageIndex {
         return stage.broadcast || stage.id == job->result_stage;
     }
     bool add(const NativeCompiledStage &stage) {
+        require(std::holds_alternative<s::RddOrigin>(stage.provenance->origin),
+            "native Job has no authenticated fragment binding");
         if (!definitions.emplace(stage.id, &stage).second) return false;
         const auto kind = is_result(stage) ? Role::Result : Role::Map;
         auto it = groups.find(stage.execution_stage);

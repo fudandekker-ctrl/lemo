@@ -41,15 +41,23 @@ int32_t job_partitions(const Stage::Ptr &stage) {
     throw std::invalid_argument("ActiveJob final stage is neither result nor shuffle map");
 }
 NativeStageProvenance freeze_provenance(NativeStageProvenance value) {
-    if (value.profile_id < 0 || value.rdd_id < 0 || value.rdd_infos.empty() || !value.make_registered_metrics)
+    if (value.profile_id < 0 || !value.make_registered_metrics)
         throw std::invalid_argument("Native Stage requires actual provenance and metrics registration");
-    for (auto &info : value.rdd_infos) {
+    if (std::holds_alternative<FragmentOrigin>(value.origin)) {
+        if (value.determinism != rdd::DeterministicLevel::DETERMINATE)
+            throw std::invalid_argument("Native fragment requires deterministic input");
+        return value;
+    }
+    auto &source = std::get<RddOrigin>(value.origin);
+    if (source.rdd_id < 0 || source.rdd_infos.empty())
+        throw std::invalid_argument("Native Stage requires RDD provenance");
+    for (auto &info : source.rdd_infos) {
         if (!info || !info->storage_level || info->num_partitions < 0)
             throw std::invalid_argument("Native Stage has invalid RDD provenance");
         info = std::make_shared<const storage::RDDInfo>(*info);
     }
-    if (value.rdd_infos.front()->id != value.rdd_id ||
-        value.rdd_infos.front()->output_deterministic_level != value.determinism)
+    if (source.rdd_infos.front()->id != source.rdd_id ||
+        source.rdd_infos.front()->output_deterministic_level != value.determinism)
         throw std::invalid_argument("Native Stage root provenance mismatch");
     return value;
 }
@@ -107,6 +115,9 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
     : input_(input), id(id), num_tasks(tasks), parents(std::move(parents)), first_job_id(first_job_id),
       call_site(native(input).provenance().call_site), resource_profile_id(native(input).provenance().profile_id),
       num_partitions(native(input).num_partitions()), name(call_site.short_form), details(call_site.long_form) {
+    if (std::holds_alternative<FragmentOrigin>(input->provenance().origin) &&
+            (shuffle_id || !this->parents.empty() || num_tasks != 1 || num_partitions != 1))
+        throw std::invalid_argument("Native fragment requires a single parentless Result task");
     latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);
 }
 const std::shared_ptr<rdd::RDDNode> &Stage::rdd() const {
