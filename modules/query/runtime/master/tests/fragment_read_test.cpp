@@ -21,10 +21,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <vector>
 
 namespace {
 using namespace lemo;
@@ -758,7 +760,28 @@ TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
         input("b", "(1,7),(2,4),(NULL,8),(4,9)")}, schema);
     const auto plan = compile(shared_join(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2U);
-    expect_result(plan, shared_pairs, true);
+    ReadTrace trace;
+    ASSERT_NO_FATAL_FAILURE(expect_result(plan, shared_pairs, true, &trace));
+    // Both attempts use the already installed four-bucket interval. Only
+    // map zero changes identity, and a new snapshot binds the full interval.
+    std::vector<RemoteAttempt> readers;
+    for (const auto &attempt : trace.attempts)
+        if (attempt.identity.stage_id == plan.result_stage) readers.push_back(attempt);
+    ASSERT_EQ(readers.size(), 2u);
+    for (uint32_t round = 0; round < 2; ++round) {
+        EXPECT_EQ(readers[round].identity.task_id, 0u);
+        EXPECT_EQ(readers[round].identity.attempt_id, round);
+        EXPECT_EQ(readers[round].stage_round, round + 1);
+    }
+    EXPECT_EQ(readers.front().state, "fetch_failed");
+    EXPECT_EQ(readers.back().state, "selected");
+    const auto reads = trace.reads(0, 8);
+    ASSERT_EQ(reads.size(), 2u);
+    const auto &before = trace.pages.front().snapshot;
+    const auto &after = trace.pages.back().snapshot;
+    ASSERT_NE(before, after);
+    EXPECT_EQ(reads.at(before), ReadTrace::blocks(plan.stages.front()));
+    EXPECT_EQ(reads.at(after), ReadTrace::blocks(plan.stages.front(), 1));
 }
 
 TEST_F(FragmentRead, CancelDuringSharedJoinReadFencesPublicationAndDrainsAttempts) {
@@ -805,28 +828,43 @@ TEST_F(FragmentRead, CancelDuringSharedJoinReadFencesPublicationAndDrainsAttempt
         EXPECT_EQ(producers.size(), plan.stages[0].tasks.size());
     } // The metadata host has joined all callbacks before reading their observations.
     ASSERT_TRUE(accepted);
-    ASSERT_EQ(observed.blocks.size(), 2u);
+    // The first request covers the coalesced reader, including empty buckets.
+    ASSERT_EQ(observed.total, 8u);
+    ASSERT_EQ(observed.blocks.size(), observed.total);
     EXPECT_FALSE(observed.snapshot.empty());
+    std::set<ReadTrace::Block> actual;
     for (const auto &block : observed.blocks) {
         EXPECT_EQ(block.identity.producer.stage_id, 0u);
         EXPECT_EQ(block.identity.snapshot, observed.snapshot);
+        actual.emplace(block.identity.producer.task_id, block.identity.producer.attempt_id,
+            block.identity.port, block.identity.bucket);
     }
+    EXPECT_EQ(actual, ReadTrace::blocks(plan.stages.front()));
 }
 
 // Drive the selection boundary with synthetic receipts. The port layout,
 // ranges and exchange identity all come from the compiled shared join.
-TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
-    const TableDefinition table({root / "a", root / "b"}, schema);
-    const auto base = make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "shared-repair");
-    const auto &plan = base->plan();
-    const auto &task = plan.stages.at(plan.result_stage).tasks.at(0);
-    ASSERT_EQ(task.inputs.size(), 2u);
+void expect_shared_repair(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const fs::path &root, bool coalesce) {
     const auto receipts = selected(*base, 0);
     ASSERT_EQ(receipts.blocks.producers.size(), 2u);
     StageOutputTracker outputs(base, base->query(), base->sha256(), root);
     for (const auto &receipt : receipts.blocks.producers)
         outputs.register_selected(test::selected_output(*receipt));
     outputs.commit(0, 1);
+    std::optional<AdaptiveResultPlan> revision;
+    if (coalesce) {
+        const auto source = outputs.materialization_snapshot(0);
+        ASSERT_TRUE(source);
+        revision = coalesce_shuffle_reads(base->plan(), base->plan().result_stage, *source);
+        ASSERT_TRUE(revision);
+        outputs.replace_unstarted_tasks(revision->plan, revision->revised_stages);
+        EXPECT_EQ(outputs.materialization_snapshot(0), source);
+        EXPECT_EQ(outputs.missing(base->plan().result_stage), std::vector<uint32_t>{0});
+    }
+    const auto &plan = revision ? revision->plan : base->plan();
+    const auto &task = plan.stages.at(plan.result_stage).tasks.at(0);
+    ASSERT_EQ(task.inputs.size(), 2u);
     const PlanShuffleDomains domains(plan);
     ShuffleMetadataRegistry metadata;
     auto publish = [&](uint32_t slot) {
@@ -849,8 +887,11 @@ TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
     }
     const ShuffleMetadataRequest request{base->query(), reader.shuffle_reads[0]};
     const auto original = metadata.page(request);
-    ASSERT_EQ(original.blocks.size(), 2u);
-    const auto &lost = original.blocks[0].identity;
+    ASSERT_EQ(original.blocks.size(), coalesce ? 8u : 2u);
+    // Lose map zero in the last bucket, not necessarily the interval start.
+    const auto index = original.blocks.size() - 2;
+    const auto &lost = original.blocks[index].identity;
+    ASSERT_EQ(lost.bucket, coalesce ? 3u : 0u);
     const auto &old = *receipts.blocks.producers.front();
     ASSERT_EQ(lost.producer, old.identity);
     ASSERT_EQ(metadata.check_output(lost), ShuffleOutputState::Selected);
@@ -890,19 +931,35 @@ TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
     auto current = request;
     current.read.snapshot = repaired->token;
     const auto fresh = metadata.page(current);
-    ASSERT_EQ(fresh.blocks.size(), 2u);
-    EXPECT_EQ(fresh.blocks[0].identity.producer, replacement.identity);
-    EXPECT_EQ(fresh.blocks[1].identity.producer, original.blocks[1].identity.producer);
-    EXPECT_EQ(metadata.check_output(fresh.blocks[0].identity), ShuffleOutputState::Selected);
+    ASSERT_EQ(fresh.blocks.size(), original.blocks.size());
+    for (size_t i = 0; i < fresh.blocks.size(); ++i) {
+        const auto &previous = original.blocks[i].identity;
+        const auto &current_block = fresh.blocks[i].identity;
+        EXPECT_EQ(current_block.bucket, previous.bucket);
+        EXPECT_EQ(current_block.producer, previous.producer == old.identity ? replacement.identity : previous.producer);
+        EXPECT_EQ(metadata.check_output(current_block), ShuffleOutputState::Selected);
+    }
 
     // An old reader retains its immutable page, never a route to the new attempt.
     left.reset();
-    EXPECT_EQ(metadata.page({base->query(), reader.shuffle_reads[1]}).blocks.at(0).identity.producer, old.identity);
+    EXPECT_EQ(metadata.page({base->query(), reader.shuffle_reads[1]}).blocks.at(index).identity.producer, old.identity);
     EXPECT_EQ(metadata.check_output(lost), ShuffleOutputState::Revoked);
     right.reset();
     EXPECT_THROW(metadata.page(request), std::invalid_argument);
     EXPECT_EQ(metadata.check_output(lost), ShuffleOutputState::Unknown);
-    EXPECT_EQ(metadata.page(current).blocks.at(0).identity.producer, replacement.identity);
+    EXPECT_EQ(metadata.page(current).blocks.at(index).identity.producer, replacement.identity);
+}
+
+TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    expect_shared_repair(make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "shared-repair"),
+        root, false);
+}
+
+TEST_F(FragmentRead, LateLossInLastCoalescedBucketCannotRevokeTheNewMap) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    expect_shared_repair(make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "merged-repair"),
+        root, true);
 }
 
 TEST_F(FragmentRead, SharedJoinCanRegroupOnASeparatePort) {
