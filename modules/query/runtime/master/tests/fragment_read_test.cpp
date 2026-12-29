@@ -13,6 +13,7 @@
 #include "lemo/master/shuffle_metadata.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/protocol/remote_task.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -75,7 +76,13 @@ protected:
         std::atomic<bool> injected{false};
         SchedulingHooks hooks;
         if (lose_output) hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &id) {
-            if (id.stage_id != restored.result_stage || injected.exchange(true)) return true;
+            // A final UNION reads the grouped outputs, not the shared map.
+            // Remove it before either direct consumer can fetch its first bucket.
+            const auto &inputs = restored.stages.at(id.stage_id).tasks.at(id.task_id).inputs;
+            const auto direct = std::any_of(inputs.begin(), inputs.end(), [](const auto &input) {
+                return input.producer && input.producer->stage_id == 0;
+            });
+            if (!direct || injected.exchange(true)) return true;
             const auto key = remote_task_key({id.query_id, 0, 0, 0});
             const auto output = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks" / key / "output";
             const auto &port = restored.stages.at(0).tasks.at(0).output_ports.at(0);
@@ -920,6 +927,14 @@ TEST_F(FragmentRead, CompleteGroupedUnionKeepsTheSharedOwnerLocal) {
     ASSERT_EQ(plan.stages.size(), 1u);
     EXPECT_TRUE(plan.stages.front().exchanges.empty());
     expect_result(plan, grouped_bag);
+}
+
+TEST_F(FragmentRead, LostSharedMapFeedsBothIndependentGroupsAfterOneRepair) {
+    const TableDefinition table({input("a", "(1,5),(1,2),(2,7),(NULL,4),(3,NULL)"),
+        input("b", "(1,8),(2,5),(2,5),(NULL,6)")}, schema);
+    const auto plan = compile(grouped_union_query(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 4u);
+    expect_result(plan, grouped_bag, true);
 }
 
 TEST_F(FragmentRead, IndependentGroupsCannotShareDifferentHashKeys) {
