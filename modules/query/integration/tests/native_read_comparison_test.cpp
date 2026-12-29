@@ -1757,6 +1757,22 @@ protected:
         bool fail_;
     };
 
+    static void release_fragment_request(ClusterClient &client, const std::string &id) {
+        using namespace std::chrono_literals;
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        for (;;) {
+            try {
+                client.release_query(id);
+                return;
+            } catch (const WorkerBusy &busy) {
+                // Only retry rejection before admission. Never mask cleanup failures.
+                if (std::string(busy.what()) != "query release registry busy; retry the same query" ||
+                    std::chrono::steady_clock::now() >= deadline) throw;
+                std::this_thread::sleep_for(10ms);
+            }
+        }
+    }
+
     void fragment_service_read(PublicationCase scenario, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         using namespace std::chrono_literals;
         const bool cancelled = scenario == PublicationCase::CancelSelected;
@@ -1893,7 +1909,7 @@ protected:
         ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
         EXPECT_EQ(published_file(directory, id).empty(), remote || cancelled);
         if (remote && !success) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, trace->selected));
-        client.release_query(id);
+        release_fragment_request(client, id);
         if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, trace->selected));
         EXPECT_TRUE(published_file(directory, id).empty());
         expect_service_history(history, id, execution, status.state);
@@ -1919,7 +1935,7 @@ protected:
                 NetworkClient(worker.endpoint(), 3000).renew_result(
                     worker.incarnation(), held_key(next_trace->selected), 60000);
             }
-            client.release_query(next);
+            release_fragment_request(client, next);
             if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, next_trace->selected));
             EXPECT_TRUE(published_file(directory, next).empty());
         }
