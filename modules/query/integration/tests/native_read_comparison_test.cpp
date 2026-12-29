@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -234,6 +235,79 @@ protected:
         return coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
     }
 
+    // With AQE off each reducer reads one whole bucket from every parent.
+    // Compare producer coordinates, since neither task order nor IDs need
+    // agree between the two compilers.
+    using Parents = std::map<uint32_t, const PlanStage *>;
+    static void expect_hash_inputs(const PlanStage &consumer, const Parents &parents) {
+        SCOPED_TRACE(consumer.id);
+        ASSERT_EQ(consumer.tasks.size(), 4u);
+        std::set<uint32_t> buckets;
+        for (const auto &task : consumer.tasks) {
+            SCOPED_TRACE(task.id);
+            ASSERT_EQ(task.input_ports.size(), parents.size());
+            auto remaining = parents;
+            std::set<uint32_t> paired;
+            for (const auto &port : task.input_ports) {
+                ASSERT_EQ(port.kind, PartitionReadKind::Shuffle);
+                ASSERT_EQ(port.inputs.size(), 1u);
+                const auto &input = task.inputs.at(port.inputs.front());
+                ASSERT_TRUE(input.producer && input.shuffle);
+                const auto &from = *input.producer;
+                const auto parent = remaining.find(from.stage_id);
+                ASSERT_NE(parent, remaining.end());
+                const auto &writer = *parent->second;
+                remaining.erase(parent);
+                ASSERT_EQ(writer.exchanges.size(), 1u);
+                const auto &edge = writer.exchanges.front();
+                EXPECT_EQ(edge.kind, ExchangeKind::Hash);
+                EXPECT_EQ(edge.key_fields.size(), 1u);
+                EXPECT_EQ(port.exchange, edge.id);
+                EXPECT_EQ(from.port, edge.port);
+                EXPECT_EQ(input.shuffle->map_begin, 0u);
+                EXPECT_EQ(input.shuffle->map_end, writer.tasks.size());
+                EXPECT_EQ(input.shuffle->bucket_end, from.partition + 1);
+                paired.insert(from.partition);
+            }
+            ASSERT_EQ(paired.size(), 1u);
+            buckets.insert(*paired.begin());
+        }
+        EXPECT_EQ(buckets, (std::set<uint32_t>{0, 1, 2, 3}));
+    }
+
+    static void expect_shuffled_join(const ExecutionPlan &plan, size_t expected_exchanges) {
+        Parents sources;
+        const PlanStage *join = nullptr;
+        const PlanStage *result = nullptr;
+        // Two independent source writers and at most one intermediate
+        // writer, each with one outgoing exchange, plus the result.
+        ASSERT_EQ(plan.stages.size(), expected_exchanges + 1);
+        for (const auto &stage : plan.stages) {
+            ASSERT_FALSE(stage.tasks.empty());
+            ASSERT_FALSE(stage.tasks.front().input_ports.empty());
+            if (stage.id == plan.result_stage) {
+                result = &stage;
+            } else if (stage.tasks.front().input_ports.front().kind == PartitionReadKind::Source) {
+                for (const auto &task : stage.tasks) {
+                    ASSERT_FALSE(task.input_ports.empty());
+                    for (const auto &port : task.input_ports) EXPECT_EQ(port.kind, PartitionReadKind::Source);
+                }
+                sources.emplace(stage.id, &stage);
+            } else {
+                ASSERT_FALSE(join);
+                join = &stage;
+            }
+        }
+        ASSERT_TRUE(result);
+        ASSERT_EQ(sources.size(), 2u);
+        if (join) {
+            expect_hash_inputs(*join, sources);
+            expect_hash_inputs(*result, {{join->id, join}});
+        } else {
+            expect_hash_inputs(*result, sources);
+        }
+    }
+
     template<class Plan>
     void expect_execution(const std::string &name, Plan plan, const Exchanges &exchanges,
             const std::string &expected_rows) {
@@ -287,31 +361,54 @@ protected:
                 if (strategy == JoinStrategy::BroadcastRight && i == 1) build.insert(uri);
             }
         }
-        {
-            SCOPED_TRACE("production");
-            expect_inputs(full.query, files, build);
-        }
-        {
-            SCOPED_TRACE("fragment");
-            expect_inputs(direct, files, build);
-        }
+        auto check_inputs = [&](const char *name, const ExecutionPlan &plan) {
+            SCOPED_TRACE(name);
+            expect_inputs(plan, files, build);
+            if (strategy == JoinStrategy::Shuffle) expect_shuffled_join(plan, exchanges.size());
+        };
+        check_inputs("production", full.query);
+        check_inputs("fragment", direct);
         EXPECT_NO_THROW(expect_execution("production", std::move(full.query), exchanges, expected_rows));
         EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), exchanges, expected_rows));
     }
 
-    void compare_join(JoinStrategy strategy, const Exchanges &exchanges) {
+    TableCatalog join_inputs() {
         // Key 1 matches across both files on both sides. Keys 3 and 4 have no
         // counterpart, and ordinary equality must not match the two NULL keys.
-        const TableCatalog tables{
+        return {
             {"orders", TableDefinition({input("o1", "(1,5),(2,3),(3,11)"),
                 input("o2", "(1,7),(NULL,8)")}, fields)},
             {"customers", TableDefinition({input("c1", "(1,10),(2,20)"),
                 input("c2", "(1,10),(NULL,9),(4,40)")}, fields)}};
+    }
+
+    void compare_join(JoinStrategy strategy, const Exchanges &exchanges) {
+        const auto tables = join_inputs();
         auto query = test::join_query_fixture(tables, "orders", "customers");
         test::query_outputs(query, {{"amount", test::query_column(query, 1, "v")},
             {"region", test::query_column(query, 2, "v")}});
         compare_results(query, tables, exchanges,
             "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)", strategy);
+    }
+
+    enum class GroupBy { Customer, Region };
+    void compare_grouped_join(GroupBy grouping, const Exchanges &exchanges, const std::string &expected_rows) {
+        auto tables = join_inputs();
+        // Customer 2 now contributes to both regions. Region 10 spans two
+        // customer keys, while customer 1 still has four matching pairs.
+        tables.at("customers").files.push_back(input("c3", "(2,10)"));
+        auto query = test::join_query_fixture(tables, "orders", "customers");
+        const bool by_customer = grouping == GroupBy::Customer;
+        const auto key = by_customer ? test::query_column(query, 1, "k") : test::query_column(query, 2, "v");
+        const auto amount = test::query_column(query, 1, "v");
+        const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+        auto &block = query.native_blocks.front();
+        block.aggregation = true;
+        block.groups = {key};
+        block.aggregates = {{"sum", total, {amount}, false, {}}};
+        test::query_outputs(query, {{by_customer ? "customer" : "region", key},
+            {"total", test::aggregate_reference(total, 1)}});
+        compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
 
@@ -353,6 +450,16 @@ TEST_F(NativeReadExecutionComparison, ShuffledJoinPreservesManyToManyMatches) {
 
 TEST_F(NativeReadExecutionComparison, BroadcastJoinReadsTheEntireRightSide) {
     compare_join(JoinStrategy::BroadcastRight, {ExchangeKind::Broadcast});
+}
+
+TEST_F(NativeReadExecutionComparison, CustomerTotalsReuseBothJoinInputsWithoutAnotherShuffle) {
+    compare_grouped_join(GroupBy::Customer, {ExchangeKind::Hash, ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (1,24),(2,6)) t(customer,total)");
+}
+
+TEST_F(NativeReadExecutionComparison, RegionTotalsRepartitionJoinedOrdersBeforeGrouping) {
+    compare_grouped_join(GroupBy::Region, {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
 }
 } // namespace
 
