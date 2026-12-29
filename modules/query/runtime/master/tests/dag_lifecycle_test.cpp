@@ -384,6 +384,46 @@ TEST_F(DagEventContracts, DeferredFactoriesOwnRequestsAndReleaseThemAfterDispatc
     for (const auto &factory : *factories) EXPECT_TRUE(factory.expired());
 }
 
+TEST_F(DagRecoveryContracts, LateMapCompletionCannotCollectThePendingRepair) {
+    dag->submit_ready(*query, callbacks);
+    const auto original = query->wait_events(std::chrono::steady_clock::now() + 5s);
+    ASSERT_EQ(original.size(), 1u);
+    ASSERT_EQ(original.front().kind, TaskSetEventKind::Completed);
+    dag->handle_events(*query, callbacks, original, {});
+    query->acknowledge_events();
+    const auto lost = selection(0, 0).local.identity;
+    const auto sibling = selection(0, 1).local.identity;
+    ASSERT_TRUE(dag->output_lost(lost, *query, callbacks, "lost selected map"));
+    dag->submit_ready(*query, callbacks);
+    const auto repair = query->wait_events(std::chrono::steady_clock::now() + 5s);
+    ASSERT_EQ(repair.size(), 1u);
+    ASSERT_EQ(repair.front().kind, TaskSetEventKind::Completed);
+    ASSERT_EQ(repair.front().results.size(), 1u);
+    const TaskIdentity replacement{"dag-lifecycle", 0, 0, 1};
+    ASSERT_EQ(repair.front().results.front().identity, replacement);
+
+    // Replay the actual first-round completion between acceptance by the
+    // scheduler and collection by the DAG. Neither round may commit here.
+    dag->handle_events(*query, callbacks, original, {});
+    EXPECT_FALSE(outputs->ready(0));
+    EXPECT_EQ(outputs->missing(0), std::vector<uint32_t>{0});
+    EXPECT_EQ(selection(0, 1).local.identity, sibling);
+    EXPECT_EQ(committed.size(), 1u);
+    dag->handle_events(*query, callbacks, repair, {});
+    query->acknowledge_events();
+    ASSERT_TRUE(outputs->ready(0));
+    dag->handle_events(*query, callbacks, original, {});
+    EXPECT_FALSE(dag->output_lost(lost, *query, callbacks, "late loss after repair"));
+    EXPECT_EQ(selection(0, 0).local.identity, replacement);
+    EXPECT_EQ(generation(0), 2u);
+    EXPECT_EQ(committed, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 1}, {0, 2}}));
+    ASSERT_NO_THROW(execute());
+    expect_finished();
+    EXPECT_EQ(sends(0, 0), 2u);
+    EXPECT_EQ(sends(0, 1), 1u);
+    EXPECT_EQ(sends(1, 0), 1u);
+}
+
 TEST_F(DagRecoveryContracts, LossDuringRepairDefersCommitUntilTheRemainingMapReturns) {
     ASSERT_NO_THROW(execute(true));
     const auto first = selection(0, 0).local.identity;
