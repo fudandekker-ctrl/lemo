@@ -4,20 +4,26 @@
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"
+#include "lemo/compilation/adaptive_observer.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -47,11 +53,28 @@ protected:
         return query;
     }
 
+    enum class JoinRead { Fixed, AdaptiveUnmerged, Coalesced };
+
     NativeReadCompilationResult production(const NativeQuery &query, const TableCatalog &fixed,
-            JoinStrategy strategy = JoinStrategy::Auto) const {
+            JoinStrategy strategy = JoinStrategy::Auto, std::optional<JoinRead> mode = {}) const {
         NativePlanningOptions options;
         options.join_strategy = strategy;
-        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        const bool adaptive = mode && *mode != JoinRead::Fixed;
+        if (mode) {
+            // Keep two whole-file maps per side in all three controls.
+            options.source_small_file_packing = false;
+            options.auto_broadcast = false;
+            options.adaptive_broadcast = false;
+            options.adaptive_skew = false;
+        }
+        const auto prepared = prepare_native_read_query(query, 4, options, adaptive, mode == JoinRead::Coalesced, false);
+        if (mode) {
+            prepared.conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
+            prepared.conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false");
+            prepared.conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "1MB");
+            prepared.conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "64MB");
+            prepared.conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "true");
+        }
         // Use the same storage boundary as ScopedQueryCompiler, never the
         // output of the fragment compiler or the test's expected schema.
         const auto storage = scalar_storage_schema(query.native_blocks.back().output_schema);
@@ -222,18 +245,25 @@ protected:
 
     static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, CompiledQuery query) {
         // Keep the production Job, Result action and query-bound definition together.
+        const auto validation = query.validation;
         auto definition = std::move(query).bind_execution(coordinator.query_id());
+        const auto initial = definition.plan;
         auto factory = std::move(definition.result_action_factory);
         if (!factory || !definition.native_job) throw std::logic_error("missing production read action or Job");
         auto action = factory->create();
         if (!action) throw std::logic_error("missing production Result action");
-        return action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+        auto delivered = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+        EXPECT_TRUE(execution_plan_matches_validation(initial->plan(), validation));
+        return delivered;
     }
 
     static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, const ExecutionPlan &plan) {
         const auto &id = coordinator.query_id();
-        const auto restored = decode_plan(encode_plan(plan, id), id);
-        return coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
+        const auto encoded = encode_plan(plan, id);
+        const auto restored = decode_plan(encoded, id);
+        auto delivered = coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
+        EXPECT_EQ(encode_plan(restored, id), encoded);
+        return delivered;
     }
 
     // With AQE off each reducer reads one whole bucket from every parent.
@@ -379,12 +409,77 @@ protected:
         expect_bucket_inputs(result, reads, kind);
     }
 
+    // Metadata requests carry the installed bucket intervals. Multiple RPCs
+    // can page or repeat one read, so compare ranges and block identities.
+    struct JoinTrace {
+        std::mutex mutex;
+        std::vector<std::pair<RemoteShuffleRead, ShuffleMetadataPage>> pages;
+
+        void record(const RemoteShuffleRead &read, const ShuffleMetadataPage &page) {
+            std::lock_guard<std::mutex> lock(mutex);
+            pages.emplace_back(read, page);
+        }
+
+        void expect_reads(const ExecutionPlan &initial, bool merged) {
+            std::lock_guard<std::mutex> lock(mutex);
+            using Interval = std::pair<uint32_t, uint32_t>;
+            using Block = std::tuple<uint32_t, uint32_t, uint32_t>; // stage, map, bucket
+            std::map<uint32_t, std::set<Interval>> expected, actual;
+            std::map<uint32_t, std::set<std::string>> snapshots;
+            std::set<Block> expected_blocks, blocks;
+            std::map<uint32_t, const PlanStage *> writers;
+            for (const auto &stage : initial.stages) {
+                if (stage.id == initial.result_stage) continue;
+                ASSERT_EQ(stage.tasks.size(), 2u);
+                ASSERT_EQ(stage.exchanges.size(), 1u);
+                writers.emplace(stage.id, &stage);
+                const uint32_t width = merged ? 4 : 1;
+                for (uint32_t begin = 0; begin < 4; begin += width)
+                    expected[stage.id].emplace(begin, begin + width);
+                for (const auto &task : stage.tasks) for (uint32_t bucket = 0; bucket < 4; ++bucket)
+                    expected_blocks.emplace(stage.id, task.id, bucket);
+            }
+            ASSERT_EQ(writers.size(), 2u);
+            for (const auto &[read, page] : pages) {
+                const auto found = writers.find(read.stage);
+                ASSERT_NE(found, writers.end());
+                const auto &writer = *found->second;
+                const auto &edge = writer.exchanges.front();
+                EXPECT_FALSE(read.broadcast);
+                EXPECT_EQ(read.exchange, edge.id);
+                EXPECT_EQ(read.port, edge.port);
+                EXPECT_EQ(read.map_begin, 0u);
+                EXPECT_EQ(read.map_end, writer.tasks.size());
+                EXPECT_EQ(page.total, writer.tasks.size() * (read.bucket_end - read.bucket_begin));
+                EXPECT_FALSE(page.snapshot.empty());
+                EXPECT_EQ(page.snapshot, read.snapshot);
+                snapshots[read.stage].insert(read.snapshot);
+                actual[read.stage].emplace(read.bucket_begin, read.bucket_end);
+                for (const auto &block : page.blocks) {
+                    const auto &id = block.identity;
+                    EXPECT_EQ(id.snapshot, read.snapshot);
+                    EXPECT_EQ(id.producer.stage_id, read.stage);
+                    EXPECT_EQ(id.producer.attempt_id, 0u);
+                    EXPECT_EQ(id.port, edge.port);
+                    EXPECT_GE(id.bucket, read.bucket_begin);
+                    EXPECT_LT(id.bucket, read.bucket_end);
+                    blocks.emplace(id.producer.stage_id, id.producer.task_id, id.bucket);
+                }
+            }
+            EXPECT_EQ(actual, expected);
+            EXPECT_EQ(blocks, expected_blocks);
+            for (const auto &entry : snapshots) EXPECT_EQ(entry.second.size(), 1u);
+        }
+    };
+
     template<class Plan>
-    void expect_execution(const std::string &name, Plan plan, const Exchanges &exchanges,
-            const std::string &expected_rows) {
+    void expect_execution(const std::string &name, const Plan &plan, const Exchanges &exchanges,
+            const std::string &expected_rows, std::optional<JoinRead> mode) {
         SCOPED_TRACE(name);
-        // Compare dispatch to each compiler's task domain. Stage and Task IDs
-        // need not agree across compilers, and AQE must not shrink either plan.
+        const bool adaptive = mode && *mode != JoinRead::Fixed;
+        const bool merged = mode == JoinRead::Coalesced;
+        // Only the unstarted Result may shrink. Every writer must retain
+        // its own compiler's original map IDs.
         using Task = std::pair<uint32_t, uint32_t>;
         std::multiset<Task> planned, selected;
         Exchanges actual_exchanges;
@@ -394,7 +489,11 @@ protected:
                 if (exchange.kind == ExchangeKind::Hash) EXPECT_EQ(exchange.buckets, 4u);
                 if (exchange.kind == ExchangeKind::Broadcast) EXPECT_EQ(exchange.buckets, 1u);
             }
-            for (const auto &task : stage.tasks) planned.emplace(stage.id, task.id);
+            if (merged && stage.id == plan.result_stage) {
+                planned.emplace(stage.id, 0u);
+            } else {
+                for (const auto &task : stage.tasks) planned.emplace(stage.id, task.id);
+            }
         }
         EXPECT_EQ(actual_exchanges, exchanges);
         ASSERT_FALSE(planned.empty());
@@ -402,13 +501,30 @@ protected:
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / (name + "-worker"));
         worker.start();
         NetworkOptions options;
-        options.aqe_enabled = false;
-        test::RegisteredCoordinator coordinator(root / (name + "-job"), {worker.endpoint()}, options);
-        const auto delivered = execute(coordinator, std::move(plan));
+        options.aqe_enabled = adaptive;
+        options.aqe_rules.coalesce = merged;
+        options.aqe_rules.broadcast = false;
+        options.aqe_rules.skew = false;
+        options.aqe_rules.coalesce_min_bytes = 1024 * 1024;
+        JoinTrace trace;
+        bool source_controls = false;
+        auto observe = [&](const RemoteShuffleRead &read, const ShuffleMetadataPage &page) {
+            if (mode) trace.record(read, page);
+        };
+        test::RegisteredCoordinator coordinator(root / (name + "-job"), {worker.endpoint()}, options, {}, {}, observe);
+        if (mode) coordinator.attach_observed_materialization([&](AdaptiveMaterializationObserver &owner, const auto &) {
+            source_controls |= owner.source_controls_replanning();
+        });
+        const auto delivered = execute(coordinator, plan);
         for (const auto &attempt : coordinator.attempts()) {
+            if (mode) EXPECT_EQ(attempt.identity.attempt_id, 0u);
             if (attempt.state == "selected") selected.emplace(attempt.identity.stage_id, attempt.identity.task_id);
         }
         EXPECT_EQ(selected, planned);
+        if (mode) {
+            EXPECT_EQ(source_controls, (adaptive && std::is_same_v<Plan, CompiledQuery>));
+            trace.expect_reads(plan, merged);
+        }
         ASSERT_TRUE(fs::is_regular_file(delivered.artifact));
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
         // Separate differences identify both missing rows and extra copies.
@@ -422,8 +538,9 @@ protected:
     }
 
     void compare_paths(const NativeQuery &query, const TableCatalog &fixed, const std::string &expected_rows,
-            JoinStrategy strategy, const Exchanges &production_edges, const Exchanges &fragment_edges) {
-        auto full = production(query, fixed, strategy);
+            JoinStrategy strategy, const Exchanges &production_edges, const Exchanges &fragment_edges,
+            std::optional<JoinRead> mode = {}) {
+        auto full = production(query, fixed, strategy, mode);
         auto direct = compile_fragment_read(query, fixed, *runtime, 4, strategy);
         const auto slots = scalar_storage_schema(query.native_blocks.back().output_schema);
         EXPECT_EQ(result_schema(full.query), slots);
@@ -450,8 +567,8 @@ protected:
         };
         check_inputs("production", full.query, production_edges);
         check_inputs("fragment", direct, fragment_edges);
-        EXPECT_NO_THROW(expect_execution("production", std::move(full.query), production_edges, expected_rows));
-        EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), fragment_edges, expected_rows));
+        EXPECT_NO_THROW(expect_execution("production", full.query, production_edges, expected_rows, mode));
+        EXPECT_NO_THROW(expect_execution("fragment", direct, fragment_edges, expected_rows, mode));
     }
 
     void compare_shared_join(TableDefinition table, uint64_t rows, const std::string &expected_rows) {
@@ -474,13 +591,14 @@ protected:
                 input("c2", "(1,10),(NULL,9),(4,40)")}, fields)}};
     }
 
-    void compare_join(JoinStrategy strategy, const Exchanges &exchanges) {
+    void compare_join(JoinStrategy strategy, const Exchanges &exchanges, std::optional<JoinRead> mode = {}) {
         const auto tables = join_inputs();
         auto query = test::join_query_fixture(tables, "orders", "customers");
         test::query_outputs(query, {{"amount", test::query_column(query, 1, "v")},
             {"region", test::query_column(query, 2, "v")}});
-        compare_results(query, tables, exchanges,
-            "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)", strategy);
+        compare_paths(query, tables,
+            "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)",
+            strategy, exchanges, exchanges, mode);
     }
 
     enum class GroupBy { Customer, Region };
@@ -537,7 +655,15 @@ TEST_F(NativeReadExecutionComparison, HashGroupingCombinesNullKeysAndKeepsAllNul
 }
 
 TEST_F(NativeReadExecutionComparison, ShuffledJoinPreservesManyToManyMatches) {
-    compare_join(JoinStrategy::Shuffle, {ExchangeKind::Hash, ExchangeKind::Hash});
+    compare_join(JoinStrategy::Shuffle, {ExchangeKind::Hash, ExchangeKind::Hash}, JoinRead::Fixed);
+}
+
+TEST_F(NativeReadExecutionComparison, AdaptiveJoinKeepsFourReadersWhenCoalescingIsDisabled) {
+    compare_join(JoinStrategy::Shuffle, {ExchangeKind::Hash, ExchangeKind::Hash}, JoinRead::AdaptiveUnmerged);
+}
+
+TEST_F(NativeReadExecutionComparison, AdaptiveJoinCoalescesBothSidesIntoOneCompleteRead) {
+    compare_join(JoinStrategy::Shuffle, {ExchangeKind::Hash, ExchangeKind::Hash}, JoinRead::Coalesced);
 }
 
 TEST_F(NativeReadExecutionComparison, BroadcastJoinReadsTheEntireRightSide) {
