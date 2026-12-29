@@ -1749,6 +1749,11 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     check(delivery == QueryResultDelivery::LocalFile || delivery == QueryResultDelivery::RemotePartitions,
         "unknown query result delivery");
     check(!impl_->table_mode, "query delivery cannot publish a table handoff");
+    // A fragment action can still reject its receipt after publication.
+    // Require the service cleanup owner before any remote holds can be taken.
+    if (delivery == QueryResultDelivery::RemotePartitions && impl_->native_job_compilation &&
+        impl_->native_job_compilation->fragment && impl_->remote_handoff.expired())
+        throw std::invalid_argument("remote fragment Job requires a QueryService handoff");
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
     auto artifact = run(plan,std::move(snapshot));
     if (impl_->remote_result) check(impl_->remote_result_published && (impl_->sealed_empty_result || !impl_->remote_result_files.empty()), "remote execution did not publish its files");

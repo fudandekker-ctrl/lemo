@@ -1181,7 +1181,7 @@ protected:
     }
 
     enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess, RemoteRows, RemoteFiltered,
-        FailAfterDelivery };
+        FailAfterDelivery, RemoteRetry };
 
     struct PublicationTrace {
         std::promise<void> reached, resume, retired;
@@ -1191,6 +1191,10 @@ protected:
         std::exception_ptr error;
         TaskIdentity selected;
         std::shared_ptr<const Materialization> selection;
+        std::optional<DeliveredQueryResult> delivered;
+        std::shared_ptr<RecoveryTrace> recovery;
+        fs::path tasks;
+        uint32_t result_port = 0;
         std::string definition;
 
         void pause() {
@@ -1214,9 +1218,20 @@ protected:
             ++trace_->completions;
             trace_->selected = current->statistics.selected.front();
             trace_->selection = std::move(current);
+            if (scenario_ == PublicationCase::RemoteRetry) {
+                if (!loss_) {
+                    trace_->recovery = std::make_shared<RecoveryTrace>();
+                    loss_ = std::make_unique<LoseResultFile>(trace_->tasks, trace_->selected,
+                        trace_->result_port, trace_->recovery, 1);
+                }
+                loss_->completed(stage, trace_->selection);
+            }
             if (scenario_ == PublicationCase::CancelSelected) trace_->pause();
         }
-        void invalidated(const TaskIdentity &, const std::string &) override { ++trace_->invalidations; }
+        void invalidated(const TaskIdentity &id, const std::string &reason) override {
+            ++trace_->invalidations;
+            if (loss_) loss_->invalidated(id, reason);
+        }
         std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
                 std::shared_ptr<const Materialization>, uint32_t) override { return {}; }
         void close(std::exception_ptr error) override {
@@ -1229,6 +1244,7 @@ protected:
     private:
         std::shared_ptr<PublicationTrace> trace_;
         PublicationCase scenario_;
+        std::unique_ptr<LoseResultFile> loss_;
     };
 
     // QueryService makes the terminal state visible before invoking read_published.
@@ -1705,42 +1721,53 @@ protected:
     }
 
     // Keep the real action, its immutable Job identity and its observer intact.
-    // Fail only after it has accepted the Coordinator's publication receipt.
-    class FailAfterDelivery final : public ResultActionFactory {
+    // Pause after the real action accepts publication, before the service
+    // receives the value. The failure case never hands the value back.
+    class FragmentDeliveryProbe final : public ResultActionFactory {
         struct Action final : ResultAction {
             std::unique_ptr<ResultAction> original;
             std::shared_ptr<PublicationTrace> trace;
+            bool fail = false;
             DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
                     QueryResultDelivery delivery) override {
                 auto result = original->execute(coordinator, std::move(definition), delivery);
-                if (delivery != QueryResultDelivery::LocalFile || !fs::is_regular_file(result.artifact))
+                if (delivery == QueryResultDelivery::LocalFile && !fs::is_regular_file(result.artifact))
                     throw std::logic_error("missing local fragment delivery");
+                trace->delivered = result;
                 trace->pause();
-                throw std::runtime_error("injected failure after fragment delivery");
+                if (fail) throw std::runtime_error("injected failure after fragment delivery");
+                return result;
             }
         };
     public:
-        FailAfterDelivery(std::shared_ptr<const ResultActionFactory> original, std::shared_ptr<PublicationTrace> trace)
-            : original_(std::move(original)), trace_(std::move(trace)) {}
+        FragmentDeliveryProbe(std::shared_ptr<const ResultActionFactory> original,
+                std::shared_ptr<PublicationTrace> trace, bool fail)
+            : original_(std::move(original)), trace_(std::move(trace)), fail_(fail) {}
         std::unique_ptr<ResultAction> create() const override {
             auto action = std::make_unique<Action>();
             action->original = original_->create();
             if (!action->original) throw std::logic_error("missing fragment action");
             action->trace = trace_;
+            action->fail = fail_;
             return action;
         }
     private:
         std::shared_ptr<const ResultActionFactory> original_;
         std::shared_ptr<PublicationTrace> trace_;
+        bool fail_;
     };
 
-    void fragment_service_read(PublicationCase scenario) {
+    void fragment_service_read(PublicationCase scenario, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         using namespace std::chrono_literals;
         const bool cancelled = scenario == PublicationCase::CancelSelected;
         const bool fail = scenario == PublicationCase::FailAfterDelivery;
-        const bool success = scenario == PublicationCase::CancelPublished;
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
+        const bool filtered = scenario == PublicationCase::RemoteFiltered;
+        const bool retry = scenario == PublicationCase::RemoteRetry;
+        const bool success = remote ? filtered || retry || scenario == PublicationCase::RemoteRows :
+            scenario == PublicationCase::CancelPublished;
         ASSERT_TRUE(cancelled || fail || success);
-        const auto table = pinned_file(input("pinned", "(NULL,2),(1,3),(1,3),(4,0)"));
+        const auto table = pinned_file(input("pinned", filtered ? "(1,0),(2,NULL)" : "(NULL,2),(1,3),(1,3),(4,0)"));
         const auto query = projection(table);
         const auto journal = root / "journal";
         FixedReadPeer peer(journal, table);
@@ -1753,19 +1780,35 @@ protected:
         auto trace = std::make_shared<PublicationTrace>();
         auto reached = trace->reached.get_future();
         auto retired = trace->retired.get_future();
+        auto next_trace = std::make_shared<PublicationTrace>();
+        auto next_retired = next_trace->retired.get_future();
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
                 const PlanningCheck &check) {
-            // A separate test-owned file binding exercises service reuse
-            // without acquiring another transaction on the single-read peer.
-            if (principal == "followup")
-                return application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
+            // Use the same test-owned file without a second metadata transaction.
+            // Compare successful remote reads with an independent production
+            // compilation. After failure exercise the fragment path again.
+            if (principal == "followup") {
+                check();
+                auto next = success ? production(plan, {{"t", table}}).query :
+                    application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
+                if (!next.native_job || bool(next.native_job->fragment) == success || !next.result_action_factory)
+                    throw std::logic_error("unexpected followup Job");
+                if (remote) observe_publication(next, next_trace, PublicationCase::RemoteRows);
+                return next;
+            }
             return scoped_fragment_job(manager, sources, plan, partitions, principal, check, [&](CompiledQuery &job) {
                 observe_publication(job, trace, scenario);
-                if (fail) job.result_action_factory = std::make_shared<FailAfterDelivery>(job.result_action_factory, trace);
+                trace->result_port = job.result_port;
+                if (fail || (remote && success))
+                    job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(job.result_action_factory, trace, fail);
             });
         };
+        std::optional<test::FileBackedShuffleFixture> file_outputs;
+        if (retry) file_outputs.emplace();
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        file_outputs.reset();
         worker.start();
+        if (retry) trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
         NetworkOptions options;
         options.aqe_enabled = false;
         const auto directory = root / "service";
@@ -1774,7 +1817,7 @@ protected:
         WorkerRegistration membership(service.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         ClusterClient client(service.endpoint(), 3000);
-        const auto id = client.submit_plan(4, "reader", query, false);
+        const auto id = client.submit_plan(4, "reader", query, remote);
         std::optional<FileFingerprint> committed;
         {
             Resume resume{*trace};
@@ -1784,8 +1827,21 @@ protected:
             EXPECT_TRUE(pending.key().empty());
             ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
             const auto file = published_file(directory, id);
-            ASSERT_EQ(file.empty(), cancelled);
-            if (!cancelled) committed = fingerprint_local_file(file);
+            ASSERT_EQ(file.empty(), remote || cancelled);
+            if (remote && !cancelled) {
+                ASSERT_TRUE(trace->selection && trace->delivered);
+                const auto &result = *trace->delivered;
+                EXPECT_TRUE(result.artifact.empty());
+                EXPECT_FALSE(result.sealed_empty);
+                ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, trace->selection->blocks.producers,
+                    {trace->selected}, result.bytes, result.sha256, &result.remote_files));
+                const auto &output = trace->selection->blocks.producers.front()->outputs.front();
+                EXPECT_EQ(output.port, trace->result_port);
+                EXPECT_EQ(output.rows, filtered ? 0u : 3u);
+                committed = FileFingerprint{result.bytes, result.sha256};
+            } else if (!cancelled) {
+                committed = fingerprint_local_file(file);
+            }
             peer.expect_held();
             if (!fail) EXPECT_EQ(client.cancel_query(id), cancelled);
         }
@@ -1797,23 +1853,36 @@ protected:
         ASSERT_EQ(retired.wait_for(5s), std::future_status::ready);
         EXPECT_FALSE(trace->timed_out);
         EXPECT_EQ(trace->notifications, success ? 1u : 0u);
-        EXPECT_EQ(trace->completions, 1u);
-        EXPECT_EQ(trace->invalidations, 0u);
+        EXPECT_EQ(trace->completions, retry ? 2u : 1u);
+        EXPECT_EQ(trace->invalidations, retry ? 1u : 0u);
         EXPECT_EQ(trace->closes, 1u);
         EXPECT_EQ(bool(trace->error), cancelled);
         ASSERT_FALSE(trace->definition.empty());
         const auto &execution = trace->selected.query_id;
         ASSERT_FALSE(execution.empty());
+        if (retry) {
+            ASSERT_TRUE(trace->recovery);
+            ASSERT_EQ(trace->recovery->completed.size(), 2u);
+            auto lost = trace->selected;
+            lost.attempt_id = 0;
+            EXPECT_EQ(trace->selected.attempt_id, 1u);
+            EXPECT_EQ(trace->recovery->invalidated, std::vector<TaskIdentity>{lost});
+            EXPECT_EQ(trace->recovery->completed.front()->statistics.selected, std::vector<TaskIdentity>{lost});
+            EXPECT_GT(trace->selection->generation, trace->recovery->completed.front()->generation);
+            ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, lost));
+        }
         const auto history = directory / "logs" / "query-history.log";
         // The injected outer failure must leave a successful Job in history.
-        expect_execution_history(history, {trace->selected}, 1, 1, trace->definition,
+        expect_execution_history(history, {trace->selected}, retry ? 2 : 1, retry ? 2 : 1, trace->definition,
             committed ? std::optional<std::string>(committed->sha256) : std::nullopt);
         const auto artifact = client.query_artifact(id);
         ASSERT_EQ(artifact.state(), status.state);
         if (success) {
             EXPECT_EQ(artifact.sha256(), committed->sha256);
             EXPECT_EQ(artifact.bytes(), committed->bytes);
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, filtered));
+            if (remote) NetworkClient(worker.endpoint(), 3000).renew_result(
+                worker.incarnation(), held_key(trace->selected), 60000);
         } else {
             EXPECT_TRUE(artifact.key().empty());
             EXPECT_TRUE(artifact.sha256().empty());
@@ -1822,8 +1891,10 @@ protected:
             ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
         }
         ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
-        EXPECT_EQ(published_file(directory, id).empty(), cancelled);
+        EXPECT_EQ(published_file(directory, id).empty(), remote || cancelled);
+        if (remote && !success) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, trace->selected));
         client.release_query(id);
+        if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, trace->selected));
         EXPECT_TRUE(published_file(directory, id).empty());
         expect_service_history(history, id, execution, status.state);
         peer.expect_held();
@@ -1833,13 +1904,23 @@ protected:
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(execution, &worker, success));
         EXPECT_TRUE(manager.query_drained(execution));
         EXPECT_TRUE(fs::is_empty(journal));
-        if (!success) {
-            const auto next = client.submit_plan(4, "followup", query, false);
+        if (!success || remote) {
+            const auto next = client.submit_plan(4, "followup", query, remote);
             ASSERT_NE(next, id);
             const auto followup = wait_terminal(client, next);
             ASSERT_EQ(followup.state, "succeeded") << followup.message;
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, next, client.query_artifact(next)));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, next, client.query_artifact(next), filtered));
+            if (remote) {
+                ASSERT_EQ(next_retired.wait_for(5s), std::future_status::ready);
+                ASSERT_EQ(next_trace->completions, 1u);
+                EXPECT_EQ(next_trace->notifications, 1u);
+                EXPECT_NE(next_trace->selected.query_id, execution);
+                EXPECT_TRUE(published_file(directory, next).empty());
+                NetworkClient(worker.endpoint(), 3000).renew_result(
+                    worker.incarnation(), held_key(next_trace->selected), 60000);
+            }
             client.release_query(next);
+            if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, next_trace->selected));
             EXPECT_TRUE(published_file(directory, next).empty());
         }
     }
@@ -2087,7 +2168,7 @@ TEST_F(NativeReadExecutionComparison, FragmentActionCancellationDoesNotConsumeNe
     expect_local_delivery("after-cancel", compiled, "SELECT 1 k, 3 a, 3 b");
 }
 
-TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapshotAndRemoteDeliveryBeforeDispatch) {
+TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapshotAndUnguardedRemoteDeliveryBeforeDispatch) {
     auto table = pinned_file(input("action", "(1,3)"));
     const auto compiled = fragment_job(table);
     const auto other = fragment_job(table);
@@ -2101,7 +2182,12 @@ TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapsho
     copy = compiled;
     ++copy.snapshots.front().snapshot_id;
     EXPECT_THROW(execute(coordinator, copy), std::invalid_argument);
-    EXPECT_THROW(execute(coordinator, compiled, QueryResultDelivery::RemotePartitions), std::invalid_argument);
+    try {
+        (void)execute(coordinator, compiled, QueryResultDelivery::RemotePartitions);
+        FAIL() << "unguarded remote fragment execution";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_STREQ(error.what(), "remote fragment Job requires a QueryService handoff");
+    }
     EXPECT_TRUE(coordinator.attempts().empty());
     EXPECT_FALSE(fs::exists(root / "job" / "result.parquet"));
 }
@@ -2153,6 +2239,26 @@ TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbort
 
 TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
     fragment_service_read(PublicationCase::FailAfterDelivery);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobRejectsLateCancellationAndReleasesAfterConsumption) {
+    fragment_service_read(PublicationCase::RemoteRows, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobRetainsOneTypedFileWhenAllRowsAreFiltered) {
+    fragment_service_read(PublicationCase::RemoteFiltered, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobCancellationBeforeRetentionLeavesNoLease) {
+    fragment_service_read(PublicationCase::CancelSelected, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobPublishesOnlyReplacementAfterRetentionLoss) {
+    fragment_service_read(PublicationCase::RemoteRetry, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobActionFailureReleasesBeforeClientRelease) {
+    fragment_service_read(PublicationCase::FailAfterDelivery, QueryResultDelivery::RemotePartitions);
 }
 
 TEST_F(NativeReadExecutionComparison, LastNativeCallbackFailureWithholdsCursorAndAbortsReadAfterWorkerDrain) {

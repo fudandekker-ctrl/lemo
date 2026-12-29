@@ -90,8 +90,9 @@ public:
     explicit FragmentAction(std::shared_ptr<const NativeJobCompilation> job) : job_(std::move(job)) {}
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
-        require_fragment(delivery == QueryResultDelivery::LocalFile, "fragment Job requires local delivery");
-        require_fragment(job_ && definition.native_job == job_ && !definition.native_job.owner_before(job_) &&
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
+        require_fragment(remote || delivery == QueryResultDelivery::LocalFile, "unknown fragment result delivery");
+        require_fragment(job_ && job_->fragment && definition.native_job == job_ && !definition.native_job.owner_before(job_) &&
             !job_.owner_before(definition.native_job) && definition.plan &&
             definition.plan->query() == coordinator.query_id() &&
             execution_plan_matches_validation(definition.plan->plan(), job_->definition),
@@ -106,6 +107,7 @@ public:
             "unexpected fragment execution attachment");
 
         const auto snapshot = definition.plan;
+        const auto task = job_->fragment->task_id;
         auto completion = std::make_shared<Completion>();
         auto execution = std::make_shared<NativeJobCompilation>(*job_);
         job_.reset();
@@ -118,10 +120,22 @@ public:
         if (completion->error) std::rethrow_exception(completion->error);
         const auto &receipt = completion->publication;
         if (!completion->finished || !receipt || receipt->definition != snapshot || !receipt->stage_round ||
-            receipt->remote || delivered.sealed_empty || delivered.artifact.empty() ||
-            !delivered.remote_files.empty() || receipt->publication.bytes != delivered.bytes ||
+            receipt->remote != remote || delivered.sealed_empty || receipt->publication.bytes != delivered.bytes ||
             receipt->publication.sha256 != delivered.sha256)
             throw std::logic_error("fragment action did not observe its published result");
+        if (remote) {
+            // One whole-file task always produces one file, even for zero rows.
+            // Coordinator selects the Attempt and Worker. QueryService verifies
+            // their exact identities against the protected publication.
+            if (!delivered.artifact.empty() || delivered.remote_files.size() != 1)
+                throw std::logic_error("expected one remote fragment output");
+            const auto &file = delivered.remote_files.front();
+            if (file.identity.query_id != snapshot->query() || file.identity.stage_id != snapshot->plan().result_stage ||
+                file.identity.task_id != task || file.output != 0)
+                throw std::logic_error("remote fragment output does not match its task");
+        } else if (delivered.artifact.empty() || !delivered.remote_files.empty()) {
+            throw std::logic_error("expected a local fragment output");
+        }
         return delivered;
     }
 private:
@@ -176,6 +190,9 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
             stage_output_schema(stage, compiled.result_port) == scalar_storage_schema(query.native_blocks.front().output_schema),
             "fragment Job changed the fixed projection contract");
         const auto &task = stage.tasks.front();
+        require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == compiled.result_port &&
+            task.output_ports.front().layout == OutputLayout::Single,
+            "fragment Job requires one result output");
         require_fragment(task.inputs.size() == 1 && !task.inputs.front().range && !task.inputs.front().uri.empty() &&
             task.input_ports.size() == 1 && task.input_ports.front().kind == PartitionReadKind::Source &&
             task.input_ports.front().port == relation.id && task.input_ports.front().inputs == std::vector<uint32_t>{0},
