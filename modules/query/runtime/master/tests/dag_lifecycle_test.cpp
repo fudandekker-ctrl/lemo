@@ -371,6 +371,47 @@ TEST_F(DagEventContracts, ForeignAndDuplicateCompletionEventsCannotConsumePendin
     EXPECT_EQ(backend->sent().size(), 3u);
 }
 
+TEST_F(DagEventContracts, AttemptedReaderRejectsReplacementEvenWhenWaitingForRepair) {
+    auto alternative = plan;
+    auto &reader = alternative.stages.at(1).tasks.at(0);
+    reader.partition_id = reader.id;
+    reader.id = 7;
+    const auto late = make_plan_snapshot(alternative, "dag-lifecycle");
+    unsigned installations = 0;
+    const auto reject = [&](const std::vector<uint32_t> &stages) {
+        EXPECT_THROW(dag->replace_unstarted_tasks(late, stages, [&] { ++installations; }), std::runtime_error);
+        EXPECT_EQ(installations, 0u);
+    };
+
+    dag->submit_ready(*query, callbacks);
+    // Validate the entire set before installing even the still-waiting reader.
+    reject({1, 0});
+    const auto maps = query->wait_events(std::chrono::steady_clock::now() + 5s);
+    ASSERT_EQ(maps.size(), 1u);
+    ASSERT_EQ(maps.front().kind, TaskSetEventKind::Completed);
+    dag->handle_events(*query, callbacks, maps, {});
+    query->acknowledge_events();
+    dag->submit_ready(*query, callbacks);
+    ASSERT_EQ(query->last_stage_round(1), 1u);
+    reject({1});
+    ASSERT_NO_THROW(execute());
+    expect_finished();
+    reject({1});
+
+    const auto lost = selection(1, 0).local.identity;
+    ASSERT_TRUE(dag->output_lost(lost, *query, callbacks, "reader result unavailable"));
+    ASSERT_FALSE(outputs->ready(1));
+    EXPECT_EQ(outputs->missing(1), std::vector<uint32_t>{0});
+    reject({1});
+    ASSERT_NO_THROW(execute());
+    expect_finished();
+    EXPECT_EQ(sends(1, 7), 0u);
+    EXPECT_EQ(sends(1, 0), 2u);
+    EXPECT_EQ(query->last_stage_round(1), 2u);
+    EXPECT_EQ(selection(1, 0).local.identity.attempt_id, 1u);
+    EXPECT_EQ(outputs->materialization_snapshot(0), initial_source);
+}
+
 TEST_F(DagEventContracts, SparseRepairBuildsOnlyTheMissingRequestInPlanOrder) {
     install_sparse_maps();
     std::vector<uint32_t> built;
