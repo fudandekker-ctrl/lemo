@@ -1,6 +1,7 @@
 #include "gtest_runner.hpp"
 #include "../../../../../tests/native_query_fixture.hpp"
 #include "../../../../../tests/registered_cluster_fixture.hpp"
+#include "../../../../../tests/selected_output_fixture.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -9,6 +10,7 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/master/materialization.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <atomic>
@@ -652,6 +654,98 @@ TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
     const auto plan = compile(shared_join(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2U);
     expect_result(plan, shared_pairs, true);
+}
+
+// Drive the selection boundary with synthetic receipts. The port layout,
+// ranges and exchange identity all come from the compiled shared join.
+TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    const auto base = make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "shared-repair");
+    const auto &plan = base->plan();
+    const auto &task = plan.stages.at(plan.result_stage).tasks.at(0);
+    ASSERT_EQ(task.inputs.size(), 2u);
+    const auto receipts = selected(*base, 0);
+    ASSERT_EQ(receipts.blocks.producers.size(), 2u);
+    StageOutputTracker outputs(base, base->query(), base->sha256(), root);
+    for (const auto &receipt : receipts.blocks.producers)
+        outputs.register_selected(test::selected_output(*receipt));
+    outputs.commit(0, 1);
+    const PlanShuffleDomains domains(plan);
+    ShuffleMetadataRegistry metadata;
+    auto publish = [&](uint32_t slot) {
+        const auto inputs = outputs.inputs(plan.result_stage);
+        metadata.track(inputs);
+        return metadata.publish(base->query(), domains.check(task.inputs.at(slot)), inputs);
+    };
+    auto left = publish(0);
+    auto right = publish(1);
+    ASSERT_EQ(left, right);
+    const auto domain = left->domain;
+    RemoteTask reader;
+    reader.spec.identity = {base->query(), plan.result_stage, task.id, 0};
+    reader.files.resize(task.inputs.size());
+    for (uint32_t slot = 0; slot < task.inputs.size(); ++slot) {
+        const auto &input = task.inputs[slot];
+        const auto &range = input.shuffle.value();
+        reader.shuffle_reads.push_back({slot, {"127.0.0.1", 9001}, left->token, domain.stage, domain.port,
+            domain.exchange, range.map_begin, range.map_end, input.producer->partition, range.bucket_end});
+    }
+    const ShuffleMetadataRequest request{base->query(), reader.shuffle_reads[0]};
+    const auto original = metadata.page(request);
+    ASSERT_EQ(original.blocks.size(), 2u);
+    const auto &lost = original.blocks[0].identity;
+    const auto &old = *receipts.blocks.producers.front();
+    ASSERT_EQ(lost.producer, old.identity);
+    ASSERT_EQ(metadata.check_output(lost), ShuffleOutputState::Selected);
+    const auto first = outputs.input_lost(reader, 0, lost);
+    ASSERT_TRUE(first && first->identity == old.identity);
+    ASSERT_TRUE(outputs.invalidate(old.identity));
+    const auto duplicate = outputs.input_lost(reader, 1, lost);
+    ASSERT_TRUE(duplicate);
+    EXPECT_EQ(duplicate->stage, 0u);
+    EXPECT_FALSE(duplicate->identity);
+    EXPECT_EQ(outputs.missing(0), (std::vector<uint32_t>{0}));
+    EXPECT_EQ(metadata.check_output(lost), ShuffleOutputState::Revoked);
+
+    auto replacement = old;
+    ++replacement.identity.attempt_id;
+    for (auto &file : replacement.outputs)
+        file.path = fs::path("/blocks") / remote_task_key(replacement.identity) /
+            output_file_name(file.port, file.partition);
+    outputs.register_selected(test::selected_output(replacement));
+    outputs.commit(0, 2);
+    const auto repaired = publish(0);
+    ASSERT_NE(repaired->token, left->token);
+    ASSERT_EQ(publish(1), repaired);
+    const auto committed = outputs.materialization_snapshot(0);
+    ASSERT_TRUE(committed);
+    EXPECT_EQ(committed->generation, 2u);
+    try {
+        outputs.register_selected(test::selected_output(old));
+        FAIL() << "accepted a late success for an invalidated map";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_NE(std::string(error.what()).find("stale or invalidated attempt"), std::string::npos);
+    }
+    EXPECT_FALSE(outputs.invalidate(old.identity));
+    for (const auto &read : reader.shuffle_reads) EXPECT_FALSE(outputs.input_lost(reader, read.input, lost));
+    EXPECT_EQ(outputs.materialization_snapshot(0), committed);
+    EXPECT_EQ(repaired->selected.at(1), left->selected.at(1));
+    auto current = request;
+    current.read.snapshot = repaired->token;
+    const auto fresh = metadata.page(current);
+    ASSERT_EQ(fresh.blocks.size(), 2u);
+    EXPECT_EQ(fresh.blocks[0].identity.producer, replacement.identity);
+    EXPECT_EQ(fresh.blocks[1].identity.producer, original.blocks[1].identity.producer);
+    EXPECT_EQ(metadata.check_output(fresh.blocks[0].identity), ShuffleOutputState::Selected);
+
+    // An old reader retains its immutable page, never a route to the new attempt.
+    left.reset();
+    EXPECT_EQ(metadata.page({base->query(), reader.shuffle_reads[1]}).blocks.at(0).identity.producer, old.identity);
+    EXPECT_EQ(metadata.check_output(lost), ShuffleOutputState::Revoked);
+    right.reset();
+    EXPECT_THROW(metadata.page(request), std::invalid_argument);
+    EXPECT_EQ(metadata.check_output(lost), ShuffleOutputState::Unknown);
+    EXPECT_EQ(metadata.page(current).blocks.at(0).identity.producer, replacement.identity);
 }
 
 TEST_F(FragmentRead, SharedJoinCanRegroupOnASeparatePort) {
