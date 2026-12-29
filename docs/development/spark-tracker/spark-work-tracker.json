@@ -32907,15 +32907,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "比较广播、共置、双侧重分布及不兼容路由。",
+        "next": "验证重复键、NULL 和端口覆盖。换键后分组需单独证明。",
         "acceptance": "重复键、NULL、等桶数不同路由下，行数、分组总额及端口映射均符合设计。",
-        "note": "L2 · 证据待补。 基线 2dfb0d00b。任务范围已明确，尚未验收。",
+        "note": "固定等值内连接按完整输入、双侧 Hash 或显式右侧广播组织。校验错误路由。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "仅登记任务，未交付实现或验证结论。"
+        "delivery": "已写入分支，尚未运行。"
       },
       {
         "id": "EXEC-05",

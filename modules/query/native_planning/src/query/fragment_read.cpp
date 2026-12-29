@@ -12,6 +12,8 @@
 #include <duckdb/main/relation.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/planner.hpp>
+#include <algorithm>
+#include <set>
 #include <stdexcept>
 
 namespace lemo {
@@ -28,16 +30,23 @@ void check_read(const NativeQuery &query) {
     require(!query.native_analysis_only && query.relational && query.native_blocks.size() == 1,
         "expected one executable query block");
     const auto &block = query.native_blocks.front();
-    require(block.kind == NativeQueryKind::Select && block.inputs.size() == 1 &&
-        query.relational->relations.size() == 1 && block.inputs.front().source &&
-        !block.inputs.front().sample && !block.project_set && block.windows.empty() &&
+    require(block.kind == NativeQueryKind::Select && (block.inputs.size() == 1 || block.inputs.size() == 2) &&
+        query.relational->relations.size() == block.inputs.size() && !block.project_set && block.windows.empty() &&
         !block.distinct && block.distinct_on.empty() && block.grouping_sets.empty() &&
         block.order.empty() && !block.has_slice && !block.with_ties && block.subqueries.empty(),
-        "expected a fixed scan with projection, filter or ordinary aggregation");
+        "expected fixed inputs with projection, filter or ordinary aggregation");
+    std::set<uint32_t> ports;
+    for (const auto &input : block.inputs)
+        require(input.source && !input.sample && ports.insert(input.source).second, "expected distinct fixed ports");
+    if (ports.size() == 2) {
+        const auto &join = block.joins.at(block.join_root - 1);
+        require(join.kind == NativeJoinKind::Inner && join.left && join.right, "expected an inner join");
+    }
 }
 
 NativeTaskFragment bind_template(d::Connection &connection, d::unique_ptr<d::QueryNode> node,
-        std::vector<NativeTaskSource> sources, StorageSchema output) {
+        std::vector<NativeTaskSource> sources, StorageSchema output,
+        std::optional<NativeBroadcastJoin> broadcast = {}) {
     NativeLogicalPlan plan;
     plan.binding_environment = capture_native_binding_environment(connection);
     auto statement = d::make_uniq<d::SelectStatement>();
@@ -59,8 +68,10 @@ NativeTaskFragment bind_template(d::Connection &connection, d::unique_ptr<d::Que
     std::vector<NativeFragmentSource> inputs;
     for (const auto &source : sources) inputs.push_back(native_source_definition(source));
     validate_native_fragment_inputs(connection, plan, inputs);
-    return native_task_fragment(serialize_native_fragment(connection, plan),
-        std::move(sources), std::move(output));
+    auto fragment = broadcast
+        ? serialize_native_map_fragment(connection, plan, broadcast->probe_port, {broadcast->build_port})
+        : serialize_native_fragment(connection, plan);
+    return native_task_fragment(std::move(fragment), std::move(sources), std::move(output));
 }
 
 std::vector<PlanTask> source_tasks(const TableDefinition &table, uint32_t port) {
@@ -79,71 +90,107 @@ std::vector<PlanTask> source_tasks(const TableDefinition &table, uint32_t port) 
     return tasks;
 }
 
-// A keyed consumer sees the same frozen source schema as the direct plan.
-// Exchange only moves rows. The complete aggregation stays in DuckDB.
-PlanStage hash_writer(d::Connection &connection, const NativeTaskSource &source,
-        const NativePartitionContract &contract, uint32_t buckets, uint32_t stage_id,
-        std::vector<PlanTask> tasks) {
-    std::vector<uint32_t> keys;
-    for (const auto &key : contract.keys)
-        if (key.port == source.port) keys.push_back(key.field);
-    require(!keys.empty(), "missing hash key for source");
+PlanStage writer(d::Connection &connection, const NativeTaskSource &source,
+        uint32_t stage_id, std::vector<PlanTask> tasks) {
     PlanStage stage;
     stage.id = stage_id;
     stage.native_fragment = bind_template(connection,
         connection.TableFunction(native_source_function(source.port))->GetQueryNode(), {source}, source.schema);
     require(stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal,
         "exchange producer is not row-local");
-    stage.exchanges.emplace_back(stage_id + 1, 0, ExchangeKind::Hash, buckets, 0, keys);
-    for (auto &task : tasks) task.output_ports.front() = {0, OutputLayout::Hash, buckets, 0, keys};
     stage.tasks = std::move(tasks);
     return stage;
 }
 
-std::vector<PlanTask> hash_readers(const std::vector<PlanStage> &producers, uint32_t buckets) {
-    std::vector<PlanTask> tasks;
-    for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
-        PlanTask task;
-        task.id = bucket;
-        task.output_ports.emplace_back();
-        for (const auto &producer : producers) {
-            const auto &exchange = producer.exchanges.front();
-            const auto port = producer.native_fragment->sources.front().port;
-            const auto slot = static_cast<uint32_t>(task.inputs.size());
-            PlanInput input;
-            input.producer = ProducerPartition{producer.id, producer.tasks.front().id, bucket, exchange.port};
-            input.shuffle = SharedShuffleRead{0, static_cast<uint32_t>(producer.tasks.size()), bucket + 1};
-            task.inputs.push_back(std::move(input));
-            task.input_ports.push_back({port, {slot}, PartitionReadKind::Shuffle, exchange.id});
-        }
-        tasks.push_back(std::move(task));
-    }
-    return tasks;
+void hash_output(PlanStage &stage, const NativePartitionContract &contract, uint32_t port, uint32_t buckets) {
+    std::vector<uint32_t> keys;
+    for (const auto &key : contract.keys)
+        if (key.port == port) keys.push_back(key.field);
+    require(!keys.empty(), "missing hash key for source");
+    stage.exchanges.emplace_back(stage.id + 1, 0, ExchangeKind::Hash, buckets, 0, keys);
+    for (auto &task : stage.tasks) task.output_ports.front() = {0, OutputLayout::Hash, buckets, 0, keys};
+}
+
+// One input slot describes a full mapper interval, including empty blocks.
+void read_bucket(PlanTask &task, const PlanStage &producer, uint32_t port, PartitionReadKind kind, uint32_t bucket) {
+    const auto &exchange = producer.exchanges.front();
+    const auto slot = static_cast<uint32_t>(task.inputs.size());
+    PlanInput input;
+    input.producer = ProducerPartition{producer.id, producer.tasks.front().id, bucket, exchange.port};
+    input.shuffle = SharedShuffleRead{0, static_cast<uint32_t>(producer.tasks.size()), bucket + 1};
+    task.inputs.push_back(std::move(input));
+    task.input_ports.push_back({port, {slot}, kind, exchange.id});
+}
+
+void append_complete(PlanTask &task, PlanTask other) {
+    auto &port = other.input_ports.front();
+    for (auto &index : port.inputs) index += static_cast<uint32_t>(task.inputs.size());
+    for (auto &input : other.inputs) task.inputs.push_back(std::move(input));
+    task.input_ports.push_back(std::move(port));
 }
 } // namespace
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
-        NativePlanningRuntime &runtime, uint32_t shuffle_buckets) {
+        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     d::Connection connection(runtime.database());
     configure_native_query_dialect(connection, query);
     auto sources = native_query_detail::bind_sources(connection, query, fixed);
-    const auto &table = fixed.at(sources.front().identity);
-    ExecutionPlan plan;
-    if (table.snapshot) plan.snapshots.push_back(*table.snapshot);
+    const auto &block = query.native_blocks.front();
+    require(strategy == JoinStrategy::Auto || (sources.size() == 2 &&
+        (strategy == JoinStrategy::Shuffle || strategy == JoinStrategy::BroadcastRight)), "invalid join strategy");
+    std::optional<NativeBroadcastJoin> broadcast;
+    if (strategy == JoinStrategy::BroadcastRight) {
+        const auto &join = block.joins.at(block.join_root - 1);
+        const auto port = [&](uint32_t child) {
+            return block.inputs.at(block.joins.at(child - 1).source - 1).source;
+        };
+        broadcast = NativeBroadcastJoin{port(join.right), port(join.left)};
+    }
 
+    ExecutionPlan plan;
+    std::vector<std::vector<PlanTask>> splits;
+    std::set<std::string> seen;
+    for (const auto &source : sources) {
+        const auto &table = fixed.at(source.identity);
+        if (table.snapshot && seen.insert(source.identity).second) plan.snapshots.push_back(*table.snapshot);
+        splits.push_back(source_tasks(table, source.port));
+    }
     PlanStage result;
-    result.tasks = source_tasks(table, sources.front().port);
     result.native_fragment = bind_template(connection, native_query_detail::build_query(connection, query),
-        std::move(sources), scalar_storage_schema(query.native_blocks.front().output_schema));
+        sources, scalar_storage_schema(block.output_schema), broadcast);
     const auto &contract = result.native_fragment->partitioning;
-    if (result.tasks.size() > 1 && contract.scope != NativePartitionScope::RowLocal) {
-        require(contract.scope == NativePartitionScope::HashAggregate,
+    const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
+    if (broadcast) {
+        const size_t build = sources.front().port == broadcast->build_port ? 0 : 1;
+        auto stage = writer(connection, sources[build], 0, std::move(splits[build]));
+        stage.exchanges.emplace_back(1, 0, ExchangeKind::Broadcast, 1, 0);
+        result.tasks = std::move(splits[1 - build]);
+        for (auto &task : result.tasks)
+            read_bucket(task, stage, broadcast->build_port, PartitionReadKind::Broadcast, 0);
+        plan.stages.push_back(std::move(stage));
+    } else if (strategy == JoinStrategy::Auto &&
+            (complete || (sources.size() == 1 && contract.scope == NativePartitionScope::RowLocal))) {
+        result.tasks = std::move(splits.front());
+        if (sources.size() == 2) append_complete(result.tasks.front(), std::move(splits.back().front()));
+    } else {
+        require(sources.size() == 1 ? contract.scope == NativePartitionScope::HashAggregate :
+            contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashJoinAggregate,
             "multiple source tasks require a distribution proof");
-        plan.stages.push_back(hash_writer(connection, result.native_fragment->sources.front(),
-            contract, shuffle_buckets, 0, std::move(result.tasks)));
-        result.tasks = hash_readers(plan.stages, shuffle_buckets);
+        for (uint32_t i = 0; i < sources.size(); ++i) {
+            auto stage = writer(connection, sources[i], i, std::move(splits[i]));
+            hash_output(stage, contract, sources[i].port, shuffle_buckets);
+            plan.stages.push_back(std::move(stage));
+        }
+        for (uint32_t bucket = 0; bucket < shuffle_buckets; ++bucket) {
+            PlanTask task;
+            task.id = bucket;
+            task.output_ports.emplace_back();
+            for (const auto &stage : plan.stages)
+                read_bucket(task, stage, sources[stage.id].port, PartitionReadKind::Shuffle, bucket);
+            result.tasks.push_back(std::move(task));
+        }
     }
     result.id = plan.result_stage = static_cast<uint32_t>(plan.stages.size());
     plan.partition_count = static_cast<uint32_t>(result.tasks.size());

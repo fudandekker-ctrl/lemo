@@ -93,6 +93,8 @@ SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 <a id="exec-04"></a>
 ### EXEC-04 · 双输入与连续交换
 
+分支先覆盖一个完整任务、双侧 Hash 及显式右侧广播。广播使用既有 MapPipeline 合同，按逻辑右子树确定来源，保留 DuckDB 自行选择物理 Join 方向的自由。
+
 沿设计中的订单例子对照广播、兼容共置和双侧重分布。固定为等值内连接，覆盖客户键重复、NULL、两侧桶数相同但路由不兼容，以及下游按地区重新聚集。验收看输入配对、行数和分组总额。多表 Join 重排、全局 TopN 优化和其他 Join 类型留作独立取舍。
 
 <a id="exec-05"></a>

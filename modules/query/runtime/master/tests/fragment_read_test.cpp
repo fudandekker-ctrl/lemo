@@ -41,9 +41,16 @@ protected:
         return path;
     }
 
-    ExecutionPlan compile(const NativeQuery &query, const TableCatalog &tables) {
+    TableCatalog join_inputs() {
+        return {
+            {"orders", TableDefinition({input("o1", "(1,5),(2,3)"), input("o2", "(1,7),(NULL,8)")}, schema)},
+            {"customers", TableDefinition({input("c1", "(1,10),(2,20)"), input("c2", "(1,10),(NULL,9)")}, schema)}};
+    }
+
+    ExecutionPlan compile(const NativeQuery &query, const TableCatalog &tables,
+            JoinStrategy strategy = JoinStrategy::Auto) {
         NativePlanningRuntime runtime;
-        return compile_fragment_read(query, tables, runtime, 4);
+        return compile_fragment_read(query, tables, runtime, 4, strategy);
     }
 
     void expect_result(const ExecutionPlan &plan, const std::string &expected) {
@@ -164,6 +171,64 @@ TEST_F(FragmentRead, FileOrderAloneDoesNotCertifyColocation) {
     ASSERT_EQ(plan.stages.size(), 2U);
     EXPECT_EQ(plan.stages.front().exchanges.at(0).kind, ExchangeKind::Hash);
     expect_result(plan, totals);
+}
+
+NativeQuery joined(const TableCatalog &tables) {
+    auto query = test::join_query_fixture(tables, "orders", "customers");
+    test::query_outputs(query, {{"amount", test::query_column(query, 1, "v")},
+        {"region", test::query_column(query, 2, "v")}});
+    return query;
+}
+
+const std::string matches = "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)";
+
+TEST_F(FragmentRead, CompleteJoinReadsBothSourcesInOneTask) {
+    TableCatalog tables{
+        {"orders", TableDefinition({input("o", "(1,5),(2,3),(1,7),(NULL,8)")}, schema)},
+        {"customers", TableDefinition({input("c", "(1,10),(2,20),(1,10),(NULL,9)")}, schema)}};
+    const auto plan = compile(joined(tables), tables);
+    ASSERT_EQ(plan.stages.size(), 1U);
+    ASSERT_EQ(plan.stages.front().tasks.size(), 1U);
+    EXPECT_EQ(plan.stages.front().tasks.front().inputs.size(), 2U);
+    expect_result(plan, matches);
+}
+
+TEST_F(FragmentRead, ShuffledJoinAlignsBothSidesAndRejectsWrongRouting) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables);
+    ASSERT_EQ(plan.stages.size(), 3U);
+    ASSERT_EQ(plan.stages.back().tasks.size(), 4U);
+    for (const auto &task : plan.stages.back().tasks) {
+        ASSERT_EQ(task.inputs.size(), 2U);
+        for (const auto &read : task.inputs) {
+            ASSERT_TRUE(read.producer && read.shuffle);
+            EXPECT_EQ(read.producer->partition, task.id);
+            EXPECT_EQ(read.shuffle->map_end, 2U);
+        }
+    }
+    auto wrong = plan;
+    auto &right = wrong.stages.at(1);
+    right.exchanges.front().key_fields = {28};
+    for (auto &task : right.tasks) task.output_ports.front().key_fields = {28};
+    EXPECT_THROW(validate_plan(wrong), std::exception);
+    expect_result(plan, matches);
+}
+
+TEST_F(FragmentRead, BroadcastSharesTheCompleteRightInputAcrossProbeTasks) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables, JoinStrategy::BroadcastRight);
+    ASSERT_EQ(plan.stages.size(), 2U);
+    EXPECT_EQ(plan.stages.front().exchanges.at(0).kind, ExchangeKind::Broadcast);
+    ASSERT_EQ(plan.stages.back().tasks.size(), 2U);
+    for (const auto &task : plan.stages.back().tasks) {
+        ASSERT_EQ(task.input_ports.size(), 2U);
+        EXPECT_EQ(task.input_ports[0].kind, PartitionReadKind::Source);
+        EXPECT_EQ(task.input_ports[1].kind, PartitionReadKind::Broadcast);
+        EXPECT_EQ(task.input_ports[1].port, 2U);
+        ASSERT_TRUE(task.inputs.at(1).shuffle);
+        EXPECT_EQ(task.inputs.at(1).shuffle->map_end, 2U);
+    }
+    expect_result(plan, matches);
 }
 } // namespace
 
