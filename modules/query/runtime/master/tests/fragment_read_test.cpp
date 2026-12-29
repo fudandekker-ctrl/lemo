@@ -292,6 +292,39 @@ TEST_F(FragmentRead, BroadcastSharesTheCompleteRightInputAcrossProbeTasks) {
     expect_result(plan, matches);
 }
 
+NativeQuery grouped_join(const TableCatalog &tables, bool by_customer = false) {
+    auto query = test::join_query_fixture(tables, "orders", "customers");
+    auto &block = query.native_blocks.front();
+    const auto key = by_customer ? test::query_column(query, 1, "k") : test::query_column(query, 2, "v");
+    const auto amount = test::query_column(query, 1, "v");
+    const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"sum", total, {amount}}};
+    test::query_outputs(query, {{by_customer ? "customer" : "region", key},
+        {"total", test::aggregate_reference(total, 1)}});
+    return query;
+}
+
+TEST_F(FragmentRead, SingleBlockRepartitionsJoinByRegion) {
+    auto tables = join_inputs();
+    tables.at("customers").files.push_back(input("c3", "(2,10)"));
+    const auto query = grouped_join(tables);
+    ASSERT_EQ(query.native_blocks.size(), 1U);
+    const auto plan = compile(query, tables);
+    ASSERT_EQ(plan.stages.size(), 4U);
+    const auto &join = plan.stages[2];
+    const auto &group = plan.stages.back();
+    EXPECT_EQ(join.native_fragment->partitioning.scope, NativePartitionScope::HashJoin);
+    EXPECT_EQ(group.native_fragment->partitioning.scope, NativePartitionScope::HashAggregate);
+    ASSERT_EQ(join.exchanges.size(), 1U);
+    ASSERT_EQ(group.native_fragment->partitioning.keys.size(), 1U);
+    EXPECT_EQ(join.exchanges.front().single_key(), group.native_fragment->partitioning.keys.front().field);
+    EXPECT_EQ(stage_output_schema(join), group.native_fragment->sources.at(0).schema);
+    EXPECT_EQ(stage_output_schema(group), scalar_storage_schema(query.native_blocks.front().output_schema));
+    expect_result(plan, "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
+}
+
 TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
     auto tables = join_inputs();
     tables.at("customers").files.push_back(input("c3", "(2,10)"));

@@ -1,4 +1,5 @@
 #include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
@@ -10,7 +11,9 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/relation.hpp>
+#include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
+#include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <algorithm>
 #include <set>
@@ -57,10 +60,14 @@ void check_read(const NativeQuery &query) {
     }
 }
 
-NativeTaskFragment bind_template(d::Connection &connection, d::unique_ptr<d::QueryNode> node,
-        std::vector<NativeTaskSource> sources, StorageSchema output,
-        std::optional<NativeBroadcastJoin> broadcast = {}) {
-    NativeLogicalPlan plan;
+struct OptimizedRead {
+    NativeLogicalPlan logical;
+    d::shared_ptr<d::Binder> binder;
+};
+
+OptimizedRead optimize(d::Connection &connection, d::unique_ptr<d::QueryNode> node) {
+    OptimizedRead read;
+    auto &plan = read.logical;
     plan.binding_environment = capture_native_binding_environment(connection);
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = std::move(node);
@@ -73,11 +80,15 @@ NativeTaskFragment bind_template(d::Connection &connection, d::unique_ptr<d::Que
         plan.root = std::move(planner.plan);
         plan.types = std::move(planner.types);
         plan.names = std::move(planner.names);
+        read.binder = std::move(planner.binder);
     });
     validate_native_binding_environment(connection, plan.binding_environment);
+    return read;
+}
 
-    // The optimized tree already refers to these exact connection-local
-    // proxies. Verify their projected ordinals without binding a second tree.
+NativeTaskFragment encode_template(d::Connection &connection, NativeLogicalPlan &plan,
+        std::vector<NativeTaskSource> sources, StorageSchema output,
+        std::optional<NativeBroadcastJoin> broadcast = {}) {
     std::vector<NativeFragmentSource> inputs;
     for (const auto &source : sources) inputs.push_back(native_source_definition(source));
     validate_native_fragment_inputs(connection, plan, inputs);
@@ -107,8 +118,8 @@ PlanStage writer(d::Connection &connection, const NativeTaskSource &source,
         uint32_t stage_id, std::vector<PlanTask> tasks) {
     PlanStage stage;
     stage.id = stage_id;
-    stage.native_fragment = bind_template(connection,
-        connection.TableFunction(native_source_function(source.port))->GetQueryNode(), {source}, source.schema);
+    auto read = optimize(connection, connection.TableFunction(native_source_function(source.port))->GetQueryNode());
+    stage.native_fragment = encode_template(connection, read.logical, {source}, source.schema);
     require(stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal,
         "exchange producer is not row-local");
     stage.tasks = std::move(tasks);
@@ -142,27 +153,63 @@ void append_complete(PlanTask &task, PlanTask other) {
     task.input_ports.push_back(std::move(port));
 }
 
-void append_group(ExecutionPlan &plan, const NativeQuery &query, d::Connection &connection, uint32_t buckets) {
-    // Replace only the explicit derived input. Leave all user expressions and
-    // aggregate semantics in the original block for the DuckDB binder.
-    auto consumer = query;
-    auto &block = consumer.native_blocks.back();
-    auto &input = block.inputs.front();
-    input.query = 0;
-    // Global relation IDs may be sparse. The same connection still owns
-    // both join input proxies, so reuse only a vacant port.
-    const auto &relations = query.relational->relations;
-    input.source = 1;
-    while (std::any_of(relations.begin(), relations.end(),
-            [&](const auto &relation) { return relation.id == input.source; })) ++input.source;
-    const TableDefinition schema({}, input.schema);
-    const auto source = native_query_detail::register_source(connection,
-        {input.source, "join_result", scalar_storage_schema(input.schema)}, schema, {});
+// Follow only row-local wrappers. The proof checks the actual join equality
+// and group bindings through projections, not the original query block shape.
+d::LogicalOperator *group_boundary(d::LogicalOperator &root, bool broadcast) {
+    using O = d::LogicalOperatorType;
+    auto *op = &root;
+    while ((op->type == O::LOGICAL_PROJECTION || op->type == O::LOGICAL_FILTER) && op->children.size() == 1)
+        op = op->children.front().get();
+    if (op->type != O::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1) return nullptr;
+    // A broadcast probe has no join-key partition guarantee.
+    if (!broadcast && native_partitioned_group_key(*op, 1)) return nullptr;
+    const auto demand = native_distribution_requirements(*op, 1).front().children.front();
+    require(demand.kind == NativeDistributionKind::Hash && demand.key_field,
+        "join aggregate requires a routable grouping key");
+    return op;
+}
+
+NativeTaskSource intermediate(const std::vector<NativeTaskSource> &sources, d::LogicalOperator &child) {
+    uint32_t port = 1;
+    while (std::any_of(sources.begin(), sources.end(),
+            [&](const auto &source) { return source.port == port; })) ++port;
+    return {port, "join_result", native_intermediate_schema(child.types)};
+}
+
+// Move the original subtree into the producer. Bind only its replacement
+// scan in the same table-index namespace and keep the aggregate untouched.
+NativeLogicalPlan detach_input(d::Connection &connection, OptimizedRead &read,
+        d::LogicalOperator &aggregate, const NativeTaskSource &source) {
+    register_native_fragment_source(connection, native_source_definition(source));
+    auto scan = connection.TableFunction(native_source_function(source.port))->GetQueryNode();
+    NativeLogicalPlan producer;
+    producer.binding_environment = read.logical.binding_environment;
+    auto &child = aggregate.children.front();
+    producer.types = child->types;
+    for (const auto &field : source.schema) producer.names.emplace_back(field.name);
+    connection.context->RunFunctionInTransaction([&] {
+        auto binder = d::Binder::CreateBinder(*connection.context, read.binder.get());
+        auto bound = binder->Bind(*scan);
+        bound.plan->ResolveOperatorTypes();
+        require(bound.plan->types.size() == producer.types.size(), "exchange input width changed");
+        for (size_t i = 0; i < producer.types.size(); ++i)
+            require(bound.plan->types[i].EqualsIncludingCollation(producer.types[i]), "exchange input type changed");
+        d::ColumnBindingReplacer replacer;
+        replacer.AddReplacements(child->GetColumnBindings(), bound.plan->GetColumnBindings());
+        producer.root = std::move(child);
+        child = std::move(bound.plan);
+        replacer.VisitOperatorBindings(aggregate);
+        read.logical.root->ResolveOperatorTypes();
+    });
+    return producer;
+}
+
+void append_group(ExecutionPlan &plan, NativeTaskFragment fragment, uint32_t buckets) {
     auto &join = plan.stages.back();
     PlanStage group;
     group.id = join.id + 1;
-    group.native_fragment = bind_template(connection, native_query_detail::build_query(connection, consumer),
-        {source}, scalar_storage_schema(block.output_schema));
+    group.native_fragment = std::move(fragment);
+    const auto &source = group.native_fragment->sources.front();
     const auto &contract = group.native_fragment->partitioning;
     require(contract.scope == NativePartitionScope::HashAggregate, "missing downstream grouping proof");
     hash_output(join, contract, source.port, buckets);
@@ -207,14 +254,19 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     PlanStage result;
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
-    const bool split = query.native_blocks.size() == 2 && (!complete || strategy != JoinStrategy::Auto);
-    auto local = query;
-    if (split) {
-        local.native_root = 1;
-        local.native_blocks.resize(1);
+    auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    auto output = scalar_storage_schema(query.native_blocks.back().output_schema);
+    std::optional<NativeTaskFragment> group;
+    const bool distributed_join = sources.size() == 2 && (!complete || strategy != JoinStrategy::Auto);
+    auto *boundary = distributed_join ? group_boundary(*read.logical.root, broadcast.has_value()) : nullptr;
+    if (boundary) {
+        const auto source = intermediate(sources, *boundary->children.front());
+        auto producer = detach_input(connection, read, *boundary, source);
+        result.native_fragment = encode_template(connection, producer, sources, source.schema, broadcast);
+        group = encode_template(connection, read.logical, {source}, std::move(output));
+    } else {
+        result.native_fragment = encode_template(connection, read.logical, sources, std::move(output), broadcast);
     }
-    result.native_fragment = bind_template(connection, native_query_detail::build_query(connection, local),
-        sources, scalar_storage_schema(local.native_blocks.back().output_schema), broadcast);
     const auto &contract = result.native_fragment->partitioning;
     if (broadcast) {
         const size_t build = sources.front().port == broadcast->build_port ? 0 : 1;
@@ -248,7 +300,7 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     }
     result.id = static_cast<uint32_t>(plan.stages.size());
     plan.stages.push_back(std::move(result));
-    if (split) append_group(plan, query, connection, shuffle_buckets);
+    if (group) append_group(plan, std::move(*group), shuffle_buckets);
     plan.result_stage = plan.stages.back().id;
     plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
     for (auto &stage : plan.stages)
