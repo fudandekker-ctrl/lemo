@@ -13,11 +13,15 @@
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/async_log.hpp"
+#include "lemo/common/cancelled.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/execution/metric/sql_metrics.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/master/stage_outputs.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
@@ -26,7 +30,9 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
+#include "lemo/rdd/accumulator.hpp"
 #include "lemo/scheduler/job_listener.hpp"
+#include "lemo/scheduler/native_stage_input.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/transport/value_wire.hpp"
@@ -81,6 +87,16 @@ protected:
         test::query_outputs(query, {{"k", key}, {"a", value}, {"b", value}});
         validate_native_query(query);
         return query;
+    }
+
+    TableDefinition pinned_file(const fs::path &path) const {
+        TableDefinition table({path}, fields);
+        table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
+        return table;
+    }
+
+    CompiledQuery fragment_job(const TableDefinition &table, bool counter = false) const {
+        return application->compile_fragment_job(projection(table), {{"t", table}}, 4, [] {}, counter);
     }
 
     enum class JoinRead { Fixed, AdaptiveUnmerged, Coalesced };
@@ -202,6 +218,53 @@ protected:
         }
     }
 };
+
+TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSingleFileAndDirectColumns) {
+    auto table = pinned_file("/fixed/a.parquet");
+    auto compiled = fragment_job(table);
+    ASSERT_TRUE(compiled.validation && compiled.native_job && compiled.result_action_factory);
+    const auto &job = *compiled.native_job;
+    ASSERT_TRUE(job.fragment && job.make_metrics_completion);
+    EXPECT_EQ(job.fragment->definition, compiled.validation);
+    ASSERT_EQ(job.stages.size(), 1u);
+    const auto &source = job.stages.front();
+    ASSERT_TRUE(source.provenance);
+    EXPECT_EQ(source.provenance, job.fragment->provenance);
+    const auto *origin = std::get_if<scheduler::FragmentOrigin>(&source.provenance->origin);
+    ASSERT_TRUE(origin);
+    EXPECT_EQ(origin->execution_stage, compiled.result_stage);
+    EXPECT_EQ(origin->output_port, compiled.result_port);
+    EXPECT_EQ(job.fragment->source_port, 1u);
+    EXPECT_EQ(job.fragment->table, "t");
+    EXPECT_TRUE(source.parents.empty());
+    EXPECT_TRUE(execution_plan_matches_validation(compiled, compiled.validation));
+    expect_inputs(compiled, {"file:///fixed/a.parquet"});
+
+    auto computed = projection(table);
+    test::query_outputs(computed, {{"constant", integer_expression(1)}});
+    EXPECT_THROW(application->compile_fragment_job(computed, {{"t", table}}, 4, [] {}), std::invalid_argument);
+    auto changed = table;
+    ++changed.snapshot->snapshot_id;
+    EXPECT_THROW(application->compile_fragment_job(projection(table), {{"t", changed}}, 4, [] {}),
+        NativeQueryPlanningError);
+    changed = table;
+    changed.files.push_back(changed.files.front());
+    EXPECT_THROW(fragment_job(changed), std::invalid_argument);
+    table.snapshot.reset();
+    EXPECT_THROW(fragment_job(table), std::invalid_argument);
+}
+
+TEST_F(NativeReadComparison, FragmentBindingRejectsSwappedProofEvenForEqualPlans) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    auto first = fragment_job(table);
+    std::shared_ptr<const ExecutionPlanValidation> other;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(first, {}, other, reuse);
+    ASSERT_NE(first.validation, other);
+    ASSERT_TRUE(execution_plan_matches_validation(first, other));
+    first.validation = other;
+    EXPECT_THROW(std::move(first).bind_execution("foreign-proof"), std::invalid_argument);
+}
 
 TEST_F(NativeReadComparison, FilteredProjectionKeepsBothAliasesAndBothFiles) {
     const TableDefinition table({"/fixed/a.parquet", "/fixed/b.parquet"}, fields);
@@ -387,14 +450,14 @@ protected:
 
     static DeliveredQueryResult execute(NetworkCoordinator &coordinator, CompiledQuery query,
             QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
-        // Keep the production Job, Result action and query-bound definition together.
+        // Keep the Job, Result action and query-bound definition together.
         const auto validation = query.validation;
         auto definition = std::move(query).bind_execution(coordinator.query_id());
         const auto initial = definition.plan;
         auto factory = std::move(definition.result_action_factory);
-        if (!factory || !definition.native_job) throw std::logic_error("missing production read action or Job");
+        if (!factory || !definition.native_job) throw std::logic_error("missing read action or Job");
         auto action = factory->create();
-        if (!action) throw std::logic_error("missing production Result action");
+        if (!action) throw std::logic_error("missing Result action");
         auto delivered = action->execute(coordinator, std::move(definition), delivery);
         EXPECT_TRUE(execution_plan_matches_validation(initial->plan(), validation));
         return delivered;
@@ -684,7 +747,7 @@ protected:
     }
 
     // Observe the actual LoggingListener without replacing the compilation
-    // captured by the production Result action. The bare EP has no listener.
+    // captured by either Result action. The bare EP has no listener.
     static void expect_execution_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
             uint64_t result_round, size_t completions,
             const std::string &definition, const std::optional<std::string> &publication,
@@ -827,12 +890,13 @@ protected:
         std::vector<TaskIdentity> invalidated;
     };
 
-    // A single file-backed Worker owns both outputs. Remove the second
-    // partition only once, after selection and before the first fetch.
+    // Remove one selected file only once, before the first fetch or hold.
     class LoseResultFile final : public AdaptiveMaterializationObserver {
     public:
-        LoseResultFile(fs::path tasks, TaskIdentity target, uint32_t port, std::shared_ptr<RecoveryTrace> trace)
-            : tasks_(std::move(tasks)), target_(std::move(target)), port_(port), trace_(std::move(trace)) {}
+        LoseResultFile(fs::path tasks, TaskIdentity target, uint32_t port, std::shared_ptr<RecoveryTrace> trace,
+                size_t partitions = 2)
+            : tasks_(std::move(tasks)), target_(std::move(target)), port_(port), trace_(std::move(trace)),
+              partitions_(partitions) {}
 
         void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
             if (!current || stage != target_.stage_id || current->statistics.query_id != target_.query_id ||
@@ -841,8 +905,8 @@ protected:
             trace_->completed.push_back(current);
             if (trace_->completed.size() != 1) return;
             const auto &selected = current->statistics.selected;
-            if (selected.size() != 2 || std::find(selected.begin(), selected.end(), target_) == selected.end())
-                throw std::logic_error("expected two selected results including loss target");
+            if (selected.size() != partitions_ || std::find(selected.begin(), selected.end(), target_) == selected.end())
+                throw std::logic_error("expected complete selection including loss target");
             for (const auto &block : current->blocks) {
                 const auto &file = block.output;
                 if (!(block.producer == target_) || file.port != port_) continue;
@@ -866,7 +930,67 @@ protected:
         TaskIdentity target_;
         uint32_t port_;
         std::shared_ptr<RecoveryTrace> trace_;
+        size_t partitions_;
     };
+
+    void compare_fragment_job(const std::string &values, const std::string &rows) {
+        const auto file = input("single-fragment", values);
+        const auto compiled = fragment_job(pinned_file(file));
+        ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
+        ASSERT_EQ(result_schema(compiled), expected);
+        ASSERT_NO_FATAL_FAILURE(expect_inputs(compiled, {"file://" + file.string()}));
+        const auto &plan = static_cast<const ExecutionPlan &>(compiled);
+        const auto wire = encode_plan(plan, "same-definition");
+        ASSERT_NO_FATAL_FAILURE(expect_local_delivery("bare", plan, rows));
+        ASSERT_NO_FATAL_FAILURE(expect_local_delivery("attached", compiled, rows));
+        EXPECT_EQ(encode_plan(compiled, "same-definition"), wire);
+    }
+
+    void recover_single_fragment(const std::string &name, CompiledQuery compiled, bool attached) {
+        SCOPED_TRACE(name);
+        ASSERT_EQ(compiled.stages.size(), 1u);
+        const auto &stage = compiled.stages.front();
+        ASSERT_EQ(stage.tasks.size(), 1u);
+        const auto worker_root = root / (name + "-worker");
+        test::FileBackedShuffleFixture file_outputs;
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", worker_root);
+        file_outputs.restore();
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto history = root / (name + "-history.log");
+        NetworkCoordinator coordinator(root / (name + "-job"), options, workers.scheduling(),
+            workers.scheduler(), {}, AsyncLogFile(history));
+        const auto &query = coordinator.query_id();
+        const TaskIdentity lost{query, stage.id, stage.tasks.front().id, 0};
+        const TaskIdentity repaired{query, stage.id, lost.task_id, 1};
+        const auto tasks = worker_root / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        auto trace = std::make_shared<RecoveryTrace>();
+        auto observation = std::make_shared<AdaptivePhysicalPlan>();
+        observation->materialization_observer = [tasks, lost, port = compiled.result_port, trace](auto, auto) {
+            return std::make_unique<LoseResultFile>(tasks, lost, port, trace, 1);
+        };
+        const auto &bare = static_cast<const ExecutionPlan &>(compiled);
+        const auto definition = attached ? fingerprint_bytes(encode_plan(bare, query)).sha256 : std::string{};
+        compiled.adaptive = observation;
+        const auto delivered = attached ? execute(coordinator, compiled) : execute(coordinator, bare, observation);
+        ASSERT_EQ(trace->completed.size(), 2u);
+        EXPECT_EQ(trace->invalidated, std::vector<TaskIdentity>{lost});
+        EXPECT_EQ(trace->completed.front()->statistics.selected, std::vector<TaskIdentity>{lost});
+        EXPECT_EQ(trace->completed.back()->statistics.selected, std::vector<TaskIdentity>{repaired});
+        EXPECT_GT(trace->completed.back()->generation, trace->completed.front()->generation);
+        const auto &attempts = coordinator.attempts();
+        ASSERT_EQ(attempts.size(), 2u);
+        for (const auto &attempt : attempts) {
+            const bool first = attempt.identity == lost;
+            EXPECT_EQ(attempt.identity, first ? lost : repaired);
+            EXPECT_EQ(attempt.stage_round, first ? 1u : 2u);
+            EXPECT_EQ(attempt.state, first ? "invalidated" : "selected");
+        }
+        expect_execution_history(history, {repaired}, 2, 2, definition, delivered.sha256);
+        expect_local_file(delivered, "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
+    }
 
     template<class Plan>
     void expect_result_recovery(Plan plan, const std::multiset<std::string> &files, QueryResultDelivery delivery) {
@@ -1694,6 +1818,103 @@ protected:
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
+
+TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobPreservesNullAndDuplicates) {
+    compare_fragment_job("(NULL,2),(1,3),(1,3),(4,0)",
+        "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobKeepsFilteredSchema) {
+    compare_fragment_job("(1,0),(2,NULL)", "SELECT NULL::BIGINT k, NULL::BIGINT a, NULL::BIGINT b WHERE FALSE");
+}
+
+TEST_F(NativeReadExecutionComparison, SameFragmentLossReplacesOnlyAttemptWithAndWithoutJob) {
+    const auto compiled = fragment_job(pinned_file(input("single-loss", "(NULL,2),(1,3),(1,3),(4,0)")));
+    ASSERT_NO_FATAL_FAILURE(recover_single_fragment("bare", compiled, false));
+    ASSERT_NO_FATAL_FAILURE(recover_single_fragment("attached", compiled, true));
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentRetryCountsOutputRowsOnceAcrossBothAttempts) {
+    const auto compiled = fragment_job(pinned_file(input("counted", "(NULL,2),(1,3),(1,3),(4,0)")), true);
+    const auto &markers = compiled.stages.at(0).native_fragment->metrics;
+    ASSERT_EQ(markers.size(), 1u);
+    const auto &binding = markers.front().binding;
+    auto metric = std::dynamic_pointer_cast<execution::metric::SQLMetric>(util::AccumulatorContext::get(binding.accumulator));
+    ASSERT_TRUE(metric);
+    EXPECT_EQ(metric->native_row_count_identity(), binding.definition.identity);
+    EXPECT_EQ(metric->value(), 0);
+    ASSERT_NO_FATAL_FAILURE(recover_single_fragment("counted", compiled, true));
+    EXPECT_EQ(metric->value(), 3);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentActionCancellationDoesNotConsumeNextAction) {
+    const auto compiled = fragment_job(pinned_file(input("cancel", "(1,3)")));
+    {
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "cancel-worker");
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        NetworkCoordinator coordinator(root / "cancel-job", options, workers.scheduling(), workers.scheduler());
+        ASSERT_TRUE(coordinator.request_cancel());
+        EXPECT_THROW(execute(coordinator, compiled), Cancelled);
+        EXPECT_TRUE(coordinator.attempts().empty());
+        EXPECT_FALSE(fs::exists(root / "cancel-job" / "result.parquet"));
+    }
+    expect_local_delivery("after-cancel", compiled, "SELECT 1 k, 3 a, 3 b");
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapshotAndRemoteDeliveryBeforeDispatch) {
+    auto table = pinned_file(input("action", "(1,3)"));
+    const auto compiled = fragment_job(table);
+    const auto other = fragment_job(table);
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.start();
+    test::RegisteredWorkers workers({worker.endpoint()});
+    NetworkCoordinator coordinator(root / "job", NetworkOptions{}, workers.scheduling(), workers.scheduler());
+    auto copy = compiled;
+    copy.result_action_factory = other.result_action_factory;
+    EXPECT_THROW(execute(coordinator, copy), std::invalid_argument);
+    copy = compiled;
+    ++copy.snapshots.front().snapshot_id;
+    EXPECT_THROW(execute(coordinator, copy), std::invalid_argument);
+    EXPECT_THROW(execute(coordinator, compiled, QueryResultDelivery::RemotePartitions), std::invalid_argument);
+    EXPECT_TRUE(coordinator.attempts().empty());
+    EXPECT_FALSE(fs::exists(root / "job" / "result.parquet"));
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentAdmissionRejectsChangedOriginPortAndMissingMetricsBeforeObservation) {
+    const auto table = pinned_file(input("binding", "(1,3)"));
+    const auto compiled = fragment_job(table, true);
+    const auto other = fragment_job(table);
+    const auto snapshot = make_plan_snapshot_from_validation(compiled, "binding", compiled.validation);
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+    size_t observers = 0;
+    const auto rejected = [&](auto change, const char *reason) {
+        auto copy = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+        copy->make_result_observer = [&](auto) -> std::unique_ptr<NativeResultActionObserver> {
+            ++observers;
+            throw std::logic_error("observer started before validating fragment Job");
+        };
+        change(*copy);
+        try {
+            NativeJobExecution owner(copy, snapshot, outputs, AsyncLogFile{});
+            owner.close({});
+            FAIL() << "admitted foreign fragment Job";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what();
+        }
+    };
+    rejected([&](auto &job) { job.stages.front().provenance = other.native_job->stages.front().provenance; },
+        "changed source or target");
+    rejected([](auto &job) { ++job.stages.front().output_port; }, "changed source or target");
+    rejected([](auto &job) { job.fragment.reset(); }, "source kind differs");
+    rejected([](auto &job) { job.make_metrics_completion = {}; }, "original single Result binding");
+    EXPECT_EQ(observers, 0u);
+    EXPECT_EQ(outputs->selected_count(compiled.stages.front()), 0u);
+    outputs->retire();
+    outputs->release();
+}
 
 TEST_F(NativeReadExecutionComparison, NativeActionSuccessCommitsReadOnlyAfterWorkerDrain) {
     compare_action_completion(false);
