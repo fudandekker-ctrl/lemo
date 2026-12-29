@@ -87,7 +87,8 @@ protected:
     }
     void reap() { std::unique_lock<std::mutex> lock(state); store->reap_locked(lock); }
     std::string hold() { return store->hold(manifest, 0, digest.sha256, 60000, factory()); }
-    void write_record(const std::string &key, uint64_t expiry, bool pending, const std::string &query = "query") {
+    void write_record(const std::string &key, uint64_t expiry, bool pending, const std::string &query = "query",
+            std::optional<uint64_t> bytes = {}) {
         lemo::wire::ArchivedResultRecord record;
         record.set_key(key);
         record.set_worker_id("worker");
@@ -95,14 +96,117 @@ protected:
         record.set_uri("hdfs://warehouse/results/" + key);
         record.set_sha256(digest.sha256);
         record.set_manifest_sha256(digest.sha256);
-        record.set_bytes(digest.bytes);
+        record.set_bytes(bytes.value_or(digest.bytes));
         record.set_confirmed(true);
         record.set_expires_at_ms(expiry);
         record.set_pending_publication(pending);
         lemo::durable_metadata::write(root / "journal" / (key + ".pb"), record.SerializeAsString());
     }
+    // Exercise the real byte admission check using one metadata-only archive.
+    // Leave exactly enough space for the fixture's three-byte result.
+    void reserve_archive_bytes(lemo::ResultJournalPtr journal = {}) {
+        constexpr uint64_t limit = 8ULL * 1024 * 1024 * 1024;
+        fs::create_directory(root / "journal");
+        const auto key = lemo::remote_task_key({"reserved", 0, 0, 0}) + "-result-0-held";
+        write_record(key, lemo::durable_metadata::now_ms() + 3600000, false, "reserved", limit - digest.bytes);
+        store->restore_archives(root / "journal", "worker", "hdfs://warehouse/results", std::move(journal));
+    }
+    void expect_capacity_exhausted() {
+        try {
+            (void)hold();
+            FAIL() << "admitted a second result while the first still consumes capacity";
+        } catch (const std::runtime_error &error) {
+            EXPECT_STREQ(error.what(), "network protocol: retained result capacity exhausted");
+        }
+        EXPECT_EQ(pins, 0u);
+    }
+    enum class BlockedCleanup { Object, Journal };
+    void check_remote_capacity(BlockedCleanup blocked) {
+        bool retry = false;
+        std::vector<std::string> deletes, erases;
+        auto journal = std::make_shared<lemo::ResultJournal>();
+        journal->update = [&](const lemo::wire::ResultJournalUpdate &update) {
+            if (!update.erase()) return;
+            erases.push_back(update.key().name());
+            if (!retry && blocked == BlockedCleanup::Journal) throw std::runtime_error("journal unavailable");
+        };
+        reset({[](const auto &key) { return "hdfs://warehouse/results/" + key; },
+            [](const auto &, const auto &, const auto &, const auto &, bool &dispatched) { dispatched = true; },
+            [&](const auto &uri, const auto &receipt, bool confirmed) {
+                EXPECT_TRUE(confirmed);
+                EXPECT_EQ(receipt.bytes, digest.bytes);
+                EXPECT_EQ(receipt.sha256, digest.sha256);
+                deletes.push_back(uri);
+                return retry || blocked != BlockedCleanup::Object;
+            }});
+        reserve_archive_bytes(journal);
+        const auto key = hold();
+        const auto uri = "hdfs://warehouse/results/" + key;
+        const auto record = "a-" + key;
+        ++manifest.identity.task_id;
+        ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+        EXPECT_FALSE(store->release(key)); // Remote deletion runs in the reaper.
+        EXPECT_TRUE(deletes.empty());
+        reap();
+        EXPECT_EQ(deletes, std::vector<std::string>{uri});
+        if (blocked == BlockedCleanup::Object) {
+            EXPECT_TRUE(erases.empty());
+        } else {
+            EXPECT_EQ(erases, std::vector<std::string>{record});
+        }
+        EXPECT_THROW(store->renew(key, 60000), lemo::NetworkError);
+        ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+
+        retry = true;
+        reap();
+        ASSERT_EQ(deletes, std::vector<std::string>(blocked == BlockedCleanup::Object ? 2 : 1, uri));
+        ASSERT_EQ(erases, std::vector<std::string>(blocked == BlockedCleanup::Journal ? 2 : 1, record));
+        EXPECT_TRUE(store->release(key));
+        const auto replacement = hold();
+        EXPECT_NE(replacement, key);
+        ++manifest.identity.task_id;
+        ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+        EXPECT_FALSE(store->release(replacement));
+        reap();
+        EXPECT_TRUE(store->release(replacement));
+        EXPECT_EQ(deletes.back(), "hdfs://warehouse/results/" + replacement);
+        EXPECT_EQ(erases.back(), "a-" + replacement);
+    }
     void TearDown() override { store.reset(); if (!HasFailure()) fs::remove_all(root); }
 };
+
+TEST_F(ResultLifecycle, RetiringLeaseKeepsByteChargeUntilTransportReadersDrain) {
+    reserve_archive_bytes();
+    const auto key = hold();
+    const auto path = root / "results" / (key + ".parquet");
+    ASSERT_TRUE(fs::is_regular_file(path));
+    ++manifest.identity.task_id;
+    ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+    transport.drained = false;
+    EXPECT_FALSE(store->release(key));
+    EXPECT_THROW(store->renew(key, 60000), lemo::NetworkError);
+    reap();
+    EXPECT_TRUE(fs::is_regular_file(path));
+    ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+    transport.drained = true;
+    reap();
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_TRUE(store->release(key));
+    const auto replacement = hold();
+    EXPECT_NE(replacement, key);
+    ++manifest.identity.task_id;
+    ASSERT_NO_FATAL_FAILURE(expect_capacity_exhausted());
+    EXPECT_TRUE(store->release(replacement));
+    EXPECT_TRUE(fs::is_empty(root / "results"));
+}
+
+TEST_F(ResultLifecycle, UnconfirmedRemoteDeletionKeepsByteChargeUntilRetry) {
+    check_remote_capacity(BlockedCleanup::Object);
+}
+
+TEST_F(ResultLifecycle, FailedJournalEraseKeepsByteChargeWithoutDeletingRemoteObjectTwice) {
+    check_remote_capacity(BlockedCleanup::Journal);
+}
 TEST_F(ResultLifecycle, SegmentedPublicationDoesNotRequireUnrelatedCleanupClaim) {
     auto acquire = factory();
     auto segmented = [&](const lemo::ResultManifest &value, uint32_t output) {
