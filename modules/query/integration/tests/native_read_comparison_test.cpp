@@ -21,13 +21,18 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/protocol/remote_task.hpp"
+#include "lemo/protocol/result_wire.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
+#include "lemo/scheduler/job_listener.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/transport/value_wire.hpp"
+#include "lemo/worker/registration.hpp"
 #include <grpcpp/grpcpp.h>
 #include <algorithm>
+#include <any>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -42,6 +47,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -663,7 +669,7 @@ protected:
     // captured by the production Result action. The bare EP has no listener.
     static void expect_local_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
             uint64_t result_round, size_t completions,
-            const std::string &definition, const std::string &publication) {
+            const std::string &definition, const std::optional<std::string> &publication) {
         ASSERT_FALSE(outputs.empty());
         drain_logging();
         std::ifstream history(path);
@@ -695,6 +701,11 @@ protected:
         // No partition notification until the final selection is published.
         // JobEnd precedes only the last partition callback.
         expected_events.insert(expected_events.begin(), "native_job_registered");
+        if (!publication) {
+            expected_events.insert(expected_events.end(), {"native_job_failed", "native_job_closed_failure"});
+            EXPECT_EQ(events, expected_events);
+            return;
+        }
         expected_events.insert(expected_events.end(), outputs.size() - 1, "native_job_task_succeeded");
         expected_events.insert(expected_events.end(), {"native_job_succeeded", "native_job_task_succeeded", "native_job_closed"});
         ASSERT_EQ(events, expected_events);
@@ -708,7 +719,7 @@ protected:
             EXPECT_NE(receipt.find("\"attempt_id\":" + std::to_string(id.attempt_id) + ","), std::string::npos);
             EXPECT_NE(receipt.find("\"stage_round\":" + std::to_string(result_round) + ","), std::string::npos);
             EXPECT_NE(receipt.find("\"definition_sha256\":\"" + definition + "\""), std::string::npos);
-            EXPECT_NE(receipt.find("\"publication_sha256\":\"" + publication + "\""), std::string::npos);
+            EXPECT_NE(receipt.find("\"publication_sha256\":\"" + *publication + "\""), std::string::npos);
         }
     }
 
@@ -915,6 +926,265 @@ protected:
         }
     }
 
+    static QueryStatus wait_terminal(ClusterClient &client, const std::string &id) {
+        using namespace std::chrono_literals;
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        QueryStatus status;
+        while (std::chrono::steady_clock::now() < until) {
+            try {
+                status = client.wait_query(id, 500);
+            } catch (const WorkerBusy &) {
+                continue; // WaitQuery uses nonblocking registry admission.
+            }
+            if (status.state != "queued" && status.state != "running") return status;
+        }
+        throw std::runtime_error("query " + id + " did not finish: " + status.state + " " + status.message);
+    }
+
+    enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess };
+
+    struct PublicationTrace {
+        std::promise<void> reached, resume, retired;
+        std::shared_future<void> release = resume.get_future().share();
+        bool timed_out = false;
+        size_t completions = 0, closes = 0, invalidations = 0, notifications = 0;
+        std::exception_ptr error;
+        TaskIdentity selected;
+        std::string definition;
+
+        void pause() {
+            reached.set_value();
+            timed_out = release.wait_for(std::chrono::seconds(10)) != std::future_status::ready;
+        }
+    };
+
+    class PublicationObserver final : public AdaptiveMaterializationObserver {
+    public:
+        PublicationObserver(std::shared_ptr<PublicationTrace> trace, PublicationCase scenario)
+            : trace_(std::move(trace)), scenario_(scenario) {}
+        void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
+            if (!current || current->statistics.stage_id != stage || current->statistics.selected.size() != 1)
+                throw std::logic_error("expected a single selected result");
+            ++trace_->completions;
+            trace_->selected = current->statistics.selected.front();
+            if (scenario_ == PublicationCase::CancelSelected) trace_->pause();
+        }
+        void invalidated(const TaskIdentity &, const std::string &) override { ++trace_->invalidations; }
+        std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
+                std::shared_ptr<const Materialization>, uint32_t) override { return {}; }
+        void close(std::exception_ptr error) override {
+            ++trace_->closes;
+            trace_->error = error;
+            // Coordinator has committed the file, but QueryService is still executing.
+            if (!error && scenario_ == PublicationCase::CancelPublished) trace_->pause();
+        }
+
+    private:
+        std::shared_ptr<PublicationTrace> trace_;
+        PublicationCase scenario_;
+    };
+
+    // QueryService makes the terminal state visible before invoking read_published.
+    // Wait for its last owner to retire, including on cancellation or a callback throw.
+    struct ServiceNotification {
+        std::shared_ptr<PublicationTrace> trace;
+        explicit ServiceNotification(std::shared_ptr<PublicationTrace> state) : trace(std::move(state)) {}
+        ~ServiceNotification() { trace->retired.set_value(); }
+    };
+
+    static void expect_no_cursor(ClusterClient &client, const std::string &id) {
+        try {
+            client.open_result(id, "unpublished-reader", {});
+            FAIL() << "unpublished result was readable";
+        } catch (const std::exception &error) {
+            EXPECT_NE(std::string(error.what()).find("typed result not ready"), std::string::npos) << error.what();
+        }
+    }
+
+    static fs::path published_file(const fs::path &directory, const std::string &id) {
+        for (const auto &entry : fs::directory_iterator(directory / "tmp")) {
+            if (!entry.is_directory()) continue;
+            const auto file = entry.path() / id / "result.parquet";
+            if (fs::is_regular_file(file)) return file;
+        }
+        return {};
+    }
+
+    static void expect_service_history(const fs::path &path, const std::string &id,
+            const std::string &execution, bool cancelled) {
+        drain_logging();
+        std::ifstream history(path);
+        ASSERT_TRUE(history.is_open());
+        size_t cancellations = 0, terminals = 0, releases = 0;
+        for (std::string line; std::getline(history, line);) {
+            if (line.find("\"request_id\":\"" + id + "\"") == std::string::npos) continue;
+            if (line.find(R"("event":"query_cancel_requested")") != std::string::npos) {
+                EXPECT_EQ(terminals, 0u);
+                ++cancellations;
+            } else if (line.find(R"("event":"query_state")") != std::string::npos &&
+                    line.find(R"("finished_ms":)") != std::string::npos) {
+                EXPECT_NE(line.find(cancelled ? R"("state":"cancelled")" : R"("state":"succeeded")"),
+                    std::string::npos) << line;
+                ++terminals;
+            } else if (line.find(R"("event":"query_released")") != std::string::npos) {
+                EXPECT_EQ(terminals, 1u);
+                ++releases;
+            } else continue;
+            EXPECT_NE(line.find("\"query_id\":\"" + execution + "\""), std::string::npos) << line;
+        }
+        EXPECT_TRUE(history.eof());
+        EXPECT_EQ(cancellations, cancelled ? 1u : 0u);
+        EXPECT_EQ(terminals, 1u);
+        EXPECT_EQ(releases, 1u);
+    }
+
+    void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact) {
+        ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
+        ASSERT_FALSE(artifact.key().empty());
+        EXPECT_GT(artifact.bytes(), 0u);
+        EXPECT_EQ(artifact.sha256().size(), 64u);
+        EXPECT_FALSE(artifact.sealed_empty());
+        const std::string cursor = "published-reader";
+        const auto descriptor = client.open_result(id, cursor, {2, 4096});
+        EXPECT_EQ(descriptor.token, artifact.key());
+        ASSERT_EQ(descriptor.schema.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(descriptor.schema[i].name, expected[i].name);
+            EXPECT_EQ(descriptor.schema[i].type.kind, LogicalTypeId::BigInt);
+        }
+        std::multiset<ResultRow> rows;
+        protobuf::ResultBatchDecoder decoder;
+        bool done = false;
+        while (!done) {
+            ASSERT_LT(decoder.sequence(), 5u) << "three small rows must reach EOF";
+            const auto reply = client.fetch_batch(id, cursor, decoder.sequence());
+            ASSERT_TRUE(reply.has_batch());
+            const auto batch = decoder.consume(reply.batch(), descriptor.limits, descriptor.schema.size());
+            ASSERT_TRUE(batch);
+            rows.insert(batch->rows.begin(), batch->rows.end());
+            done = batch->end;
+        }
+        client.close_result(id, cursor);
+        const std::multiset<ResultRow> wanted{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
+        EXPECT_EQ(rows, wanted);
+    }
+
+    void compare_publication(bool native_job, PublicationCase scenario) {
+        using namespace std::chrono_literals;
+        const TableDefinition table({input("source", "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
+        const auto query = projection(table);
+        const TableCatalog fixed{{"t", table}};
+        auto trace = std::make_shared<PublicationTrace>();
+        auto reached = trace->reached.get_future();
+        auto retired = trace->retired.get_future();
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check) -> CompiledQuery {
+            check();
+            auto compiled = native_job ? production(plan, fixed).query :
+                CompiledQuery(compile_fragment_read(plan, fixed, *runtime, partitions));
+            if (partitions != 4 || compiled.stages.size() != 1 || compiled.stages.front().tasks.size() != 1 ||
+                !compiled.stages.front().exchanges.empty() || bool(compiled.native_job) != native_job ||
+                bool(compiled.result_action_factory) != native_job)
+                throw std::logic_error("unexpected service publication plan");
+            if (principal == "followup") return compiled;
+            auto policy = std::make_shared<AdaptivePhysicalPlan>();
+            if (compiled.adaptive) *policy = *compiled.adaptive;
+            if (policy->materialization_observer || compiled.read_published)
+                throw std::logic_error("publication comparison would replace a source callback");
+            policy->materialization_observer = [trace, scenario, native_job](auto snapshot, auto) {
+                if (native_job) trace->definition = snapshot->sha256();
+                return std::make_unique<PublicationObserver>(trace, scenario);
+            };
+            compiled.adaptive = std::move(policy);
+            compiled.read_published = [owner = std::make_shared<ServiceNotification>(trace), scenario] {
+                ++owner->trace->notifications;
+                if (scenario == PublicationCase::ThrowOnSuccess)
+                    throw std::runtime_error("injected read publication callback failure");
+            };
+            return compiled;
+        };
+
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        worker.start();
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto directory = root / "service";
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
+        WorkerRegistration membership(service.endpoint(), worker, 50);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (worker.inventory_value().installed_registration.empty()) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "service Worker registration";
+            std::this_thread::sleep_for(10ms);
+        }
+        ClusterClient client(service.endpoint(), 3000);
+        const bool cancelled = scenario == PublicationCase::CancelSelected;
+        const auto id = client.submit_plan(4, "reader", query, false);
+        std::optional<FileFingerprint> committed;
+        if (scenario != PublicationCase::ThrowOnSuccess) {
+            struct Resume {
+                PublicationTrace &trace;
+                ~Resume() { trace.resume.set_value(); }
+            } resume{*trace};
+            ASSERT_EQ(reached.wait_for(10s), std::future_status::ready)
+                << "publication gate not reached: " << client.query_artifact(id).detail();
+            const auto pending = client.query_artifact(id);
+            EXPECT_EQ(pending.state(), "running");
+            EXPECT_TRUE(pending.key().empty());
+            const auto file = published_file(directory, id);
+            ASSERT_EQ(file.empty(), cancelled);
+            if (!cancelled) committed = fingerprint_local_file(file);
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+            EXPECT_EQ(client.cancel_query(id), cancelled);
+        }
+        const auto status = wait_terminal(client, id);
+        ASSERT_EQ(status.id, id);
+        ASSERT_EQ(status.state, cancelled ? "cancelled" : "succeeded") << status.message;
+        EXPECT_EQ(status.phase, cancelled ? "execution" : "result");
+        EXPECT_EQ(status.sqlstate, cancelled ? "57014" : "");
+        ASSERT_EQ(retired.wait_for(5s), std::future_status::ready) << "service retained its success callback";
+        EXPECT_FALSE(trace->timed_out);
+        EXPECT_EQ(trace->completions, 1u);
+        EXPECT_EQ(trace->invalidations, 0u);
+        EXPECT_EQ(trace->closes, 1u);
+        EXPECT_EQ(bool(trace->error), cancelled);
+        EXPECT_EQ(trace->notifications, cancelled ? 0u : 1u);
+        EXPECT_EQ(trace->definition.empty(), !native_job);
+        EXPECT_FALSE(client.cancel_query(id));
+
+        const auto artifact = client.query_artifact(id);
+        const auto history = directory / "logs" / "query-history.log";
+        if (cancelled) {
+            EXPECT_EQ(artifact.state(), "cancelled");
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+            EXPECT_TRUE(artifact.key().empty());
+            EXPECT_TRUE(artifact.sha256().empty());
+            EXPECT_EQ(artifact.bytes(), 0u);
+            EXPECT_FALSE(artifact.sealed_empty());
+            EXPECT_TRUE(published_file(directory, id).empty());
+            expect_local_history(history, {trace->selected}, 1, 1, trace->definition, std::nullopt);
+        } else {
+            if (committed) {
+                EXPECT_EQ(artifact.bytes(), committed->bytes);
+                EXPECT_EQ(artifact.sha256(), committed->sha256);
+            }
+            expect_local_history(history, {trace->selected}, 1, 1, trace->definition, artifact.sha256());
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+        }
+        client.release_query(id);
+        EXPECT_TRUE(published_file(directory, id).empty());
+        expect_service_history(history, id, trace->selected.query_id, cancelled);
+        if (scenario == PublicationCase::ThrowOnSuccess) {
+            const auto next = client.submit_plan(4, "followup", query, false);
+            ASSERT_NE(next, id);
+            const auto followup = wait_terminal(client, next);
+            ASSERT_EQ(followup.state, "succeeded") << followup.message;
+            const auto next_artifact = client.query_artifact(next);
+            EXPECT_NE(next_artifact.key(), artifact.key());
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, next, next_artifact));
+            client.release_query(next);
+        }
+    }
+
     enum class BeforeDispatch { StaleSnapshot, CancelProduction, CancelFragment };
 
     void expect_before_dispatch(BeforeDispatch scenario) {
@@ -990,17 +1260,7 @@ protected:
             EXPECT_FALSE(fs::is_empty(journal));
             ASSERT_TRUE(client.cancel_query(id));
         }
-        const auto until = std::chrono::steady_clock::now() + 10s;
-        QueryStatus status;
-        for (;;) {
-            ASSERT_LT(std::chrono::steady_clock::now(), until) << status.state << " " << status.message;
-            try {
-                status = client.wait_query(id, 500);
-            } catch (const WorkerBusy &) {
-                continue; // WaitQuery uses nonblocking registry admission.
-            }
-            if (status.state != "queued" && status.state != "running") break;
-        }
+        const auto status = wait_terminal(client, id);
         EXPECT_EQ(status.id, id);
         ASSERT_EQ(status.state, cancel ? "cancelled" : "failed") << status.message;
         EXPECT_EQ(status.phase, "planning");
@@ -1120,6 +1380,117 @@ protected:
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
+
+TEST_F(NativeReadExecutionComparison, NativeJobListenerFailureKeepsNextReceiptAndPublishedFile) {
+    struct Listener final : scheduler::JobListener {
+        std::exception_ptr injected = std::make_exception_ptr(std::runtime_error("first partition listener failed"));
+        std::vector<std::string> events;
+        std::vector<NativeResultPartitionReceipt> receipts;
+        std::vector<std::exception_ptr> errors;
+        std::optional<NativeResultActionPublication> publication;
+
+        void task_succeeded(int32_t index, const std::any &value) override {
+            events.push_back("output-" + std::to_string(index));
+            receipts.push_back(std::any_cast<const NativeResultPartitionReceipt &>(value));
+            if (!index) std::rethrow_exception(injected);
+        }
+        void job_failed(std::exception_ptr error) override {
+            events.emplace_back("listener-error");
+            errors.push_back(error);
+        }
+    };
+    struct ActionObserver final : NativeResultActionObserver {
+        std::shared_ptr<Listener> listener;
+        explicit ActionObserver(std::shared_ptr<Listener> value) : listener(std::move(value)) {}
+        void finished(std::optional<NativeResultActionPublication> publication, std::exception_ptr error) override {
+            listener->events.emplace_back("finished");
+            listener->publication = std::move(publication);
+            listener->errors.push_back(error);
+        }
+    };
+
+    const TableDefinition table({input("first", "(1,3)"), input("second", "(NULL,2)")}, fields);
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    auto plan = production(projection(table), {{"t", table}}, JoinStrategy::Auto, {}, options).query;
+    ASSERT_EQ(plan.stages.size(), 1u);
+    const auto &stage = plan.stages.front();
+    ASSERT_EQ(stage.tasks.size(), 2u);
+    ASSERT_TRUE(plan.native_job);
+    // The production Result action is bound to the original compilation identity.
+    // Exercise the Coordinator's Job API independently with a test-only attachment.
+    auto job = std::make_shared<NativeJobCompilation>(*plan.native_job);
+    ASSERT_FALSE(job->make_listener || job->action_failed || job->make_result_observer);
+    const auto listener = std::make_shared<Listener>();
+    job->make_listener = [listener] { return listener; };
+    job->action_failed = [listener](std::exception_ptr error) {
+        listener->events.emplace_back("action-error");
+        listener->errors.push_back(error);
+    };
+    job->make_result_observer = [listener](auto) { return std::make_unique<ActionObserver>(listener); };
+    plan.result_action_factory.reset();
+    plan.native_job = std::move(job);
+
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.start();
+    test::RegisteredWorkers workers({worker.endpoint()});
+    NetworkOptions network;
+    network.aqe_enabled = false;
+    NetworkCoordinator coordinator(root / "job", network, workers.scheduling(), workers.scheduler());
+    const auto delivered = coordinator.execute_result(plan, QueryResultDelivery::LocalFile);
+    EXPECT_FALSE(coordinator.request_cancel());
+    const std::vector<std::string> events{"output-0", "action-error", "listener-error", "output-1", "finished"};
+    EXPECT_EQ(listener->events, events);
+    ASSERT_EQ(listener->errors.size(), 3u);
+    for (const auto &error : listener->errors) EXPECT_EQ(error, listener->injected);
+    ASSERT_TRUE(listener->publication);
+    const auto &publication = *listener->publication;
+    ASSERT_TRUE(publication.definition);
+    EXPECT_EQ(publication.definition->query(), coordinator.query_id());
+    EXPECT_EQ(publication.definition->sha256(), fingerprint_bytes(encode_plan(plan, coordinator.query_id())).sha256);
+    EXPECT_EQ(publication.stage_round, 1u);
+    EXPECT_FALSE(publication.remote);
+    EXPECT_EQ(publication.publication.bytes, delivered.bytes);
+    EXPECT_EQ(publication.publication.sha256, delivered.sha256);
+    ASSERT_EQ(listener->receipts.size(), 2u);
+    ASSERT_EQ(coordinator.attempts().size(), 2u);
+    for (size_t i = 0; i < listener->receipts.size(); ++i) {
+        const auto &receipt = listener->receipts[i];
+        ASSERT_TRUE(receipt.selected);
+        EXPECT_EQ(receipt.output_id, i);
+        EXPECT_EQ(receipt.definition, publication.definition);
+        EXPECT_EQ(receipt.stage_round, publication.stage_round);
+        EXPECT_FALSE(receipt.remote);
+        EXPECT_EQ(receipt.publication.sha256, delivered.sha256);
+        const TaskIdentity selected{coordinator.query_id(), stage.id, stage.tasks[i].id, 0};
+        EXPECT_EQ(receipt.selected->identity, selected);
+    }
+    expect_local_file(delivered, "SELECT * FROM (VALUES (NULL,2,2),(1,3,3)) t(k,a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionCancelAfterSelectionPreventsPublication) {
+    compare_publication(true, PublicationCase::CancelSelected);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentCancelAfterSelectionPreventsPublication) {
+    compare_publication(false, PublicationCase::CancelSelected);
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionCancelAfterFileCommitPreservesResult) {
+    compare_publication(true, PublicationCase::CancelPublished);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentCancelAfterFileCommitPreservesResult) {
+    compare_publication(false, PublicationCase::CancelPublished);
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionThrowingServiceCallbackPreservesResultAndNextQuery) {
+    compare_publication(true, PublicationCase::ThrowOnSuccess);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentThrowingServiceCallbackPreservesResultAndNextQuery) {
+    compare_publication(false, PublicationCase::ThrowOnSuccess);
+}
 
 TEST_F(NativeReadExecutionComparison, ProductionJobPublishesOnlyRepairedSelectionAfterResultLoss) {
     recover_projection(true);
