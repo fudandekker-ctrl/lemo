@@ -2440,7 +2440,9 @@ macro(lemo_register_query_tests_part_098)
     lemo_native_query_analysis lemo_test_expression_builders)
   add_test(NAME fragment_read COMMAND fragment_read_test)
   lemo_use_googletest(fragment_read_test fragment_read)
-  set_tests_properties(fragment_read PROPERTIES TIMEOUT 90)
+  # The recovery case removes one selected build block before the first probe.
+  set_tests_properties(fragment_read PROPERTIES TIMEOUT 90
+    ENVIRONMENT "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0;LEMO_WORKER_SHUFFLE_STORAGE_MODE=direct")
 
   add_executable(typed_execution_test modules/query/runtime/master/tests/typed_execution_test.cpp)
   target_link_libraries(typed_execution_test PRIVATE lemo_physical_compilation)

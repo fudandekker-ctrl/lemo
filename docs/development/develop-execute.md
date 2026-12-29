@@ -102,6 +102,8 @@ SELECT k, COUNT(*) AS n, SUM(v) AS total FROM t GROUP BY k;
 <a id="exec-05"></a>
 ### EXEC-05 · 共享输出与失败恢复
 
+两个探测任务完整复用右侧广播。测试沿用 typed_execution 的磁盘输出配置和调度钩子，在首个探测任务派发前删除一份已选中输出，要求仅重算丢失的生产任务。另查派发前取消。
+
 让两个消费者引用同一生产输出。分别检查选中输出丢失、旧 Attempt 迟到、取消与清理。按[执行交接](../design/distributed-execution.md#端到端执行交接)核对既有调度器的选择、重算范围和读者释放，确认已验收的下游结果未被重复计入。故障注入限于测试宿主。
 
 <a id="exec-06"></a>

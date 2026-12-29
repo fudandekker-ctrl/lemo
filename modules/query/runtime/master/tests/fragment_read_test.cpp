@@ -4,6 +4,9 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -53,14 +56,37 @@ protected:
         return compile_fragment_read(query, tables, runtime, 4, strategy);
     }
 
-    void expect_result(const ExecutionPlan &plan, const std::string &expected) {
+    void expect_result(const ExecutionPlan &plan, const std::string &expected, bool lose_output = false) {
         // No planning connection survives. Exercise both plan interchange and
         // real Worker dispatch, including the selected result's file contents.
         const auto restored = decode_plan(encode_plan(plan, "fragment-read"), "fragment-read");
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
         worker.start();
-        test::RegisteredCoordinator coordinator(root / "job", {worker.endpoint()});
+        std::atomic<bool> injected{false};
+        SchedulingHooks hooks;
+        if (lose_output) hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &id) {
+            if (id.stage_id != restored.result_stage || injected.exchange(true)) return true;
+            const auto key = remote_task_key({id.query_id, 0, 0, 0});
+            const auto output = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks" / key / "output";
+            const auto file = output / output_file_name(0, 0);
+            if (!fs::remove(file)) throw std::runtime_error("expected selected build output on disk");
+            return true;
+        };
+        test::RegisteredCoordinator coordinator(root / "job", {worker.endpoint()}, {}, hooks);
         const auto artifact = coordinator.execute(restored);
+        if (lose_output) {
+            ASSERT_TRUE(injected.load());
+            unsigned repairs = 0;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.stage_id != 0 || !id.attempt_id) continue;
+                EXPECT_EQ(id.task_id, 0U);
+                EXPECT_EQ(id.attempt_id, 1U);
+                ++repairs;
+            }
+            EXPECT_EQ(repairs, 1U);
+            EXPECT_FALSE(fs::exists(root / "job" / "mirror"));
+        }
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(artifact.string()) + ")";
         EXPECT_EQ(oracle->query("(" + actual + " EXCEPT ALL " + expected + ") UNION ALL (" +
             expected + " EXCEPT ALL " + actual + ")").rows, 0U);
@@ -257,6 +283,25 @@ TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
         EXPECT_EQ(task.inputs.front().shuffle->map_end, 4U);
     }
     expect_result(plan, "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
+}
+
+TEST_F(FragmentRead, MissingSharedBuildRecomputesOnlyTheLostProducer) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables, JoinStrategy::BroadcastRight);
+    expect_result(plan, matches, true);
+}
+
+TEST_F(FragmentRead, CancellationBeforeDispatchDoesNotPublishResults) {
+    const auto tables = join_inputs();
+    const auto plan = compile(joined(tables), tables);
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.start();
+    const auto job = root / "job";
+    test::RegisteredCoordinator coordinator(job, {worker.endpoint()});
+    ASSERT_TRUE(coordinator.request_cancel());
+    EXPECT_THROW(coordinator.execute(plan), Cancelled);
+    EXPECT_TRUE(coordinator.attempts().empty());
+    EXPECT_FALSE(fs::exists(job / "result.parquet"));
 }
 } // namespace
 
