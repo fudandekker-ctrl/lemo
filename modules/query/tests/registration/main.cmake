@@ -984,7 +984,7 @@ macro(lemo_register_query_tests_part_013)
 
   add_executable(native_read_comparison_test modules/query/integration/tests/native_read_comparison_test.cpp)
   target_link_libraries(native_read_comparison_test PRIVATE lemo_native_read_environment lemo_spark_read_application
-    lemo_native_query_analysis lemo_master lemo_query_compilation lemo_test_expression_builders
+    lemo_native_query_analysis lemo_master lemo_query_compilation lemo_test_expression_builders lemo_table
     lemo_task_wire lemo_worker lemo_executor)
   add_test(NAME native_read_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadComparison.*)
   add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*)

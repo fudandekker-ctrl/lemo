@@ -4,6 +4,8 @@
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
@@ -12,9 +14,11 @@
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/table/parquet.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -125,6 +129,11 @@ protected:
         const TableCatalog fixed{{"t", table}};
         const auto full = production(query, fixed);
         const auto direct = compile_fragment_read(query, fixed, *runtime, 4);
+        expect_projection(full, direct, files, slots);
+    }
+
+    static void expect_projection(const NativeReadCompilationResult &full, const ExecutionPlan &direct,
+            const std::multiset<std::string> &files, const StorageSchema &slots) {
         ASSERT_TRUE(full.query.validation);
         ASSERT_TRUE(full.query.result_action_factory);
         ASSERT_NO_THROW(validate_plan(full.query));
@@ -243,7 +252,7 @@ protected:
         return file;
     }
 
-    static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, CompiledQuery query) {
+    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, CompiledQuery query) {
         // Keep the production Job, Result action and query-bound definition together.
         const auto validation = query.validation;
         auto definition = std::move(query).bind_execution(coordinator.query_id());
@@ -257,7 +266,7 @@ protected:
         return delivered;
     }
 
-    static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, const ExecutionPlan &plan) {
+    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, const ExecutionPlan &plan) {
         const auto &id = coordinator.query_id();
         const auto encoded = encode_plan(plan, id);
         const auto restored = decode_plan(encoded, id);
@@ -525,11 +534,122 @@ protected:
             EXPECT_EQ(source_controls, (adaptive && std::is_same_v<Plan, CompiledQuery>));
             trace.expect_reads(plan, merged);
         }
+        expect_rows(delivered, expected_rows);
+    }
+
+    void expect_rows(const DeliveredQueryResult &delivered, const std::string &expected_rows) {
         ASSERT_TRUE(fs::is_regular_file(delivered.artifact));
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
         // Separate differences identify both missing rows and extra copies.
         EXPECT_EQ(oracle->query(expected_rows + " EXCEPT ALL " + actual).rows, 0u) << "missing rows";
         EXPECT_EQ(oracle->query(actual + " EXCEPT ALL " + expected_rows).rows, 0u) << "extra rows";
+    }
+
+    // Observe the actual LoggingListener without replacing the compilation
+    // captured by the production Result action. The bare EP has no listener.
+    static void expect_local_history(const fs::path &path, const RemoteAttempt &selected,
+            const std::string &definition, const std::string &publication) {
+        drain_logging();
+        std::ifstream history(path);
+        ASSERT_TRUE(history.is_open());
+        std::vector<std::string> events;
+        std::string receipt;
+        for (std::string line; std::getline(history, line);) {
+            if (line.find(R"("event":"stage_state")") != std::string::npos &&
+                line.find(R"("state":"completed")") != std::string::npos) {
+                events.emplace_back("stage_completed");
+            } else if (line.find(R"("component":"native_job")") != std::string::npos) {
+                const std::string key = R"("event":")";
+                const auto pos = line.find(key);
+                ASSERT_NE(pos, std::string::npos) << line;
+                const auto start = pos + key.size();
+                events.push_back(line.substr(start, line.find('"', start) - start));
+                if (events.back() == "native_job_task_succeeded") receipt = line;
+            } else {
+                continue;
+            }
+            EXPECT_NE(line.find("\"query_id\":\"" + selected.identity.query_id + "\""), std::string::npos) << line;
+        }
+        ASSERT_TRUE(history.eof());
+        if (definition.empty()) {
+            EXPECT_EQ(events, std::vector<std::string>{"stage_completed"});
+            return;
+        }
+        // The final output unlinks the Job before notifying output position 0.
+        const std::vector<std::string> expected_events{"native_job_registered", "stage_completed",
+            "native_job_succeeded", "native_job_task_succeeded", "native_job_closed"};
+        ASSERT_EQ(events, expected_events);
+        const auto &id = selected.identity;
+        SCOPED_TRACE(receipt);
+        EXPECT_NE(receipt.find(R"("output_id":0,)"), std::string::npos);
+        EXPECT_NE(receipt.find("\"task_id\":" + std::to_string(id.task_id) + ","), std::string::npos);
+        EXPECT_NE(receipt.find("\"attempt_id\":" + std::to_string(id.attempt_id) + ","), std::string::npos);
+        EXPECT_NE(receipt.find("\"stage_round\":" + std::to_string(selected.stage_round) + ","), std::string::npos);
+        EXPECT_NE(receipt.find("\"definition_sha256\":\"" + definition + "\""), std::string::npos);
+        EXPECT_NE(receipt.find("\"publication_sha256\":\"" + publication + "\""), std::string::npos);
+    }
+
+    template<class Plan>
+    void expect_local_delivery(const std::string &name, const Plan &plan, const std::string &expected_rows) {
+        SCOPED_TRACE(name);
+        ASSERT_EQ(plan.stages.size(), 1u);
+        const auto &stage = plan.stages.front();
+        ASSERT_EQ(stage.id, plan.result_stage);
+        ASSERT_TRUE(stage.exchanges.empty());
+        ASSERT_EQ(stage.tasks.size(), 1u);
+        const auto &task = stage.tasks.front();
+        ASSERT_EQ(task.input_ports.size(), 1u);
+        ASSERT_EQ(task.input_ports.front().kind, PartitionReadKind::Source);
+        ASSERT_EQ(task.inputs.size(), 1u);
+
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / (name + "-worker"));
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto history = root / (name + "-history.log");
+        NetworkCoordinator coordinator(root / (name + "-job"), options, workers.scheduling(),
+            workers.scheduler(), {}, AsyncLogFile(history));
+        std::string definition;
+        if constexpr (std::is_same_v<Plan, CompiledQuery>) {
+            definition = fingerprint_bytes(encode_plan(plan, coordinator.query_id())).sha256;
+        }
+        const auto delivered = execute(coordinator, plan);
+        ASSERT_EQ(coordinator.attempts().size(), 1u);
+        const auto &selected = coordinator.attempts().front();
+        ASSERT_EQ(selected.state, "selected");
+        EXPECT_EQ(selected.identity.query_id, coordinator.query_id());
+        EXPECT_EQ(selected.identity.stage_id, stage.id);
+        EXPECT_EQ(selected.identity.task_id, task.id);
+        EXPECT_GT(selected.stage_round, 0u);
+        EXPECT_FALSE(coordinator.request_cancel()); // Publication already won the terminal decision.
+        EXPECT_TRUE(delivered.remote_files.empty());
+        EXPECT_FALSE(delivered.sealed_empty); // Even zero rows came from a real task.
+        ASSERT_TRUE(fs::is_regular_file(delivered.artifact));
+        const auto file = fingerprint_local_file(delivered.artifact);
+        EXPECT_EQ(file.bytes, delivered.bytes);
+        EXPECT_EQ(file.sha256, delivered.sha256);
+        expect_local_history(history, selected, definition, file.sha256);
+        const auto schema = discover_parquet_table({delivered.artifact}).schema;
+        ASSERT_EQ(schema.size(), expected.size());
+        for (size_t i = 0; i < schema.size(); ++i) {
+            EXPECT_EQ(schema[i].name, expected[i].name);
+            EXPECT_EQ(scalar_storage_type(schema[i].type), expected[i].type);
+        }
+        expect_rows(delivered, expected_rows);
+    }
+
+    void compare_local_delivery(const std::string &values, const std::string &expected_rows) {
+        const auto file = input("single", values);
+        const TableDefinition table({file}, fields);
+        const TableCatalog fixed{{"t", table}};
+        const auto query = projection(table);
+        const auto full = production(query, fixed);
+        const auto direct = compile_fragment_read(query, fixed, *runtime, 4);
+        const auto uri = "file://" + fs::absolute(file).lexically_normal().string();
+        ASSERT_NO_FATAL_FAILURE(expect_projection(full, direct, {uri}, expected));
+        EXPECT_NO_THROW(expect_local_delivery("production", full.query, expected_rows));
+        EXPECT_NO_THROW(expect_local_delivery("fragment", direct, expected_rows));
     }
 
     void compare_results(const NativeQuery &query, const TableCatalog &fixed, const Exchanges &exchanges,
@@ -621,6 +741,16 @@ protected:
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
+
+TEST_F(NativeReadExecutionComparison, SingleTaskLocalDeliveryPreservesAliasesAndDuplicates) {
+    compare_local_delivery("(NULL,2),(1,3),(1,3),(2,0),(3,NULL)",
+        "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, SingleTaskLocalDeliveryKeepsSchemaAfterFilteringAllRows) {
+    compare_local_delivery("(1,NULL),(2,0),(NULL,-1)",
+        "SELECT NULL::BIGINT k, NULL::BIGINT a, NULL::BIGINT b WHERE FALSE");
+}
 
 TEST_F(NativeReadExecutionComparison, FilteredProjectionPreservesNullAndCrossFileDuplicates) {
     const TableDefinition table({input("first", "(NULL,2),(1,3)"), input("second", "(1,3),(2,0),(3,NULL)")}, fields);

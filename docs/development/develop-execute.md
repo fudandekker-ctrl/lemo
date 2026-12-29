@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。当前只建议在隔离用例中验证单表、单文件、单任务的过滤与投影，生产入口保持原状。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[单任务本地交付对照](#single-task-local-delivery)，尚未编译或运行，生产入口保持原状。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -364,13 +364,27 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **实现取舍。** 建议保留现有生产 Job 作为 RDD 来源的适配实现。片段路径后续只补结果动作所需的来源和通知，复用同一张 DAG、输出跟踪器和发布流程。在 [scheduler 的来源校验](../../modules/query/scheduler/src/stage.cpp) 与 [Coordinator 的指标处理](../../modules/query/runtime/master/src/query/coordinator.cpp) 尚未能接收真实片段来源时，不能把直接派发当作已完成接入。另建 Job 调度图会重复维护父依赖与修订版本，伪造 RDD 信息则会误导指标和历史记录。新增来源类型或调整回调合同均需另行讨论。
 
-**下一步在测试内核对交接。** 先保留两条现有入口，显式请求本地交付。生产侧保留原生 Job，分支侧只记录实际可观察的派发、选中输出和交付文件。没有来源回执的项目标为缺口，不用测试替身生成成功凭证。
+**交接验收范围。** 保留两条现有入口，显式请求本地交付。正常交付已写用例，拒绝、取消生效和恢复仍需独立补证。
 
 | 场景 | 要核对的证据 | 可复用的局部依据 |
 |---|---|---|
-| 正常返回与全部过滤 | 单一结果任务，别名和重复位置正确，零行仍有正确类型。生产侧核对一次发布及输出位置 0 | [单表执行对照](#fixed-read-execution)、[NativeJob 的选择与回执](../../modules/query/runtime/master/tests/native_job_test.cpp) |
+| 正常返回与全部过滤 | 单一结果任务，别名和重复位置正确，零行仍有正确类型。生产侧核对一次发布通知及输出位置 0 | [单任务本地交付对照](#single-task-local-delivery)、[NativeJob 的选择与回执](../../modules/query/runtime/master/tests/native_job_test.cpp) |
 | 派发前拒绝与取消 | 过期字段或授权失败不启动任务，保留原错误。取消生效后不交付结果，已取得的读取租约完成释放 | [query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) |
 | 结果获取丢失、取消与发布相遇 | 丢失后只补缺失任务，最终回执引用新选择。分别检查发布前取消和发布后监听器异常，确认只发生一次终态交接 | [现有 Job 终态用例](../../modules/query/runtime/master/tests/native_job_test.cpp)及 Coordinator 的结果获取循环。服务级联动仍待补证 |
+
+<a id="single-task-local-delivery"></a>
+#### EXEC-07-07 · 单任务本地交付对照（用例已写，待运行）
+
+[NativeReadExecutionComparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) 新增两个独立 IT。每例创建一个 Parquet 文件，两条路径分别使用注册的单 Worker 和 Coordinator，关闭 AQE，显式请求 `LocalFile`。计划须只有一个结果 Stage、一个 Task、一个来源读口和零 Exchange。两侧都检查公开投影对应的存储列、唯一选中尝试、实际文件的字节数和指纹，并在发布后检查取消请求不再生效。
+
+| 用例 | 独立预期 |
+|---|---|
+| `SingleTaskLocalDeliveryPreservesAliasesAndDuplicates` | 交付列依次为 `k, a, b`，保留一行 `(NULL,2,2)` 和两行 `(1,3,3)`，排除零值和 NULL 谓词输入 |
+| `SingleTaskLocalDeliveryKeepsSchemaAfterFilteringAllRows` | 输入有三行，交付文件零行，仍有三个 BIGINT 列。必须实际执行并选中任务，不能走零任务的 `sealed_empty` 路径 |
+
+生产路径保留[原生结果动作](../../modules/query/integration/src/native_result_action.cpp)。从查询历史核对 Job 注册、Stage 完成、Job 成功、输出位置 0 的一次通知和 Job 关闭。将[默认监听器](../../modules/query/runtime/master/src/query/native_job.cpp)记录的 Task、Attempt、轮次、定义指纹及发布指纹与执行记录、查询绑定的 EP 和实际文件交叉核对。片段路径只派发编解码后的 EP，预期看到 Stage 完成且没有原生 Job 事件。这一差异用于记录待补的来源与通知，不能据此宣称 Job 已等价。
+
+两例复用[现有 IT 注册](../../modules/query/tests/registration/main.cmake)及双向行集比较。只有测试目标增加 `lemo_table` 依赖，用于从实际文件读取列名和类型。用例未经过 QueryService，未证明授权、租约或服务交付行为。下一步先核对固定来源被拒绝或派发前取消时的任务、文件和读取作用域。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -442,7 +456,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十一例。当前仅静态审阅，尚未编译或运行。这批对照限于单 Worker、无故障的小输入，未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十三例，后者包括[单任务本地交付](#single-task-local-delivery)两例。新增头文件和测试依赖需核对模块边界。当前仅静态审阅，尚未编译或运行。这批对照限于单 Worker、无故障的小输入，未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[首批候选](#fragment-read-pilot)。
 
