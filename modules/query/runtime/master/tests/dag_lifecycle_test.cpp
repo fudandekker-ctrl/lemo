@@ -56,6 +56,12 @@ public:
         return {"succeeded", 1, {}, result, {}};
     }
     std::vector<TaskIdentity> sent() const { std::lock_guard<std::mutex> lock(mutex_); return sent_; }
+    std::vector<std::string> input_keys(const TaskIdentity &id) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> keys;
+        for (const auto &file : requests_.at(remote_task_key(id)).files) keys.push_back(file.key);
+        return keys;
+    }
 private:
     mutable std::mutex mutex_;
     std::map<std::string, RemoteTask> requests_;
@@ -460,6 +466,16 @@ TEST_F(DagRecoveryContracts, SharedMapLossRevokesBothBranchesAndMergeButPreserve
     EXPECT_NE(current.at({1, 0}), old_merge.at({1, 0}));
     EXPECT_NE(current.at({2, 0}), old_merge.at({2, 0}));
     EXPECT_EQ(current.at({3, 0}), old_merge.at({3, 0}));
+    // Check the actual requests, not just the tracker after recovery.
+    const auto key = [&](uint32_t stage, uint32_t task) {
+        return selection(stage, task).sources.at(0).key;
+    };
+    for (auto stage : {1u, 2u}) {
+        EXPECT_EQ(backend->input_keys(selection(stage, 0).local.identity),
+            (std::vector<std::string>{key(0, 0), key(0, 1)}));
+    }
+    EXPECT_EQ(backend->input_keys(selection(4, 0).local.identity),
+        (std::vector<std::string>{key(1, 0), key(2, 0), key(3, 0)}));
 }
 
 TEST_F(DagRecoveryContracts, SharedMapLossFencesAnAcceptedButUncollectedMerge) {
