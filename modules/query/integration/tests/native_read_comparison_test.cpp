@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace lemo;
@@ -238,19 +239,25 @@ protected:
     // With AQE off each reducer reads one whole bucket from every parent.
     // Compare producer coordinates, since neither task order nor IDs need
     // agree between the two compilers.
-    using Parents = std::map<uint32_t, const PlanStage *>;
-    static void expect_hash_inputs(const PlanStage &consumer, const Parents &parents) {
+    // Keep one occurrence per read port, including two reads of the same CTE.
+    using Parents = std::multimap<uint32_t, const PlanStage *>;
+    static void expect_bucket_inputs(const PlanStage &consumer, const Parents &parents,
+            ExchangeKind kind = ExchangeKind::Hash) {
         SCOPED_TRACE(consumer.id);
-        ASSERT_EQ(consumer.tasks.size(), 4u);
+        const bool gather = kind == ExchangeKind::Gather;
+        const uint32_t count = gather ? 1u : 4u;
+        ASSERT_EQ(consumer.tasks.size(), count);
         std::set<uint32_t> buckets;
         for (const auto &task : consumer.tasks) {
             SCOPED_TRACE(task.id);
             ASSERT_EQ(task.input_ports.size(), parents.size());
             auto remaining = parents;
-            std::set<uint32_t> paired;
+            std::set<uint32_t> paired, ports, slots;
             for (const auto &port : task.input_ports) {
-                ASSERT_EQ(port.kind, PartitionReadKind::Shuffle);
+                ASSERT_EQ(port.kind, gather ? PartitionReadKind::Gather : PartitionReadKind::Shuffle);
                 ASSERT_EQ(port.inputs.size(), 1u);
+                EXPECT_TRUE(ports.insert(port.port).second);
+                EXPECT_TRUE(slots.insert(port.inputs.front()).second);
                 const auto &input = task.inputs.at(port.inputs.front());
                 ASSERT_TRUE(input.producer && input.shuffle);
                 const auto &from = *input.producer;
@@ -260,19 +267,21 @@ protected:
                 remaining.erase(parent);
                 ASSERT_EQ(writer.exchanges.size(), 1u);
                 const auto &edge = writer.exchanges.front();
-                EXPECT_EQ(edge.kind, ExchangeKind::Hash);
-                EXPECT_EQ(edge.key_fields.size(), 1u);
+                EXPECT_EQ(edge.kind, kind);
+                EXPECT_EQ(edge.buckets, count);
+                EXPECT_EQ(edge.key_fields.size(), gather ? 0u : 1u);
                 EXPECT_EQ(port.exchange, edge.id);
                 EXPECT_EQ(from.port, edge.port);
                 EXPECT_EQ(input.shuffle->map_begin, 0u);
                 EXPECT_EQ(input.shuffle->map_end, writer.tasks.size());
+                EXPECT_LT(from.partition, count);
                 EXPECT_EQ(input.shuffle->bucket_end, from.partition + 1);
                 paired.insert(from.partition);
             }
             ASSERT_EQ(paired.size(), 1u);
             buckets.insert(*paired.begin());
         }
-        EXPECT_EQ(buckets, (std::set<uint32_t>{0, 1, 2, 3}));
+        EXPECT_EQ(buckets.size(), count);
     }
 
     static void expect_shuffled_join(const ExecutionPlan &plan, size_t expected_exchanges) {
@@ -292,6 +301,7 @@ protected:
                     ASSERT_FALSE(task.input_ports.empty());
                     for (const auto &port : task.input_ports) EXPECT_EQ(port.kind, PartitionReadKind::Source);
                 }
+                ASSERT_EQ(sources.count(stage.id), 0u);
                 sources.emplace(stage.id, &stage);
             } else {
                 ASSERT_FALSE(join);
@@ -301,11 +311,72 @@ protected:
         ASSERT_TRUE(result);
         ASSERT_EQ(sources.size(), 2u);
         if (join) {
-            expect_hash_inputs(*join, sources);
-            expect_hash_inputs(*result, {{join->id, join}});
+            expect_bucket_inputs(*join, sources);
+            expect_bucket_inputs(*result, {{join->id, join}});
         } else {
-            expect_hash_inputs(*result, sources);
+            expect_bucket_inputs(*result, sources);
         }
+    }
+
+    static void expect_local_readers(const PlanStage &result, const PlanTask &task) {
+        // A single Gather import is legal when the execution region shares
+        // its value locally. Follow the region's one-based node references.
+        const auto &fragment = plan_native_fragment(result, task);
+        ASSERT_TRUE(is_native_region(fragment));
+        const auto region = decode_native_region(fragment);
+        std::vector<uint32_t> paths(region.nodes.size() + 1);
+        size_t imports = 0;
+        uint32_t owner = 0, references = 0;
+        for (size_t i = 0; i < region.nodes.size(); ++i) {
+            const auto &node = region.nodes[i];
+            std::set<uint32_t> ports;
+            for (const auto &input : node.inputs) {
+                ASSERT_TRUE(ports.insert(input.port).second);
+                ASSERT_TRUE(input.nodes.empty());
+                if (input.external) {
+                    EXPECT_EQ(input.external, task.input_ports.front().port);
+                    ++imports;
+                    ++paths[i + 1];
+                } else {
+                    ASSERT_GT(input.node, 0u);
+                    ASSERT_LE(input.node, i);
+                    if (input.node == owner) ++references;
+                    paths[i + 1] += paths[input.node];
+                }
+            }
+            if (node.shared) {
+                EXPECT_EQ(paths[i + 1], 1u);
+                ASSERT_EQ(owner, 0u);
+                owner = static_cast<uint32_t>(i + 1);
+            }
+        }
+        EXPECT_EQ(imports, 1u);
+        EXPECT_EQ(references, 2u);
+        ASSERT_EQ(region.outputs.size(), 1u);
+        EXPECT_EQ(paths.at(region.outputs.front().node), 2u);
+    }
+
+    static void expect_shared_join(const ExecutionPlan &plan, ExchangeKind kind) {
+        ASSERT_EQ(plan.stages.size(), 2u);
+        const bool result_first = plan.stages.front().id == plan.result_stage;
+        const auto &result = result_first ? plan.stages.front() : plan.stages.back();
+        const auto &writer = result_first ? plan.stages.back() : plan.stages.front();
+        ASSERT_EQ(result.id, plan.result_stage);
+        ASSERT_NE(writer.id, result.id);
+        ASSERT_FALSE(writer.tasks.empty());
+        for (const auto &task : writer.tasks) {
+            ASSERT_FALSE(task.input_ports.empty());
+            for (const auto &port : task.input_ports) EXPECT_EQ(port.kind, PartitionReadKind::Source);
+        }
+        ASSERT_FALSE(result.tasks.empty());
+        Parents reads{{writer.id, &writer}};
+        const auto &first = result.tasks.front();
+        if (kind == ExchangeKind::Gather && first.input_ports.size() == 1) {
+            expect_local_readers(result, first);
+        } else {
+            reads.emplace(writer.id, &writer);
+        }
+        expect_bucket_inputs(result, reads, kind);
     }
 
     template<class Plan>
@@ -347,6 +418,11 @@ protected:
 
     void compare_results(const NativeQuery &query, const TableCatalog &fixed, const Exchanges &exchanges,
             const std::string &expected_rows, JoinStrategy strategy = JoinStrategy::Auto) {
+        compare_paths(query, fixed, expected_rows, strategy, exchanges, exchanges);
+    }
+
+    void compare_paths(const NativeQuery &query, const TableCatalog &fixed, const std::string &expected_rows,
+            JoinStrategy strategy, const Exchanges &production_edges, const Exchanges &fragment_edges) {
         auto full = production(query, fixed, strategy);
         auto direct = compile_fragment_read(query, fixed, *runtime, 4, strategy);
         const auto slots = scalar_storage_schema(query.native_blocks.back().output_schema);
@@ -361,15 +437,31 @@ protected:
                 if (strategy == JoinStrategy::BroadcastRight && i == 1) build.insert(uri);
             }
         }
-        auto check_inputs = [&](const char *name, const ExecutionPlan &plan) {
+        auto check_inputs = [&](const char *name, const ExecutionPlan &plan, const Exchanges &edges) {
             SCOPED_TRACE(name);
             expect_inputs(plan, files, build);
-            if (strategy == JoinStrategy::Shuffle) expect_shuffled_join(plan, exchanges.size());
+            if (strategy != JoinStrategy::Shuffle) return;
+            if (query.native_blocks.front().materialized) {
+                ASSERT_EQ(edges.size(), 1u);
+                expect_shared_join(plan, *edges.begin());
+            } else {
+                expect_shuffled_join(plan, edges.size());
+            }
         };
-        check_inputs("production", full.query);
-        check_inputs("fragment", direct);
-        EXPECT_NO_THROW(expect_execution("production", std::move(full.query), exchanges, expected_rows));
-        EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), exchanges, expected_rows));
+        check_inputs("production", full.query, production_edges);
+        check_inputs("fragment", direct, fragment_edges);
+        EXPECT_NO_THROW(expect_execution("production", std::move(full.query), production_edges, expected_rows));
+        EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), fragment_edges, expected_rows));
+    }
+
+    void compare_shared_join(TableDefinition table, uint64_t rows, const std::string &expected_rows) {
+        // Give the production planner a bounded size estimate for the two
+        // SinglePartition inputs. Optional exchange reuse stays disabled.
+        table.snapshot = SourceSnapshot{"events", 1, "file:///fixture/events.metadata.json", 1};
+        table.selected_file_rows = rows;
+        const auto query = test::shared_join_query_fixture(table);
+        compare_paths(query, {{"events", table}}, expected_rows, JoinStrategy::Shuffle,
+            {ExchangeKind::Gather}, {ExchangeKind::Hash});
     }
 
     TableCatalog join_inputs() {
@@ -460,6 +552,24 @@ TEST_F(NativeReadExecutionComparison, CustomerTotalsReuseBothJoinInputsWithoutAn
 TEST_F(NativeReadExecutionComparison, RegionTotalsRepartitionJoinedOrdersBeforeGrouping) {
     compare_grouped_join(GroupBy::Region, {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash},
         "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
+}
+
+TEST_F(NativeReadExecutionComparison, SharedJoinReadsOneFilteredDefinitionThroughBothAliases) {
+    const TableDefinition table({input("first", "(1,5),(2,3),(NULL,7),(4,-1)"),
+        input("second", "(1,5),(1,7),(2,4),(NULL,8),(4,9)")}, fields);
+    // The three rows for key 1 yield nine ordered matches, key 2 yields
+    // four, and only the positive value survives for key 4.
+    compare_shared_join(table, 9, "SELECT * FROM (VALUES "
+        "(5,5),(5,5),(5,5),(5,5),(5,7),(5,7),(7,5),(7,5),(7,7),"
+        "(3,3),(3,4),(4,3),(4,4),(9,9)) t(a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, SharedJoinPreservesRepeatedFilesInsideTheDefinition) {
+    const auto file = input("twice", "(1,5),(2,3),(NULL,8),(4,-1)");
+    // The shared definition contains two occurrences of the file. Each
+    // qualifying key occurs twice on each side of the self-join.
+    compare_shared_join(TableDefinition({file, file}, fields), 8, "SELECT * FROM (VALUES "
+        "(5,5),(5,5),(5,5),(5,5),(3,3),(3,3),(3,3),(3,3)) t(a,b)");
 }
 } // namespace
 

@@ -606,27 +606,6 @@ TEST_F(FragmentRead, OnlineJoinCoalescesBothReadersOnlyAfterMapSelection) {
     }
 }
 
-NativeQuery shared_join(const TableDefinition &table, bool different_keys = false) {
-    auto query = test::scan_query_fixture("events", table);
-    auto &definition = query.native_blocks.front();
-    definition.materialized = true;
-    definition.parent = 2;
-    definition.filter = comparison_expression(">", test::query_column(query, 1, "v"), integer_expression(0));
-    const auto &columns = definition.output_schema;
-    const auto left = bind_column(1, "l", columns, "k");
-    const auto right = bind_column(2, "r", columns, different_keys ? "v" : "k");
-    NativeQueryBlock join;
-    join.inputs = {{0, 1, "l", columns}, {0, 1, "r", columns}};
-    join.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
-        {0, 1, 2, NativeJoinKind::Inner, test::join_key_fixture(left, right)}};
-    join.join_root = 3;
-    join.projections = {{"a", bind_column(1, "l", columns, "v")}, {"b", bind_column(2, "r", columns, "v")}};
-    join.output_schema = {{1, "a", {}, true}, {2, "b", {}, true}};
-    query.native_blocks.push_back(std::move(join));
-    query.native_root = 2;
-    return query;
-}
-
 const std::string shared_pairs = "SELECT * FROM (VALUES "
     "(5,5),(5,5),(5,5),(5,5),(5,7),(5,7),(7,5),(7,5),(7,7),"
     "(3,3),(3,4),(4,3),(4,4),(9,9)) t(a,b)";
@@ -634,7 +613,7 @@ const std::string shared_pairs = "SELECT * FROM (VALUES "
 TEST_F(FragmentRead, SharedJoinUsesOneHashOutputWithTwoCompleteReads) {
     const TableDefinition table({input("a", "(1,5),(1,5),(2,3),(NULL,7),(4,-1)"),
         input("b", "(1,7),(2,4),(NULL,8),(4,9)")}, schema);
-    const auto plan = compile(shared_join(table), {{"events", table}});
+    const auto plan = compile(test::shared_join_query_fixture(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2U);
     const auto &producer = plan.stages.front();
     ASSERT_EQ(producer.tasks.size(), 2U);
@@ -671,7 +650,7 @@ TEST_F(FragmentRead, SharedJoinUsesOneHashOutputWithTwoCompleteReads) {
 
 TEST_F(FragmentRead, SingleTaskKeepsBothReadersInsideDuckDB) {
     const TableDefinition table({input("all", "(1,5),(1,5),(2,3),(NULL,7),(4,-1),(1,7),(2,4),(NULL,8),(4,9)")}, schema);
-    const auto plan = compile(shared_join(table), {{"events", table}});
+    const auto plan = compile(test::shared_join_query_fixture(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 1U);
     EXPECT_TRUE(plan.stages.front().exchanges.empty());
     EXPECT_EQ(plan.stages.front().tasks.at(0).inputs.size(), 1U);
@@ -680,7 +659,7 @@ TEST_F(FragmentRead, SingleTaskKeepsBothReadersInsideDuckDB) {
 
 TEST_F(FragmentRead, SharedJoinRejectsReusingBucketsForAnotherField) {
     const TableDefinition table({root / "a", root / "b"}, schema);
-    const auto query = shared_join(table, true);
+    const auto query = test::shared_join_query_fixture(table, true);
     validate_native_query(query);
     try {
         compile(query, {{"events", table}});
@@ -758,7 +737,7 @@ TEST_F(FragmentRead, SharedReaderWithLimitCannotBecomeAPartitionLocalUnion) {
 TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
     const TableDefinition table({input("a", "(1,5),(1,5),(2,3),(NULL,7),(4,-1)"),
         input("b", "(1,7),(2,4),(NULL,8),(4,9)")}, schema);
-    const auto plan = compile(shared_join(table), {{"events", table}});
+    const auto plan = compile(test::shared_join_query_fixture(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2U);
     ReadTrace trace;
     ASSERT_NO_FATAL_FAILURE(expect_result(plan, shared_pairs, true, &trace));
@@ -786,7 +765,7 @@ TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
 
 TEST_F(FragmentRead, CancelDuringSharedJoinReadFencesPublicationAndDrainsAttempts) {
     const TableDefinition table({input("a", "(1,5),(2,5)"), input("b", "(1,7),(2,4)")}, schema);
-    const auto plan = compile(shared_join(table), {{"events", table}});
+    const auto plan = compile(test::shared_join_query_fixture(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2u);
     const auto job = root / "job";
     WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
@@ -952,19 +931,19 @@ void expect_shared_repair(const std::shared_ptr<const ExecutionPlanSnapshot> &ba
 
 TEST_F(FragmentRead, LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap) {
     const TableDefinition table({root / "a", root / "b"}, schema);
-    expect_shared_repair(make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "shared-repair"),
+    expect_shared_repair(make_plan_snapshot(compile(test::shared_join_query_fixture(table), {{"events", table}}), "shared-repair"),
         root, false);
 }
 
 TEST_F(FragmentRead, LateLossInLastCoalescedBucketCannotRevokeTheNewMap) {
     const TableDefinition table({root / "a", root / "b"}, schema);
-    expect_shared_repair(make_plan_snapshot(compile(shared_join(table), {{"events", table}}), "merged-repair"),
+    expect_shared_repair(make_plan_snapshot(compile(test::shared_join_query_fixture(table), {{"events", table}}), "merged-repair"),
         root, true);
 }
 
 TEST_F(FragmentRead, SharedJoinCanRegroupOnASeparatePort) {
     const TableDefinition table({input("a", "(1,5),(2,5)"), input("b", "(1,7),(2,4)")}, schema);
-    auto query = shared_join(table);
+    auto query = test::shared_join_query_fixture(table);
     auto &join = query.native_blocks.back();
     const auto key = join.projections.front().expression;
     const LogicalType count{LogicalTypeId::BigInt};

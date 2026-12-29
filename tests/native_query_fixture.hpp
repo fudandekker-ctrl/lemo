@@ -293,6 +293,27 @@ inline NativeQuery join_query_fixture(const TableCatalog &tables, const std::str
     block.joins.push_back({0,1,2,kind,join_key_fixture(query_column(query,1,"k"),query_column(query,2,"k"),null_safe)});block.join_root=3;
     return query;
 }
+inline NativeQuery shared_join_query_fixture(const TableDefinition &table, bool different_keys = false) {
+    auto query = scan_query_fixture("events", table);
+    auto &definition = query.native_blocks.front();
+    definition.materialized = true;
+    definition.parent = 2;
+    definition.filter = comparison_expression(">", query_column(query, 1, "v"), integer_expression(0));
+    const auto &columns = definition.output_schema;
+    const auto left = bind_column(1, "l", columns, "k");
+    const auto right = bind_column(2, "r", columns, different_keys ? "v" : "k");
+    NativeQueryBlock join;
+    join.inputs = {{0, 1, "l", columns}, {0, 1, "r", columns}};
+    join.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+        {0, 1, 2, NativeJoinKind::Inner, join_key_fixture(left, right)}};
+    join.join_root = 3;
+    join.projections = {{"a", bind_column(1, "l", columns, "v")}, {"b", bind_column(2, "r", columns, "v")}};
+    join.output_schema = {{1, "a", {}, true}, {2, "b", {}, true}};
+    query.native_blocks.push_back(std::move(join));
+    query.native_root = 2;
+    return query;
+}
+
 // The two filter branches deliberately reference the same two-port Union.
 inline NativeQuery diamond_query_fixture(const TableDefinition &source) {
     auto query=scan_query_fixture("diamond_left",source);auto &blocks=query.native_blocks;
