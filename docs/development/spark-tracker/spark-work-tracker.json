@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先汇总 EXEC-05 和 EXEC-06 的共享、修订与恢复约束。统一验证后再判断分区描述能否收敛，保留未验证边界。",
+        "next": "先在 native_read_planning 夹具内对照同一单表过滤与重复投影的列位置、类型、分片范围、空源和过期字段。首步只比较编译结果，不切换生产入口。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "分支代码沿用 DuckDB LP、原生片段和任务映射。一个 Stage 的两个读口与两个独立 Stage 共用一组桶，失效范围不同。保留执行计划和运行时输出选择。",
+        "note": "固定读建议沿用 DuckDB LP，以现有 EP 承载展开后的分布式 PP，保留端口、分区依赖和快照。分支无需另建 RDD 图。生产 Job 仍依赖真实 RDD 来源、资源配置和指标，尚不能撤掉生产链。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2a8f21f94303648fbbba93e2c30186012e4c6830",
-          "method": "静态审阅分支编译器、调度失效范围和新增用例。未编译或执行测试。"
+          "revision": "b76764fff954b20420d7a4fdf40e7ef1a9c3c580",
+          "method": "静态追踪生产读取、片段编译、Job 来源、EP 绑定和 Worker 恢复。对照 DuckDB v2.0.0 与 Spark 4.0.1 源码及用例。未编译、未运行测试。"
         },
-        "delivery": "既有分组与双读口证据见 20261229T055922Z-2a4b5165、20261229T061654Z-ee0fcc9d。独立分组 Stage 切分见 ff4d45285，未运行。生产入口未切换。"
+        "delivery": "d449ad92e 记录 EXEC-07-01 至 04 的取舍、接入条件与回退方案。EXEC-05 和 EXEC-06 新增用例仍待运行，迁移未实施。"
       }
     ],
     "legacy_entries": [
