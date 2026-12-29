@@ -313,14 +313,29 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 建议按以下顺序推进。每一步都能独立停止，后续生产改动需另行决定。
 
-1. **先在测试内对照编译。** 从[生产规划夹具](../../modules/query/integration/tests/native_read_planning_test.cpp)取同一份只读 NativeQuery、固定目录和方言。第一项限定单表过滤与重复投影，覆盖多分片、NULL、重复行、类型化空输入和过期 Schema。比较公开列到存储槽的逐位置映射、类型与可空性、来源出现次数和范围。两条路径可使用不同内部 ID 和任务数。分支缺少的元数据明确记为缺口，不从生产结果复制填充。此步无需切换入口或执行两次生产查询。
+1. **先在测试内对照编译。** [单表用例](#fixed-read-comparison)比较公开列到存储槽的映射、类型与可空性、输入出现次数和范围。独立检查两份计划，记录分支缺少的元数据。
 2. **再比较独立执行结果。** 复用[片段执行夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)，对固定文件分别执行两份受检计划，与已知期望做双向行袋比较。普通分组、双侧 Hash 和共享读取分批加入。先核对 [EXEC-05](#exec-05) 与 [EXEC-06](#exec-06) 的失效、重派和关闭优化时的合法路径。未满足这些条件时继续保留实验入口。
 3. **单独决定 Job 来源如何交接。** 如需脱离实际 RDD，先列清[原生 Job 用例](../../modules/query/runtime/master/tests/native_job_test.cpp)中哪些观察者依赖真实来源，哪些只消费执行域。评估在现有 integration 与 scheduler 边界提供可验证的片段来源，核对父子关系、资源配置、指标、取消和发布回执。该选择会影响核心合同，须先讨论。若无法满足，生产继续保留原链。避免同时生成两份生产计划仅为补齐来源。
 4. **最后才考虑有限接入。** 在已有授权和固定输入之后、启动任何准备作业或结果动作之前确定唯一执行路径。未覆盖的合法形态留在生产链。权限、来源、绑定、覆盖校验失败或取消直接结束，不能捕获任意异常后换路径重跑。派发后的恢复归原调度器。回退只影响后续新查询，已运行查询沿用原定义直到释放。
 
-**首个对照样例。** 沿用 `ProjectionPreservesRepeatedColumnsAndRows` 的 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。第一步在 `native_read_planning` 夹具里用两个固定文件描述，核对两次对 `v` 的引用在结果中各有位置，且两份计划都覆盖两个文件。再分别检查类型化空源和过期字段 ID。第二步才准备实际数据，分片一含 `(NULL,2),(1,3)`，分片二含 `(1,3),(2,0),(3,NULL)`。期望一行 `(NULL,2,2)` 和两行 `(1,3,3)`。只比较总行数无法发现列错位或错误去重。
+<a id="fixed-read-comparison"></a>
+#### 单表编译对照（用例已写，待运行）
 
-下一项最小交付为第 1 步的单表对照用例。生产入口、公共协议、表写入、默认开关和旧链删除均不在该交付内。待统一验证时沿用 [EXEC-06 的选择](#exec-06)，新增对照后再纳入 `native_read_planning`。涉及 Job 来源的未来改动还须单独覆盖 `native_job` 和受影响的准备与发布路径。
+`04ece80a4` 在 [native_read_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) 中使用同一份 NativeQuery 与固定目录，分别调用 `NativeReadPlanningApplication::compile` 和 `compile_fragment_read`。对照查询为 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。生产侧使用 `prepare_native_read_query`，关闭 AQE、合并读取和 Exchange 复用。两个编译器各自生成计划。用例不打开文件，也不启动 Worker。
+
+| 情形 | 检查的编译合同 |
+|---|---|
+| 两个不同文件 | 公开列依次为 `k, a, b`。生产侧按结果绑定检查公开位置与存储槽，分支按 EP 结果端口检查三个槽位。两份计划均须各读两个完整文件一次 |
+| 相同路径出现两次 | 按来源端口统计 URI 的出现次数，保留两次读取，允许任务数和内部编号不同 |
+| 类型化空输入 | 保留一次空输入及三列输出，不虚构文件 |
+| 非空字符串键与可空整数值 | 核对键和值的类型与可空性，防止相同宽度掩盖错位 |
+| 字段 ID 过期 | 先编译合法对照，再只改固定目录中的字段 ID。生产入口须报告 `0A000` 并保留来源签名错误，分支须报告 `source_binding/stale_source_signature` |
+
+分支返回的 EP 没有生产侧的公开列对象和表达式 ID。这里按手写预期核对位置与类型，没有把生产元数据补到分支。两份计划的列结构相同仍不能证明表达式取值或过滤结果相同。整文件读取要求不含行范围，行组切分另验。
+
+[注册配置](../../modules/query/tests/registration/main.cmake)为五个具名 GoogleTest 用例单设 `native_read_comparison` 入口，沿用生产规划测试的资源类别。仅做静态审阅，尚未编译或执行注册检查、用例和文档检查。统一验证时在 [EXEC-06 的选择](#exec-06)上增加该入口。
+
+**下一步做双路径执行对照。** 分片一含 `(NULL,2),(1,3)`，分片二含 `(1,3),(2,0),(3,NULL)`。两侧独立执行并分别与手写预期做双向 `EXCEPT ALL`，应得一行 `(NULL,2,2)` 和两行 `(1,3,3)`。生产 Job 来源、表写入、公共协议和默认开关保持原状。
 
 #### 源码对照与限制
 

@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先在 native_read_planning 夹具内对照同一单表过滤与重复投影的列位置、类型、分片范围、空源和过期字段。首步只比较编译结果，不切换生产入口。",
+        "next": "在相同的两个固定文件上独立执行单表过滤与重复投影，分别与手写预期比较完整行袋，核对 NULL 和重复行。统一验证时增加 native_read_comparison。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "固定读建议沿用 DuckDB LP，以现有 EP 承载展开后的分布式 PP，保留端口、分区依赖和快照。分支无需另建 RDD 图。生产 Job 仍依赖真实 RDD 来源、资源配置和指标，尚不能撤掉生产链。",
+        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。固定单表编译对照检查重复投影、文件出现次数、类型化空源、类型与可空性以及过期字段。分支仍只返回 EP。生产 Job 来源后续单独决策。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "b76764fff954b20420d7a4fdf40e7ef1a9c3c580",
-          "method": "静态追踪生产读取、片段编译、Job 来源、EP 绑定和 Worker 恢复。对照 DuckDB v2.0.0 与 Spark 4.0.1 源码及用例。未编译、未运行测试。"
+          "revision": "04ece80a45367204e16e674ed467a00f7cf925f3",
+          "method": "静态审阅两条读取编译路径、五个具名 GoogleTest 用例及注册配置。未编译、运行注册检查或测试。"
         },
-        "delivery": "d449ad92e 记录 EXEC-07-01 至 04 的取舍、接入条件与回退方案。EXEC-05 和 EXEC-06 新增用例仍待运行，迁移未实施。"
+        "delivery": "d449ad92e 记录表示取舍与迁移顺序。04ece80a4 新增 native_read_comparison 入口，五个用例待运行。EXEC-05 和 EXEC-06 新增用例也未运行，生产入口未切换。"
       }
     ],
     "legacy_entries": [
