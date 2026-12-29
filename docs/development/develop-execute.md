@@ -7,7 +7,7 @@
 <a id="scope"></a>
 ## 范围与已有交付
 
-设计基线 `2dfb0d00b` 已进入本地 `develop-execute`，相对 `4a3956fa9` 只改文档。该基线的 `documentation` 检查通过 12 项，报告标识为 `20261229T030351Z-d61d20c5`。当前生产入口仍走 Catalyst、SparkPlan 和 RDD。尚无片段图替换该链路的运行证据。
+设计基线 `2dfb0d00b` 已进入本地 `develop-execute`，相对 `4a3956fa9` 只改文档。该基线的 `documentation` 检查通过 12 项，报告标识为 `20261229T030351Z-d61d20c5`。当前生产入口仍走 Catalyst、SparkPlan 和 RDD。分支实验从固定 NativeQuery 进入，尚未替换生产链。
 
 | 已确定的边界 | 仍须用证据回答的问题 |
 |---|---|
@@ -67,6 +67,8 @@ DuckDB v2.0.0 的 `src/planner/planner.cpp` 在 CreatePlan 绑定语句，Optimi
 
 <a id="exec-02"></a>
 ### EXEC-02 · 一个片段，零次中间交换
+
+分支入口 [compile_fragment_read](../../modules/query/native_planning/src/query/fragment_read.cpp) 使用现有来源代理、DuckDB Planner 和原生片段合同，直接生成受检 ExecutionPlan。[fragment_read 集成测试](../../modules/query/runtime/master/tests/fragment_read_test.cpp)在销毁规划实例后通过现有协调器向真实 Worker 派发。此入口要求调用方已完成授权和固定读取，不承担 SQL 前端或租约管理。
 
 从已绑定的固定来源生成模板，在另一 DuckDB 实例上绑定实际输入。使用 `SELECT k, v AS a, v AS b FROM t WHERE v > 0` 检查同一列的两个输出位置、重复行、NULL 和空输入。核对实际片段和交换数量、类型、列序与行袋，绑定环境或输入 Schema 与模板不兼容时必须拒绝。再用单任务可完整读取的分组，检查 DuckDB 内部出现多条 Pipeline 时不会增加分布式边。必须说明测试实际经过的入口，直接构造载荷只能证明恢复环节。
 

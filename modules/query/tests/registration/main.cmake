@@ -2435,6 +2435,13 @@ macro(lemo_register_query_tests_part_098)
   lemo_label_googletest(result_cursor)
   set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)
 
+  add_executable(fragment_read_test modules/query/runtime/master/tests/fragment_read_test.cpp)
+  target_link_libraries(fragment_read_test PRIVATE lemo_task_wire lemo_master lemo_worker
+    lemo_native_query_analysis lemo_test_expression_builders)
+  add_test(NAME fragment_read COMMAND fragment_read_test)
+  lemo_use_googletest(fragment_read_test fragment_read)
+  set_tests_properties(fragment_read PROPERTIES TIMEOUT 90)
+
   add_executable(typed_execution_test modules/query/runtime/master/tests/typed_execution_test.cpp)
   target_link_libraries(typed_execution_test PRIVATE lemo_physical_compilation)
   target_link_libraries(typed_execution_test PRIVATE lemo_native_adaptive_planning)

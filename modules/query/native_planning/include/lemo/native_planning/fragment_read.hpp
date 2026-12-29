@@ -1,0 +1,12 @@
+#pragma once
+
+#include "lemo/native_planning/query.hpp"
+
+namespace lemo {
+
+// Internal read compiler for already authorized, pinned sources. The caller
+// retains the read lease through execution. No SQL parsing or catalog lookup.
+ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+    NativePlanningRuntime &runtime);
+
+} // namespace lemo

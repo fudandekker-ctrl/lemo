@@ -32808,7 +32808,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "沿固定来源的过滤投影追踪从绑定到 Worker 恢复的必需信息。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/planning/compilation.md#fragment-task-mapping",
@@ -32825,7 +32825,7 @@
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "见分支文档 EXEC-01 接入结论。源码基线 2dfb0d00b，未运行测试。"
+        "delivery": "bb85e8e9b 已进入本地 develop-execute。仅静态接入分析。"
       },
       {
         "id": "EXEC-02",
@@ -32847,15 +32847,15 @@
         "depends_on": [
           "EXEC-01"
         ],
-        "next": "从 EXEC-01 选定的接入点对照过滤投影与多 Pipeline 分组。",
+        "next": "核对跨实例结果、类型、重复列和过期绑定拒绝。",
         "acceptance": "核对列序、类型、重复行、空输入与 NULL，确认无中间交换且环境错配被拒绝。",
-        "note": "L2 · 证据待补。 基线 2dfb0d00b。任务范围已明确，尚未验收。",
+        "note": "已编写固定读编译入口和 fragment_read IT。等待末次统一验证。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "仅登记任务，未交付实现或验证结论。"
+        "delivery": "分支开发，尚未验收。"
       },
       {
         "id": "EXEC-03",
