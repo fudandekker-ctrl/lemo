@@ -263,7 +263,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
             alias_insert = (
                 "INSERT INTO created.basic_column_types AS target "
                 "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-                "CAST(-12.34 AS NUMERIC(12,2)) FROM business.input WHERE user_id=1"
+                "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1"
             )
             # Retain the PG-owned rewritten target in the failure artifact so a
             # shared admission message can be traced to its actual input shape.
@@ -322,6 +322,47 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
                 assert query(existing_oid_sql) == existing_oid, sql
                 assert table('basic_column_types') == before_rejected_write, sql
                 assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']], sql
+            # PG binds the unary minus outside ::NUMERIC. Compare with the
+            # direct cast and exercise assignment rounding after the SELECT.
+            for key, value in ((3, 'CAST(-12.34 AS NUMERIC(12,2))'),
+                               (4, 'CAST(-12.345 AS NUMERIC(13,3))')):
+                assert query(f"INSERT INTO created.basic_column_types SELECT {key}::BIGINT, "
+                             f"NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, {value} "
+                             "FROM business.input WHERE user_id=1") == []
+                assert client.tags == ['INSERT 0 1'], client.tags
+            # Both values round to 1.23 only after DISTINCT has seen them.
+            assert query("INSERT INTO created.basic_column_types "
+                         "SELECT DISTINCT 5::BIGINT, NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, "
+                         "CAST(CASE WHEN user_id=1 THEN 1.231 ELSE 1.232 END AS NUMERIC(13,3)) "
+                         "FROM business.input WHERE user_id IN (1,2)") == []
+            assert client.tags == ['INSERT 0 2'], client.tags
+            expected = [['1', '-12.34'], ['2', None], ['3', '-12.34'], ['4', '-12.35'],
+                        ['5', '1.23'], ['5', '1.23']]
+            amounts_sql = 'SELECT id,amount FROM created.basic_column_types ORDER BY id'
+            assert query(amounts_sql) == expected
+            before_failure = table('basic_column_types')
+            stored = StaticTable.from_metadata(before_failure[0][1]).scan().to_arrow().to_pylist()
+            assert sorted((row['id'], row['amount']) for row in stored) == [
+                (1, Decimal('-12.34')), (2, None), (3, Decimal('-12.34')), (4, Decimal('-12.35')),
+                (5, Decimal('1.23')), (5, Decimal('1.23'))]
+            # Rounding carries into the eleventh integer digit. No publication
+            # is allowed, nor may a reordered target slip through the cast.
+            for columns, values, reason in (
+                ('', 'user_id, NULL::INTEGER', 'overflow'),
+                ('(small,id,flag,label,day,amount)', 'NULL::INTEGER, user_id', 'order'),
+            ):
+                amount = '9999999999.995' if reason == 'overflow' else '1.234'
+                sql = (f'INSERT INTO created.basic_column_types {columns} SELECT {values}, '
+                       f'NULL::BOOLEAN, NULL::TEXT, NULL::DATE, CAST({amount} AS NUMERIC(13,3)) '
+                       'FROM business.input WHERE user_id=1')
+                rows, errors, description, _ = client.query(sql)
+                assert errors and not rows and description is None and not client.tags, (sql, rows, errors, client.tags)
+                if reason == 'order':
+                    assert errors[0]['C'] == '0A000', errors
+                else:
+                    assert 'out of range' in errors[0]['M'].lower() or 'overflow' in errors[0]['M'].lower(), errors
+                assert table('basic_column_types') == before_failure
+                assert query(amounts_sql) == expected
             assert query('DROP TABLE CREATED.BASIC_COLUMN_TYPES') == []
             assert client.tags == ['DROP TABLE'], client.tags
             assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']]

@@ -1202,12 +1202,76 @@ static char *overwrite_partition_values(Query *q) {
     } PG_FINALLY(); {lemo_pg_plan_free(owned);} PG_END_TRY();
     return wire;
 }
+/* Keep PG assignment coercions outside the source query. Pushing them into
+ * its target list could change DISTINCT, ordering or which rows reach LIMIT.
+ * The source has already been typed by the Binder, so bind the copied Vars
+ * to its current output declarations, not PG's pre-analysis typmods. */
+static Query *insert_source_query(Query *insert, RangeTblEntry *source, Relation relation) {
+    ListCell *cell;
+    int column = 0;
+    bool project = false;
+    List *targets = copyObject(insert->targetList);
+    foreach(cell, targets) {
+        TargetEntry *target = lfirst_node(TargetEntry, cell);
+        Form_pg_attribute attr = TupleDescAttr(RelationGetDescr(relation), column);
+        Expr *input = target->expr;
+        ++column;
+        if (target->resjunk || target->resno != column || attr->attisdropped ||
+            attr->attgenerated || attr->attidentity)
+            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
+        if (IsA(input, FuncExpr)) {
+            FuncExpr *cast = (FuncExpr *)input;
+            int32 typmod;
+            if (attr->atttypid != NUMERICOID || attr->atttypmod < VARHDRSZ ||
+                cast->funcid != F_NUMERIC_NUMERIC_INT4 || cast->funcresulttype != NUMERICOID ||
+                cast->funcformat != COERCE_IMPLICIT_CAST || cast->funcretset ||
+                list_length(cast->args) != 2 || !exprIsLengthCoercion((Node *)cast, &typmod) ||
+                typmod != attr->atttypmod)
+                lemo_pg_unsupported("INSERT requires a matching NUMERIC target conversion");
+            input = linitial(cast->args);
+            project = true;
+        }
+        if (!IsA(input, Var))
+            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
+        Var *var = (Var *)input;
+        if (var->varlevelsup || var->varattno != column || var->vartype != attr->atttypid ||
+            var->varno <= 0 || var->varno > list_length(insert->rtable) ||
+            rt_fetch(var->varno, insert->rtable) != source)
+            lemo_pg_unsupported("INSERT requires exact ordered target types");
+        var->varno = var->varnosyn = 1;
+    }
+    if (!project) return copyObject(source->subquery);
+    foreach(cell, targets) {
+        TargetEntry *target = lfirst_node(TargetEntry, cell);
+        Var *var = IsA(target->expr, Var) ? (Var *)target->expr :
+            linitial_node(Var, ((FuncExpr *)target->expr)->args);
+        NativeOutputDeclaration field = native_output_declaration(source->subquery,
+            get_tle_by_resno(source->subquery->targetList, var->varattno));
+        if (field.type != var->vartype)
+            lemo_pg_unsupported("INSERT source type changed during binding");
+        var->vartypmod = field.typmod;
+        var->varcollid = field.collation;
+    }
+    Query *select = makeNode(Query);
+    RangeTblRef *ref = makeNode(RangeTblRef);
+    ref->rtindex = 1;
+    select->commandType = CMD_SELECT;
+    select->queryId = source->subquery->queryId;
+    select->rtable = list_make1(copyObject(source));
+    select->jointree = makeFromExpr(list_make1(ref), NULL);
+    select->targetList = targets;
+    /* Collect the assignment function as well as the original checks kept
+     * by the input query, including functions already inlined there. */
+    lemo_pg_capture_function_permissions(select, false);
+    return select;
+}
+
 /* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
  * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
 static PlannedStmt *plan_native_query(Query *q);
 static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type previous) {
     RangeTblEntry *target,*source=NULL,*target_copy;RTEPermissionInfo *permission;Relation relation;
-    Query *select;PlannedStmt *planned;ListCell *cell;int index=0,column=0;const char *names[1];
+    Query *select;PlannedStmt *planned;ListCell *cell;int index=0;const char *names[1];
     void *volatile context=NULL;char *binding=NULL;char *overwrite=NULL;
     if(!q->resultRelation || q->returningList || q->onConflict || q->hasSubLinks ||
        q->hasModifyingCTE || q->withCheckOptions || q->override!=OVERRIDING_NOT_SET ||
@@ -1233,21 +1297,14 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
         lemo_pg_unsupported("INSERT target triggers/rules/check constraints are unsupported");
     if(list_length(q->targetList)!=RelationGetDescr(relation)->natts)
         lemo_pg_unsupported("INSERT must provide all target columns");
-    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);Var *v;Form_pg_attribute attr;
-        ++column;attr=TupleDescAttr(RelationGetDescr(relation),column-1);
-        if(t->resjunk || t->resno!=column || !IsA(t->expr,Var) || attr->attisdropped || attr->attgenerated || attr->attidentity)
-            lemo_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
-        v=(Var *)t->expr;
-        if(v->varlevelsup || v->varattno!=column || v->vartype!=attr->atttypid ||
-           rt_fetch(v->varno,q->rtable)!=source)lemo_pg_unsupported("INSERT requires exact ordered target types without coercion");
-    }
+    select=insert_source_query(q,source,relation);
     table_close(relation,AccessShareLock);
     names[0]=lemo_pg_mapped_source(target->relid);context=lemo_pg_read_sources(names,1);
     PG_TRY();{
         if(lemo_pg_context_count(context)!=1)lemo_pg_unsupported("INSERT target context count");
         binding=pstrdup(lemo_pg_context_binding(context,0));verify_mapping(target->relid,binding);
     }PG_FINALLY();{lemo_pg_context_free(context);}PG_END_TRY();
-    select=copyObject(source->subquery);select->canSetTag=true;
+    select->canSetTag=true;
     planned=lemo_pg_business(select) ? lemo_pg_plan_business(select,text,options,params,previous) : plan_native_query(select);
     planned->commandType=CMD_INSERT;planned->canSetTag=q->canSetTag;
     planned->stmt_location=q->stmt_location;planned->stmt_len=q->stmt_len;

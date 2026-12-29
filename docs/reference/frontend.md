@@ -73,14 +73,10 @@ trace 模式的 `startup_cost` 记录重复解码、聚合空间预留的墙钟�
 Simple/Extended、Describe、generic/custom 缓存及 NULL/text/binary 绑定须共享声明类型。TIMESTAMPTZ 规范到 UTC 时间点，会话时区仅影响显示；真实二进制参数测试应使用 PG 编码，不能转成文本绕测。既有依据为 PG 17.4 `execExprInterp.c`（paramFetch/ptype）、`numeric.c`（typmod/定标）、`timestamp.c::timestamp2tm` 及 `date_send/time_send/timestamp_send/numeric_send/uuid_send`；DuckDB 2.0.0 `Value::DefaultCastAs`、`bind_constant_expression.cpp`、`string_cast.cpp` 和 `test_blob_cast.test` 提供原生 CAST/NULL/逐字节值依据。此处归位既有源码对照，未重新审计或运行上游测试。
 
 <a id="insert-target-projection-followup"></a>
-## 新建类型表的 INSERT target projection 待核查
+## INSERT SELECT 的 NUMERIC 目标精度转换
 
-**待核实（L2）**　`8ebf47dff` 的 [plan_insert()](../../modules/frontend/postgres/src/pg/plan_adapter.c) 仍要求按列序直接引用输入 Var。自 `d074e3ed3` 调整写法后，现有 [create_basic_column_lifecycle](../../scripts/metadata_create_sql_cases.py) 属于 `pg_iceberg_sql_ddl`，使用 `CAST(-12.34 AS NUMERIC(12,2))`。该用例在 2026-12-14 的本地制品（lemo 摘要前缀 `ff8215b88f1f`）上通过，未覆盖下述原写法。现有 [Schema 恢复专项](../testing/runner.md#iceberg-schema-recovery) 不执行此用例。
+[plan_insert 和 insert_source_query](../../modules/frontend/postgres/src/pg/plan_adapter.c) 要求按目标表列序完整写入。每个目标列都必须引用同一输入 SELECT 的对应列，类型 OID 必须相同。固定精度 NUMERIC 列还允许 PG 在这个引用外加一层内置的隐式 `numeric(numeric, int4)` 转换。适配器核对函数身份、标量调用形式和精度参数，要求 typmod 与目标列完全一致。重排、默认值、生成列、跨类型赋值及其他目标表达式仍拒绝。[语句校验](../../modules/query/plan/src/statement.cpp)继续逐列核对最终类型。
 
-复核时需在同一制品上对照两种写法的 PG 改写结果，检查第六列是否仍需目标转换，并核对写入结果、精度和溢出行为。
+PG 17.4 [构造输入引用](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/analyze.c)后执行[目标赋值转换](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_target.c)。例如 `-12.34::NUMERIC(12,2)` 中的负号位于转换外，PG 可能为写入补上精度转换，而 `CAST(-12.34 AS NUMERIC(12,2))` 可直接引用。遇到前一种目标时，适配器用已绑定的输入声明构造外层投影，保留 PG 的目标转换和输入函数权限。去重、排序和行数限制仍在输入查询中完成。转换沿已有 CAST 路径交给 DuckDB 执行，遵循[先按目标小数位数舍入再检查溢出](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c)的顺序。
 
-**历史复现**　当时的 `pg_iceberg_schema_recovery` 在 `metadata_create_sql_cases.py` 的六列 `basic_column_types` 创建、目录身份、字段类型和 Describe 断言通过后，执行 `INSERT INTO created.basic_column_types AS target SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', -12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1` 返回 0A000：`INSERT target mapping/defaults/generated columns are unsupported`。PG UT 候选与将五个改动的前端生产文件恢复到 HEAD `fe2a0a148` 的控制制品均复现。控制报告为 `runs/pg-ut-baseline-matrix/report/report.html`；这不是完整干净 HEAD 测试，当时的支持用例保留了夹具修正。
-
-`pg/plan_adapter.c` 的 `plan_insert()` 要求每个目标 TargetEntry 是按顺序的 Var，且不是 dropped/generated/identity 列。窄诊断已采集 PG rewritten Query：前五列为 Var，第六列为内置 NUMERIC typmod 转换 FuncExpr（函数 OID 1703、目标 NUMERIC(12,2)），因非纯 Var 被拒绝；日志在 `runs/pg-iceberg-apdalwn9/frontend/postgres.log`，正式失败报告为 `runs/pg-ut-insert-shape/report.html`。固定 PG 17.4 的 [INSERT 分析](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/analyze.c)、[目标赋值转换](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_target.c)和 [typmod coercion 识别](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/nodes/nodeFuncs.c)保留目标转换；不能通过删除转换或放松列序/身份校验修复。NUMERIC [实现](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/adt/numeric.c)与[回归用例](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numeric.sql)提供先定标、再检查溢出的语义依据。当时只核查来源，没有移植 PG ModifyTable 或 NUMERIC 执行器。
-
-独立 `pg_iceberg_create_recovery` 已运行通过 CREATE 竞争、退出、名称/Schema 冲突、PG/metadata 重启及 retired 身份围栏，报告为 `runs/test-runner/20261213T044705Z-34ca8b4d/report.html`；它不执行前置类型写入和动态数据生命周期，不能证明上述六列写入正确。当时未验证的目标适配修改已撤回。
+[create_basic_column_lifecycle](../../scripts/metadata_create_sql_cases.py) 在 `pg_iceberg_sql_ddl` 中用同一张表对照上述两种写法，核对 PG 返回值、Iceberg 实际数据、负数舍入和 DISTINCT 行数，并检查溢出与错列写入失败后表头和数据不变。该用例不覆盖任意赋值表达式或事务恢复。
