@@ -42,7 +42,7 @@ flowchart TD
 <a id="exec-01"></a>
 ### EXEC-01 · 找出第一个可复用的接入点
 
-**首项为只读分析。** 以 `2dfb0d00b` 为起点，沿一条固定来源的过滤与投影查询追踪。下表是已定位的源码入口，右列是接手时要补齐的证据。
+以 `2dfb0d00b` 为基线静态追踪固定来源的过滤与投影查询。下表列出生产路径和核对问题。
 
 | 路段 | 已见事实 | 要追踪的生产者和消费者 |
 |---|---|---|
@@ -52,7 +52,18 @@ flowchart TD
 
 对照[区域选择断言](../../modules/query/lowering/physical/tests/region_selection_test.cpp)中同一生产者被同一任务重复引用和被两个任务消费的差异。再核对[网络夹具](../../modules/cluster/worker/tests/native_fragment_network_test.cpp)如何直接构造原生片段，标明它绕过的生产规划步骤。已有测试源码只提供参照。
 
-**交付**一张“事实、产生位置、最后消费者、保留方式、缺失后果”对照表，给出最小可接入的函数位置、要复用的现有测试及一个不能直接复用的反例或未核实点。优先复用已有片段恢复与执行入口，避免先建一套通用节点类。
+#### 接入结论
+
+| 必需事实 | 产生与保留 | 最后消费者与缺失后果 |
+|---|---|---|
+| 关系出现、Schema、固定快照 | [bind_sources](../../modules/query/native_planning/src/query/query_sources.cpp) 经 [require_fixed_native_source](../../modules/query/native_planning/src/fixed_source/fixed_source.cpp) 比较来源签名，以端口关联出现位置 | 生成文件任务时必须引用同一已固定目录。重新按名称发现文件会改变重试输入 |
+| 方言、类型与输出位置 | `configure_native_query_dialect` 后用 [build_query](../../modules/query/native_planning/src/query/query.cpp) 和 DuckDB Planner 绑定，保留环境与列序 | [任务编译](../../modules/query/native_fragment/src/task_compilation.cpp)核对输出签名。按列名去重会丢失重复投影 |
+| 计算域和路由键 | [原生片段序列化](../../modules/query/native_fragment/src/fragment_serialization.cpp)从实际 DuckDB 树推导分区合同，任务编译将键位置映射为字段 ID | [执行计划校验](../../modules/query/plan/src/typed_execution.cpp)核对完整输入或分组共置。文件数、文件顺序均无法证明共置 |
+| 分片与消费映射 | [固定来源分区](../../modules/query/plan/src/physical_rdd.cpp)按出现次数划分，[端口绑定](../../modules/query/plan/src/source_inputs.cpp)保留 URI、范围、空输入和物理 Schema | 调度器根据 PlanTask 绑定选中输出。按路径去重会减少行数，少读一个生产分区会丢组 |
+
+最小接入点在 query 的 `bind_sources` 和 `build_query` 之后。对已固定的只读输入使用 DuckDB Planner，编码受检模板，复用 PlanStage、PlanTask 和 `validate_plan` 交接现有调度器。网络夹具直接解析局部 SQL，绕过 NativeQuery 和固定关系的核对，不能充当新入口。复用它覆盖的 Worker 交接方式，并在集成测试中从 NativeQuery 进入。保持生产默认入口不变。
+
+DuckDB v2.0.0 的 `src/planner/planner.cpp` 在 CreatePlan 绑定语句，Optimize 执行原生优化。`test/api/test_plan_serialization.cpp` 覆盖计划复制与再优化，不能单独证明跨实例执行。Spark 4.0.1 [ShuffledRowRDD.compute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala#L175-L199)区分完整 reducer 区间与受限 map 范围。整桶消费必须覆盖全部 map，沿用现有 SharedShuffleRead 表达范围。
 
 <a id="exec-02"></a>
 ### EXEC-02 · 一个片段，零次中间交换

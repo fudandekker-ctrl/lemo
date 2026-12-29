@@ -32817,15 +32817,15 @@
           "docs/design/planning/compilation.md#fragment-task-mapping"
         ],
         "depends_on": [],
-        "next": "只读核对 QueryExecution、区域展开、NativeTaskFragment 及网络夹具。",
+        "next": "按 EXEC-02 从固定 NativeQuery 验证跨实例执行。",
         "acceptance": "提交事实与消费者对照表、最小接入函数、错配拒绝依据及需补的测试。",
-        "note": "L2 · 证据待补。 基线 2dfb0d00b。任务范围已明确，尚未验收。",
+        "note": "限定静态核对。已定位固定来源、环境、键和输入域的生产与校验位置。多文件没有共置证明。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
           "method": "设计与现有源码静态对照，未运行新架构。"
         },
-        "delivery": "仅登记任务，未交付实现或验证结论。"
+        "delivery": "见分支文档 EXEC-01 接入结论。源码基线 2dfb0d00b，未运行测试。"
       },
       {
         "id": "EXEC-02",
