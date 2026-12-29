@@ -390,6 +390,7 @@ lemo_label_tests(ut
 lemo_label_tests(it
   fragment_read
   native_read_comparison
+  native_read_execution_comparison
   native_job
   catalyst_remove_redundant_aliases
   native_read_session spark_query_execution_native spark_data_source_v2_scan
@@ -726,6 +727,7 @@ lemo_label_tests(check
 )
 lemo_label_tests(master
   fragment_read
+  native_read_execution_comparison
   deployment_common_empty_namespace deployment_common_file_import deployment_common_s3_warehouse deployment_common_control deployment_standalone
   disk_cache_generation_contract
   dataset_input_snapshot dataset_job_rebinding dataset_location_rejections dataset_snapshot_lifetime
@@ -973,6 +975,7 @@ lemo_label_tests(storage
 lemo_label_tests(plan
   fragment_read
   native_read_comparison
+  native_read_execution_comparison
   native_analysis_contract
   catalyst_constraint_inference_contract
   metrics_completion_contract

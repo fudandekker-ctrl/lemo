@@ -1,23 +1,30 @@
 #include "gtest_runner.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
+#include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/executor/executor.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/query/query_error.hpp"
+#include "lemo/query/query_result.hpp"
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 using namespace lemo;
+namespace fs = std::filesystem;
 
-// No file is opened. Compare the two compilers at the fixed-source boundary,
-// before either a Result action or a Worker can supply missing information.
+// The compilation cases do not open files. The execution cases below use
+// the same compiler entry points with real, immutable Parquet inputs.
 class NativeReadComparison : public testing::Test {
 protected:
     const LogicalSchema fields{{17, "k", {LogicalTypeId::BigInt}, true},
@@ -38,8 +45,11 @@ protected:
         return query;
     }
 
-    NativeReadCompilationResult production(const NativeQuery &query, const TableCatalog &fixed) const {
-        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, false, false, false);
+    NativeReadCompilationResult production(const NativeQuery &query, const TableCatalog &fixed,
+            JoinStrategy strategy = JoinStrategy::Auto) const {
+        NativePlanningOptions options;
+        options.join_strategy = strategy;
+        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
         // Use the same storage boundary as ScopedQueryCompiler, never the
         // output of the fragment compiler or the test's expected schema.
         const auto storage = scalar_storage_schema(query.native_blocks.back().output_schema);
@@ -172,6 +182,107 @@ TEST_F(NativeReadComparison, StaleFieldIdentityFailsAtSourceBinding) {
         EXPECT_EQ(error.phase, "source_binding");
         EXPECT_EQ(error.code, "stale_source_signature");
     }
+}
+
+class NativeReadExecutionComparison : public NativeReadComparison {
+protected:
+    using Exchanges = std::multiset<ExchangeKind>;
+    fs::path root;
+    std::unique_ptr<DuckDBExecutor> oracle;
+
+    void SetUp() override {
+        auto path = (fs::temp_directory_path() / "lemo-read-comparison-XXXXXX").string();
+        ASSERT_NE(::mkdtemp(path.data()), nullptr);
+        root = path;
+        oracle = std::make_unique<DuckDBExecutor>((root / "oracle").string());
+    }
+
+    void TearDown() override {
+        oracle.reset();
+        if (root.empty()) return;
+        std::error_code error;
+        fs::remove_all(root, error);
+        EXPECT_FALSE(error) << error.message();
+    }
+
+    fs::path input(const std::string &name, const std::string &values) {
+        const auto file = root / (name + ".parquet");
+        oracle->query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + values +
+            ") t(k,v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+        return file;
+    }
+
+    static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, CompiledQuery query) {
+        // Keep the production Job, Result action and query-bound definition together.
+        auto definition = std::move(query).bind_execution(coordinator.query_id());
+        auto factory = std::move(definition.result_action_factory);
+        if (!factory || !definition.native_job) throw std::logic_error("missing production read action or Job");
+        auto action = factory->create();
+        if (!action) throw std::logic_error("missing production Result action");
+        return action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+    }
+
+    static DeliveredQueryResult execute(test::RegisteredCoordinator &coordinator, const ExecutionPlan &plan) {
+        const auto &id = coordinator.query_id();
+        const auto restored = decode_plan(encode_plan(plan, id), id);
+        return coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
+    }
+
+    template<class Plan>
+    void expect_execution(const std::string &name, Plan plan, const Exchanges &exchanges,
+            const std::string &expected_rows) {
+        SCOPED_TRACE(name);
+        // Compare dispatch to each compiler's task domain. Stage and Task IDs
+        // need not agree across compilers, and AQE must not shrink either plan.
+        using Task = std::pair<uint32_t, uint32_t>;
+        std::multiset<Task> planned, selected;
+        Exchanges actual_exchanges;
+        for (const auto &stage : plan.stages) {
+            for (const auto &exchange : stage.exchanges) actual_exchanges.insert(exchange.kind);
+            for (const auto &task : stage.tasks) planned.emplace(stage.id, task.id);
+        }
+        EXPECT_EQ(actual_exchanges, exchanges);
+        ASSERT_FALSE(planned.empty());
+
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / (name + "-worker"));
+        worker.start();
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        test::RegisteredCoordinator coordinator(root / (name + "-job"), {worker.endpoint()}, options);
+        const auto delivered = execute(coordinator, std::move(plan));
+        for (const auto &attempt : coordinator.attempts()) {
+            if (attempt.state == "selected") selected.emplace(attempt.identity.stage_id, attempt.identity.task_id);
+        }
+        EXPECT_EQ(selected, planned);
+        ASSERT_TRUE(fs::is_regular_file(delivered.artifact));
+        const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+        // Separate differences identify both missing rows and extra copies.
+        EXPECT_EQ(oracle->query(expected_rows + " EXCEPT ALL " + actual).rows, 0u) << "missing rows";
+        EXPECT_EQ(oracle->query(actual + " EXCEPT ALL " + expected_rows).rows, 0u) << "extra rows";
+    }
+
+    void compare_results(const NativeQuery &query, const TableCatalog &fixed, const Exchanges &exchanges,
+            const std::string &expected_rows, JoinStrategy strategy = JoinStrategy::Auto) {
+        auto full = production(query, fixed, strategy);
+        auto direct = compile_fragment_read(query, fixed, *runtime, 4, strategy);
+        const auto slots = scalar_storage_schema(query.native_blocks.back().output_schema);
+        EXPECT_EQ(result_schema(full.query), slots);
+        EXPECT_EQ(result_schema(direct), slots);
+        EXPECT_NO_THROW(expect_execution("production", std::move(full.query), exchanges, expected_rows));
+        EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), exchanges, expected_rows));
+    }
+};
+
+TEST_F(NativeReadExecutionComparison, FilteredProjectionPreservesNullAndCrossFileDuplicates) {
+    const TableDefinition table({input("first", "(NULL,2),(1,3)"), input("second", "(1,3),(2,0),(3,NULL)")}, fields);
+    compare_results(projection(table), {{"t", table}}, {},
+        "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, FilterRejectsEveryRowAcrossBothFiles) {
+    const TableDefinition table({input("first", "(1,NULL),(2,0)"), input("second", "(NULL,-1)")}, fields);
+    compare_results(projection(table), {{"t", table}}, {},
+        "SELECT NULL::BIGINT k, NULL::BIGINT a, NULL::BIGINT b WHERE FALSE");
 }
 } // namespace
 
