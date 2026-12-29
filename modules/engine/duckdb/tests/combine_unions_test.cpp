@@ -136,6 +136,15 @@ void projected_distinct_and_casts(Fixture &f) {
     auto protected_projection=project({planning_node<c::Alias>(f.coalesce(f.a),"value")},partial);
     auto protected_result=planning_cast<const c::Distinct>(rule->apply(planning_node<c::Distinct>(union_plan({protected_projection,third}))));
     check(planning_cast<const c::Union>(protected_result->child())->children()[0]==protected_projection,"projected partial-key dedup cannot be removed");
+    const auto list = d::LogicalType::LIST(d::LogicalType::INTEGER);
+    const auto strict = attr("xs", list)->with_type_annotations(c::TypeAnnotations::collection(list, false));
+    const auto loose = attr("ys", list)->with_type_annotations(c::TypeAnnotations::collection(list, true));
+    const auto branch = planning_node<c::LocalRelation>(Attrs{loose});
+    const auto nested = union_plan({planning_node<c::LocalRelation>(Attrs{strict}), branch});
+    const auto keep = project({nested->output()[0]}, nested);
+    const auto guarded = planning_cast<const c::Union>(rule->apply(union_plan({keep, branch})));
+    check(guarded && guarded->children().size() == 2 && guarded->children()[0] == keep,
+        "CombineUnions preserves the projection above merged element nullability");
     // SPARK-37915 analyzed shape: native decimal casts inserted between nested Unions.
     std::vector<Plan> leaves;
     for(int scale:{1,2,3})leaves.push_back(planning_node<c::LocalRelation>(Attrs{attr("decimal",d::LogicalType::DECIMAL(18,scale))}));

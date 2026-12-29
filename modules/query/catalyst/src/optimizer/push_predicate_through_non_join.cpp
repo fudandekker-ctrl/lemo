@@ -111,8 +111,11 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
     }
     if (const auto union_plan = CurrentAccess::get().cast<const Union>(child)) {
         Expression::Children push_down, stay_up;
-        for (const auto &part : split_conjunctive_predicates(condition))
-            (part->deterministic() ? push_down : stay_up).push_back(part);
+        const auto blocked = union_plan->incompatible_pushdown_attributes();
+        for (const auto &part : split_conjunctive_predicates(condition)) {
+            const bool safe = part->deterministic() && part->references().intersect(blocked).empty();
+            (safe ? push_down : stay_up).push_back(part);
+        }
         if (push_down.empty()) return node;
         const auto push_condition = conjunction(push_down);
         const auto output = union_plan->output();

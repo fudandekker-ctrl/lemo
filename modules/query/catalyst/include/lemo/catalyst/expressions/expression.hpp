@@ -54,6 +54,8 @@ public:
     bool children_resolved() const;
     virtual duckdb::LogicalType data_type() const = 0;
     virtual TypeAnnotationsPtr type_annotations() const { return {}; }
+    // Compare the bound value domain, independently of top-level nullability.
+    bool same_annotated_type(const Expression &other) const;
     // Substitution without a cast. Callers still establish slot identity or
     // position. A non-null producer may satisfy a nullable consumer.
     bool can_supply_type(const Expression &required) const;

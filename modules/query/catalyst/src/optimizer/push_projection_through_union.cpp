@@ -68,6 +68,7 @@ LogicalPlan::Ptr PushProjectionThroughUnion::apply(const Ptr &plan) const {
         const auto u = CurrentAccess::get().cast<const Union>(project->child());
         if (!u || u->children().empty()) return {};
         for (const auto &expression:project->project_list()) if (!expression->deterministic()) return {};
+        if (!project->references().intersect(u->incompatible_pushdown_attributes()).empty()) return {};
         return u->with_new_children(push_projection_through_union(project->project_list().to_vector(),*u,project->projection_options()));
     });
 }

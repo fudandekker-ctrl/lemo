@@ -782,7 +782,7 @@ bool same_scalar_filter(const c::Expression::Ptr &left, const c::Expression::Ptr
     if (const auto attribute = access.cast<const c::Attribute>(right)) {
         const auto target = mapping.get(*attribute);
         return target && access.cast<const c::Attribute>(left)->expr_id() == (*target)->expr_id() &&
-            left->data_type().EqualsIncludingCollation(right->data_type());
+            left->can_supply_type(*right) && (*target)->can_supply_type(*attribute);
     }
     if (access.cast<const c::Literal>(right)) return right->data_type().IsIntegral() && left->fast_equals(*right);
     if (const auto comparison = access.cast<const c::BinaryComparison>(right)) {
@@ -791,6 +791,7 @@ bool same_scalar_filter(const c::Expression::Ptr &left, const c::Expression::Ptr
                 !comparison->left()->data_type().IsIntegral()) return false;
     } else if (!access.cast<const c::And>(right) && !access.cast<const c::IsNotNull>(right)) return false;
     const auto a = left->children(), b = right->children();
+    if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (!same_scalar_filter(a[i], b[i], mapping)) return false;
     return true;
@@ -881,9 +882,10 @@ std::vector<e::ScalarAggregatePlanner::Group> NativeReadSession::merge_scalar_ag
             auto &bucket = k == end ? fresh : buckets[k];
             if (&*bucket.input != &*input || bucket.fields.size() >= 16) continue;
             const auto target = bucket.scan->output();
+            if (columns.size() != target.size()) continue;
             c::AttributeMap<c::AttributePtr>::Entries entries;
             for (size_t i = 0; i < columns.size(); ++i)
-                entries.emplace_back(columns[i], target.at(i));
+                entries.emplace_back(columns[i], target[i]);
             const c::AttributeMap<c::AttributePtr> mapping(std::move(entries));
             if (!same_scalar_filter(bucket.filter->condition(), filter->condition(), mapping)) continue;
             bool mapped = true;
@@ -891,7 +893,7 @@ std::vector<e::ScalarAggregatePlanner::Group> NativeReadSession::merge_scalar_ag
                     -> std::optional<c::Expression::Ptr> {
                 if (const auto attribute = access.cast<const c::Attribute>(node)) {
                     const auto replacement = mapping.get(*attribute);
-                    if (!replacement || !attribute->data_type().EqualsIncludingCollation((*replacement)->data_type()))
+                    if (!replacement || !(*replacement)->can_supply_type(*attribute))
                         mapped = false;
                     else return *replacement;
                 }

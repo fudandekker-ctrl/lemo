@@ -42,12 +42,12 @@ DomainMap build_domain_map(const Expression::Children &conditions, const Logical
     auto access = CurrentAccess::get();
     for (const auto &condition : conditions) {
         AttributePtr attribute; Expr expression;
-        if (const auto eq = CurrentAccess::get().cast<const EqualNullSafe>(condition)) {
-            attribute = CurrentAccess::get().cast<const Attribute>(eq->left());
+        if (const auto eq = access.cast<const EqualNullSafe>(condition)) {
+            attribute = access.cast<const Attribute>(eq->left());
             expression = eq->right();
-        } else if (const auto null = CurrentAccess::get().cast<const IsNull>(condition)) {
-            attribute = CurrentAccess::get().cast<const Attribute>(null->child());
-            if (attribute) expression = NodeFactory<Literal>::make(access,duckdb::Value(attribute->data_type()),attribute->type_annotations());
+        } else if (const auto null = access.cast<const IsNull>(condition)) {
+            attribute = access.cast<const Attribute>(null->child());
+            if (attribute) expression = Literal::null_for(*attribute);
         }
         if (attribute && set.contains(*attribute)) {
             auto found = std::find_if(result.begin(), result.end(), [&](const auto &entry) {return entry.first->fast_equals(*attribute);});

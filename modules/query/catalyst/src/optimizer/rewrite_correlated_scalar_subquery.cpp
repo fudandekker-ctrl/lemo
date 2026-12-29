@@ -24,7 +24,6 @@ namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 using Names = Project::ProjectList;
-Expr typed_null(const Expr &expression) { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(expression->data_type()),expression->type_annotations()); }(); }
 std::optional<Expr> conjunction(const Expression::Children &conditions) {
     std::optional<Expr> result;
     for (const auto &condition : conditions) result=result?Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, *result,condition); }()):condition;
@@ -50,25 +49,18 @@ Expression::Ptr RewriteCorrelatedScalarSubquery::extract(const Expr &expression,
             return sub->plan()->output()[0]->with_nullability(true);
         });
 }
-Expression::Ptr RewriteCorrelatedScalarSubquery::try_eval(const Expr &expression) const {
-    const auto trimmed=trim_aliases(expression);
-    // A prepared value is forwarded; only an expression needs evaluation.
-    if (CurrentAccess::get().cast<const Literal>(trimmed)) return trimmed;
-    if (!trimmed->foldable()) return expression;
-    const auto result=options_value().evaluator(trimmed->fresh_copy_if_contains_stateful_expression());
-    if (const auto error=result.error()) std::rethrow_exception(error);
-    if (!result.value()) throw std::invalid_argument("native evaluator cannot evaluate foldable scalar empty-input expression");
-    if (!result.value()->type().EqualsIncludingCollation(trimmed->data_type())) throw std::logic_error("scalar empty-input native result type mismatch");
-    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, *result.value(),trimmed->type_annotations()); }();
-}
 Expression::Ptr RewriteCorrelatedScalarSubquery::binding_expr(const Expr &expression,const AttributeMap<Expr> &bindings) const {
     auto rewritten=expression->transform([&](const Expr &e)->std::optional<Expr> {
         const auto attribute=CurrentAccess::get().cast<const AttributeReference>(e);
         if (!attribute) return {};
-        if (const auto binding=bindings.get(*attribute)) return *binding;
-        return typed_null(attribute);
+        if (const auto binding = bindings.get(*attribute)) {
+            if (!(*binding)->same_annotated_type(*attribute))
+                throw std::logic_error("scalar empty-input binding type mismatch");
+            return *binding;
+        }
+        return Literal::null_for(*attribute);
     });
-    return try_eval(rewritten);
+    return try_eval(rewritten, options_value().evaluator);
 }
 std::optional<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_subquery_on_zero_tuples(const Ptr &plan) const {
     std::function<AttributeMap<Expr>(const Ptr &)> eval_plan;
@@ -80,7 +72,7 @@ std::optional<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_subquery_on
             const auto condition=binding_expr(filter->condition(),bindings);
             if (!condition->foldable()) {
                 AttributeMap<Expr>::Entries result;
-                for (const auto &entry:bindings.iterator()) result.emplace_back(entry.first,[&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, condition,entry.second,typed_null(entry.second)); }());
+                for (const auto &entry:bindings.iterator()) result.emplace_back(entry.first,[&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, condition,entry.second,Literal::null_for(*entry.second)); }());
                 return AttributeMap<Expr>(std::move(result));
             }
             // binding_expr has already evaluated a foldable condition.
@@ -100,7 +92,7 @@ std::optional<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_subquery_on
         if (const auto aggregate=CurrentAccess::get().cast<const Aggregate>(p)) return eval_aggregate_on_zero_tuples(*aggregate,options_value().evaluator);
         if (CurrentAccess::get().cast<const LeafNode>(p)) {
             AttributeMap<Expr>::Entries result;
-            for (const auto &a:p->output()) result.emplace_back(a,typed_null(a));
+            for (const auto &a:p->output()) result.emplace_back(a,Literal::null_for(*a));
             return AttributeMap<Expr>(std::move(result));
         }
         if (p->children().empty()) throw std::logic_error("scalar empty-input non-leaf has no children");
@@ -156,7 +148,7 @@ std::pair<LogicalPlan::Ptr,AttributeMap<AttributePtr>> RewriteCorrelatedScalarSu
                 else throw CorrelatedSubqueryOperatorError((*it)->tree_string());
             }
             auto expression=[&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, CaseWhen::Branches{{[&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, marker_ref); }(),*zero},
-                {[&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, split.having->condition()); }(),typed_null(original)}},original); }();
+                {[&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, split.having->condition()); }(),Literal::null_for(*original)}},original); }();
             result=[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, expression,original->name()); }();
             const auto values=root->output();Names fields(values.begin(),values.end());fields.push_back(marker);
             right=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, fields,root); }();

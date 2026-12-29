@@ -66,16 +66,21 @@ PlanningBorrow<const Union> CombineUnions::flatten_union(const PlanningBorrow<co
         }
         if (const auto u = CurrentAccess::get().cast<const Union>(node)) if (compatible(*u)) { push(u->children()); continue; }
         if (const auto project = CurrentAccess::get().cast<const Project>(node)) {
-            if (const auto distinct = CurrentAccess::get().cast<const Distinct>(project->child())) {
-                if (const auto u = CurrentAccess::get().cast<const Union>(distinct->child()))
-                    if (deterministic(*project) && !u->children().empty() && flatten_distinct && compatible(*u)) { push(PushProjectionThroughUnion::push_projection_through_union(named_fields(project->project_list()), *u, project->projection_options())); continue; }
+            auto input = project->child();
+            if (flatten_distinct) {
+                if (const auto distinct = CurrentAccess::get().cast<const Distinct>(input)) input = distinct->child();
+                else if (const auto dedup = CurrentAccess::get().cast<const Deduplicate>(input)) {
+                    const auto u = CurrentAccess::get().cast<const Union>(dedup->child());
+                    if (u && compatible(*u) && all_output_keys(*dedup, *u)) input = u;
+                }
             }
-            if (const auto dedup = CurrentAccess::get().cast<const Deduplicate>(project->child())) {
-                if (const auto u = CurrentAccess::get().cast<const Union>(dedup->child()))
-                    if (deterministic(*project) && flatten_distinct && compatible(*u) && all_output_keys(*dedup, *u)) { push(PushProjectionThroughUnion::push_projection_through_union(named_fields(project->project_list()), *u, project->projection_options())); continue; }
+            const auto u = CurrentAccess::get().cast<const Union>(input);
+            if (u && compatible(*u) && !u->children().empty() && deterministic(*project) &&
+                    project->references().intersect(u->incompatible_pushdown_attributes()).empty()) {
+                push(PushProjectionThroughUnion::push_projection_through_union(
+                    named_fields(project->project_list()), *u, project->projection_options()));
+                continue;
             }
-            if (const auto u = CurrentAccess::get().cast<const Union>(project->child()))
-                if (deterministic(*project) && !u->children().empty() && compatible(*u)) { push(PushProjectionThroughUnion::push_projection_through_union(named_fields(project->project_list()), *u, project->projection_options())); continue; }
         }
         flattened.push_back(node);
     }

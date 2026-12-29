@@ -47,6 +47,11 @@ public:
         return definitions.empty() ? restored : Ptr(NodeFactory<WithCTE>::make(access, restored, std::move(definitions)));
     }
 private:
+    // A packed struct field publishes its own nullability as well as the
+    // native type. Canonical expression identity alone loses that distinction.
+    static bool same_field(const Expression &left, const Expression &right) {
+        return left.nullable() == right.nullable() && left.same_annotated_type(right);
+    }
     static bool canonical_equals(Expr left, Expr right) { return left->canonicalized()->fast_equals(*right->canonicalized()); }
     static Expr map_attributes(Expr expression, const Mapping &mapping) {
         auto access = CurrentAccess::get();
@@ -60,10 +65,13 @@ private:
         const auto from = plan->output(), to = cached->output();
         if (from.size() != to.size()) throw std::logic_error("canonical-identical scalar plans have different output arity");
         Mapping::Entries mapping;
-        for (size_t i = 0; i < from.size(); ++i) mapping.emplace_back(from[i], to[i]);
+        for (size_t i = 0; i < from.size(); ++i) {
+            if (!same_field(*from[i], *to[i])) return {};
+            mapping.emplace_back(from[i], to[i]);
+        }
         return Mapping(std::move(mapping));
     }
-    static std::pair<Named, Mapping> merge_named_expressions(const Named &expressions, const Mapping &mapping, const Named &cached) {
+    static std::optional<std::pair<Named, Mapping>> merge_named_expressions(const Named &expressions, const Mapping &mapping, const Named &cached) {
         Named merged = cached;
         Mapping::Entries output;
         auto access = CurrentAccess::get();
@@ -74,15 +82,23 @@ private:
         for (const auto &expression : expressions) {
             const auto mapped = access.cast<const NamedExpression>(map_attributes(expression, mapping));
             if (!mapped) throw std::logic_error("scalar subquery attribute mapping lost a NamedExpression");
+            if (!same_field(*mapped, *expression)) return {};
             const auto unwrapped = without_alias(mapped);
             const auto found = std::find_if(merged.begin(), merged.end(), [&](const auto &candidate) {
-                return without_alias(candidate)->semantic_equals(*unwrapped);
+                return same_field(*candidate, *expression) && without_alias(candidate)->semantic_equals(*unwrapped);
             });
             NamedExpressionPtr result;
-            if (found == merged.end()) { merged.push_back(mapped); result = mapped; } else result = *found;
+            if (found == merged.end()) {
+                // Two distinct results cannot share a slot in an ExprId map.
+                if (std::any_of(merged.begin(), merged.end(), [&](const auto &prior) {
+                        return prior->expr_id() == mapped->expr_id();
+                    })) return {};
+                merged.push_back(mapped);
+                result = mapped;
+            } else result = *found;
             output.emplace_back(expression->to_attribute(), result->to_attribute());
         }
-        return {std::move(merged), Mapping(std::move(output))};
+        return std::make_pair(std::move(merged), Mapping(std::move(output)));
     }
     bool supported_aggregate_merge(PlanningBorrow<const Aggregate> plan, PlanningBorrow<const Aggregate> cached) const {
         // Spark's UnsafeRow/JVM object capability is not native state evidence.
@@ -95,28 +111,18 @@ private:
         if (const auto identical = check_identical_plans(plan, cached)) return Merged{cached, *identical};
         auto access = CurrentAccess::get();
         const auto project = access.cast<const Project>(plan), cached_project = access.cast<const Project>(cached);
-        if (project && cached_project) {
-            if (const auto child = try_merge_plans(project->child(), cached_project->child())) {
-                auto merged = merge_named_expressions(project->project_list().to_vector(), child->output, cached_project->project_list().to_vector());
-                return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
-            }
-            return {};
-        }
-        if (cached_project) {
-            if (const auto child = try_merge_plans(plan, cached_project->child())) {
-                const auto output = plan->output();
-                auto merged = merge_named_expressions(Named(output.begin(), output.end()), child->output, cached_project->project_list().to_vector());
-                return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
-            }
-            return {};
-        }
-        if (project) {
-            if (const auto child = try_merge_plans(project->child(), cached)) {
-                const auto output = cached->output();
-                auto merged = merge_named_expressions(project->project_list().to_vector(), child->output, Named(output.begin(), output.end()));
-                return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
-            }
-            return {};
+        if (project || cached_project) {
+            const auto child = try_merge_plans(project ? project->child() : plan,
+                cached_project ? cached_project->child() : cached);
+            if (!child) return {};
+            const auto fields = [](const auto &projection, const Ptr &input) -> Named {
+                if (projection) return projection->project_list().to_vector();
+                const auto output = input->output();
+                return Named(output.begin(), output.end());
+            };
+            auto merged = merge_named_expressions(fields(project, plan), child->output, fields(cached_project, cached));
+            if (!merged) return {};
+            return Merged{NodeFactory<Project>::make(access, std::move(merged->first), child->plan), std::move(merged->second)};
         }
         const auto aggregate = access.cast<const Aggregate>(plan), cached_aggregate = access.cast<const Aggregate>(cached);
         if (aggregate && cached_aggregate && supported_aggregate_merge(aggregate, cached_aggregate)) {
@@ -126,7 +132,8 @@ private:
                 for (size_t i = 0; i < groups.size(); ++i)
                     if (!canonical_equals(map_attributes(groups[i], child->output), cached_groups[i])) return {};
                 auto merged = merge_named_expressions(aggregate->aggregate_expressions(), child->output, cached_aggregate->aggregate_expressions());
-                return Merged{NodeFactory<Aggregate>::make(access, cached_groups, std::move(merged.first), child->plan), std::move(merged.second)};
+                if (!merged) return {};
+                return Merged{NodeFactory<Aggregate>::make(access, cached_groups, std::move(merged->first), child->plan), std::move(merged->second)};
             }
             return {};
         }
@@ -146,11 +153,26 @@ private:
             auto entries = left->output.iterator();
             const auto right_entries = right->output.iterator();
             entries.insert(entries.end(), right_entries.begin(), right_entries.end());
-            const Mapping output(std::move(entries));
+            const Mapping inputs(std::move(entries));
             const auto condition = join->condition(), cached_condition = cached_join->condition();
             if (condition.has_value() != cached_condition.has_value() ||
-                (condition && !canonical_equals(map_attributes(*condition, output), *cached_condition))) return {};
-            return Merged{cached_join->with_new_children({left->plan, right->plan}), output};
+                (condition && !canonical_equals(map_attributes(*condition, inputs), *cached_condition))) return {};
+            // Conditions see both inputs. Parents see only the output of the
+            // join, including null extension on the unmatched side. A merged
+            // child may have extra columns, so positions no longer line up.
+            const auto joined = cached_join->with_new_children({left->plan, right->plan});
+            Mapping::Entries slots;
+            for (const auto &slot : joined->output()) slots.emplace_back(slot, slot);
+            const Mapping visible(std::move(slots));
+            Mapping::Entries output;
+            for (const auto &source : join->output()) {
+                const auto input = inputs.get(*source);
+                if (!input) return {};
+                const auto target = visible.get(**input);
+                if (!target || !same_field(*source, **target)) return {};
+                output.emplace_back(source, *target);
+            }
+            return Merged{joined, Mapping(std::move(output))};
         }
         return {};
     }
