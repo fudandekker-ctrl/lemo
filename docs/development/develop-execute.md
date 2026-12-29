@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[单任务本地交付](#single-task-local-delivery)和[派发前拒绝与取消](#before-dispatch)用例，尚未编译或运行，生产入口保持原状。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[单任务本地交付](#single-task-local-delivery)、[派发前拒绝与取消](#before-dispatch)和[最终结果丢失补算](#result-fetch-recovery)用例，尚未编译或运行，生产入口保持原状。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -364,13 +364,14 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **实现取舍。** 建议保留现有生产 Job 作为 RDD 来源的适配实现。片段路径后续只补结果动作所需的来源和通知，复用同一张 DAG、输出跟踪器和发布流程。在 [scheduler 的来源校验](../../modules/query/scheduler/src/stage.cpp) 与 [Coordinator 的指标处理](../../modules/query/runtime/master/src/query/coordinator.cpp) 尚未能接收真实片段来源时，不能把直接派发当作已完成接入。另建 Job 调度图会重复维护父依赖与修订版本，伪造 RDD 信息则会误导指标和历史记录。新增来源类型或调整回调合同均需另行讨论。
 
-**交接验收范围。** 保留两条现有入口，显式请求本地交付。正常交付、固定快照不匹配和派发前取消已写用例。派发后的恢复及发布竞争仍需独立补证。
+**交接验收范围。** 保留两条现有入口。正常交付、固定快照不匹配、派发前取消及本地交付时的最终文件丢失已写用例。发布前后取消与异常的影响仍需独立补证。
 
 | 场景 | 要核对的证据 | 可复用的局部依据 |
 |---|---|---|
 | 正常返回与全部过滤 | 单一结果任务，别名和重复位置正确，零行仍有正确类型。生产侧核对一次发布通知及输出位置 0 | [单任务本地交付对照](#single-task-local-delivery)、[NativeJob 的选择与回执](../../modules/query/runtime/master/tests/native_job_test.cpp) |
 | 派发前拒绝与取消 | 来源或授权失败不启动任务，保留原错误。取消生效后不交付结果，已取得的读取租约完成释放 | [固定快照与取消交接](#before-dispatch)、[query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) |
-| 结果获取丢失、取消与发布相遇 | 丢失后只补缺失任务，最终回执引用新选择。分别检查发布前取消和发布后监听器异常，确认只发生一次终态交接 | [现有 Job 终态用例](../../modules/query/runtime/master/tests/native_job_test.cpp)及 Coordinator 的结果获取循环。服务级联动仍待补证 |
+| 最终结果文件丢失 | 只补缺失任务，发布回执引用补算后的选择 | [双任务补算对照](#result-fetch-recovery) |
+| 取消或异常与发布相遇 | 分别检查发布前取消和发布后监听器异常，确认结果可见性和终态通知次数 | [现有 Job 终态用例](../../modules/query/runtime/master/tests/native_job_test.cpp)。服务级联动仍待补证 |
 
 <a id="single-task-local-delivery"></a>
 #### EXEC-07-07 · 单任务本地交付对照（用例已写，待运行）
@@ -400,6 +401,20 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 | `CancelBeforeDispatchReleasesCompiledFragmentRead` | 测试回调将读取作用域附在片段 EP 外的 CompiledQuery 上，未创建原生 Job。服务应执行相同的取消清理 |
 
 三例均要求服务没有安装执行计划、记录任务或发布文件，结果描述为空。元数据端应先收到原事务的撤销，再删除读取日志。删除前检查持久化的撤销决定、本地已退出、尚未绑定执行身份及未登记 Worker。这里未注册 Worker，不能据此推断派发后的远端排空行为。片段接线仅在测试内，未改变生产规划入口或验证完整 Catalog 权限。
+
+<a id="result-fetch-recovery"></a>
+#### EXEC-07-09 · 最终结果获取失败与补算（用例已写，待运行）
+
+[两条 IT](../../modules/query/integration/tests/native_read_comparison_test.cpp)各用一个注册 Worker、两个输入文件和一个无 Exchange 的结果 Stage。关闭 AQE，显式请求本地文件交付。首次物化选中两个任务后，测试观察器按 Worker 会话、任务尝试、端口和分区定位第二个任务的文件，核对大小后删除一次。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)获取失败后，应把该输出交回 [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)。
+
+两例预期同一计划产生两次物化、三条执行记录。第一轮的两个 Attempt 中，第一个继续有效，第二个因文件不可用而失效。第二轮只为缺失任务增加一个 Attempt。最终文件须保留 `k, a, b` 的列名和类型、一行 `(NULL,2,2)`、两行 `(1,3,3)` 和一行 `(4,7,7)`。重复行来自不同任务，可检查补算后是否漏行或重复交付。
+
+| 用例 | 发布与通知预期 |
+|---|---|
+| `ProductionJobPublishesOnlyRepairedSelectionAfterResultLoss` | 保留原生结果动作。Job 注册、成功、关闭各一次。两个输出位置各收到一次回执，分别引用保留的 Attempt 和替换后的 Attempt。两者均使用第二轮的结果及同一份最终文件指纹 |
+| `FragmentDagRecomputesOnlyMissingResultWithoutJob` | 片段 EP 经编解码后直接派发。记录两次 Stage 完成，没有原生 Job 事件 |
+
+对照 Spark 4.0.1 的 [submitMissingTasks](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1581-L1585) 和 [DAGSchedulerSuite 获取失败用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1000-L1022)，沿用保留有效结果、只重提缺失分区的约束。Spark 用例触发 Shuffle 获取失败。这里触发最终 Worker 文件获取失败，回执时点按 Lemo 的[发布流程](../../modules/query/runtime/master/src/query/native_job.cpp)核对。两例未经过 QueryService，未覆盖远程分区交付、Worker 下线或跨机恢复。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -471,7 +486,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十六例。后者包含十三例单 Worker 执行对照（含[单任务本地交付](#single-task-local-delivery)两例）和三例[派发前交接](#before-dispatch)。新增头文件和测试依赖需核对模块边界。当前仅静态审阅，尚未编译或运行。未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十八例。后者包含十五例单 Worker 执行对照（含[单任务本地交付](#single-task-local-delivery)和[最终结果补算](#result-fetch-recovery)各两例）和三例[派发前交接](#before-dispatch)。新增头文件和测试依赖需核对模块边界。当前仅静态审阅，尚未编译或运行。未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[首批候选](#fragment-read-pilot)。
 

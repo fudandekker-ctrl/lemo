@@ -1,7 +1,9 @@
 #include "gtest_runner.hpp"
+#include "file_backed_aqe_fixture.hpp"
 #include "read_scope_peer.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/registered_cluster_fixture.hpp"
+#include "lemo/adaptive/materialization.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/native_read_application.hpp"
@@ -12,11 +14,13 @@
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/protocol/remote_task.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -72,8 +76,8 @@ protected:
     enum class JoinRead { Fixed, AdaptiveUnmerged, Coalesced };
 
     NativeReadCompilationResult production(const NativeQuery &query, const TableCatalog &fixed,
-            JoinStrategy strategy = JoinStrategy::Auto, std::optional<JoinRead> mode = {}) const {
-        NativePlanningOptions options;
+            JoinStrategy strategy = JoinStrategy::Auto, std::optional<JoinRead> mode = {},
+            NativePlanningOptions options = {}) const {
         options.join_strategy = strategy;
         const bool adaptive = mode && *mode != JoinRead::Fixed;
         if (mode) {
@@ -373,11 +377,14 @@ protected:
         return delivered;
     }
 
-    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, const ExecutionPlan &plan) {
+    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, const ExecutionPlan &plan,
+            std::shared_ptr<const AdaptivePhysicalPlan> observation = {}) {
         const auto &id = coordinator.query_id();
         const auto encoded = encode_plan(plan, id);
         const auto restored = decode_plan(encoded, id);
-        auto delivered = coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
+        auto delivered = observation
+            ? coordinator.execute_result(make_plan_snapshot(restored, id), std::move(observation), QueryResultDelivery::LocalFile)
+            : coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
         EXPECT_EQ(encode_plan(restored, id), encoded);
         return delivered;
     }
@@ -654,13 +661,15 @@ protected:
 
     // Observe the actual LoggingListener without replacing the compilation
     // captured by the production Result action. The bare EP has no listener.
-    static void expect_local_history(const fs::path &path, const RemoteAttempt &selected,
+    static void expect_local_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
+            uint64_t result_round, size_t completions,
             const std::string &definition, const std::string &publication) {
+        ASSERT_FALSE(outputs.empty());
         drain_logging();
         std::ifstream history(path);
         ASSERT_TRUE(history.is_open());
         std::vector<std::string> events;
-        std::string receipt;
+        std::vector<std::string> receipts;
         for (std::string line; std::getline(history, line);) {
             if (line.find(R"("event":"stage_state")") != std::string::npos &&
                 line.find(R"("state":"completed")") != std::string::npos) {
@@ -671,29 +680,36 @@ protected:
                 ASSERT_NE(pos, std::string::npos) << line;
                 const auto start = pos + key.size();
                 events.push_back(line.substr(start, line.find('"', start) - start));
-                if (events.back() == "native_job_task_succeeded") receipt = line;
+                if (events.back() == "native_job_task_succeeded") receipts.push_back(line);
             } else {
                 continue;
             }
-            EXPECT_NE(line.find("\"query_id\":\"" + selected.identity.query_id + "\""), std::string::npos) << line;
+            EXPECT_NE(line.find("\"query_id\":\"" + outputs.front().query_id + "\""), std::string::npos) << line;
         }
         ASSERT_TRUE(history.eof());
+        std::vector<std::string> expected_events(completions, "stage_completed");
         if (definition.empty()) {
-            EXPECT_EQ(events, std::vector<std::string>{"stage_completed"});
+            EXPECT_EQ(events, expected_events);
             return;
         }
-        // The final output unlinks the Job before notifying output position 0.
-        const std::vector<std::string> expected_events{"native_job_registered", "stage_completed",
-            "native_job_succeeded", "native_job_task_succeeded", "native_job_closed"};
+        // No partition notification until the final selection is published.
+        // JobEnd precedes only the last partition callback.
+        expected_events.insert(expected_events.begin(), "native_job_registered");
+        expected_events.insert(expected_events.end(), outputs.size() - 1, "native_job_task_succeeded");
+        expected_events.insert(expected_events.end(), {"native_job_succeeded", "native_job_task_succeeded", "native_job_closed"});
         ASSERT_EQ(events, expected_events);
-        const auto &id = selected.identity;
-        SCOPED_TRACE(receipt);
-        EXPECT_NE(receipt.find(R"("output_id":0,)"), std::string::npos);
-        EXPECT_NE(receipt.find("\"task_id\":" + std::to_string(id.task_id) + ","), std::string::npos);
-        EXPECT_NE(receipt.find("\"attempt_id\":" + std::to_string(id.attempt_id) + ","), std::string::npos);
-        EXPECT_NE(receipt.find("\"stage_round\":" + std::to_string(selected.stage_round) + ","), std::string::npos);
-        EXPECT_NE(receipt.find("\"definition_sha256\":\"" + definition + "\""), std::string::npos);
-        EXPECT_NE(receipt.find("\"publication_sha256\":\"" + publication + "\""), std::string::npos);
+        ASSERT_EQ(receipts.size(), outputs.size());
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            const auto &id = outputs[i];
+            const auto &receipt = receipts[i];
+            SCOPED_TRACE(receipt);
+            EXPECT_NE(receipt.find("\"output_id\":" + std::to_string(i) + ","), std::string::npos);
+            EXPECT_NE(receipt.find("\"task_id\":" + std::to_string(id.task_id) + ","), std::string::npos);
+            EXPECT_NE(receipt.find("\"attempt_id\":" + std::to_string(id.attempt_id) + ","), std::string::npos);
+            EXPECT_NE(receipt.find("\"stage_round\":" + std::to_string(result_round) + ","), std::string::npos);
+            EXPECT_NE(receipt.find("\"definition_sha256\":\"" + definition + "\""), std::string::npos);
+            EXPECT_NE(receipt.find("\"publication_sha256\":\"" + publication + "\""), std::string::npos);
+        }
     }
 
     template<class Plan>
@@ -730,13 +746,17 @@ protected:
         EXPECT_EQ(selected.identity.task_id, task.id);
         EXPECT_GT(selected.stage_round, 0u);
         EXPECT_FALSE(coordinator.request_cancel()); // Publication already won the terminal decision.
+        expect_local_history(history, {selected.identity}, selected.stage_round, 1, definition, delivered.sha256);
+        expect_local_file(delivered, expected_rows);
+    }
+
+    void expect_local_file(const DeliveredQueryResult &delivered, const std::string &expected_rows) {
         EXPECT_TRUE(delivered.remote_files.empty());
         EXPECT_FALSE(delivered.sealed_empty); // Even zero rows came from a real task.
         ASSERT_TRUE(fs::is_regular_file(delivered.artifact));
         const auto file = fingerprint_local_file(delivered.artifact);
         EXPECT_EQ(file.bytes, delivered.bytes);
         EXPECT_EQ(file.sha256, delivered.sha256);
-        expect_local_history(history, selected, definition, file.sha256);
         const auto schema = discover_parquet_table({delivered.artifact}).schema;
         ASSERT_EQ(schema.size(), expected.size());
         for (size_t i = 0; i < schema.size(); ++i) {
@@ -757,6 +777,142 @@ protected:
         ASSERT_NO_FATAL_FAILURE(expect_projection(full, direct, {uri}, expected));
         EXPECT_NO_THROW(expect_local_delivery("production", full.query, expected_rows));
         EXPECT_NO_THROW(expect_local_delivery("fragment", direct, expected_rows));
+    }
+
+    struct RecoveryTrace {
+        std::vector<std::shared_ptr<const Materialization>> completed;
+        std::vector<TaskIdentity> invalidated;
+    };
+
+    // A single file-backed Worker owns both outputs. Remove the second
+    // partition only once, after selection and before the first fetch.
+    class LoseResultFile final : public AdaptiveMaterializationObserver {
+    public:
+        LoseResultFile(fs::path tasks, TaskIdentity target, uint32_t port, std::shared_ptr<RecoveryTrace> trace)
+            : tasks_(std::move(tasks)), target_(std::move(target)), port_(port), trace_(std::move(trace)) {}
+
+        void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
+            if (!current || stage != target_.stage_id || current->statistics.query_id != target_.query_id ||
+                current->statistics.stage_id != stage || !current->generation)
+                throw std::logic_error("unexpected result materialization");
+            trace_->completed.push_back(current);
+            if (trace_->completed.size() != 1) return;
+            const auto &selected = current->statistics.selected;
+            if (selected.size() != 2 || std::find(selected.begin(), selected.end(), target_) == selected.end())
+                throw std::logic_error("expected two selected results including loss target");
+            for (const auto &block : current->blocks) {
+                const auto &file = block.output;
+                if (!(block.producer == target_) || file.port != port_) continue;
+                const auto path = tasks_ / remote_task_key(target_) / "output" / output_file_name(port_, file.partition);
+                if (!file.rows || !file.bytes || !fs::is_regular_file(fs::symlink_status(path)) ||
+                    fs::file_size(path) != file.bytes || !fs::remove(path))
+                    throw std::runtime_error("cannot remove selected Worker result " + path.string());
+                return;
+            }
+            throw std::logic_error("missing selected result port");
+        }
+        void invalidated(const TaskIdentity &id, const std::string &) override {
+            trace_->invalidated.push_back(id);
+        }
+        std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
+                std::shared_ptr<const Materialization>, uint32_t) override { return {}; }
+        void close(std::exception_ptr) override {}
+
+    private:
+        fs::path tasks_;
+        TaskIdentity target_;
+        uint32_t port_;
+        std::shared_ptr<RecoveryTrace> trace_;
+    };
+
+    template<class Plan>
+    void expect_result_recovery(Plan plan, const std::multiset<std::string> &files) {
+        ASSERT_EQ(plan.stages.size(), 1u);
+        const auto &stage = plan.stages.front();
+        ASSERT_EQ(stage.id, plan.result_stage);
+        ASSERT_TRUE(stage.exchanges.empty());
+        ASSERT_EQ(stage.tasks.size(), 2u);
+        for (const auto &task : stage.tasks) ASSERT_EQ(task.inputs.size(), 1u);
+        ASSERT_NO_FATAL_FAILURE(expect_inputs(plan, files));
+        ASSERT_EQ(result_schema(plan), expected);
+
+        const auto worker_root = root / "worker";
+        test::FileBackedShuffleFixture file_outputs;
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", worker_root);
+        file_outputs.restore();
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto history = root / "history.log";
+        NetworkCoordinator coordinator(root / "job", options, workers.scheduling(), workers.scheduler(),
+            {}, AsyncLogFile(history));
+        const auto &query = coordinator.query_id();
+        const TaskIdentity intact{query, stage.id, stage.tasks[0].id, 0};
+        const TaskIdentity lost{query, stage.id, stage.tasks[1].id, 0};
+        const TaskIdentity replacement{query, stage.id, lost.task_id, 1};
+        const auto tasks = worker_root / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        auto trace = std::make_shared<RecoveryTrace>();
+        auto observation = std::make_shared<AdaptivePhysicalPlan>();
+        std::string definition;
+        if constexpr (std::is_same_v<Plan, CompiledQuery>) {
+            definition = fingerprint_bytes(encode_plan(plan, query)).sha256;
+            if (plan.adaptive) *observation = *plan.adaptive;
+            ASSERT_FALSE(observation->materialization_observer);
+            plan.adaptive = observation;
+        }
+        observation->materialization_observer = [tasks, lost, port = plan.result_port, trace](auto, auto) {
+            return std::make_unique<LoseResultFile>(tasks, lost, port, trace);
+        };
+        const auto delivered = [&] {
+            if constexpr (std::is_same_v<Plan, CompiledQuery>) return execute(coordinator, plan);
+            else return execute(coordinator, plan, observation);
+        }();
+
+        ASSERT_EQ(trace->completed.size(), 2u);
+        EXPECT_EQ(trace->invalidated, std::vector<TaskIdentity>{lost});
+        const auto &first = *trace->completed.front();
+        const auto &last = *trace->completed.back();
+        EXPECT_GT(last.generation, first.generation);
+        EXPECT_EQ(last.statistics.plan_sha256, first.statistics.plan_sha256);
+        const std::vector<TaskIdentity> original{intact, lost}, final_outputs{intact, replacement};
+        const auto &before = first.statistics.selected;
+        const auto &after = last.statistics.selected;
+        EXPECT_TRUE(std::is_permutation(before.begin(), before.end(), original.begin(), original.end()));
+        EXPECT_TRUE(std::is_permutation(after.begin(), after.end(), final_outputs.begin(), final_outputs.end()));
+        const auto &attempts = coordinator.attempts();
+        ASSERT_EQ(attempts.size(), 3u);
+        const auto expect_attempt = [&](const TaskIdentity &id, const char *state, uint64_t round) {
+            const auto found = std::find_if(attempts.begin(), attempts.end(),
+                [&](const auto &attempt) { return attempt.identity == id; });
+            ASSERT_NE(found, attempts.end()) << remote_task_key(id);
+            EXPECT_EQ(found->state, state);
+            EXPECT_EQ(found->stage_round, round);
+            if (id == lost) {
+                EXPECT_NE(found->detail.find("final Worker output unavailable"), std::string::npos) << found->detail;
+            }
+        };
+        expect_attempt(intact, "selected", 1);
+        expect_attempt(lost, "invalidated", 1);
+        expect_attempt(replacement, "selected", 2);
+        // Even the untouched partition is notified against the final Stage round.
+        expect_local_history(history, final_outputs, 2, 2, definition, delivered.sha256);
+        expect_local_file(delivered, "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3),(4,7,7)) t(k,a,b)");
+    }
+
+    void recover_projection(bool native_job) {
+        const TableDefinition table({input("first", "(NULL,2),(1,3)"), input("second", "(1,3),(4,7),(5,0)")}, fields);
+        const auto query = projection(table);
+        const TableCatalog fixed{{"t", table}};
+        std::multiset<std::string> files;
+        for (const auto &path : table.files) files.insert("file://" + fs::absolute(path).lexically_normal().string());
+        if (native_job) {
+            NativePlanningOptions options;
+            options.source_small_file_packing = false;
+            expect_result_recovery(production(query, fixed, JoinStrategy::Auto, {}, options).query, files);
+        } else {
+            expect_result_recovery(compile_fragment_read(query, fixed, *runtime, 4), files);
+        }
     }
 
     enum class BeforeDispatch { StaleSnapshot, CancelProduction, CancelFragment };
@@ -964,6 +1120,14 @@ protected:
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
+
+TEST_F(NativeReadExecutionComparison, ProductionJobPublishesOnlyRepairedSelectionAfterResultLoss) {
+    recover_projection(true);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentDagRecomputesOnlyMissingResultWithoutJob) {
+    recover_projection(false);
+}
 
 TEST_F(NativeReadExecutionComparison, MismatchedSnapshotAbortsAcquisitionBeforeDispatch) {
     expect_before_dispatch(BeforeDispatch::StaleSnapshot);
