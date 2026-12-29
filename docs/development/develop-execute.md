@@ -450,12 +450,52 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **同一张图仍需说明请求的用途。** 例如准备广播时，EP 的结果端口仍描述列，但载荷归 Shuffle。[端口选择](../../modules/query/runtime/master/src/query/task_result_port.hpp)及[对应单测](../../modules/query/runtime/master/tests/native_job_test.cpp)根据动作区分普通读、准备和表写入。因此首批仅讨论普通读。沿用 Spark 的[分区与来源约束](#single-stage-job)，把已展开的任务依赖交给现有 DAG。没有证据支持把所有准备作业、缓存、表写入一起改为裸 EP。
 
-**异常交接要同时保留执行结果和动作结果。** [Job 发布](../../modules/query/runtime/master/src/query/native_job.cpp)允许同一通知携带文件回执与动作错误。[原生动作桥](../../modules/query/integration/src/native_result_action.cpp)遇到错误会记录失败，[读取动作结果](../../modules/query/execution/src/adaptive/materialization_future.cpp)时可能重新抛出。此时 Coordinator 已提交文件，调用方仍可能拿不到成功返回值。另一个时点是服务完成登记后的 `read_published`，其异常由[服务](../../modules/query/runtime/master/src/query/query_service.cpp)单独捕获。不能把两类异常折叠成一个成功标志，也不能据此再次调度或重复发布。这是静态调用链结论，尚未演练原生动作异常穿过服务的完整路径。
+执行发布、动作返回和客户端可见性分别核对。具体交接见[原生结果动作失败](#action-failure)，来源和指标的保留条件见[片段来源](#fragment-provenance)。
 
-**接入前的最小决策。** 建议下一步只核对单文件投影在原生结果动作报错时，已提交文件、服务终态和读取释放如何交接。复用原有[动作与回执用例](../../modules/query/runtime/master/tests/native_job_test.cpp)和[结果处理入口](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)，先定位已有证据与最小缺口。之后再讨论以下两项生产变更。
+**接入前仍需讨论两项生产变更。**
 
 1. **来源和指标如何交接。** 优先评估在现有 Job 编译附件中区分真实 RDD 来源和片段来源。片段来源须能提供请求位置、资源配置、确定性证明和可核对的指标归属。保持现有 RDD 校验，避免伪造 RDD 信息或跳过指标提交。若仍无法提供这些事实，维持实验入口。
 2. **由谁选择首批查询。** 建议服务在知道交付方式时限定本地读资格，integration 在授权和来源固定后检查实际计划。具体限制见[首批接入条件](#fragment-read-pilot)。切换主入口、改变 Job 合同或扩大到远程结果均需另行讨论。
+
+<a id="action-failure"></a>
+#### EXEC-07-12 · 原生结果动作失败时，文件、请求与读取如何结束
+
+**文件已经提交，查询仍可能失败。** 以下为 `4f327c999` 的静态推演。限定为单个固定文件、单任务普通读、本地交付，排除缓存重试、写入和准备作业。假设已进入原生结果动作，最后一个分区的监听器抛出可传递的普通 `std::runtime_error`，此前没有取消或其他错误。
+
+| 时点 | 负责者与可观察事实 |
+|---|---|
+| 文件提交 | [Coordinator::publish_result](../../modules/query/runtime/master/src/query/coordinator.cpp) 在终态锁内检查取消、重命名并记录指纹。此后请求取消返回拒绝。此时服务没有结果令牌 |
+| Job 通知 | [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp) 先完成最后一个输出位置的记账并解除 Job 关联，再调用监听器。异常经 `action_failed` 和 `job_failed` 传递。动作观察器收到发布回执及首个动作错误。不能重新派发，也不能再报一次 Job 结束 |
+| 动作返回 | [结果动作桥](../../modules/query/integration/src/native_result_action.cpp) 优先记录错误。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 已按成功路径执行清理并返回文件描述，随后 [MaterializationHandle::get_ready](../../modules/query/execution/src/adaptive/materialization_future.cpp) 重新抛错。[原生结果 Stage](../../modules/query/integration/src/native_result_stage.cpp) 将失败传给本次提交，服务未取得交付值 |
+| 请求结束 | [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 的 `execute_read` 抛错，跳过 `finish(true)`、结果登记和 `read_published`。作用域守卫请求 `finish(false)`。普通错误预期为 `failed / execution / XX000`，保留错误内容，游标不可打开。带 SQLSTATE 的异常或真实取消另按现有分类处理 |
+| 文件与读取回收 | 服务显式释放或消费到期清理经 `retire_query_files` 回收本次目录。[元数据读取作用域](../../modules/query/integration/src/read/metadata_read_scope.cpp) 独立记录首次结束决定，等待本地退出和已登记 Worker 的关闭确认，再撤销读取并删除作用域日志。关闭未知或写日志失败按既有机制重试。服务报错、文件回收都不能代替 Worker 关闭证明 |
+
+正常返回时先由服务调用 `finish(true)`。守卫析构再调用 `finish(false)` 时，[Scope::finish](../../modules/query/integration/src/read/metadata_read_scope.cpp) 保留第一次决定。若抛错的是服务登记成功后的 `read_published`，服务只记录回调异常，客户端仍能读取结果。两个故障注入点必须分开。
+
+**最小验证缺口。** [Job 单测](../../modules/query/runtime/master/tests/native_job_test.cpp)分别检查 `ResultActionTerminalHandoff` 的回执与异常、`ManagedResultActionHandoff` 的成功与取消。[已有网络夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)分别经过真实结果动作和独立监听器故障。[本分支七例](#publication-boundary)也分开检查服务回调与原生 Job。尚未找到将最后一个分区抛错、真实动作返回失败、服务无可读结果及读取事务撤销串在一起的证据。
+
+后续可用一对单文件 IT 验证同一调用链，成功例只关闭故障。参照网络夹具在 `make_native_result_action_factory` **之前**装入测试监听器，保留校验记录和编译对象身份。复用[固定读取夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)的元数据端，但执行期须核对非空执行身份及实际 Worker，不能沿用派发前的空参与者断言。用受控的关闭通知核对以下顺序。
+
+1. 通知到达时文件指纹与回执一致，服务尚无游标。失败例只触发一次原异常，执行记录没有第二次尝试，服务成功回调为零。成功例应取得同一文件的令牌与列。
+2. 暂缓转交 Worker 关闭证明，确认读取日志仍在，未提前结束事务。放行后核对同一事务的撤销或提交及日志删除。单独核对客户端释放后目录被回收，两条清理链之间不规定先后。
+3. 在同一服务上再提交独立请求，核对新执行身份与结果。若只能在动作返回后包装抛错，证据仅覆盖服务，不能据此声称验证了动作桥。
+
+<a id="fragment-provenance"></a>
+#### EXEC-07-13 · 脱离 RDD 计算图后仍需要的来源与指标
+
+**将来源证明与任务依赖分开。** [当前捕获](../../modules/query/integration/src/native_job_compilation.cpp)依赖真实 RDD 及窄依赖祖先。[NativeStageProvenance](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp) 与 [StageInfo](../../modules/query/scheduler/src/stage_info.cpp) 仍使用 RDD 信息。建议首批沿用现有注册上下文和资源配置，只为片段补齐缺失的来源证明。下表是拟议的接入条件，当前片段编译器并未签发这些证明。
+
+| 事实 | 最小来源与消费位置 | 必须阻止的错误 |
+|---|---|---|
+| 来源与执行身份 | integration 从已授权的固定读取、任务输入范围、结果端口及计划校验记录建立片段来源。执行时再核对查询快照及目标。调用位置取自当前请求，StageInfo 明示片段来源 | 同列名的另一快照、来自另一编译对象的附件、用 Stage ID 充当 RDD ID。现有 [RDD 配方重绑](../../modules/query/integration/src/native_job_compilation.cpp) 仍只接收合格 RDD 来源 |
+| 资源配置 | 从真实上下文取得默认 ResourceProfile 和调用位置。任务资源仍由现有调度与 Registry 决定 | 用常量假定默认配置，丢掉自定义资源、Barrier 或其他前置约束 |
+| 可重算性 | 首批限固定输入、直接列投影和已证明确定的逐行过滤。校验绑定环境和实际读取范围。无顺序保证的 SQL 按行袋验收 | 仅因只有一个文件就声明确定。依赖不稳定函数、输入顺序或未固定外部状态时，保留原规划路径 |
+| 每轮 Stage 指标 | [Stage::observe_native_attempt](../../modules/query/scheduler/src/stage.cpp) 先检查任务域、轮次与任务数，再由原注册上下文创建新的 TaskMetrics。保留同一 Stage 的轮次来源 | 复用旧轮指标实例，因 Job 重建而重置轮次，或在过期绑定上注册指标 |
+| SQL 指标和累加器 | [原始目标捕获](../../modules/query/integration/src/native_job_compilation.cpp)保留定义与原始句柄。[MetricsCompletion](../../modules/query/integration/src/metrics_completion.cpp)准备更新，[TaskSetManager](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp)在选中前提交。按真实结果任务角色去重 | 无法证明原目标时静默删掉指标，用 Job 成功回调再累计一次，或将相同 Attempt 的冲突摘要当作重放 |
+
+**补算反例。** 同一查询、Stage、Task 的 Attempt 0 已提交结果指标，文件丢失后 Attempt 1 被选中。最终回执必须指向 Attempt 1。结果指标按逻辑任务去重，不能因为回执换了 Attempt 就再加一次。相同 Attempt 重放要求摘要一致，提交冲突应重新准备，不能提前把任务标成已选中。这个约束限于结果任务，不能推广到所有 Shuffle 指标。可复用 [MetricRolesFollowSourceStages 和 SharedStagePreservesSourceOrderAndFencesTheWholeRound](../../modules/query/runtime/master/tests/native_job_test.cpp) 的角色和轮次断言，仍需为片段补上指标绑定和丢失重算的联合证据。
+
+**上游依据。** 固定 Spark 4.0.1 提交同[结果源码对照](#result-source-evidence)。[依赖与资源遍历](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L715-L737)沿窄依赖收集资源与 Shuffle 边界，[资源用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L3648-L3687)区分默认配置和冲突。[结果任务完成](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1921-L1938)和[重复完成用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2424-L2456)要求同一结果只累计一次。[不确定 Stage 的部分结果用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L3171-L3214)说明已交付部分结果会改变可恢复性。Lemo 首批只接纳确定性有依据的普通读，保留原有指标提交与补算流程。未移植 Spark 的资源合并或不确定 Stage 回滚，也未运行上游用例。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
