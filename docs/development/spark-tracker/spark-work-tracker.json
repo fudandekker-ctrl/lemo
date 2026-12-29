@@ -32968,15 +32968,15 @@
           "EXEC-04",
           "EXEC-05"
         ],
-        "next": "核对在线安装与旧轮次隔离。",
+        "next": "统一验证 fragment_read、dag_event_contract、dag_recovery_contract、worker_input_budget、module_boundaries 和 documentation。对照实际派发、元数据区间和结果行袋。",
         "acceptance": "桶覆盖完整、两侧对齐、旧轮次隔离，错误映射未激活。",
-        "note": "双侧合成清单驱动候选生成，4 桶合并为两个区间后从原文件执行。缺桶和过期摘要被拒绝。",
+        "note": "已有清单驱动的双侧区间合并证据。在线用例比较 AQE 开关、共享自连接和同号分区汇合，核对已尝试 Stage 的替换限制、合并读取补算及旧快照隔离。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "98539fc7afe78e47600b7fdd338e1116ed834b67",
+          "method": "静态核对分支 EP 到 Coordinator、DAG 和 Worker 的调用链。新增及更新用例未运行。"
         },
-        "delivery": "a1927c0a0 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
+        "delivery": "a1927c0a0 的首批证据见 20261229T054748Z-b8c284db。6eb36d836、0a8b5ea97、02ea2f8d4、98539fc7a 只提交用例，在线结果待验。"
       },
       {
         "id": "EXEC-07",
@@ -32998,7 +32998,7 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "统一核对 EXEC-05 的切分、撤销与重派结果，再判断是否需要扩展分区描述。任意多消费者及异键共享未验收。",
+        "next": "先汇总 EXEC-05 和 EXEC-06 的共享、修订与恢复约束。统一验证后再判断分区描述能否收敛，保留未验证边界。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
         "note": "分支代码沿用 DuckDB LP、原生片段和任务映射。一个 Stage 的两个读口与两个独立 Stage 共用一组桶，失效范围不同。保留执行计划和运行时输出选择。",
         "current_baseline": {
