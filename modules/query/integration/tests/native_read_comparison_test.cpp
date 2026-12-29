@@ -1077,7 +1077,8 @@ protected:
         EXPECT_FALSE(delivered.sealed_empty);
         EXPECT_FALSE(coordinator.request_cancel());
         expect_released_lease(worker, lost);
-        expect_remote_files(worker, last, final_outputs, delivered.bytes, delivered.sha256, &delivered.remote_files);
+        expect_remote_files(worker, last.blocks.producers, final_outputs, delivered.bytes, delivered.sha256,
+            &delivered.remote_files);
         NetworkClient client(worker.endpoint(), 3000);
         EXPECT_TRUE(client.release_results(worker.incarnation(), query));
         for (const auto &id : final_outputs) expect_released_lease(worker, id);
@@ -1135,18 +1136,17 @@ protected:
 
     // Reconstruct the publication from actual selected attempts and bytes
     // fetched from the Worker. A file digest alone cannot identify this set.
-    void expect_remote_files(WorkerServer &worker, const Materialization &selection,
+    void expect_remote_files(WorkerServer &worker, const MaterializedBlocks::Producers &producers,
             const std::vector<TaskIdentity> &ordered, uint64_t bytes, const std::string &sha256,
             const std::vector<RemoteResultFile> *files = nullptr) {
         ASSERT_FALSE(ordered.empty());
-        ASSERT_EQ(selection.blocks.producers.size(), ordered.size());
+        ASSERT_EQ(producers.size(), ordered.size());
         if (files) ASSERT_EQ(files->size(), ordered.size());
         NetworkClient client(worker.endpoint(), 3000);
         std::ostringstream marker;
         marker << "LEMO_REMOTE_RESULT 1\n" << std::quoted(ordered.front().query_id) << ' ' << ordered.size() << '\n';
         for (size_t i = 0; i < ordered.size(); ++i) {
             const auto &id = ordered[i];
-            const auto &producers = selection.blocks.producers;
             const auto found = std::find_if(producers.begin(), producers.end(),
                 [&](const auto &item) { return item && item->identity == id; });
             ASSERT_NE(found, producers.end());
@@ -1428,7 +1428,7 @@ protected:
             if (remote) {
                 EXPECT_TRUE(published_file(directory, id).empty());
                 ASSERT_TRUE(trace->selection);
-                ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, *trace->selection, {trace->selected},
+                ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, trace->selection->blocks.producers, {trace->selected},
                     artifact.bytes(), artifact.sha256()));
             }
             ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, filtered));
@@ -1487,8 +1487,9 @@ protected:
         ~DeferredDrain() { manager.stop(); }
     };
 
-    void compare_action_completion(bool fail) {
+    void compare_action_completion(bool fail, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         using namespace std::chrono_literals;
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
         TableDefinition table({input("pinned", "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
         const auto query = projection(table);
@@ -1553,20 +1554,26 @@ protected:
         WorkerRegistration membership(service.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         ClusterClient client(service.endpoint(), 3000);
-        const auto id = client.submit_plan(4, "reader", query, false);
+        const auto id = client.submit_plan(4, "reader", query, remote);
         fs::path file;
         {
             Resume resume{*listener->trace};
             ASSERT_EQ(reached.wait_for(10s), std::future_status::ready) << client.query_artifact(id).detail();
             file = published_file(directory, id);
-            ASSERT_FALSE(file.empty());
-            const auto digest = fingerprint_local_file(file);
+            ASSERT_EQ(file.empty(), remote);
             ASSERT_EQ(listener->receipts.size(), 1u);
             const auto &receipt = listener->receipts.front();
             EXPECT_EQ(receipt.output_id, 0u);
-            EXPECT_FALSE(receipt.remote);
-            EXPECT_EQ(receipt.publication.bytes, digest.bytes);
-            EXPECT_EQ(receipt.publication.sha256, digest.sha256);
+            ASSERT_EQ(receipt.remote, remote);
+            if (remote) {
+                ASSERT_TRUE(receipt.selected);
+                ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, {receipt.selected}, {receipt.selected->identity},
+                    receipt.publication.bytes, receipt.publication.sha256));
+            } else {
+                const auto digest = fingerprint_local_file(file);
+                EXPECT_EQ(receipt.publication.bytes, digest.bytes);
+                EXPECT_EQ(receipt.publication.sha256, digest.sha256);
+            }
             const auto pending = client.query_artifact(id);
             EXPECT_EQ(pending.state(), "running");
             EXPECT_TRUE(pending.key().empty());
@@ -1598,6 +1605,7 @@ protected:
         expect_execution_history(history, {selected}, 1, 1, receipt.definition->sha256(), receipt.publication.sha256, fail);
         const auto artifact = client.query_artifact(id);
         EXPECT_EQ(artifact.state(), status.state);
+        EXPECT_FALSE(artifact.sealed_empty());
         if (fail) {
             EXPECT_TRUE(artifact.key().empty());
             EXPECT_TRUE(artifact.sha256().empty());
@@ -1612,9 +1620,15 @@ protected:
         ASSERT_TRUE(peer.recorded.load());
         peer.expect_held();
         EXPECT_FALSE(fs::is_empty(journal));
-        EXPECT_TRUE(fs::is_regular_file(file));
+        if (remote) {
+            EXPECT_TRUE(published_file(directory, id).empty());
+            NetworkClient(worker.endpoint(), 3000).renew_result(worker.incarnation(), held_key(selected), 60000);
+        } else {
+            EXPECT_TRUE(fs::is_regular_file(file));
+        }
         client.release_query(id);
-        EXPECT_FALSE(fs::exists(file.parent_path()));
+        if (!remote) EXPECT_FALSE(fs::exists(file.parent_path()));
+        if (remote && !fail) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
         expect_service_history(history, id, selected.query_id, status.state);
         peer.expect_held();
         EXPECT_FALSE(manager->query_drained(selected.query_id));
@@ -1622,17 +1636,35 @@ protected:
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(selected.query_id, &worker, !fail));
         EXPECT_TRUE(fs::is_empty(journal));
 
-        const auto next = client.submit_plan(4, "followup", query, false);
+        if (remote && fail) {
+            // Characterize the current handoff gap. QueryService never received
+            // the descriptor. Neither releasing the request nor ending the input
+            // transaction retired this exact output. The fixture owns cleanup.
+            NetworkClient leases(worker.endpoint(), 3000);
+            const auto key = held_key(selected);
+            EXPECT_NO_THROW(leases.renew_result(worker.incarnation(), key, 60000));
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (!leases.release_result(worker.incarnation(), key)) {
+                ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "result still draining: " << key;
+                std::this_thread::sleep_for(10ms);
+            }
+            ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
+        }
+
+        const auto next = client.submit_plan(4, "followup", query, remote);
         ASSERT_NE(next, id);
         const auto followup = wait_terminal(client, next);
         ASSERT_EQ(followup.state, "succeeded") << followup.message;
         ASSERT_EQ(next_retired.wait_for(5s), std::future_status::ready);
         ASSERT_EQ(next_listener->receipts.size(), 1u);
         ASSERT_TRUE(next_listener->receipts.front().selected);
-        EXPECT_NE(next_listener->receipts.front().selected->identity.query_id, selected.query_id);
+        const auto &next_receipt = next_listener->receipts.front();
+        EXPECT_NE(next_receipt.selected->identity.query_id, selected.query_id);
+        EXPECT_EQ(next_receipt.remote, remote);
         EXPECT_EQ(next_listener->trace->notifications, 1u);
         ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, next, client.query_artifact(next)));
         client.release_query(next);
+        if (remote) expect_released_lease(worker, next_receipt.selected->identity);
     }
 
     // Isolated service resolver. The scope is owned here until the complete
@@ -2109,6 +2141,14 @@ TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorA
 
 TEST_F(NativeReadExecutionComparison, LastNativeCallbackFailureWithholdsCursorAndAbortsReadAfterWorkerDrain) {
     compare_action_completion(true);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteNativeActionTransfersLeaseToServiceBeforeReadCommit) {
+    compare_action_completion(false, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteNativeCallbackFailureLeavesLeaseOutsideServiceRelease) {
+    compare_action_completion(true, QueryResultDelivery::RemotePartitions);
 }
 
 TEST_F(NativeReadExecutionComparison, NativeJobListenerFailureKeepsNextReceiptAndPublishedFile) {
