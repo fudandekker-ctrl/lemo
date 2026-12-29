@@ -7,9 +7,25 @@
 
 [分布式 PP](../physical-plan.md#fragment-dag)固定计算模板和连接方式，任务展开负责为每次执行填入分区范围。下面是目标交接规则。现有 [RDD 编译入口](../../../modules/query/integration/src/native_rdd_lowering.cpp)和[执行区域选择](../../../modules/query/lowering/physical/src/physical_regions.cpp)仍承担生产展开。
 
+<a id="execution-dag"></a>
+### 执行 DAG 与 Job
+
+**分布式 PP 已经是一张片段依赖图。** 对本分支的固定读查询，规划器把选定的片段和端口展开成 Stage、Task 及具体读取范围，直接用 `ExecutionPlan`（EP）承载这张执行 DAG。Job 表示对图上指定输出的一次执行请求。调度器从目标反向找出需要的 Stage，沿数据流方向推进就绪任务。
+
+```text
+A ── Hash(k) ──┬──→ B.left
+               └──→ B.right
+
+S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
+```
+
+上例是复用同一份物化输出的等值自连接。片段 A 的两个 map 各写四个桶。片段 B 对应的 `S1` 只等待一个父 Stage，但处理桶 i 的任务要通过左右两个读口分别读取两个 map 的第 i 桶。只保存 Stage 邻接关系会丢失读取次数、端口和范围。结果 Job 请求 `S1` 的结果端口，按输出位置通知调用方。
+
+[分支编译器](../../../modules/query/native_planning/src/query/fragment_read.cpp)可直接填充 EP，不必再复制一份通用 DAG 计划或逐算子谱系。[DAGScheduler](../../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检快照的任务输入提取父 Stage，并维护本次执行的就绪状态和轮次。EP 已固定结果 Stage 和端口，普通结果 Job 绑定这个目标。已有准备动作使用受检的 Exchange 目标集合。不能把任意内部端口当成结果发布。
+
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|
-| Job | 为一次结果或准备动作追溯所需片段与依赖 | 推进所需工作，复用仍有效的已选输出 |
+| Job | 引用受检定义和本次动作的目标，绑定请求上下文、输出位置及完成通知 | 记录此次动作的完成与失败，按发布回执通知调用方。依赖推进和重算归 DAG 调度器 |
 | Stage | 依赖已明确、可按共同模板及分区规则展开的一组任务 | 管理就绪条件、轮次和失效后的推进 |
 | Task | 模板引用、逻辑分区、每个端口的输入范围和输出规格 | 调度选择 Worker，按有效上游输出解析实际读取位置 |
 | Attempt | 同一逻辑任务的一次执行身份 | Worker 执行并发布候选，master 验收并选择完整输出 |

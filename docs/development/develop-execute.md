@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**已覆盖的固定来源读查询可以从 DuckDB 片段和端口直接生成 ExecutionPlan。** [表示取舍](#exec-07)建议用这份计划承载展开后的分布式 PP，保留分区依赖和执行快照。[六项能力对照](#fragment-read-migration)表明，最先需要补证的是一次完整读取如何交付结果。[首批候选](#fragment-read-pilot)限于单表、单文件、单任务的过滤与投影，生产入口保持原状。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。当前只建议在隔离用例中验证单表、单文件、单任务的过滤与投影，生产入口保持原状。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -249,7 +249,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **固定来源读查询建议只维护两种规划视角。** DuckDB LP 描述关系计算，分布式 PP 描述片段如何协作。对已经选定的方案，直接用现有 `ExecutionPlan`（EP）承载展开后的分布式 PP。保留分区依赖的语义，暂不为分支补建通用 RDD 图。生产链仍需解决 Job 来源、结果交付和自适应规划的依赖。
 
-表示取舍最初基于 `b76764fff`，本次按 `a7b87b0db` 复核接入边界。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
+表示取舍最初基于 `b76764fff`，本次按 `799ea240c` 复核接入边界。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
 
 #### EXEC-07-01 · 追踪同一份信息
 
@@ -337,7 +337,40 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 已核对一个可能的复用点。[单 Stage 结果配方](../../modules/query/integration/src/native_result_stage.cpp)可以在新查询上重新绑定，但捕获时要求原生结果工厂、有效 Job、校验记录和匹配环境。[形状捕获与重绑](../../modules/query/integration/src/native_job_compilation.cpp)还要从既有来源取得 RDD 信息、父依赖和资源配置。它能复用已认证的生产计划，无法为刚生成的片段 EP 提供首次来源证明。保留现有生产链可维持这些语义，同时生成两份生产计划则增加规划成本和身份一致性风险。
 
-**下一步设计单 Stage 的 Job 与结果交接。** 在 integration、scheduler 和 runtime/master 的现有边界逐项列出来源依赖、可由 EP 证明的字段、必须由请求提供的事实及观察者。对照 [query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) 和 [native_job](../../modules/query/runtime/master/tests/native_job_test.cpp) 设计成功、取消、发布后报错和清理的服务级用例。这些现有测试分别覆盖局部合同，仍缺一次完整交接。若需要新增片段来源类型或改变 Job 合同，先讨论影响和最小替代方案。本阶段不删除 RDD、切换生产入口或增设公共协议。
+<a id="single-stage-job"></a>
+#### EXEC-07-06 · 单 Stage 的 Job 与结果交接（设计，尚未接入）
+
+**建议由 Job 引用执行 DAG，调度器直接消费同一份受检快照。** [片段与任务映射](../design/planning/compilation.md#execution-dag)说明了图的两种粒度。Job 只绑定本次要交付的结果及其上下文。即使整张图只有一个节点，也要区分任务完成、结果发布和请求结束。
+
+以下是 `799ea240c` 的现有边界。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)从 `active_plan` 和输出跟踪器建立 [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)，不要求存在 `NativeJobExecution`。后者存在时通过 `before_begin`、`committed` 等回调观察实际轮次。调度器从任务的 `input.producer` 取父 Stage，按目标反查未完成的依赖，向任务调度器提交缺失任务。运行中的消费者保留已绑定输入，上游丢失通知本身不足以证明该消费者需要重跑。
+
+| 事实 | 由谁提供 | 单 Stage 下如何使用 |
+|---|---|---|
+| 图版本、计算和分区 | [EP 与查询快照](../../modules/query/plan/include/lemo/plan/plan.hpp)提供目标 Stage、端口、模板、任务、输入范围及输出 Schema | 直接复用受检任务。一个无父节点的结果 Stage 仍是一张合法 DAG。任务输出为空不等于没有任务 |
+| 请求与交付 | [服务](../../modules/query/runtime/master/src/query/query_service.cpp)持有主体、取消与交付方式，integration 固定来源、租约、公开列和结果动作 | 在服务能看到交付方式时限定候选，再用实际来源及计划检查资格。Job 引用结果位置与回调，不复制任务表 |
+| 来源与指标 | [NativeStageInput](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp)分开保存执行分区与来源。[Stage](../../modules/query/scheduler/src/stage.cpp)可在无运行时 RDD 对象时观察 master 轮次，但仍校验 RDD 信息、资源配置、确定性及指标注册器 | [现有分区实现](../../modules/query/runtime/master/src/query/native_job.cpp)已按快照校验任务。可沿用这部分。调用位置和资源配置应来自真实请求与调度环境，确定性须由规划证明，RDD 身份不能用 Stage ID 代填 |
+| 运行与恢复 | [master 调度](../design/master.md#查询执行与状态交接)掌握轮次、任务尝试和选中输出 | Job 可记录输出位置是否已通知。哪些任务需要重算、当前选中哪个 Attempt 仍由调度与输出管理决定 |
+| 发布与通知 | Coordinator 发布，Job 观察回执，服务负责对外交付和结束读取 | 只接受当前定义、当前结果轮次与有效选择。区分执行结果已发布、监听器失败和服务已向调用方交付 |
+
+**单任务示例。** 对一份固定文件执行 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。假设结果端口属于 Stage S，唯一的任务为 T。下列顺序用于设计首个交接用例，沿用现有 [NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp) 的回执约束。
+
+1. **绑定。** 授权、固定来源和验证计划后，结果动作引用查询快照、S 的结果端口及公开列绑定。两个别名各占一个公开位置。动作实例和监听器只用于本次请求。
+2. **派发。** 调度器确认 S 没有未完成父依赖，从输出跟踪器取得缺失任务 T。首次 `before_begin` 在完整任务域上注册结果 Job。随后按实际轮次派发，计算仍由 Worker 内的 DuckDB 完成。
+3. **完成与补算。** S 提交后，若最终文件在获取时不可用，Coordinator 通过 `output_lost` 把丢失身份交回 DAG，再运行缺失任务。保留同一个结果 Job 和输出位置，旧 Attempt 的成功不能成为新的选择。此时尚未通知结果成功。
+4. **发布。** `prepare_result` 只借用当前选中的物化结果。文件发布成功后，`published` 用有效快照、轮次、选中清单和发布凭证通知输出位置 0。该位置与 T 的数值无关。重复终态通知不能造成二次发布。
+5. **收尾。** 取消在发布前生效时，停止新派发并按原清理流程结束读取。发布已提交时，后续回调失败单独记录。Job 解绑和观察者释放沿用现有关闭顺序，不能把监听器返回当作所有在途任务均已排空。
+
+**与 Spark 4.0.1 的对照。** [createResultStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L646-L664) 从 RDD 的 Shuffle 依赖取得父 Stage，[handleJobSubmitted](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1378-L1401) 把最终 Stage 和监听器绑定到 ActiveJob，再提交 Stage。[取消用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L914-L927)检查失败与清理，[共享父阶段用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2689-L2717)检查获取失败后重新提交与通知时机。这里沿用目标与依赖调度的分工，父依赖直接取自 EP 的任务输入。跨 Job 共享不在本次设计范围内。
+
+**实现取舍。** 建议保留现有生产 Job 作为 RDD 来源的适配实现。片段路径后续只补结果动作所需的来源和通知，复用同一张 DAG、输出跟踪器和发布流程。在 [scheduler 的来源校验](../../modules/query/scheduler/src/stage.cpp) 与 [Coordinator 的指标处理](../../modules/query/runtime/master/src/query/coordinator.cpp) 尚未能接收真实片段来源时，不能把直接派发当作已完成接入。另建 Job 调度图会重复维护父依赖与修订版本，伪造 RDD 信息则会误导指标和历史记录。新增来源类型或调整回调合同均需另行讨论。
+
+**下一步在测试内核对交接。** 先保留两条现有入口，显式请求本地交付。生产侧保留原生 Job，分支侧只记录实际可观察的派发、选中输出和交付文件。没有来源回执的项目标为缺口，不用测试替身生成成功凭证。
+
+| 场景 | 要核对的证据 | 可复用的局部依据 |
+|---|---|---|
+| 正常返回与全部过滤 | 单一结果任务，别名和重复位置正确，零行仍有正确类型。生产侧核对一次发布及输出位置 0 | [单表执行对照](#fixed-read-execution)、[NativeJob 的选择与回执](../../modules/query/runtime/master/tests/native_job_test.cpp) |
+| 派发前拒绝与取消 | 过期字段或授权失败不启动任务，保留原错误。取消生效后不交付结果，已取得的读取租约完成释放 | [query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp)、[metadata_read_scope](../../modules/query/integration/tests/metadata_read_scope_test.cpp) |
+| 结果获取丢失、取消与发布相遇 | 丢失后只补缺失任务，最终回执引用新选择。分别检查发布前取消和发布后监听器异常，确认只发生一次终态交接 | [现有 Job 终态用例](../../modules/query/runtime/master/tests/native_job_test.cpp)及 Coordinator 的结果获取循环。服务级联动仍待补证 |
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
