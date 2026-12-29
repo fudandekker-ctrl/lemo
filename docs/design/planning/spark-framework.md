@@ -2,9 +2,9 @@
 
 ## 1. 状态与目标
 
-本文拥有长期规划框架的职责、接口和适配原则；阶段、依赖及验收只在[迁移计划](../../development/roadmap.md#spark-framework-migration)维护。现有生产链路见[规划总览](../planning.md)，模块实际归属见[模块参考](../../reference/modules.md)。
+本文限定于现行 C++ Spark 规划链。文中的永久节点、移植目标与实现约束适用于该链。`develop-execute` 的[规划目标](../planning.md#duckdb-distributed-planning)另行定义关系表示和分布式物理计划。本文维护 Spark 框架的职责、接口和适配原则；阶段、依赖及验收只在[迁移计划](../../development/roadmap.md#spark-framework-migration)维护。现有生产链路见[规划总览](../planning.md)，模块实际归属见[模块参考](../../reference/modules.md)。
 
-长期方向已明确；下文描述目标合同，具体实现及验证边界见[规划内核参考](../../reference/planning-kernel.md#自有-lp-的首条执行链)。SELECT 和写入输入查询统一采用永久 Catalyst LP，经 C++ Spark 规划后交 Worker DuckDB 执行。早期小型 LP 原型已退役，不能据此宣称目标链路已完成或 Spark 机制已全部迁移。
+下文描述 Spark 迁移目标合同，具体实现及验证边界见[规划内核参考](../../reference/planning-kernel.md#自有-lp-的首条执行链)。SELECT 和写入输入查询统一采用永久 Catalyst LP，经 C++ Spark 规划后交 Worker DuckDB 执行。早期小型 LP 原型已退役，不能据此宣称目标链路已完成或 Spark 机制已全部迁移。
 
 ### 实施方式与当前结构纠偏
 

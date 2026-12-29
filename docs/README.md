@@ -28,6 +28,8 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 
 设计说明系统最终应有的架构、有效契约与目标，作为后续功能的设计依据；判断是否已经实现，再查能力矩阵及对应实现参考，不从设计图推断交付完成。
 
+`develop-execute` 的目标设计从[统一 DuckDB 逻辑计划](design/planning.md#duckdb-distributed-planning)读起，再看[分布式片段图](design/physical-plan.md#fragment-dag)、[任务展开](design/planning/compilation.md#fragment-task-mapping)和[待验证边界](development/roadmap.md#fragment-design-validation)。当前生产入口仍走 C++ Spark 规划链。
+
 计算主链路的专题入口：
 
 | 问题 | 功能行为与架构机制 |

@@ -19,12 +19,14 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 Lemo 面向批处理 OLAP SQL。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。两种前端都将查询绑定为 NativeQuery，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
 
-长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 与写入语句的输入查询统一使用 C++ Spark 规划。写入沿既有 Worker Writer 和 Catalog/TM 提交，不表示 Spark writer 家族已完整迁移。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
+**`develop-execute` 的设计目标**是由 DuckDB 表达关系计算，Lemo 组织多个 DuckDB 实例协作。master 在[统一的 DuckDB 逻辑计划上决定切分](planning.md#duckdb-distributed-planning)，产出[由单机计算片段与 Exchange 组成的分布式物理计划](physical-plan.md#fragment-dag)。query 按[分区依赖展开任务](planning/compilation.md#fragment-task-mapping)，调度器负责派发与恢复。片段内部可以包含多条 DuckDB Pipeline，Lemo 只在片段边界组织数据和执行。
+
+**当前生产实现**仍按 [C++ Spark 规划框架](planning/spark-framework.md)处理 SELECT 与写入输入查询。新设计尚未接入，不改变现有入口、协议或支持范围。写入仍沿 Worker Writer 和 Catalog/TM 提交。两个规划模型的适用范围见[查询规划总览](planning.md)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
 
-以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
+固定 Spark 源码提供分布要求、分区依赖、Stage/Task、Shuffle 和恢复机制的依据。现行 Dataset/RDD 结构承载的字段身份、分区覆盖与重算约束在片段模型中仍然有效。是否保留独立 RDD 表示取决于这些约束能否完整交接。不承诺 Spark API、流处理或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
 
 <a id="single-engine-execution-boundary"></a>
 ### 单机 engine 执行边界与性能原则
@@ -75,7 +77,7 @@ cluster 各角色使用独立的 `conf/`，按需创建 `logs/` 和 `tmp/`，仅
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
 | frontend / Spark SQL CLI | 本地会话、语句解析、来源与写目标授权检查、结果消费 | 使用部署配置的角色直接连接 master，不提供独立多用户认证 |
 | adapter | 将各前端的类型、字段、作用域和消费语义转换为自有描述，保留方言差异 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
-| master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
+| master 规划 | 组织关系优化、决定分布策略、将分区依赖展开为 Stage/Task、负责 AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布；标准受管内表候选文件直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
 | Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
