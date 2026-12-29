@@ -372,7 +372,8 @@ protected:
         return file;
     }
 
-    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, CompiledQuery query) {
+    static DeliveredQueryResult execute(NetworkCoordinator &coordinator, CompiledQuery query,
+            QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         // Keep the production Job, Result action and query-bound definition together.
         const auto validation = query.validation;
         auto definition = std::move(query).bind_execution(coordinator.query_id());
@@ -381,19 +382,20 @@ protected:
         if (!factory || !definition.native_job) throw std::logic_error("missing production read action or Job");
         auto action = factory->create();
         if (!action) throw std::logic_error("missing production Result action");
-        auto delivered = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+        auto delivered = action->execute(coordinator, std::move(definition), delivery);
         EXPECT_TRUE(execution_plan_matches_validation(initial->plan(), validation));
         return delivered;
     }
 
     static DeliveredQueryResult execute(NetworkCoordinator &coordinator, const ExecutionPlan &plan,
-            std::shared_ptr<const AdaptivePhysicalPlan> observation = {}) {
+            std::shared_ptr<const AdaptivePhysicalPlan> observation = {},
+            QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         const auto &id = coordinator.query_id();
         const auto encoded = encode_plan(plan, id);
         const auto restored = decode_plan(encoded, id);
         auto delivered = observation
-            ? coordinator.execute_result(make_plan_snapshot(restored, id), std::move(observation), QueryResultDelivery::LocalFile)
-            : coordinator.execute_result(restored, QueryResultDelivery::LocalFile);
+            ? coordinator.execute_result(make_plan_snapshot(restored, id), std::move(observation), delivery)
+            : coordinator.execute_result(restored, delivery);
         EXPECT_EQ(encode_plan(restored, id), encoded);
         return delivered;
     }
@@ -670,7 +672,7 @@ protected:
 
     // Observe the actual LoggingListener without replacing the compilation
     // captured by the production Result action. The bare EP has no listener.
-    static void expect_local_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
+    static void expect_execution_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
             uint64_t result_round, size_t completions,
             const std::string &definition, const std::optional<std::string> &publication) {
         ASSERT_FALSE(outputs.empty());
@@ -760,7 +762,7 @@ protected:
         EXPECT_EQ(selected.identity.task_id, task.id);
         EXPECT_GT(selected.stage_round, 0u);
         EXPECT_FALSE(coordinator.request_cancel()); // Publication already won the terminal decision.
-        expect_local_history(history, {selected.identity}, selected.stage_round, 1, definition, delivered.sha256);
+        expect_execution_history(history, {selected.identity}, selected.stage_round, 1, definition, delivered.sha256);
         expect_local_file(delivered, expected_rows);
     }
 
@@ -840,7 +842,8 @@ protected:
     };
 
     template<class Plan>
-    void expect_result_recovery(Plan plan, const std::multiset<std::string> &files) {
+    void expect_result_recovery(Plan plan, const std::multiset<std::string> &files, QueryResultDelivery delivery) {
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
         ASSERT_EQ(plan.stages.size(), 1u);
         const auto &stage = plan.stages.front();
         ASSERT_EQ(stage.id, plan.result_stage);
@@ -879,8 +882,8 @@ protected:
             return std::make_unique<LoseResultFile>(tasks, lost, port, trace);
         };
         const auto delivered = [&] {
-            if constexpr (std::is_same_v<Plan, CompiledQuery>) return execute(coordinator, plan);
-            else return execute(coordinator, plan, observation);
+            if constexpr (std::is_same_v<Plan, CompiledQuery>) return execute(coordinator, plan, delivery);
+            else return execute(coordinator, plan, observation, delivery);
         }();
 
         ASSERT_EQ(trace->completed.size(), 2u);
@@ -903,18 +906,37 @@ protected:
             EXPECT_EQ(found->state, state);
             EXPECT_EQ(found->stage_round, round);
             if (id == lost) {
-                EXPECT_NE(found->detail.find("final Worker output unavailable"), std::string::npos) << found->detail;
+                const auto reason = remote ? "final result retention unavailable" : "final Worker output unavailable";
+                EXPECT_NE(found->detail.find(reason), std::string::npos) << found->detail;
             }
         };
         expect_attempt(intact, "selected", 1);
         expect_attempt(lost, "invalidated", 1);
         expect_attempt(replacement, "selected", 2);
         // Even the untouched partition is notified against the final Stage round.
-        expect_local_history(history, final_outputs, 2, 2, definition, delivered.sha256);
-        expect_local_file(delivered, "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3),(4,7,7)) t(k,a,b)");
+        expect_execution_history(history, final_outputs, 2, 2, definition, delivered.sha256);
+        const std::string wanted = "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3),(4,7,7)) t(k,a,b)";
+        if (!remote) {
+            expect_local_file(delivered, wanted);
+            return;
+        }
+
+        EXPECT_TRUE(delivered.artifact.empty());
+        EXPECT_FALSE(delivered.sealed_empty);
+        EXPECT_FALSE(coordinator.request_cancel());
+        expect_released_lease(worker, lost);
+        expect_remote_files(worker, last, final_outputs, delivered.bytes, delivered.sha256, &delivered.remote_files);
+        NetworkClient client(worker.endpoint(), 3000);
+        EXPECT_TRUE(client.release_results(worker.incarnation(), query));
+        for (const auto &id : final_outputs) expect_released_lease(worker, id);
+        if (HasFatalFailure()) return;
+        const auto actual = "SELECT * FROM read_parquet([" + sql_string((root / "retained-0.parquet").string()) +
+            "," + sql_string((root / "retained-1.parquet").string()) + "])";
+        EXPECT_EQ(oracle->query(wanted + " EXCEPT ALL " + actual).rows, 0u) << "missing rows";
+        EXPECT_EQ(oracle->query(actual + " EXCEPT ALL " + wanted).rows, 0u) << "extra rows";
     }
 
-    void recover_projection(bool native_job) {
+    void recover_projection(bool native_job, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         const TableDefinition table({input("first", "(NULL,2),(1,3)"), input("second", "(1,3),(4,7),(5,0)")}, fields);
         const auto query = projection(table);
         const TableCatalog fixed{{"t", table}};
@@ -923,9 +945,9 @@ protected:
         if (native_job) {
             NativePlanningOptions options;
             options.source_small_file_packing = false;
-            expect_result_recovery(production(query, fixed, JoinStrategy::Auto, {}, options).query, files);
+            expect_result_recovery(production(query, fixed, JoinStrategy::Auto, {}, options).query, files, delivery);
         } else {
-            expect_result_recovery(compile_fragment_read(query, fixed, *runtime, 4), files);
+            expect_result_recovery(compile_fragment_read(query, fixed, *runtime, 4), files, delivery);
         }
     }
 
@@ -1232,13 +1254,13 @@ protected:
             EXPECT_EQ(artifact.bytes(), 0u);
             EXPECT_FALSE(artifact.sealed_empty());
             EXPECT_TRUE(published_file(directory, id).empty());
-            expect_local_history(history, {trace->selected}, 1, 1, trace->definition, std::nullopt);
+            expect_execution_history(history, {trace->selected}, 1, 1, trace->definition, std::nullopt);
         } else {
             if (committed) {
                 EXPECT_EQ(artifact.bytes(), committed->bytes);
                 EXPECT_EQ(artifact.sha256(), committed->sha256);
             }
-            expect_local_history(history, {trace->selected}, 1, 1, trace->definition, artifact.sha256());
+            expect_execution_history(history, {trace->selected}, 1, 1, trace->definition, artifact.sha256());
             if (remote) {
                 EXPECT_TRUE(published_file(directory, id).empty());
                 ASSERT_TRUE(trace->selection);
@@ -1594,6 +1616,14 @@ TEST_F(NativeReadExecutionComparison, ProductionJobPublishesOnlyRepairedSelectio
 
 TEST_F(NativeReadExecutionComparison, FragmentDagRecomputesOnlyMissingResultWithoutJob) {
     recover_projection(false);
+}
+
+TEST_F(NativeReadExecutionComparison, ProductionRemoteResultRetriesOnlyLostSelectionAndReleasesFinalLeases) {
+    recover_projection(true, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentRemoteResultRetriesOnlyLostSelectionAndReleasesFinalLeases) {
+    recover_projection(false, QueryResultDelivery::RemotePartitions);
 }
 
 TEST_F(NativeReadExecutionComparison, MismatchedSnapshotAbortsAcquisitionBeforeDispatch) {
