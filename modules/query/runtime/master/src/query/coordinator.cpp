@@ -19,6 +19,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
+#include "remote_result_handoff.hpp"
 #include "task_result_port.hpp"
 #include "broadcast_description.hpp"
 #include "lemo/worker/client.hpp"
@@ -138,6 +139,7 @@ struct NetworkCoordinator::Impl {
     bool remote_result = false, remote_result_published = false, sealed_empty_result = false;
     FileFingerprint remote_result_receipt{}, local_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
+    std::weak_ptr<master_detail::RemoteResultHandoff> remote_handoff;
     std::vector<ResultManifest> table_outputs;
 
     std::shared_ptr<DuckDBExecutor> final_executor;
@@ -1590,9 +1592,15 @@ struct NetworkCoordinator::Impl {
         const auto schema = stage_output_schema(stage, result_port);
         validate_table_storage_schema(schema);
         auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
+        auto handoff = remote_handoff.lock();
+        if (handoff && remote_result) handoff->prepare(query, receipt, {});
         std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
-        if (remote_result) { remote_result_receipt = std::move(receipt); remote_result_published = true; }
+        if (remote_result) {
+            remote_result_receipt = std::move(receipt);
+            remote_result_published = true;
+            if (handoff) handoff->publish();
+        }
         else local_result_receipt = std::move(receipt);
         sealed_empty_result = true; terminal = true;
         return {};
@@ -1608,11 +1616,14 @@ struct NetworkCoordinator::Impl {
         }
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
         auto receipt=fingerprint_bytes(text);
+        auto handoff = remote_handoff.lock();
+        if (handoff) handoff->prepare(query, receipt, remote_result_files);
         {
             std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
             check_cancelled();
             remote_result_receipt=std::move(receipt);
             remote_result_published=true;terminal=true;
+            if (handoff) handoff->publish();
         }
         // Explicit diagnostics cannot decide publication or prevent handoff.
         const auto *result_sink=lemo::get_environment("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY");
@@ -1677,6 +1688,12 @@ void NetworkCoordinator::attach_graph_install_abort_check(std::function<bool(con
 void NetworkCoordinator::attach_observed_materialization(ObservedMaterialization callback) {
     if (impl_->used) throw std::logic_error("materialization observation must be attached before execution");
     impl_->observed_materialization = std::move(callback);
+}
+void master_detail::RemoteResultHandoff::attach(NetworkCoordinator &execution) {
+    auto &impl = *execution.impl_;
+    check(!published() && !impl.used && !impl.preparation_job && impl.remote_handoff.expired(),
+        "invalid remote result handoff attachment");
+    impl.remote_handoff = shared_from_this();
 }
 void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
     if(!lifecycle)return;

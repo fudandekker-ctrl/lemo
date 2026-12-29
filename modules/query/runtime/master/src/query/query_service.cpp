@@ -1,6 +1,7 @@
 #include "query_registry.hpp"
 #include "lemo/common/temporary_cleanup.hpp"
 #include "result_retention.hpp"
+#include "remote_result_handoff.hpp"
 #include "lemo/protocol/result_journal.hpp"
 #include "lemo/common/query_partitions.h"
 #include "lemo/query/native_job.hpp"
@@ -685,6 +686,31 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if (snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty())
                 retire_log_files({snapshot.diagnostics->events}, snapshot.diagnostics->owned_directory);
         } catch (...) { note_log_capture_failure(); }
+    }
+    std::shared_ptr<master_detail::RemoteResultHandoff> remote_read_handoff(const std::string &request) const {
+        // Use one lifecycle RPC budget for the whole failed publication. A
+        // stalled owner must not multiply shutdown latency by partition count.
+        using Clock = std::chrono::steady_clock;
+        return std::make_shared<master_detail::RemoteResultHandoff>(
+            [timeout = std::max(3000, options.rpc_timeout_ms), deadline = Clock::time_point{}]
+            (const RemoteResultFile &file) mutable {
+                const auto now = Clock::now();
+                if (deadline == Clock::time_point{}) deadline = now + std::chrono::milliseconds(timeout);
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                if (left <= 0) throw NetworkError("result cleanup deadline elapsed");
+                return NetworkClient(file.owner, static_cast<int>(left)).release_result(file.incarnation, file.key);
+            },
+            [request](const RemoteResultFile &file, const char *reason) {
+                capture_log([&] {
+                    LogContext context;
+                    context.request_id = request;
+                    context.query_id = file.identity.query_id;
+                    context.worker = file.owner.str();
+                    context.incarnation = file.incarnation;
+                    log_stderr("master", "query_service", "WARN", "remote_result_release_unconfirmed",
+                        reason, {{"result_key", file.key}}, context);
+                });
+            });
     }
     void release(std::shared_ptr<Query> retained, std::unique_lock<std::mutex> &guard) {
         auto &q=*retained;
@@ -2163,8 +2189,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
 
             const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
+            // Owned by the service execution thread, outside all registry
+            // lock scopes. Unwinding releases only published, unadopted keys.
+            const auto handoff = q->partitioned_result && !q->internal_read ? remote_read_handoff(q->id) : nullptr;
             const auto attempted_definition = definition.plan;
             const auto execute_read = [&](QueryExecutionDefinition definition) {
+                if (handoff) handoff->attach(*execution);
                 // Destruction order measures the existing action and factory release.
                 std::optional<StartupTrace> release;
                 auto result_factory = std::move(definition.result_action_factory);
@@ -2178,7 +2208,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto delivered = [&] {
                 try { return execute_read(std::move(definition)); }
                 catch (const CachePartitionUnavailable &missing) {
-                    if (!cache_fallback) throw;
+                    if (!cache_fallback || (handoff && handoff->published())) throw;
                     const auto &stages = attempted_definition->plan().stages;
                     const bool bound = std::any_of(stages.begin(),stages.end(),[&](const auto &stage) {
                         return std::any_of(stage.tasks.begin(),stage.tasks.end(),[&](const auto &task) {
@@ -2257,6 +2287,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 return execute_read(std::move(replacement));
             }();
 
+            if (handoff) handoff->verify(execution->query_id(), delivered);
             if (lifecycle_guard.lifecycle) {
                 StartupTrace finish("master", "result.finish_read");
                 lifecycle_guard.lifecycle->finish(true);
@@ -2288,7 +2319,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     if(q->cancel_accepted || stopping)throw Cancelled();
-                    q->phase=QueryPhase::Publication;q->remote_files=remote_files;q->result_schema=result_schema;
+                    handoff->adopt(q->execution_id, q->remote_files);
+                    q->phase=QueryPhase::Publication;q->result_schema=result_schema;
                     q->key="result-"+token();q->bytes=delivered.bytes;q->sha256=delivered.sha256;
                     q->archive_expiry=now_ms()+result_retention_ms;q->finished_ms=now_ms();snapshot=*q;
                 }
@@ -2307,7 +2339,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             std::unique_lock<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.
-            q->remote_files=std::move(remote_files);
+            if (handoff) handoff->adopt(q->execution_id, q->remote_files);
+            else q->remote_files=std::move(remote_files);
             q->result_path=std::move(result);
             q->result_renewals=std::move(renewals);
             q->renewal_due=std::move(renewal_due);

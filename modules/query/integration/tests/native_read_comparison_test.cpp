@@ -1487,9 +1487,30 @@ protected:
         ~DeferredDrain() { manager.stop(); }
     };
 
-    void compare_action_completion(bool fail, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
+    // Fail after the real ResultAction returned and the service verified the
+    // descriptor, but before it registered the result or attempted archival.
+    class FailBeforeRegistration final : public ExecutionLifecycle {
+    public:
+        explicit FailBeforeRegistration(std::shared_ptr<ExecutionLifecycle> original)
+            : original_(std::move(original)) {}
+        void bind(const std::string &query) override { original_->bind(query); }
+        void before_dispatch(const SchedulingWorker &worker) override { original_->before_dispatch(worker); }
+        void execution_started() override { original_->execution_started(); }
+        void local_drained() override { original_->local_drained(); }
+        void finish(bool success) override {
+            if (success) throw std::runtime_error("injected failure before result registration");
+            original_->finish(false);
+        }
+    private:
+        std::shared_ptr<ExecutionLifecycle> original_;
+    };
+    enum class ActionOutcome { Success, CallbackFailure, RegistrationFailure };
+
+    void compare_action_completion(ActionOutcome outcome, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
         using namespace std::chrono_literals;
         const bool remote = delivery == QueryResultDelivery::RemotePartitions;
+        const bool fail = outcome != ActionOutcome::Success;
+        const bool callback_failure = outcome == ActionOutcome::CallbackFailure;
         TableDefinition table({input("pinned", "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
         const auto query = projection(table);
@@ -1505,8 +1526,9 @@ protected:
         auto listener = std::make_shared<SingleResultListener>();
         auto next_listener = std::make_shared<SingleResultListener>();
         next_listener->pause = false;
-        const std::string detail = "injected final partition callback failure";
-        if (fail) listener->injected = std::make_exception_ptr(std::runtime_error(detail));
+        const std::string detail = callback_failure ? "injected final partition callback failure" :
+            "injected failure before result registration";
+        if (callback_failure) listener->injected = std::make_exception_ptr(std::runtime_error(detail));
         auto reached = listener->trace->reached.get_future();
         auto retired = listener->trace->retired.get_future();
         auto next_retired = next_listener->trace->retired.get_future();
@@ -1534,6 +1556,8 @@ protected:
                     compiled.read_published || compiled.lifecycle || result_schema(compiled) != expected)
                     throw std::logic_error("unexpected observed read");
                 compiled.lifecycle = scope;
+                if (!followup && outcome == ActionOutcome::RegistrationFailure)
+                    compiled.lifecycle = std::make_shared<FailBeforeRegistration>(scope);
                 compiled.read_published = [owner = std::make_shared<ServiceNotification>(target->trace)] {
                     ++owner->trace->notifications;
                 };
@@ -1589,9 +1613,9 @@ protected:
         EXPECT_FALSE(listener->trace->timed_out);
         EXPECT_EQ(listener->trace->notifications, fail ? 0u : 1u);
         std::vector<std::string> events{"output-0"};
-        if (fail) events.insert(events.end(), {"action-error", "listener-error"});
+        if (callback_failure) events.insert(events.end(), {"action-error", "listener-error"});
         EXPECT_EQ(listener->events, events);
-        ASSERT_EQ(listener->errors.size(), fail ? 2u : 0u);
+        ASSERT_EQ(listener->errors.size(), callback_failure ? 2u : 0u);
         for (const auto &error : listener->errors) EXPECT_EQ(error, listener->injected);
         ASSERT_EQ(listener->receipts.size(), 1u);
         const auto &receipt = listener->receipts.front();
@@ -1602,7 +1626,8 @@ protected:
         EXPECT_EQ(selected.attempt_id, 0u);
         EXPECT_EQ(receipt.stage_round, 1u);
         const auto history = directory / "logs" / "query-history.log";
-        expect_execution_history(history, {selected}, 1, 1, receipt.definition->sha256(), receipt.publication.sha256, fail);
+        expect_execution_history(history, {selected}, 1, 1, receipt.definition->sha256(), receipt.publication.sha256,
+            callback_failure);
         const auto artifact = client.query_artifact(id);
         EXPECT_EQ(artifact.state(), status.state);
         EXPECT_FALSE(artifact.sealed_empty());
@@ -1622,34 +1647,25 @@ protected:
         EXPECT_FALSE(fs::is_empty(journal));
         if (remote) {
             EXPECT_TRUE(published_file(directory, id).empty());
-            NetworkClient(worker.endpoint(), 3000).renew_result(worker.incarnation(), held_key(selected), 60000);
+            // The paused callback already proved this exact lease existed.
+            // Failure cleanup must precede client release and input drain.
+            if (fail) {
+                ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
+            } else {
+                NetworkClient(worker.endpoint(), 3000).renew_result(worker.incarnation(), held_key(selected), 60000);
+            }
         } else {
             EXPECT_TRUE(fs::is_regular_file(file));
         }
         client.release_query(id);
         if (!remote) EXPECT_FALSE(fs::exists(file.parent_path()));
-        if (remote && !fail) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
+        if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
         expect_service_history(history, id, selected.query_id, status.state);
         peer.expect_held();
         EXPECT_FALSE(manager->query_drained(selected.query_id));
         drain.drained.get()();
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(selected.query_id, &worker, !fail));
         EXPECT_TRUE(fs::is_empty(journal));
-
-        if (remote && fail) {
-            // Characterize the current handoff gap. QueryService never received
-            // the descriptor. Neither releasing the request nor ending the input
-            // transaction retired this exact output. The fixture owns cleanup.
-            NetworkClient leases(worker.endpoint(), 3000);
-            const auto key = held_key(selected);
-            EXPECT_NO_THROW(leases.renew_result(worker.incarnation(), key, 60000));
-            const auto deadline = std::chrono::steady_clock::now() + 5s;
-            while (!leases.release_result(worker.incarnation(), key)) {
-                ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "result still draining: " << key;
-                std::this_thread::sleep_for(10ms);
-            }
-            ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, selected));
-        }
 
         const auto next = client.submit_plan(4, "followup", query, remote);
         ASSERT_NE(next, id);
@@ -2124,7 +2140,7 @@ TEST_F(NativeReadExecutionComparison, FragmentAdmissionRejectsChangedOriginPortA
 }
 
 TEST_F(NativeReadExecutionComparison, NativeActionSuccessCommitsReadOnlyAfterWorkerDrain) {
-    compare_action_completion(false);
+    compare_action_completion(ActionOutcome::Success);
 }
 
 TEST_F(NativeReadExecutionComparison, FragmentJobPublishedFileRejectsCancellationAndCommitsAfterWorkerDrain) {
@@ -2140,15 +2156,19 @@ TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorA
 }
 
 TEST_F(NativeReadExecutionComparison, LastNativeCallbackFailureWithholdsCursorAndAbortsReadAfterWorkerDrain) {
-    compare_action_completion(true);
+    compare_action_completion(ActionOutcome::CallbackFailure);
 }
 
 TEST_F(NativeReadExecutionComparison, RemoteNativeActionTransfersLeaseToServiceBeforeReadCommit) {
-    compare_action_completion(false, QueryResultDelivery::RemotePartitions);
+    compare_action_completion(ActionOutcome::Success, QueryResultDelivery::RemotePartitions);
 }
 
-TEST_F(NativeReadExecutionComparison, RemoteNativeCallbackFailureLeavesLeaseOutsideServiceRelease) {
-    compare_action_completion(true, QueryResultDelivery::RemotePartitions);
+TEST_F(NativeReadExecutionComparison, RemoteNativeCallbackFailureReleasesLeaseBeforeClientRelease) {
+    compare_action_completion(ActionOutcome::CallbackFailure, QueryResultDelivery::RemotePartitions);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteRegistrationFailureReleasesDeliveredLeaseBeforeClientRelease) {
+    compare_action_completion(ActionOutcome::RegistrationFailure, QueryResultDelivery::RemotePartitions);
 }
 
 TEST_F(NativeReadExecutionComparison, NativeJobListenerFailureKeepsNextReceiptAndPublishedFile) {
