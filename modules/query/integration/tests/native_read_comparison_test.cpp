@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iomanip>
 #include <map>
@@ -1623,14 +1624,36 @@ protected:
         client.release_query(next);
     }
 
-    enum class BeforeDispatch { StaleSnapshot, CancelProduction, CancelFragment };
+    // Isolated service resolver. The scope is owned here until the complete
+    // compilation can be handed to QueryService's lifecycle guard.
+    CompiledQuery scoped_fragment_job(MetadataReadManager &manager, const FixedQuerySources &sources,
+            const NativeQuery &plan, uint32_t partitions, const std::string &principal, const PlanningCheck &check,
+            const std::function<void(CompiledQuery &)> &observe = {}) const {
+        auto scope = manager.create();
+        try {
+            const auto fixed = sources(plan, principal, SourceAccess::Read, check, scope);
+            auto compiled = application->compile_fragment_job(plan, fixed, partitions, check);
+            if (!compiled.native_job || !compiled.native_job->fragment || !compiled.result_action_factory ||
+                compiled.lifecycle || compiled.adaptive || compiled.read_published || result_schema(compiled) != expected)
+                throw std::logic_error("unexpected scoped fragment Job");
+            if (observe) observe(compiled);
+            compiled.lifecycle = scope;
+            return compiled;
+        } catch (...) {
+            scope->finish(false);
+            throw;
+        }
+    }
+
+    enum class BeforeDispatch { StaleSnapshot, StaleFragmentJob, CancelProduction, CancelFragment, CancelFragmentJob };
 
     void expect_before_dispatch(BeforeDispatch scenario) {
         using namespace std::chrono_literals;
         TableDefinition table({input("pinned", "(1,3)")}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
         const auto query = projection(table);
-        const bool cancel = scenario != BeforeDispatch::StaleSnapshot;
+        const bool attached = scenario == BeforeDispatch::CancelFragmentJob || scenario == BeforeDispatch::StaleFragmentJob;
+        const bool cancel = scenario != BeforeDispatch::StaleSnapshot && scenario != BeforeDispatch::StaleFragmentJob;
         if (!cancel) ++table.snapshot->snapshot_id; // Same table and revision, wrong snapshot in the reply.
         const auto journal = root / "journal";
         FixedReadPeer peer(journal, table);
@@ -1651,6 +1674,7 @@ protected:
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
                 const PlanningCheck &check) -> CompiledQuery {
             auto result = [&]() -> CompiledQuery {
+                if (attached) return scoped_fragment_job(*manager, sources, plan, partitions, principal, check);
                 if (scenario != BeforeDispatch::CancelFragment)
                     return compiler(plan, partitions, principal, check, {}, {}, false);
                 // Test-only handoff. Keep the acquired scope outside the EP, as
@@ -1672,7 +1696,7 @@ protected:
             validate_plan(result);
             if (!result.lifecycle || result.stages.size() != 1 || result.stages.front().tasks.size() != 1 ||
                 !result.stages.front().exchanges.empty() ||
-                bool(result.native_job) != (scenario == BeforeDispatch::CancelProduction))
+                bool(result.native_job) != (scenario != BeforeDispatch::CancelFragment))
                 throw std::logic_error("unexpected pre-dispatch read");
             std::promise<void> cancelled;
             auto notification = cancelled.get_future();
@@ -2077,6 +2101,14 @@ TEST_F(NativeReadExecutionComparison, CancelBeforeDispatchReleasesCompiledProduc
 
 TEST_F(NativeReadExecutionComparison, CancelBeforeDispatchReleasesCompiledFragmentRead) {
     expect_before_dispatch(BeforeDispatch::CancelFragment);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobStaleReadAbortsBeforeDispatch) {
+    expect_before_dispatch(BeforeDispatch::StaleFragmentJob);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelBeforeDispatchReleasesCompiledFragmentJob) {
+    expect_before_dispatch(BeforeDispatch::CancelFragmentJob);
 }
 
 TEST_F(NativeReadExecutionComparison, SingleTaskLocalDeliveryPreservesAliasesAndDuplicates) {
