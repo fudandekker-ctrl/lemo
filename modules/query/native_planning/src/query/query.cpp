@@ -228,9 +228,9 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
-// A bare public integer SUM uses a checked result conversion at the owning
-// SELECT boundary. Preserve the native aggregate in HAVING and in enclosing
-// expressions, where converting it sooner could change arithmetic or errors.
+// Compatibility for descriptors without the PG output-declaration pass.
+// PG observes the native aggregate even at the root. Its adapter checks
+// the signed overload and records only the public output declaration.
 bool is_public_integer_sum_projection(const Expression &value, const NativeQueryBlock &block) {
     const auto expression = native_transparent_analysis_expression(value);
     if (!expression || expression->kind != ExpressionKind::Scalar) return false;
@@ -676,9 +676,10 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 if(ties_applied)ties_alias=phase_alias;
             } else if(block.having)select->having=scope.parse(block.having);
             for(size_t i=0;i<block.projections.size();++i) {
-                auto value = !staged &&
-                    block.order.empty() && !block.distinct && block.distinct_on.empty() &&
-                    (id==query.native_root)
+                const bool legacy_sum_projection = query.dialect != NativeQueryDialect::Postgres174V1 &&
+                    !staged && block.order.empty() && !block.distinct && block.distinct_on.empty() &&
+                    id == query.native_root;
+                auto value = legacy_sum_projection
                     ? bind_public_sum_projection(block.projections[i].expression, block, scope)
                     : scope.parse(block.projections[i].expression);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));

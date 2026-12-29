@@ -8611,9 +8611,14 @@ void pg_computation_result_types(d::Connection &owner) {
     configure_native_query_dialect(connection, query);
     auto &block = query.native_blocks.emplace_back();
     const LogicalType target{LogicalTypeId::Decimal, 38, 0};
+    // PG exports an explicit CAST even if the two PG declarations agree.
+    // The inner computation can still have a different native type.
+    const auto explicit_cast = [](const BoundExpression &call, LogicalType type) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Cast, type, true, 0, 0, {}, {}, 0, {std::make_shared<const BoundExpression>(call)}});
+    };
     const auto build = [&](const BoundExpression &call) {
-        auto value = std::make_shared<const BoundExpression>(call);
-        test::query_outputs(query, {{"v", cast_expression(value, target)}});
+        test::query_outputs(query, {{"v", explicit_cast(call, target)}});
         return build_catalyst_query(connection, decode_native_query(encode_native_query(query)));
     };
     BoundExpression negated{ExpressionKind::Subtract, pg_numeric_family, true};
@@ -8645,8 +8650,8 @@ void pg_computation_result_types(d::Connection &owner) {
     BoundExpression extract{ExpressionKind::Scalar, pg_numeric_family, true};
     extract.name = "date_extract";
     extract.children = {string_value("year"), cast_expression(string_value("2024-02-03"), {LogicalTypeId::Date})};
-    // Generator arguments bypass PG's observation pass. The DATE field
-    // retains its public NUMERIC bridge below the explicit integer CAST.
+    // Generator arguments bypass PG's observation pass. A DATE field
+    // keeps its bound type directly below the explicit integer CAST.
     auto series = test::row_project_set_query_fixture(NativeQueryProjectSetPhase::AfterWindow, {LogicalTypeId::Integer});
     series.dialect = query.dialect;
     auto &series_block = series.native_blocks[0];
@@ -8657,7 +8662,45 @@ void pg_computation_result_types(d::Connection &owner) {
     series_block.project_set->generator.end = cast_expression(
         std::make_shared<const BoundExpression>(day), {LogicalTypeId::Integer});
     const auto generated = build_readable_query(connection, decode_native_query(encode_native_query(series)));
-    check(generated->resolved(), "DATE EXTRACT without observation is valid inside a series control");
+    execution::PlanningBorrow<const c::Generate> generate;
+    generated->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if (auto current = planning_cast<const c::Generate>(node)) generate = current;
+    });
+    check(generated->resolved() && generate, "DATE EXTRACT without observation binds inside a series control");
+    const auto end = generate->generator()->children()[1];
+    const auto widened = planning_cast<const c::Cast>(end);
+    check(widened && widened->data_type() == d::LogicalType::BIGINT, "series provider accepts BIGINT");
+    const auto control = planning_cast<const c::Cast>(widened->child());
+    check(control && control->data_type() == d::LogicalType::INTEGER &&
+        planning_cast<const c::Extract>(control->child()) && control->child()->data_type() == d::LogicalType::BIGINT,
+        "series DATE field binds BIGINT directly below the INTEGER control without a DECIMAL cast");
+    BoundExpression magnitude{ExpressionKind::Scalar, pg_numeric_family, true};
+    magnitude.name = "abs";
+    magnitude.children = {std::make_shared<const BoundExpression>(day)};
+    BoundExpression increment{ExpressionKind::Add, pg_numeric_family, true};
+    increment.children = {std::make_shared<const BoundExpression>(magnitude), integer_control(1)};
+    series_block.project_set->generator.end = explicit_cast(increment, {LogicalTypeId::Integer});
+    const auto nested = build_readable_query(connection, decode_native_query(encode_native_query(series)));
+    check(nested->exists([](const c::LogicalPlan::Ptr &node) {
+        const auto generator = planning_cast<const c::Generate>(node);
+        if (!generator) return false;
+        const auto argument = generator->generator()->children()[1];
+        return argument->exists([](const c::Expression::Ptr &part) {
+            return planning_cast<const c::Add>(part) && part->data_type() == d::LogicalType::BIGINT;
+        }) && !argument->exists([](const c::Expression::Ptr &part) {
+            return part->data_type().id() == d::LogicalTypeId::DECIMAL;
+        });
+    }), "unobserved DATE, ABS and addition keep their native integer results");
+    // Reuse the same descriptor as a sibling projection in this block.
+    // The generator's exception for an unobserved result must have ended.
+    series_block.projections.push_back({"ordinary", series_block.project_set->generator.end});
+    series_block.output_schema.push_back({2, "ordinary", {LogicalTypeId::Integer}, true});
+    rejects([&] {
+        (void)build_readable_query(connection, decode_native_query(encode_native_query(series)));
+    }, "native prepared result type");
+    rejects([&] { (void)build(extract); }, "native prepared result type");
+    extract.type = target;
+    rejects([&] { (void)build(extract); }, "scalar type disagrees with PG descriptor");
     extract.type = {LogicalTypeId::BigInt};
     plan = planning_cast<const c::Project>(build(extract));
     const auto year = planning_cast<const c::Cast>(planning_cast<const c::Alias>(plan->project_list()[0])->child());
@@ -8670,9 +8713,58 @@ void pg_computation_result_types(d::Connection &owner) {
     const auto epoch = planning_cast<const c::Cast>(planning_cast<const c::Alias>(plan->project_list()[0])->child());
     check(epoch && epoch->child()->data_type() == d::LogicalType::DOUBLE, "TIME epoch keeps its fractional result type");
 
+    // Each operation has its own native binder. A pending descriptor
+    // preserves the actual width, and a concrete conflicting one fails.
+    for (const std::string name : {"floor", "ceil", "ceiling", "trunc"}) {
+        SCOPED_TRACE(name);
+        BoundExpression call{ExpressionKind::Scalar, pg_numeric_family, true};
+        call.name = name;
+        call.children = {cast_expression(decimal_expression("12.345"), {LogicalTypeId::Decimal, 9, 3})};
+        auto reference = connection.Query("SELECT " + name + "(12.345::DECIMAL(9,3))");
+        check(!reference->HasError(), "native decimal unary reference");
+        const auto projection = planning_cast<const c::Project>(build(call));
+        const auto conversion = planning_cast<const c::Cast>(
+            planning_cast<const c::Alias>(projection->project_list()[0])->child());
+        check(conversion && conversion->data_type() == d::LogicalType::DECIMAL(38, 0) &&
+            conversion->child()->data_type() == reference->GetTypes().at(0) &&
+            conversion->child()->data_type() != conversion->data_type(),
+            "declared outer CAST must preserve the bound unary result");
+        call.type = target;
+        rejects([&] { (void)build(call); }, "scalar type disagrees with PG descriptor");
+    }
+    BoundExpression sign{ExpressionKind::Scalar, {LogicalTypeId::SmallInt}, true};
+    sign.name = "sign";
+    sign.children = {integer_expression(-7)};
+    rejects([&] { (void)build(sign); }, "scalar type disagrees with PG descriptor");
+    const auto published = explicit_cast(sign, sign.type);
+    test::query_outputs(query, {{"v", published}});
+    const auto sign_plan = planning_cast<const c::Project>(
+        build_catalyst_query(connection, decode_native_query(encode_native_query(query))));
+    const auto sign_cast = planning_cast<const c::Cast>(
+        planning_cast<const c::Alias>(sign_plan->project_list()[0])->child());
+    check(sign_cast && sign_cast->data_type() == d::LogicalType::SMALLINT &&
+        sign_cast->child()->data_type() == d::LogicalType::TINYINT, "SIGN has an immediate SMALLINT boundary");
+
     // ABS was absent from the old function-name exceptions for wide SUM.
     block.aggregation = true;
     block.aggregates = {{"sum", pg_numeric_family, {integer_expression(-7)}, false, {}}};
+    const auto sum_slot = test::aggregate_reference(pg_numeric_family, 1);
+    test::query_outputs(query, {{"v", sum_slot}});
+    block.output_schema[0].type = target;
+    block.order = {{sum_slot, false, false}};
+    const auto ordered = planning_cast<const c::Project>(
+        build_catalyst_query(connection, decode_native_query(encode_native_query(query))));
+    check(ordered && ordered->resolved(), "wide result has a final projection");
+    const auto sort = planning_cast<const c::Sort>(ordered->child());
+    const auto exported = planning_cast<const c::Cast>(
+        planning_cast<const c::Alias>(ordered->project_list()[0])->child());
+    check(sort && sort->output()[0]->data_type() == d::LogicalType::HUGEINT &&
+        exported && exported->native_binding() && exported->data_type() == d::LogicalType::DECIMAL(38, 0) &&
+        exported->child()->data_type() == d::LogicalType::HUGEINT,
+        "ORDER BY sees the native SUM and the final projection owns the checked cast");
+    block.output_schema[0].type = {LogicalTypeId::Decimal, 37, 0};
+    rejects([&] { (void)build_catalyst_query(connection, query); }, "expression type disagrees with PG output");
+    block.order.clear();
     BoundExpression absolute{ExpressionKind::Scalar, pg_numeric_family, true};
     absolute.name = "abs";
     absolute.children = {test::aggregate_reference(pg_numeric_family, 1)};

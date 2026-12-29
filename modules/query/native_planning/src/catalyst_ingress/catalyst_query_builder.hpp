@@ -124,7 +124,9 @@ private:
     void coerce_comparison_inputs(const BoundExpression &call, c::Expression::Ptr &left, c::Expression::Ptr &right,
             d::ExpressionType operation, const c::LogicalPlan::Attributes &visible);
     bool same_group_descriptor(const Expression &left,const Expression &right);
-    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr series_argument(const Expression &value, const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
+        const LogicalType *cast_target = nullptr);
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_common_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible);
@@ -166,6 +168,7 @@ private:
     // expansion. These are real Project fields, never cached values or names.
     std::vector<std::pair<Expression,c::AttributePtr>> materialized_terminal_keys_;
     c::LogicalPlan::Attributes series_slots_;
+    bool binding_series_argument_ = false;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> aggregate_window_slots_;
 };

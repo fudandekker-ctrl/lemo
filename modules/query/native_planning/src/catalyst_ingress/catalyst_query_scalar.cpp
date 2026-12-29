@@ -203,7 +203,20 @@ bool bound_numeric_definition(const c::Expression::Ptr &result) {
 }
 } // namespace
 
-c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+// The PG adapter skips observation of the entire generator control. Keep
+// this context local to one argument, including nested calls and casts.
+c::Expression::Ptr Builder::series_argument(const Expression &value, const c::LogicalPlan::Attributes &visible) {
+    struct Restore {
+        bool &flag;
+        bool previous;
+        ~Restore() { flag = previous; }
+    } restore{binding_series_argument_, binding_series_argument_};
+    binding_series_argument_ = true;
+    return scalar(value, visible);
+}
+
+c::Expression::Ptr Builder::scalar(const Expression &value, const c::LogicalPlan::Attributes &visible,
+        const LogicalType *cast_target) {
     for(const auto &key:materialized_terminal_keys_) {
         const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute){return attribute->expr_id()==key.second->expr_id();});
         if(present!=visible.end() && same_group_descriptor(value,key.first))return *present;
@@ -234,6 +247,14 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     const bool pending = pg && value->type == pg_numeric_family;
     const bool literal = native_query_detail::is_numeric_marker(*value);
     if (pending) {
+        // Unlike an observed PG result, a control can retain a NUMERIC
+        // family hint even when a nested call (and its parents) bound to
+        // integral types. Explicit casts and the series input stay exact.
+        if (binding_series_argument_) {
+            require(result->resolved() && (actual.IsNumeric() || (literal && actual == d::LogicalType::SQLNULL)),
+                "Catalyst ingress series control requires a bound numeric result");
+            return result;
+        }
         // Binding has already selected the overload or aligned conditional
         // operands. No function-name list determines the result domain.
         require((actual.id() == d::LogicalTypeId::DECIMAL || actual == d::LogicalType::HUGEINT ||
@@ -253,9 +274,11 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
         if (actual == d::LogicalType::HUGEINT && accepts_wide_integer(*value)) return result;
     }
 
-    // PG has no TINYINT OID. A prepared outer Cast publishes SMALLINT.
+    // PG can describe SIGN only as SMALLINT. The prepared Cast must be
+    // the immediate consumer. A distant CAST cannot repair a stale slot.
     auto access = execution::CurrentAccess::get();
-    if (declared == d::LogicalType::SMALLINT && actual == d::LogicalType::TINYINT) {
+    if (declared == d::LogicalType::SMALLINT && actual == d::LogicalType::TINYINT &&
+            (!pg || (cast_target && *cast_target == value->type))) {
         const auto sign = access.cast<const c::Signum>(result);
         if (sign && sign->binding_matches_input()) return result;
     }
@@ -366,7 +389,7 @@ c::Expression::Ptr Builder::bind_common_scalar(const Expression &value, const c:
     }
     if (value->kind == ExpressionKind::Cast) {
         require(value->children.size() == 1, "Catalyst ingress Cast requires one argument");
-        auto child = scalar(value->children[0],visible);
+        auto child = scalar(value->children[0], visible, &value->type);
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
             c::NodeFactory<c::Cast>::make(access,std::move(child),decode_duckdb_type(value->type)));
     }
@@ -888,18 +911,23 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         const auto literal=access.cast<const c::Literal>(field);
         auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
         c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
-        if (value->type != pg_numeric_family &&
-                result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) return result;
-        // PG skips type observations inside generator controls. Keep the
-        // existing public numeric conversion for DATE there, outside the
-        // bound date_part. TIME/TIMESTAMP may have fractional fields.
-        const LogicalType date_numeric{LogicalTypeId::Decimal, 38, 0};
-        require(source->data_type() == d::LogicalType::DATE &&
-                (value->type == pg_numeric_family || value->type == date_numeric),
-            "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-        consume_entries(1);
-        return CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access, result, decode_duckdb_type(date_numeric)));
+        if (value->type == pg_numeric_family) {
+            require(binding_series_argument_ && source->data_type() == d::LogicalType::DATE,
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return result;
+        }
+        // Only legacy fixed declarations encode a DATE conversion on
+        // the call itself. PG computation descriptors use the common
+        // bound-result check and user CASTs stay separate.
+        if (dialect() != NativeQueryDialect::Postgres174V1 &&
+                !result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) {
+            require(source->data_type() == d::LogicalType::DATE &&
+                    value->type == LogicalType{LogicalTypeId::Decimal, 38, 0},
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return align_scalar_result(result, c::AnnotatedType(decode_duckdb_type(value->type)),
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
+        }
+        return result;
     }
     if (value->kind == ExpressionKind::Scalar && value->name == "reverse_codepoints") {
         require(value->children.size() == 1, "Catalyst ingress REVERSE requires one operand");

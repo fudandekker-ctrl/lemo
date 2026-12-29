@@ -703,6 +703,12 @@ def run_extension_assessment(*, args, client, db, literal, peer_endpoint, query,
             supported=[]
             for case_id, (sql,wanted) in [
                 ('integer_execution_target_list', ("SELECT id,generate_series(1,3) FROM business.items WHERE id=0",[('0',str(i)) for i in range(1,4)])),
+                # The fixture's day column is 2026-10-23. Neither the field
+                # nor its numeric consumers get individual PG observations.
+                ('integer_execution_nested_extract', (
+                    "SELECT id,generate_series(1,(abs(EXTRACT(day FROM day))+1)::integer) "
+                    "FROM business.items WHERE id=1",
+                    [('1', str(i)) for i in range(1, 25)])),
                 ('integer_execution_cross_join', ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0",[('0',str(i)) for i in range(1,4)])),
                 ('integer_execution_with_ordinality', ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)])),
             ]:
@@ -1183,6 +1189,7 @@ def run_extension_assessment(*, args, client, db, literal, peer_endpoint, query,
             'bernoulli_descriptor_empty_consumer',
             'prepared_sample',
             'integer_execution_target_list',
+            'integer_execution_nested_extract',
             'integer_execution_cross_join',
             'integer_execution_with_ordinality',
             'row_dependent_descriptor_integer',

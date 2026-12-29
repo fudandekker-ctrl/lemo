@@ -78,9 +78,9 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 
 查询和任务解码负责结构、版本、类型参数、字段引用及声明一致性；固定 DuckDB Binder 检查具体函数与参数的计算签名，片段重建再次核对固定输入及输出类型。非法声明必须在候选发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。元数据分析上下文不得读取业务行或自动加载外部扩展；绑定上下文不跨其所有者生命周期保存。
 
-显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换。不含本层排序、DISTINCT 或分层求值的直接公开有符号整数 SUM（普通及窗口）在 Describe 和执行共用的原生查询绑定入口建立该边界；内部表达式继续按原生类型求值。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
+PG 输出声明与计算类型分开。DuckDB Binder 决定聚合、窗口和普通表达式的实际类型。直接投影、带排序或 DISTINCT 的整数 SUM 都保留 HUGEINT，分析时不为 PG 套用私有转换函数。用户显式 CAST 按原位置绑定。SIGN 通过相邻的 SMALLINT 转换公开 TINYINT，FLOOR、CEIL 和 TRUNC 复用通用数值结果校验。文本长度、位置和时间字段的公开约定见[绑定参考](../reference/planning-kernel.md)。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
 
-PG adapter 根据 DuckDB 观察到的计算类型装配表达式。整数 SUM 的公开转换还要核对 PG 已绑定的有符号整数重载。每个查询块按输出位置记录符合条件的 HUGEINT，派生列和标量子查询按词法层级找到所属查询块，再引用对应的输出位置，集合操作要求每个分支的对应列都符合条件。仅有 HUGEINT 类型不能取得公开转换资格。内层声明不提前转换，即使组合表达式的值超过 38 位，外层仍能以原生 HUGEINT 计算。顶层 PG 结果投影使用受检 NUMERIC(38,0) 转换，用户显式 CAST 保留原有位置。Describe 和 Portal 共用 PG 结果 typmod 映射，包括 DECIMAL 的已声明精度及 UBIGINT 的 NUMERIC(20,0)。
+PG adapter 根据 DuckDB 观察到的计算类型装配表达式。整数 SUM 的公开转换还要核对 PG 已绑定的有符号整数重载。每个查询块按输出位置记录符合条件的 HUGEINT，派生列和标量子查询按词法层级找到所属查询块，再引用对应的输出位置，集合操作要求每个分支的对应列都符合条件。仅有 HUGEINT 类型不能取得公开转换资格。内层声明不提前转换，即使组合表达式的值超过 38 位，外层仍能以原生 HUGEINT 计算。PG 的 NUMERIC(38,0) 输出标记只提供声明。LP 在根查询完成后为这类结果添加受检转换，集合分支仅核对声明，不能提前缩窄。Describe 和 Portal 共用 PG 结果 typmod 映射，包括 DECIMAL 的已声明精度及 UBIGINT 的 NUMERIC(20,0)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 

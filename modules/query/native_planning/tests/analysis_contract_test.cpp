@@ -156,6 +156,51 @@ Expression operation(E kind, std::vector<Expression> children, std::string name 
     return std::make_shared<const BoundExpression>(std::move(op));
 }
 
+TEST(NativeAnalysisContract, PgIntegerSumKeepsItsNativeTypeUntilExport) {
+    for (bool window : {false, true}) {
+        SCOPED_TRACE(window ? "window" : "aggregate");
+        NativeAnalysisRequest request;
+        auto &query = request.query;
+        query.native_analysis_only = true;
+        query.dialect = NativeQueryDialect::Postgres174V1;
+        query.relational = LogicalPlan{};
+        query.native_root = 1;
+        auto &block = query.native_blocks.emplace_back();
+        const auto input = integer_expression(7);
+        if (window) {
+            NativeQueryWindow call;
+            call.function = "sum";
+            call.type = pg_numeric_family;
+            call.arguments = {input};
+            block.windows.push_back(call);
+        } else {
+            block.aggregation = true;
+            block.aggregates.push_back({"sum", pg_numeric_family, {input}, false, {}});
+        }
+        const auto slot = std::make_shared<const BoundExpression>(BoundExpression{
+            E::Scalar, pg_numeric_family, true, 0, 0, {},
+            window ? "__lemo_native_window" : "__lemo_native_aggregate", 1, {}});
+        const auto observer = std::make_shared<const BoundExpression>(BoundExpression{
+            E::Scalar, pg_numeric_family, true, 0, 0, {}, "__lemo_native_analysis_expression", 1, {slot}});
+        const LogicalType declared{T::Decimal, 38, 0};
+        block.output_schema = {{1, "total", pg_numeric_family, true}, {2, "converted", declared, true}};
+        block.projections = {{"total", observer}, {"converted", cast_expression(observer, declared)}};
+        for (bool distinct : {false, true}) {
+            SCOPED_TRACE(distinct);
+            block.distinct = distinct;
+            const auto decoded = decode_native_analysis(encode_native_analysis(request));
+            const auto result = analyze_native_query(decoded, {});
+            ASSERT_EQ(result.fields.size(), 2u);
+            ASSERT_EQ(result.expressions.size(), 1u);
+            EXPECT_EQ(result.fields[0].type.kernel_type, "HUGEINT");
+            EXPECT_FALSE(result.fields[0].type.public_type);
+            EXPECT_EQ(result.expressions[0].kernel_type, "HUGEINT");
+            EXPECT_FALSE(result.expressions[0].public_type);
+            expect_decimal(result.fields[1].type, 0, 38, 0);
+        }
+    }
+}
+
 TEST(NativeAnalysisContract, BindValuesAggregateAndWindowInsideScalarSubquery) {
     auto request = numeric_request("1.250", 1, NativeQueryDialect::Postgres174V1);
     auto other = numeric_request("20.50", 1, NativeQueryDialect::Postgres174V1);

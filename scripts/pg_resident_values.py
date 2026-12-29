@@ -2914,6 +2914,17 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
                           "ELSE 0 END FROM orders WHERE user_id IN (1,2) ORDER BY user_id",
                           [["4"], ["0"]])
 
+    def integer_sum_output_boundary():
+        # The direct, sorted and DISTINCT shapes share one result declaration.
+        # BIGINT uses the PG SUM overload returning an unconstrained NUMERIC.
+        source = "FROM orders WHERE user_id IN (1,2)"
+        for modifier, order in (("", ""), ("", " ORDER BY total"), ("DISTINCT ", "")):
+            check_wide_result(f"SELECT {modifier}SUM(user_id::bigint) AS total {source}{order}", [["3"]])
+        check_wide_result(f"SELECT SUM(user_id::bigint) OVER () {source} ORDER BY user_id",
+                          [["3"], ["3"]])
+        check_wide_result("SELECT SUM(user_id::bigint) FROM orders WHERE user_id IN (1,2) AND user_id < 0",
+                          [[None]])
+
     def wide_sum_intermediate():
         # 108 * 10^36 fits HUGEINT but exceeds the PG NUMERIC(38,0) result domain.
         inner = ("SELECT SUM(user_id::integer) * 6000000000000000000::bigint "
@@ -3298,6 +3309,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         'wide_sum_absolute_value': wide_sum_absolute_value,
         'window_over_wide_sum': window_over_wide_sum,
         'derived_sum_case': derived_sum_case,
+        'integer_sum_output_boundary': integer_sum_output_boundary,
         'wide_sum_intermediate': wide_sum_intermediate,
         'mixed_sum_set_rejection': mixed_sum_set_rejection,
         'scalar_subquery_sum_slot': scalar_subquery_sum_slot,

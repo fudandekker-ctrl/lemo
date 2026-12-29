@@ -235,7 +235,7 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     c::Expression::Children arguments;
     for(const auto &descriptor:{set.generator.start,set.generator.end,set.generator.step}) {
-        auto argument=scalar(descriptor,input);
+        auto argument = series_argument(descriptor, input);
         require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
             "Catalyst ingress ProjectSet arguments require their actual INTEGER/BIGINT domain");
         if(argument->data_type()!=d::LogicalType::BIGINT) {
@@ -289,7 +289,7 @@ c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet
         const auto &description=set.at(slot);require(!description.ordinality,"target SRF cannot expose ordinality");
         c::Expression::Children arguments;
         for(const auto &descriptor:{description.start,description.end,description.step}) {
-            auto argument=scalar(descriptor,input);
+            auto argument = series_argument(descriptor, input);
             require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),"parallel ProjectSet arguments require actual INTEGER/BIGINT");
             if(argument->data_type()!=d::LogicalType::BIGINT)argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
             argument=argument->transform_down([&](const c::Expression::Ptr &value)->std::optional<c::Expression::Ptr>{
@@ -410,6 +410,14 @@ c::LogicalPlan::Ptr Builder::check_block_output(const NativeQueryBlock &block,co
     return plan;
 }
 
+// The adapter checks provenance and declares the result. Set inputs
+// carry the same declaration, but only the final projection casts it.
+static bool wide_integer_export(const c::AttributePtr &attribute, const d::LogicalType &target) {
+    const auto &type = attribute->data_type();
+    return type == d::LogicalType::HUGEINT && !type.HasAlias() && !type.HasExtensionInfo() &&
+        !attribute->type_annotations() && target == d::LogicalType::DECIMAL(38, 0);
+}
+
 c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan) {
     auto access=execution::CurrentAccess::get();
     const auto output=plan->output();
@@ -418,11 +426,9 @@ c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c
     for(size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
         const auto target=decode_duckdb_type(block.output_schema[i].type);
-        if (value->data_type()==d::LogicalType::HUGEINT && target==d::LogicalType::DECIMAL(38,0)) {
-            // Existing PG export bridge, after the complete native query.
-            // Internal blocks and consumers must never acquire this cast.
-            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,value,target));
+        if (wide_integer_export(output[i], target)) {
+            value = align_scalar_result(value, c::AnnotatedType(target),
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(output)));
             changed=true;
         }
         require(value->data_type().EqualsIncludingCollation(target),
@@ -530,13 +536,10 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
         require(left_schema.size()==width && right_schema.size()==width,"Catalyst ingress set declared branch width");
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
         for(size_t i=0;i<width;++i) {
-            const auto bridged=[&](const c::AttributePtr &attribute,const LogicalField &declared) {
-                return attribute->data_type()==d::LogicalType::HUGEINT &&
-                    decode_duckdb_type(declared.type)==d::LogicalType::DECIMAL(38,0);
-            };
-            const bool left_bridge=bridged(left_output[i],left_schema[i]),right_bridge=bridged(right_output[i],right_schema[i]);
-            require((left_output[i]->data_type()!=d::LogicalType::HUGEINT || left_bridge) &&
-                (right_output[i]->data_type()!=d::LogicalType::HUGEINT || right_bridge),
+            require((left_output[i]->data_type() != d::LogicalType::HUGEINT ||
+                        wide_integer_export(left_output[i], decode_duckdb_type(left_schema[i].type))) &&
+                    (right_output[i]->data_type() != d::LogicalType::HUGEINT ||
+                        wide_integer_export(right_output[i], decode_duckdb_type(right_schema[i].type))),
                 "native set branch has an invalid public return bridge");
             const auto target=compiler.find_set_operation_type({
                 c::AnnotatedType(left_output[i]->data_type(),left_output[i]->type_annotations()),

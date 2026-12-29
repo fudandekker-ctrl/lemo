@@ -129,7 +129,7 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(prefix));
     c::Expression::Children arguments;
     for(const auto &descriptor:{input.generator->start,input.generator->end,input.generator->step}) {
-        auto argument=scalar(descriptor,prefix);
+        auto argument = series_argument(descriptor, prefix);
         require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
             "Catalyst ordinal LATERAL requires actual plain INTEGER/BIGINT arguments");
         if(argument->data_type()!=d::LogicalType::BIGINT) {
@@ -178,7 +178,7 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
     std::vector<Expression> arguments;
     for (const auto &argument : {generator.start,generator.end,generator.step}) {
-        auto value=c::EvalHelper::prepare_for_eval(scalar(argument,{}));
+        auto value = c::EvalHelper::prepare_for_eval(series_argument(argument, {}));
         const std::string argument_name = "Catalyst integer series argument " +
             std::to_string(arguments.size() + 1) + " (" + value->node_name() + ")";
         if(!value->resolved() || !value->foldable() || !value->deterministic())

@@ -246,14 +246,21 @@ static FuncExpr *native_target_series_call(Node *node){
 static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
-/* The adapter inserts this relabel on an output declaration. Only a
- * top-level projection exports it. Clauses and parent scopes consume the
- * native expression, including values outside the public precision. */
-static bool native_result_relabel(const RelabelType *relabel) {
-    return relabel->relabelformat == COERCE_SQL_SYNTAX && relabel->location == -1 &&
-        relabel->resulttype == NUMERICOID &&
-        (relabel->resulttypmod == ((20 << 16) + VARHDRSZ) ||
-         relabel->resulttypmod == ((38 << 16) + VARHDRSZ));
+/* Adapter-owned result metadata, never a user CAST. The output schema
+ * carries the public typmod. Clauses consume the underlying expression. */
+typedef enum NativeResultRelabel {
+    NATIVE_RESULT_NONE,
+    NATIVE_RESULT_HUGEINT,
+    NATIVE_RESULT_UBIGINT
+} NativeResultRelabel;
+
+static NativeResultRelabel native_result_relabel(const RelabelType *relabel) {
+    if (relabel->relabelformat != COERCE_SQL_SYNTAX || relabel->location != -1 ||
+        relabel->resulttype != NUMERICOID)
+        return NATIVE_RESULT_NONE;
+    if (relabel->resulttypmod == ((38 << 16) + VARHDRSZ)) return NATIVE_RESULT_HUGEINT;
+    if (relabel->resulttypmod == ((20 << 16) + VARHDRSZ)) return NATIVE_RESULT_UBIGINT;
+    return NATIVE_RESULT_NONE;
 }
 
 static Node *native_clause_expr(SortGroupClause *clause, List *targets) {
@@ -802,9 +809,14 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         /* PG can already emit a no-op relabel when dropping a NUMERIC
          * typmod. No declared scale means no new rounding boundary. */
         bool unbounded_numeric=cast->resulttype==NUMERICOID && cast->resulttypmod<VARHDRSZ;
-        if (native_result_relabel(cast) && context->block.scope && context->block.scope->parent)
+        const NativeResultRelabel result_relabel = native_result_relabel(cast);
+        /* HUGEINT stays native through the last relational operator. The
+         * LP root owns its checked export, including for a bare SUM.
+         * UBIGINT keeps its existing top-level conversion. */
+        if (result_relabel == NATIVE_RESULT_HUGEINT ||
+            (result_relabel == NATIVE_RESULT_UBIGINT && context->block.scope && context->block.scope->parent))
             return owned_expr((Node *)cast->arg, context, depth + 1);
-        if(native_result_relabel(cast) || (cast->relabelformat==COERCE_EXPLICIT_CAST && !unbounded_numeric)){
+        if (result_relabel == NATIVE_RESULT_UBIGINT || (cast->relabelformat == COERCE_EXPLICIT_CAST && !unbounded_numeric)) {
             out->kind=LEMO_PG_CAST;children(out,list_make1(cast->arg),context,depth);return out;
         }
         LemoPgExpr *child=owned_expr((Node *)cast->arg,context,depth+1);
@@ -2671,7 +2683,7 @@ static void native_analyze_scope(QueryScope *scope,PlanContext *context,
 
 /* Apply backend types to PG metadata after source and child declarations are ready. */
 static void native_apply_scope_types(ParseState *pstate,QueryScope *scope,
-                                     List *observations,LemoPgField *fields,bool sublinks){
+                                     List *observations,LemoPgField *fields){
     Query *query=scope->query;ListCell *cell;Query *updated;
     uint32 public_index=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
         if(fields[public_index++].type==1 && native_unbounded_numeric_parameter((Node *)entry->expr,NULL))
@@ -2684,17 +2696,12 @@ static void native_apply_scope_types(ParseState *pstate,QueryScope *scope,
         const bool wide = bms_is_member(entry->resno, scope->wide_sum_outputs);
         LemoPgField *field=&fields[position++];
         Node *value=(Node *)entry->expr;
-        const bool direct_sum = wide && native_integer_sum_call(value);
-        if ((!scope->parent && field->type == 18) ||
-            (wide && !query->setOperations && (scope->parent || !direct_sum))) {
+        if ((!scope->parent && field->type == 18) || (wide && !query->setOperations)) {
             entry->expr = (Expr *)makeRelabelType(entry->expr, NUMERICOID, lemo_pg_output_typmod(field),
                                                 InvalidOid, COERCE_SQL_SYNTAX);
-            continue;
+        } else {
+            entry->expr = (Expr *)native_declared_boundary(pstate, value, field);
         }
-        if (direct_sum && !sublinks && !query->hasTargetSRFs && !query->sortClause && !query->distinctClause) {
-            entry->expr = (Expr *)makeRelabelType(entry->expr, NUMERICOID, lemo_pg_output_typmod(field),
-                                                InvalidOid, COERCE_IMPLICIT_CAST);
-        }else entry->expr=(Expr *)native_declared_boundary(pstate,value,field);
     }
     List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));foreach(cell,clauses){SortGroupClause *key=lfirst(cell);TargetEntry *target=get_sortgroupclause_tle(key,query->targetList);bool descending=OidIsValid(key->sortop) && !strcmp(get_opname(key->sortop),">");Oid lt,eq,gt;get_sort_group_operators(exprType((Node *)target->expr),true,true,true,&lt,&eq,&gt,&key->hashable);key->eqop=eq;if(OidIsValid(key->sortop))key->sortop=descending?gt:lt;}
 }
@@ -2728,7 +2735,7 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
             if(IsA(entry->expr,Var)){Var *var=(Var *)entry->expr;var->vartype=list_nth_oid(set->colTypes,col);var->vartypmod=list_nth_int(set->colTypmods,col);var->varcollid=list_nth_oid(set->colCollations,col);}++col;
         }
     }
-    native_apply_scope_types(pstate,scope,context.analysis.observations,fields,sublinks);
+    native_apply_scope_types(pstate,scope,context.analysis.observations,fields);
     /* Preserve only exact fixed-width public Binder declarations in the
      * current analysis graph. Do not retain borrowed names or result handles. */
     if (scope->cte_name && !scope->native_materialized && !scope->native_recursive &&

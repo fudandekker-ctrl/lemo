@@ -1602,7 +1602,7 @@ macro(lemo_register_integration_tests_part_088)
     lemo_add_e2e_workflows(pg_resident_value_aggregates --subcases
       basic_aggregates unsupported_regression_operations aggregate_modifiers ordered_aggregate_rejection
       typed_aggregates wide_sum_absolute_value window_over_wide_sum
-      nested_sum_arithmetic window_sum_case_arithmetic derived_sum_slots set_sum_slots
+      integer_sum_output_boundary nested_sum_arithmetic window_sum_case_arithmetic derived_sum_slots set_sum_slots
       derived_sum_case mixed_sum_set_rejection scalar_subquery_sum_slot wide_sum_intermediate
       correlated_outer_sum_slot correlated_join_sum_slot
       non_numeric_aggregates distinct_distributed_aggregates filtered_and_distinct_aggregates
@@ -2307,7 +2307,7 @@ macro(lemo_register_integration_tests_part_088)
       -- "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" --metadata-binary "${LEMO_METADATA_BINARY}" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case extension-assessment)
     set_tests_properties(pg_extension_assessment_sampling PROPERTIES TIMEOUT 180)
     lemo_add_e2e_workflows(pg_extension_assessment_series --subcases
-      integer_execution_target_list integer_execution_cross_join integer_execution_with_ordinality row_dependent_descriptor_integer
+      integer_execution_target_list integer_execution_nested_extract integer_execution_cross_join integer_execution_with_ordinality row_dependent_descriptor_integer
       row_dependent_descriptor_bigint row_dependent_descriptor_coalesce row_dependent_descriptor_case_expression row_dependent_descriptor_grouped_target
       row_dependent_descriptor_sorted_slice row_dependent_descriptor_grouping_key row_dependent_descriptor_window_partition scalar_descriptor_coalesce
       scalar_descriptor_greatest scalar_descriptor_least scalar_descriptor_in_case scalar_descriptor_cast_text_to_integer
