@@ -360,6 +360,77 @@ TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
     expect_result(plan, "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
 }
 
+TEST_F(FragmentRead, HashJoinKeepsCustomerGroupsInTheJoinFragment) {
+    const auto tables = join_inputs();
+    const auto plan = compile(grouped_join(tables, true), tables);
+    ASSERT_EQ(plan.stages.size(), 3U);
+    EXPECT_EQ(plan.stages[0].exchanges.at(0).single_key(), 17U);
+    EXPECT_EQ(plan.stages[1].exchanges.at(0).single_key(), 17U);
+    const auto &sink = plan.stages.back();
+    EXPECT_TRUE(sink.exchanges.empty());
+    EXPECT_EQ(sink.native_fragment->partitioning.scope, NativePartitionScope::HashJoinAggregate);
+    expect_result(plan, "SELECT * FROM (VALUES (1,24),(2,3)) t(customer,total)");
+}
+
+TEST_F(FragmentRead, BroadcastDoesNotProveCustomerGroupsAreComplete) {
+    const auto tables = join_inputs();
+    const auto plan = compile(grouped_join(tables, true), tables, JoinStrategy::BroadcastRight);
+    ASSERT_EQ(plan.stages.size(), 3U);
+    EXPECT_EQ(plan.stages[0].exchanges.at(0).kind, ExchangeKind::Broadcast);
+    EXPECT_EQ(plan.stages[1].native_fragment->partitioning.scope, NativePartitionScope::MapPipeline);
+    EXPECT_EQ(plan.stages[1].exchanges.at(0).kind, ExchangeKind::Hash);
+    EXPECT_EQ(plan.stages[2].native_fragment->partitioning.scope, NativePartitionScope::HashAggregate);
+    expect_result(plan, "SELECT * FROM (VALUES (1,24),(2,3)) t(customer,total)");
+}
+
+TEST_F(FragmentRead, CompleteJoinAndRegionGroupingRemainOneFragment) {
+    const TableCatalog tables{
+        {"orders", TableDefinition({input("o", "(1,5),(2,3),(1,7),(NULL,8)")}, schema)},
+        {"customers", TableDefinition({input("c", "(1,10),(2,20),(1,10),(NULL,9),(2,10)")}, schema)}};
+    const auto plan = compile(grouped_join(tables), tables);
+    ASSERT_EQ(plan.stages.size(), 1U);
+    EXPECT_TRUE(plan.stages.front().exchanges.empty());
+    EXPECT_EQ(plan.stages.front().tasks.size(), 1U);
+    expect_result(plan, "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)");
+}
+
+TEST_F(FragmentRead, RegroupingPreservesFilterHavingAndNullKeys) {
+    auto tables = join_inputs();
+    // Customer 2 contributes to NULL unless WHERE is applied. Customer 3
+    // contributes a singleton region unless HAVING is applied after grouping.
+    tables.at("orders").files.push_back(input("o3", "(3,9)"));
+    tables.at("customers").files.push_back(input("c3", "(1,NULL),(2,NULL),(3,30)"));
+    auto query = grouped_join(tables);
+    auto &block = query.native_blocks.front();
+    const auto amount = test::query_column(query, 1, "v");
+    const LogicalType count{LogicalTypeId::BigInt};
+    block.filter = comparison_expression(">", amount, integer_expression(3));
+    block.aggregates.push_back({"count_star", count, {}});
+    const auto rows = test::aggregate_reference(count, 2, false);
+    block.having = comparison_expression(">", rows, integer_expression(1));
+    const auto region = block.groups.at(0);
+    const auto total = block.projections.at(1).expression;
+    test::query_outputs(query, {{"n", rows}, {"total", total}, {"region", region}, {"again", total}});
+    const auto plan = compile(query, tables);
+    ASSERT_EQ(plan.stages.size(), 4U);
+    EXPECT_EQ(stage_output_schema(plan.stages.back()), scalar_storage_schema(block.output_schema));
+    expect_result(plan, "SELECT * FROM (VALUES (4,24,10,24),(2,12,NULL,12)) t(n,total,region,again)");
+}
+
+TEST_F(FragmentRead, DistributedGlobalJoinAggregateRequiresACompleteInput) {
+    const auto tables = join_inputs();
+    auto query = grouped_join(tables);
+    auto &block = query.native_blocks.front();
+    block.groups.clear();
+    test::query_outputs(query, {block.projections.at(1)});
+    validate_native_query(query);
+    try {
+        compile(query, tables);
+        FAIL() << "global aggregate incorrectly accepted as a grouped consumer";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_NE(std::string(error.what()).find("routable grouping key"), std::string::npos);
+    }
+}
 TEST_F(FragmentRead, MissingSharedBuildRecomputesOnlyTheLostProducer) {
     const auto tables = join_inputs();
     const auto plan = compile(joined(tables), tables, JoinStrategy::BroadcastRight);
