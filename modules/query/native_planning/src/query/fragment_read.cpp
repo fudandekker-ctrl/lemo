@@ -1,6 +1,7 @@
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/metrics.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/plan/source_inputs.hpp"
@@ -404,7 +405,8 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 } // namespace
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
-        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
+        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
+        std::optional<TaskMetricsBinding> output_rows) {
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     d::Connection connection(runtime.database());
@@ -436,6 +438,11 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
     auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    if (output_rows) {
+        require(complete && sources.size() == 1 && query.native_blocks.size() == 1 &&
+            !block.aggregation && !block.materialized, "output metric requires a single projection task");
+        read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
+    }
     const bool shared = block.materialized && (!complete || strategy == JoinStrategy::Shuffle);
     const auto reserved = shared ? sources.front().port : 0;
     std::optional<PlanStage> producer_stage;

@@ -3,6 +3,7 @@
 #include "lemo/query/execution_preparation.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/query/execution_lifecycle.hpp"
+#include "lemo/query/native_job.hpp"
 #include <memory>
 #include <functional>
 #include <stdexcept>
@@ -13,7 +14,6 @@ namespace lemo {
 using PlanningCheck = CancellationContext;
 struct AdaptivePhysicalPlan;
 struct SchedulingWorker;
-struct NativeJobCompilation;
 class NetworkCoordinator;
 class DiskCacheGeneration;
 class PlanningJobExecutor;
@@ -108,6 +108,13 @@ struct CompiledQuery : ExecutionPlan {
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 
     QueryExecutionDefinition bind_execution(const std::string &query) && {
+        if (native_job && native_job->fragment) {
+            const auto &original = native_job->fragment->definition;
+            if (!result_action_factory || !validation || validation != original || validation != native_job->definition ||
+                validation.owner_before(original) || original.owner_before(validation) ||
+                subquery_preparation || cache_preparation || cache_read_fallback)
+                throw std::invalid_argument("fragment Job lost its original compilation or action");
+        }
         auto snapshot = make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(*this)),
             query, validation);
         return {std::move(snapshot), std::move(adaptive), std::move(preparation), std::move(native_job),

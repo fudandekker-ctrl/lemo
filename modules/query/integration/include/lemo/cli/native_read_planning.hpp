@@ -94,6 +94,10 @@ public:
         // Layout identity/types are fixed; nullable is widened to the actual physical output.
         const std::optional<StorageSchema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
         bool table_write = false, bool bypass_cache = false) const;
+    // Isolated entry for an already authorized, pinned whole-file read.
+    // Caller retains the read scope. No route selection or cache fallback.
+    CompiledQuery compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+        const PlanningCheck &, bool count_output_rows = false) const;
     CompiledQuery compile_ndv(const TableDefinition &, size_t ordinal, const PlanningCheck &) const;
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
