@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。隔离入口仅接收固定快照的单文件过滤投影，交付本地文件。本轮新增十二个用例，尚未编译或运行。生产入口保持原有路径。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[隔离服务夹具](#fragment-service-read)增加五例单文件本地交付与读取释放对照，均未编译或运行。[远程动作失败](#remote-action-ownership)已形成设计，生产入口和释放逻辑保持原样。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -249,7 +249,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **固定来源读查询建议只维护两种规划视角。** DuckDB LP 描述关系计算，分布式 PP 描述片段如何协作。对已经选定的方案，直接用现有 `ExecutionPlan`（EP）承载展开后的分布式 PP。保留分区依赖的语义，暂不为分支补建通用 RDD 图。生产链仍需解决 Job 来源、结果交付和自适应规划的依赖。
 
-表示取舍最初基于 `b76764fff`，`4f327c999` 用于静态核对[动作失败](#action-failure)至[生产准入](#production-admission)。`ac01f3d66` 是本轮[片段 Job](#isolated-fragment-job)的源码基线。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
+表示取舍最初基于 `b76764fff`。`ac01f3d66` 为[片段 Job](#isolated-fragment-job)的源码基线，`4715820ab` 为合入 main 后的[服务夹具](#fragment-service-read)基线。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
 
 #### EXEC-07-01 · 追踪同一份信息
 
@@ -552,7 +552,7 @@ ResultAction → Coordinator
 | 清单已提交、原生动作抛错 | 分清执行成功与服务失败。核对谁仍持有远程引用、释放请求是否到达 Worker、未确认时何时归还配额 | [动作桥](../../modules/query/integration/src/native_result_action.cpp)可能在取得交付值后抛错，Coordinator 清理只撤销未发布的持有。尚未证明服务未接到描述时能主动释放，需跟踪 [Worker 持有及到期](../../modules/cluster/worker/src/result_store.cpp) |
 | 归档、重启与客户端释放 | 归档先记录待完成状态，再核对 Worker 身份、逐文件摘要和到期时间，最后提交。提交结果未知时不能擅自删除。客户端在保留期内释放只分离消费者，需另证到期回收 | [服务归档与恢复](../../modules/query/runtime/master/src/query/query_service.cpp)、[游标重放和关闭](../../modules/query/runtime/master/tests/result_cursor_test.cpp) |
 
-生产准入仍待确认。尤其需要跟踪远程清单已提交、原生动作抛错且服务未取得描述时的持有责任，并单独验证归档、重启与到期清理。
+生产准入仍待确认。见[远程动作失败后的持有责任](#remote-action-ownership)，归档、重启与到期清理还需单独验证。
 
 <a id="action-read-scope"></a>
 #### EXEC-07-16 · 最后一个分区通知与读取释放（两例待验）
@@ -632,7 +632,53 @@ ResultAction → Coordinator
 | [native_read_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) | 2 | 固定快照、文件和列投影限制，等价计划交换校验记录时拒绝 |
 | [native_read_execution_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) | 7 | 同一 EP 带或不带 Job 对照 NULL、重复行、全过滤和文件丢失。另查行数去重、取消后新动作、错误工厂与交付方式、Master 拒绝错配 |
 
-`ae9303dcc` 中的非空指标用例要求删除第一次选中的文件后只补算丢失任务。即使执行两次，计数器的期望值仍为三行。以上均为源码预期。下一步建议用 QueryService 和 MetadataReadManager 的隔离夹具，检查本地成功、取消和动作失败时的读取释放。远程发布后动作失败的持有责任与归档恢复另行设计。
+`ae9303dcc` 中的非空指标用例要求删除第一次选中的文件后只补算丢失任务。即使执行两次，计数器的期望值仍为三行。以上均为源码预期。
+
+<a id="fragment-service-read"></a>
+#### EXEC-07-24 · 通过隔离服务提交片段 Job
+
+`f6afc38b5` 在[读取对照夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)中增加 `scoped_fragment_job`。由真实 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 调用测试配置的规划回调。回调使用 [FixedQuerySources](../../modules/query/integration/src/query_preparation.cpp) 校验读者、固定来源，再将同一目录交给 `compile_fragment_job`。只在完整附件就绪后把作用域放进 `CompiledQuery::lifecycle`，此前失败由回调请求撤销。
+
+这是进程内 IT。元数据服务由受控的 gRPC 对端提供，派发场景使用注册的 Worker。未改 PG 生产路由、规划接口或 Worker 协议，也未启用归档或片段远程交付。
+
+#### EXEC-07-25 · 分开观察结果释放和读取结束
+
+`4715820ab` 复用 [MetadataReadManager](../../modules/query/integration/src/read/metadata_read_scope.cpp) 与服务的 `watch_query_drain`。夹具 `DeferredDrain` 只延迟转交 Registry 取得的关闭确认，保持真实执行身份、Worker 实例和注册信息。等待确认期间先释放客户端请求。此时结果文件应已清理，读取日志仍须存在，`query_drained` 应为假。转交确认后核对同一事务的结束决定、本地退出、参与者关闭、日志删除及 `query_drained`。派发前失败则不应登记参与者。
+
+[读取作用域](../design/metadata.md)保护输入快照，[结果生命周期](../design/master.md#result-storage-modes)管理输出和消费者。二者可以先后结束。无须让 Job 记录第二份文件持有表或 Worker 关闭状态。
+
+#### EXEC-07-26 · 本地服务交接（五例待验）
+
+| 边界 | 预期请求结果 | 预期副作用 |
+|---|---|---|
+| 元数据返回同表同修订的另一快照 | 规划失败，`0A000` | 撤销原申请，无执行图或任务 |
+| 编译完成、尚未交给服务时取消 | 规划取消，`57014` | 丢弃已绑定的 Job，撤销读取，无 Worker 登记 |
+| 已选中输出、文件尚未发布时取消 | 执行取消，`57014` | 无文件和游标，等待关闭确认后撤销读取 |
+| 文件发布后请求取消 | 取消被拒，动作成功，服务通知一次 | 核对文件与回执指纹、游标列类型、NULL 和重复行，关闭确认后提交读取 |
+| 真实片段动作验收回执后，外层动作抛错 | 执行失败，`XX000`，保留注入的错误 | Job 成功记录仍在，无成功通知或游标，关闭确认后撤销读取 |
+
+最后一例在测试工厂包裹的动作返回服务前抛错，未替换片段身份或内部监听器。[原生监听器异常](#action-read-scope)由另一组用例负责。执行取消和动作失败后还会在同一服务提交独立的夹具固定文件请求，核对完整游标结果，后续请求没有再次申请元数据读取。
+
+核读 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2859-L2868)、[末次结果通知](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1970-L2003)、[取消用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L914-L927)和[异常回调用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2354-L2378)。沿用执行完成与回调失败分开判定、失败后继续服务的原则。读取日志、Worker 退出证明和客户端游标按 Lemo 自身合同检查，未运行上游用例。
+
+<a id="remote-action-ownership"></a>
+#### EXEC-07-27 · 远程清单发布后动作失败（设计，未实施）
+
+**风险窗口在清单发布与服务取得引用之间。** 以 `6f0d14de3` 合并后的原生普通读为基线，静态核读下列调用。当前片段动作只接受本地交付。
+
+1. [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 在 `prepare_remote_results` 逐文件保留，申请或续租时使用一小时租期。`finish_remote_partitioned` 在终态锁内提交清单指纹。清理只撤销未发布的持有，`execute_result` 将文件引用移入交付值。
+2. [原生动作桥](../../modules/query/integration/src/native_result_action.cpp)取得交付值后仍可能在读取终态或核对回执时抛错。[结果 Stage](../../modules/query/integration/src/native_result_stage.cpp) 也要完成外层动作才向服务返回。此时 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 若从 `execute_read` 收到异常，就无法从本次交付填充 `q->remote_files`，普通释放路径缺少目标。发布成功不能由此推导为请求成功。
+3. [Worker](../../modules/cluster/worker/src/server.cpp) 的查询关闭与独立结果租约分开。[ResultStore](../../modules/cluster/worker/src/result_store.cpp) 对未归档的超期持有执行后台回收。读者、远端删除或持久记录清理仍可能阻止立即归还额度。这里确认的是交接空档，尚未实测滞留时间、容量或重启行为。
+
+**待评审的最小方案。** 在普通读执行期间，让 Coordinator 暂时保留本次发布的文件身份，服务明确接管清理责任后结束临时持有。仅在能够证明尚未交给服务、也未进入归档时，才允许失败路径按原 Worker 实例和文件键调用已有 [release_result](../../modules/cluster/worker/src/client.cpp)。不得在终态锁或服务登记锁内等待 RPC。原动作异常优先，`draining`、超时和代次变化均不得记录为已删除。无文件时无需调用。动作或监听器不得挑选替代输出、重跑 SQL 或自行删除远端对象。
+
+| 交接点 | 由谁负责 | 最小验证 |
+|---|---|---|
+| 已发布，服务尚未收到交付值 | 当前依赖未归档租约到期，建议补上异常时的主动释放 | 在现有远程原生动作注入失败，检查 Job 成功、请求失败、无游标、释放前后精确键的可用性和实际额度 |
+| 服务已接管，归档尚未完成 | 服务须先持有可清理的文件描述，沿用现有归档和失败清理路径 | 注入部分归档和未知应答，确认失败不丢失所有者，避免动作重复释放 |
+| 已尝试提交归档或已提交 | 按[归档恢复合同](../reference/result-storage.md)处理。提交结果未知必须保留至恢复判定 | 区分 pending、committed、消费者分离和到期，核对重启后仍由原稳定 Worker 负责 |
+
+只在动作内部拦截异常会漏掉外层交接失败。继续依靠租约到期不需要修改接口，但无法保证及早回收。建议先补远程原生动作故障对照，再决定是否引入进程内接管确认。这项变更涉及清理职责，需要单独确认。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -704,7 +750,7 @@ ResultAction → Coordinator
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_comparison` 七例和 `native_read_execution_comparison` 四十例。其中九例属于[片段 Job 对照](#fragment-job-comparison)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[测试目标](../../modules/query/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_comparison` 七例和 `native_read_execution_comparison` 四十五例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[服务交接](#fragment-service-read)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[测试目标](../../modules/query/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 

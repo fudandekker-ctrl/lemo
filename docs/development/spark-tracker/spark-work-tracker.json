@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "建议在 QueryService 与 MetadataReadManager 的隔离夹具中检查片段 Job 本地成功、取消、动作失败和读取释放。远程发布后持有责任、归档恢复和生产准入另行评审。",
+        "next": "先用现有原生远程动作补故障对照，核对动作失败后具体文件键的持有、释放及 Worker 额度。进程内清理责任交接、归档恢复和生产准入另行评审。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 承载执行 DAG。隔离片段 Job 绑定同一次编译的来源、指标与结果动作，限定固定快照的单文件过滤投影和本地交付。沿用现有调度、选中与补算，生产路由和 Worker 协议保持不变。",
+        "note": "EP 承载执行 DAG。隔离服务夹具通过原规划回调接收固定单文件片段 Job，覆盖本地结果和读取释放。远程清单发布到服务取得文件描述之间仍有交接空档，主动释放方案待评审。生产路由和协议保持不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ac01f3d66d87cbf08cb6abb87ae1400c0c6cbbdf",
-          "method": "静态核读片段编译、受检快照、Stage 来源、指标提交和本地结果动作。对照 Spark 4.0.1 DAGScheduler 与 DAGSchedulerSuite 的资源、重复完成和回调异常。未编译或运行测试。"
+          "revision": "4715820abee32fd281456812f48c84d0c366d594",
+          "method": "合入 main 后静态核对 QueryService、片段动作、读取日志和 Worker 结果租约。对照 Spark 4.0.1 DAGScheduler 与 DAGSchedulerSuite 的取消、完成和回调异常。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-20 至 23 新增两例 Stage、一例指标、两例编译和七例执行对照，共十二例待验。两组读对照累计七例编译、四十例执行。注册、模块边界、文档及 EXEC-05、EXEC-06 待统一验证。"
+        "delivery": "EXEC-07-24 至 26 增加五例待验 IT，覆盖快照不符、派发前取消、选中后取消、发布后拒绝取消和动作失败。EXEC-07-27 为远程持有责任设计。两组读对照现有七例编译、四十五例执行。注册、模块边界、文档及 EXEC-05、EXEC-06 待统一验证。"
       }
     ],
     "legacy_entries": [
