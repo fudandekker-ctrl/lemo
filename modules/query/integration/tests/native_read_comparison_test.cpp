@@ -1180,7 +1180,8 @@ protected:
         EXPECT_EQ(sha256, manifest.sha256);
     }
 
-    enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess, RemoteRows, RemoteFiltered };
+    enum class PublicationCase { CancelSelected, CancelPublished, ThrowOnSuccess, RemoteRows, RemoteFiltered,
+        FailAfterDelivery };
 
     struct PublicationTrace {
         std::promise<void> reached, resume, retired;
@@ -1326,6 +1327,24 @@ protected:
         }
     }
 
+    static void observe_publication(CompiledQuery &compiled, const std::shared_ptr<PublicationTrace> &trace,
+            PublicationCase scenario) {
+        auto policy = std::make_shared<AdaptivePhysicalPlan>();
+        if (compiled.adaptive) *policy = *compiled.adaptive;
+        if (policy->materialization_observer || compiled.read_published)
+            throw std::logic_error("publication comparison would replace a source callback");
+        policy->materialization_observer = [trace, scenario, native_job = bool(compiled.native_job)](auto snapshot, auto) {
+            if (native_job) trace->definition = snapshot->sha256();
+            return std::make_unique<PublicationObserver>(trace, scenario);
+        };
+        compiled.adaptive = std::move(policy);
+        compiled.read_published = [owner = std::make_shared<ServiceNotification>(trace), scenario] {
+            ++owner->trace->notifications;
+            if (scenario == PublicationCase::ThrowOnSuccess)
+                throw std::runtime_error("injected read publication callback failure");
+        };
+    }
+
     void compare_publication(bool native_job, PublicationCase scenario) {
         using namespace std::chrono_literals;
         const bool filtered = scenario == PublicationCase::RemoteFiltered;
@@ -1345,21 +1364,7 @@ protected:
                 !compiled.stages.front().exchanges.empty() || bool(compiled.native_job) != native_job ||
                 bool(compiled.result_action_factory) != native_job)
                 throw std::logic_error("unexpected service publication plan");
-            if (principal == "followup") return compiled;
-            auto policy = std::make_shared<AdaptivePhysicalPlan>();
-            if (compiled.adaptive) *policy = *compiled.adaptive;
-            if (policy->materialization_observer || compiled.read_published)
-                throw std::logic_error("publication comparison would replace a source callback");
-            policy->materialization_observer = [trace, scenario, native_job](auto snapshot, auto) {
-                if (native_job) trace->definition = snapshot->sha256();
-                return std::make_unique<PublicationObserver>(trace, scenario);
-            };
-            compiled.adaptive = std::move(policy);
-            compiled.read_published = [owner = std::make_shared<ServiceNotification>(trace), scenario] {
-                ++owner->trace->notifications;
-                if (scenario == PublicationCase::ThrowOnSuccess)
-                    throw std::runtime_error("injected read publication callback failure");
-            };
+            if (principal != "followup") observe_publication(compiled, trace, scenario);
             return compiled;
         };
 
@@ -1466,6 +1471,22 @@ protected:
         }
     };
 
+    struct DeferredDrain {
+        MetadataReadManager &manager;
+        std::future<std::function<void()>> drained;
+
+        DeferredDrain(MetadataReadManager &manager, ClusterQueryService &service) : manager(manager) {
+            auto proof = std::make_shared<std::promise<std::function<void()>>>();
+            drained = proof->get_future();
+            // Let Registry obtain the real Worker acknowledgement. Delay only
+            // forwarding it to the read manager, without blocking Registry.
+            manager.activate([&service, proof](const auto &worker, const auto &query, auto closed) {
+                service.watch_query_drain(worker, query, [proof, closed] { proof->set_value(closed); });
+            }, service.endpoint().str());
+        }
+        ~DeferredDrain() { manager.stop(); }
+    };
+
     void compare_action_completion(bool fail) {
         using namespace std::chrono_literals;
         TableDefinition table({input("pinned", "(NULL,2),(1,3),(1,3),(4,0)")}, fields);
@@ -1528,17 +1549,7 @@ protected:
         options.aqe_enabled = false;
         const auto directory = root / "service";
         ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
-        auto proof = std::make_shared<std::promise<std::function<void()>>>();
-        auto drained = proof->get_future();
-        // Let Registry obtain the real Worker acknowledgement. Delay only
-        // forwarding it to the read manager, without blocking Registry.
-        manager->activate([&service, proof](const auto &worker, const auto &query, auto closed) {
-            service.watch_query_drain(worker, query, [proof, closed] { proof->set_value(closed); });
-        }, service.endpoint().str());
-        struct StopReads {
-            MetadataReadManager &manager;
-            ~StopReads() { manager.stop(); }
-        } stop{*manager};
+        DeferredDrain drain(*manager, service);
         WorkerRegistration membership(service.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         ClusterClient client(service.endpoint(), 3000);
@@ -1597,7 +1608,7 @@ protected:
             EXPECT_EQ(artifact.sha256(), receipt.publication.sha256);
             ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
         }
-        ASSERT_EQ(drained.wait_for(5s), std::future_status::ready);
+        ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
         ASSERT_TRUE(peer.recorded.load());
         peer.expect_held();
         EXPECT_FALSE(fs::is_empty(journal));
@@ -1607,7 +1618,7 @@ protected:
         expect_service_history(history, id, selected.query_id, status.state);
         peer.expect_held();
         EXPECT_FALSE(manager->query_drained(selected.query_id));
-        drained.get()();
+        drain.drained.get()();
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(selected.query_id, &worker, !fail));
         EXPECT_TRUE(fs::is_empty(journal));
 
@@ -1642,6 +1653,146 @@ protected:
         } catch (...) {
             scope->finish(false);
             throw;
+        }
+    }
+
+    // Keep the real action, its immutable Job identity and its observer intact.
+    // Fail only after it has accepted the Coordinator's publication receipt.
+    class FailAfterDelivery final : public ResultActionFactory {
+        struct Action final : ResultAction {
+            std::unique_ptr<ResultAction> original;
+            std::shared_ptr<PublicationTrace> trace;
+            DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
+                    QueryResultDelivery delivery) override {
+                auto result = original->execute(coordinator, std::move(definition), delivery);
+                if (delivery != QueryResultDelivery::LocalFile || !fs::is_regular_file(result.artifact))
+                    throw std::logic_error("missing local fragment delivery");
+                trace->pause();
+                throw std::runtime_error("injected failure after fragment delivery");
+            }
+        };
+    public:
+        FailAfterDelivery(std::shared_ptr<const ResultActionFactory> original, std::shared_ptr<PublicationTrace> trace)
+            : original_(std::move(original)), trace_(std::move(trace)) {}
+        std::unique_ptr<ResultAction> create() const override {
+            auto action = std::make_unique<Action>();
+            action->original = original_->create();
+            if (!action->original) throw std::logic_error("missing fragment action");
+            action->trace = trace_;
+            return action;
+        }
+    private:
+        std::shared_ptr<const ResultActionFactory> original_;
+        std::shared_ptr<PublicationTrace> trace_;
+    };
+
+    void fragment_service_read(PublicationCase scenario) {
+        using namespace std::chrono_literals;
+        const bool cancelled = scenario == PublicationCase::CancelSelected;
+        const bool fail = scenario == PublicationCase::FailAfterDelivery;
+        const bool success = scenario == PublicationCase::CancelPublished;
+        ASSERT_TRUE(cancelled || fail || success);
+        const auto table = pinned_file(input("pinned", "(NULL,2),(1,3),(1,3),(4,0)"));
+        const auto query = projection(table);
+        const auto journal = root / "journal";
+        FixedReadPeer peer(journal, table);
+        MetadataReadManager manager(peer.endpoint);
+        FixedQuerySources sources(FixedSourceResolver({}, {{"t", "local.default.t"}}, peer.endpoint, {}, true,
+            [](const std::string &) { return std::optional<std::string>{}; }),
+            [](const std::string &principal) {
+                if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
+            }, false, false);
+        auto trace = std::make_shared<PublicationTrace>();
+        auto reached = trace->reached.get_future();
+        auto retired = trace->retired.get_future();
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check) {
+            // A separate test-owned file binding exercises service reuse
+            // without acquiring another transaction on the single-read peer.
+            if (principal == "followup")
+                return application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
+            return scoped_fragment_job(manager, sources, plan, partitions, principal, check, [&](CompiledQuery &job) {
+                observe_publication(job, trace, scenario);
+                if (fail) job.result_action_factory = std::make_shared<FailAfterDelivery>(job.result_action_factory, trace);
+            });
+        };
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        worker.start();
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto directory = root / "service";
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
+        DeferredDrain drain(manager, service);
+        WorkerRegistration membership(service.endpoint(), worker, 50);
+        ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
+        ClusterClient client(service.endpoint(), 3000);
+        const auto id = client.submit_plan(4, "reader", query, false);
+        std::optional<FileFingerprint> committed;
+        {
+            Resume resume{*trace};
+            ASSERT_EQ(reached.wait_for(10s), std::future_status::ready) << client.query_artifact(id).detail();
+            const auto pending = client.query_artifact(id);
+            EXPECT_EQ(pending.state(), "running");
+            EXPECT_TRUE(pending.key().empty());
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+            const auto file = published_file(directory, id);
+            ASSERT_EQ(file.empty(), cancelled);
+            if (!cancelled) committed = fingerprint_local_file(file);
+            peer.expect_held();
+            if (!fail) EXPECT_EQ(client.cancel_query(id), cancelled);
+        }
+        const auto status = wait_terminal(client, id);
+        ASSERT_EQ(status.state, cancelled ? "cancelled" : fail ? "failed" : "succeeded") << status.message;
+        EXPECT_EQ(status.phase, success ? "result" : "execution");
+        EXPECT_EQ(status.sqlstate, cancelled ? "57014" : fail ? "XX000" : "");
+        if (fail) EXPECT_NE(status.message.find("injected failure after fragment delivery"), std::string::npos);
+        ASSERT_EQ(retired.wait_for(5s), std::future_status::ready);
+        EXPECT_FALSE(trace->timed_out);
+        EXPECT_EQ(trace->notifications, success ? 1u : 0u);
+        EXPECT_EQ(trace->completions, 1u);
+        EXPECT_EQ(trace->invalidations, 0u);
+        EXPECT_EQ(trace->closes, 1u);
+        EXPECT_EQ(bool(trace->error), cancelled);
+        ASSERT_FALSE(trace->definition.empty());
+        const auto &execution = trace->selected.query_id;
+        ASSERT_FALSE(execution.empty());
+        const auto history = directory / "logs" / "query-history.log";
+        // The injected outer failure must leave a successful Job in history.
+        expect_execution_history(history, {trace->selected}, 1, 1, trace->definition,
+            committed ? std::optional<std::string>(committed->sha256) : std::nullopt);
+        const auto artifact = client.query_artifact(id);
+        ASSERT_EQ(artifact.state(), status.state);
+        if (success) {
+            EXPECT_EQ(artifact.sha256(), committed->sha256);
+            EXPECT_EQ(artifact.bytes(), committed->bytes);
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+        } else {
+            EXPECT_TRUE(artifact.key().empty());
+            EXPECT_TRUE(artifact.sha256().empty());
+            EXPECT_EQ(artifact.bytes(), 0u);
+            EXPECT_FALSE(artifact.sealed_empty());
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+        }
+        ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
+        EXPECT_EQ(published_file(directory, id).empty(), cancelled);
+        client.release_query(id);
+        EXPECT_TRUE(published_file(directory, id).empty());
+        expect_service_history(history, id, execution, status.state);
+        peer.expect_held();
+        EXPECT_FALSE(fs::is_empty(journal));
+        EXPECT_FALSE(manager.query_drained(execution));
+        drain.drained.get()();
+        ASSERT_NO_FATAL_FAILURE(peer.expect_released(execution, &worker, success));
+        EXPECT_TRUE(manager.query_drained(execution));
+        EXPECT_TRUE(fs::is_empty(journal));
+        if (!success) {
+            const auto next = client.submit_plan(4, "followup", query, false);
+            ASSERT_NE(next, id);
+            const auto followup = wait_terminal(client, next);
+            ASSERT_EQ(followup.state, "succeeded") << followup.message;
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, next, client.query_artifact(next)));
+            client.release_query(next);
+            EXPECT_TRUE(published_file(directory, next).empty());
         }
     }
 
@@ -1942,6 +2093,18 @@ TEST_F(NativeReadExecutionComparison, FragmentAdmissionRejectsChangedOriginPortA
 
 TEST_F(NativeReadExecutionComparison, NativeActionSuccessCommitsReadOnlyAfterWorkerDrain) {
     compare_action_completion(false);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobPublishedFileRejectsCancellationAndCommitsAfterWorkerDrain) {
+    fragment_service_read(PublicationCase::CancelPublished);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbortsAfterWorkerDrain) {
+    fragment_service_read(PublicationCase::CancelSelected);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
+    fragment_service_read(PublicationCase::FailAfterDelivery);
 }
 
 TEST_F(NativeReadExecutionComparison, LastNativeCallbackFailureWithholdsCursorAndAbortsReadAfterWorkerDrain) {
