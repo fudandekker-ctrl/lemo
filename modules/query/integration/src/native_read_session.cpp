@@ -809,18 +809,23 @@ bool mergeable_scalar_result(const c::Expression::Ptr &value) {
     };
     if (const auto count = function(value, "count_star")) return count->children().empty();
     const auto division = access.cast<const c::Divide>(value);
-    if (!division || division->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    if (!division || !division->binding_matches_input() || division->data_type() != duckdb::LogicalType::DOUBLE)
+        return false;
     const auto left = access.cast<const c::Cast>(division->left());
     const auto right = access.cast<const c::Cast>(division->right());
-    if (!left || !right || left->data_type() != duckdb::LogicalType::DOUBLE ||
-            right->data_type() != duckdb::LogicalType::DOUBLE) return false;
+    const auto matches_average_cast = [&](const auto &cast) {
+        return cast && cast->mode() == c::CastMode::Native && cast->binding_matches_input() &&
+            cast->same_annotated_type(*division);
+    };
+    if (!matches_average_cast(left) || !matches_average_cast(right)) return false;
     const auto decimal = access.cast<const c::MakeDecimal>(left->child());
     const auto count = function(right->child(), "count");
-    if (!decimal || !count || count->children().size() != 1) return false;
+    if (!decimal || !decimal->binding_matches_input() || !count || count->children().size() != 1) return false;
     const auto sum = function(decimal->child(), "sum");
     if (!sum || sum->children().size() != 1) return false;
     const auto unscaled = access.cast<const c::UnscaledValue>(sum->children()[0]);
-    return unscaled && access.cast<const c::Attribute>(unscaled->child()) &&
+    return unscaled && unscaled->binding_matches_input() && access.cast<const c::Attribute>(unscaled->child()) &&
+        unscaled->child()->same_annotated_type(*count->children()[0]) &&
         unscaled->child()->fast_equals(*count->children()[0]);
 }
 }

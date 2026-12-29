@@ -1,4 +1,5 @@
 #include "udf_context.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "mapped_scalar.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
@@ -961,7 +962,9 @@ const binding_detail::ScalarSignature &binding_detail::mapped_scalar_signature(
     const auto &provider = select_scalar_provider(connection, logical, arity, scalar_arity_domain(logical, arity));
     const auto *overloads = std::get_if<MappedOverloads>(&provider.binder);
     if (!overloads) throw std::invalid_argument("scalar provider has no parameter signature");
-    return overloads->select(logical.name, inputs, ScalarMatch::AllowDeclaredCasts, probe).signature;
+    const auto mode = binding_dialect(connection) == SqlDialect::Postgres
+        ? ScalarMatch::RequireNativeImplicitCasts : ScalarMatch::AllowDeclaredCasts;
+    return overloads->select(logical.name, inputs, mode, probe).signature;
 }
 
 catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection, const std::string &schema,
@@ -1153,6 +1156,42 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Con
     }
     return result;
 }
+NativeStringBinding native_string_binding(const catalyst::Expression &expression) {
+    const auto checked = [](const auto &node, bool (*matches)(const catalyst::NativeScalarFunction &),
+            NativeStringBinding::Compile compile = nullptr) -> NativeStringBinding {
+        const auto function = node.function();
+        if (!function || !node.binding_matches_input() || !matches(*function))
+            throw std::invalid_argument(node.node_name() + " requires its qualified native definition");
+        return {function, compile};
+    };
+    const auto &kind = typeid(expression);
+    if (kind == typeid(catalyst::StringRepeat))
+        return checked(static_cast<const catalyst::StringRepeat &>(expression), is_native_repeat_function, compile_native_repeat_function);
+    if (kind == typeid(catalyst::StringInstr))
+        return checked(static_cast<const catalyst::StringInstr &>(expression), is_native_instr_function, compile_native_instr_function);
+    if (kind == typeid(catalyst::StringReplace))
+        return checked(static_cast<const catalyst::StringReplace &>(expression), is_native_replace_function, compile_native_replace_function);
+    if (kind == typeid(catalyst::StringTrim))
+        return checked(static_cast<const catalyst::StringTrim &>(expression), is_native_trim_function, compile_native_trim_function);
+    if (kind == typeid(catalyst::StringTrimLeft))
+        return checked(static_cast<const catalyst::StringTrimLeft &>(expression), is_native_ltrim_function, compile_native_ltrim_function);
+    if (kind == typeid(catalyst::StringTrimRight))
+        return checked(static_cast<const catalyst::StringTrimRight &>(expression), is_native_rtrim_function, compile_native_rtrim_function);
+    if (kind == typeid(catalyst::StringLPad))
+        return checked(static_cast<const catalyst::StringLPad &>(expression), is_native_lpad_function, compile_native_lpad_function);
+    if (kind == typeid(catalyst::StringRPad))
+        return checked(static_cast<const catalyst::StringRPad &>(expression), is_native_rpad_function, compile_native_rpad_function);
+    if (kind == typeid(catalyst::Left))
+        return checked(static_cast<const catalyst::Left &>(expression), is_native_left_function);
+    if (kind == typeid(catalyst::Right))
+        return checked(static_cast<const catalyst::Right &>(expression), is_native_right_function);
+    if (kind == typeid(catalyst::ConcatWs))
+        return checked(static_cast<const catalyst::ConcatWs &>(expression), is_native_concat_ws_function);
+    if (kind == typeid(catalyst::Substring))
+        return checked(static_cast<const catalyst::Substring &>(expression), is_native_substring_function);
+    return {};
+}
+
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_repeat_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
     return bind_intrinsic(connection, ScalarId::Repeat, std::move(arguments));

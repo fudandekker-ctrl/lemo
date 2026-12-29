@@ -34,7 +34,7 @@ enum class ScalarParameter {
 // A literal and a column of the same type can have different native cast
 // eligibility. The probe is local to selection, never stored in a definition.
 using ScalarCastProbe = std::function<bool(size_t, const duckdb::LogicalType &)>;
-enum class ScalarMatch { AllowDeclaredCasts, Exact };
+enum class ScalarMatch { AllowDeclaredCasts, RequireNativeImplicitCasts, Exact };
 enum class ScalarResult { PlainText, PlainBlob, PlainDate, PlainBoolean, PlainInteger, PlainBigInt, BigIntAsInteger };
 struct ScalarSignature {
     static constexpr size_t max_arity = 3;
@@ -116,7 +116,13 @@ struct ScalarSignature {
                 // A collated string must not lose its annotation via a Cast.
                 if (!type.IsComplete() || type.IsNested() || (!exact && type.id() == duckdb::LogicalTypeId::VARCHAR))
                     return {};
-            } else if (!exact && (parameter(i) != ScalarParameter::IntegralAsBigInt || !type.IsIntegral())) return {};
+            } else if (!exact) {
+                if (parameter(i) != ScalarParameter::IntegralAsBigInt || !type.IsIntegral()) return {};
+                // An integer domain check alone also accepts HUGEINT. Native
+                // overload resolution must approve the conversion before we
+                // can expose it as a Cast in the plan.
+                if (mode == ScalarMatch::RequireNativeImplicitCasts && (!probe || !probe(i, target))) return {};
+            }
             if (!exact) ++casts;
         }
         return casts;
@@ -126,11 +132,11 @@ struct ScalarSignature {
         std::string text = "(";
         for (size_t i = 0; i < arity(); ++i) {
             if (i) text += ", ";
-            if (parameters[i] == ScalarParameter::IntegralAsBigInt && mode == ScalarMatch::AllowDeclaredCasts)
+            if (parameters[i] == ScalarParameter::IntegralAsBigInt && mode != ScalarMatch::Exact)
                 text += "integral counts as BIGINT";
             else if (parameters[i] == ScalarParameter::ScalarTextValues)
                 text += mode == ScalarMatch::Exact ? "plain VARCHAR..." : "scalar values as VARCHAR...";
-            else if (mode == ScalarMatch::AllowDeclaredCasts && requires_probe(i))
+            else if (mode != ScalarMatch::Exact && requires_probe(i))
                 text += "native implicit " + input_type(i).ToString() + " binding";
             else
                 text += "plain " + input_type(i).ToString();

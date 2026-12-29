@@ -39,70 +39,12 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_collation_key(connection, *access.cast<const c::CollationKey>(expression));
     } else if (kind == typeid(c::Concat)) {
         (void)restore_native_concat(connection, *access.cast<const c::Concat>(expression));
-    } else if (kind == typeid(c::StringRepeat)) {
-        const auto repeat=access.cast<const c::StringRepeat>(expression);
-        if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
-            throw std::invalid_argument("StringRepeat requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*repeat->function());
-    } else if (kind == typeid(c::StringInstr)) {
-        const auto instr=access.cast<const c::StringInstr>(expression);
-        if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
-            throw std::invalid_argument("StringInstr requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*instr->function());
-    } else if (kind == typeid(c::StringReplace)) {
-        const auto replace=access.cast<const c::StringReplace>(expression);
-        if(!replace->binding_matches_input() || !is_native_replace_function(*replace->function()))
-            throw std::invalid_argument("StringReplace requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*replace->function());
-    } else if (kind == typeid(c::StringTrim)) {
-        const auto trim=access.cast<const c::StringTrim>(expression);
-        if(!trim->binding_matches_input() || !is_native_trim_function(*trim->function()))
-            throw std::invalid_argument("StringTrim requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*trim->function());
-    } else if (kind == typeid(c::StringTrimLeft)) {
-        const auto ltrim=access.cast<const c::StringTrimLeft>(expression);
-        if(!ltrim->binding_matches_input() || !is_native_ltrim_function(*ltrim->function()))
-            throw std::invalid_argument("StringTrimLeft requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*ltrim->function());
-    } else if (kind == typeid(c::StringTrimRight)) {
-        const auto rtrim=access.cast<const c::StringTrimRight>(expression);
-        if(!rtrim->binding_matches_input() || !is_native_rtrim_function(*rtrim->function()))
-            throw std::invalid_argument("StringTrimRight requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*rtrim->function());
-    } else if (kind == typeid(c::StringLPad)) {
-        const auto lpad=access.cast<const c::StringLPad>(expression);
-        if(!lpad->binding_matches_input() || !is_native_lpad_function(*lpad->function()))
-            throw std::invalid_argument("StringLPad requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*lpad->function());
-    } else if (kind == typeid(c::StringRPad)) {
-        const auto rpad=access.cast<const c::StringRPad>(expression);
-        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
-            throw std::invalid_argument("StringRPad requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*rpad->function());
-    } else if (kind == typeid(c::Left)) {
-        const auto left=access.cast<const c::Left>(expression);
-        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
-            throw std::invalid_argument("Left requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*left->function());
+    } else if (auto binding = native_string_binding(*expression)) {
+        (void)restore_native_scalar_function(connection, *binding.function);
     } else if (kind == typeid(c::Extract)) {
         // Source primary constructor stores display parameters separately.
         // Only replacement is analyzed, and its ordinary child gate owns qualification.
         if(!expression->resolved())throw std::invalid_argument("Extract requires analyzed replacement");
-    } else if (kind == typeid(c::ConcatWs)) {
-        const auto concat=access.cast<const c::ConcatWs>(expression);
-        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
-            throw std::invalid_argument("ConcatWs requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*concat->function());
-    } else if (kind == typeid(c::Right)) {
-        const auto right=access.cast<const c::Right>(expression);
-        if(!right->binding_matches_input() || !is_native_right_function(*right->function()))
-            throw std::invalid_argument("Right requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*right->function());
-    } else if (kind == typeid(c::Substring)) {
-        const auto substring=access.cast<const c::Substring>(expression);
-        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
-            throw std::invalid_argument("Substring requires its qualified native definition");
-        (void)restore_native_scalar_function(connection,*substring->function());
     } else if (kind == typeid(c::ApplyFunctionExpression)) {
         const auto apply=access.cast<const c::ApplyFunctionExpression>(expression);const auto function=apply->function();
         if(function && is_native_trunc_function(*function)) { qualify_native_trunc_application(connection,*apply);return true; }

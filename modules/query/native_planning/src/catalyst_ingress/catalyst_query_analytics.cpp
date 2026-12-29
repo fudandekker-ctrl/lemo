@@ -500,8 +500,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 const auto value_type = arguments[0]->data_type();
                 const auto default_type = arguments[2]->data_type();
                 if (fallback && fallback->value().IsNull()) {
-                    arguments[2] = c::NodeFactory<c::Literal>::make(access, d::Value(value_type),
-                        arguments[0]->type_annotations());
+                    arguments[2] = c::Literal::null_for(*arguments[0]);
                 } else if (dialect() == NativeQueryDialect::Postgres174V1 &&
                         !value_type.EqualsIncludingCollation(default_type) &&
                         value_type.IsNumeric() && default_type.IsNumeric()) {
@@ -792,9 +791,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
             if (groups.empty() || reuse) {
                 const auto division = bind_native_sql_arithmetic(connection_,
                     c::NodeFactory<c::Divide>::make(access, sum, count, native_division_mode(connection_)));
-                if (division->resolved() &&
-                        c::AnnotatedType(division->data_type(), division->type_annotations()) ==
-                        c::AnnotatedType(calls[i]->data_type(), calls[i]->type_annotations()))
+                if (division->resolved() && division->can_supply_type(*calls[i]))
                     expression = division;
             }
         }

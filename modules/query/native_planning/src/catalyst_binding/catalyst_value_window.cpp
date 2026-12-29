@@ -175,12 +175,11 @@ execution::PlanningBorrow<const c::LeadLag> bind_native_lead_lag(d::Connection &
         if(!literal || !literal->value().IsNull())throw std::invalid_argument("Lead/Lag NULL default must be a literal");
         const auto original=value;
         value=c::CurrentOrigin::with_origin(original->origin(),[&] {
-            return c::NodeFactory<c::Literal>::make(access,d::Value(function->input()->data_type()),function->input()->type_annotations());
+            return c::Literal::null_for(*function->input());
         });
         value->copy_tags_from(*original);
     }
-    if(!value->data_type().EqualsIncludingCollation(function->input()->data_type()) ||
-        !c::same_type_annotations(value->type_annotations(),function->input()->type_annotations()))
+    if (!value->same_annotated_type(*function->input()))
         throw std::invalid_argument("native Lead/Lag default requires its prepared input type and annotations");
     const auto kind=function->is_lead()?c::NativeValueWindowKind::Lead:c::NativeValueWindowKind::Lag;
     auto native=bind_template(connection,function->input()->data_type(),*count,function->ignore_nulls(),kind);

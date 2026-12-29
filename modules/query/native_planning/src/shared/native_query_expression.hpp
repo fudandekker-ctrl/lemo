@@ -28,6 +28,9 @@ d::LogicalType bind_common_operand_type(d::Connection &, const BoundExpression &
     const d::vector<d::unique_ptr<d::Expression>> &values);
 void check_extremum_builtin(d::Connection &, const BoundExpression &);
 
+// Fixed adapter arguments must have the same values and types in the
+// parsed analysis tree and in the executable Catalyst expression.
+std::optional<d::Value> scalar_trailing_argument(const ScalarContract &, size_t arity);
 bool is_numeric_marker(const BoundExpression &);
 d::Value literal_value(const BoundExpression &);
 

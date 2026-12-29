@@ -6,6 +6,8 @@
 #include <duckdb/common/types/decimal.hpp>
 #include <duckdb/common/types/uuid.hpp>
 #include <cmath>
+#include <limits>
+#include <string_view>
 #include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/native_aggregate.hpp"
 #include "lemo/plan/native_range.hpp"
@@ -33,6 +35,16 @@
 #include <stdexcept>
 
 namespace lemo::native_query_detail {
+std::optional<d::Value> scalar_trailing_argument(const ScalarContract &contract, size_t arity) {
+    const std::string_view name(contract.name);
+    if (const auto *pattern = numeric_text_validation_pattern(name)) return d::Value(pattern);
+    if (contract.family == ScalarFamily::TextConcatWs && arity == 1) return d::Value(d::LogicalType::VARCHAR);
+    if (contract.family == ScalarFamily::TextPad && arity == 2) return d::Value(" ");
+    if (contract.family == ScalarFamily::Substring && arity == 2)
+        return d::Value::BIGINT(std::numeric_limits<uint32_t>::max());
+    if (name == "round_even") return d::Value::INTEGER(0);
+    return {};
+}
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
 d::LogicalType value_type(LogicalType type) {return decode_duckdb_type(type);}
@@ -134,10 +146,10 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
         if(function_name=="count_star" || function_name=="count" || function_name=="sum" || function_name=="min" || function_name=="max" || function_name=="avg")
             return d::make_uniq<d::FunctionExpression>(d::Identifier(function_name),std::move(args));
         const auto contract=native_scalar_contract(function_name,args.size());
-        if (const auto *pattern = numeric_text_validation_pattern(function_name)) {
-            args.push_back(d::ConstantExpression::FromValue(d::Value(pattern)));
+        if (auto extra = scalar_trailing_argument(contract, args.size()))
+            args.push_back(d::ConstantExpression::FromValue(std::move(*extra)));
+        if (numeric_text_validation_pattern(function_name))
             return d::make_uniq<d::FunctionExpression>(d::Identifier("regexp_full_match"), std::move(args));
-        }
         if(contract.family==ScalarFamily::BooleanNot)
             return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
         if(contract.family==ScalarFamily::Membership)
@@ -146,14 +158,6 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
             return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
         if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
             args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
-        if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)
-            args.push_back(d::ConstantExpression::FromValue(d::Value(d::LogicalType::VARCHAR)));
-        if(contract.family==ScalarFamily::TextPad && args.size()==2)
-            args.push_back(d::ConstantExpression::FromValue(d::Value(" ")));
-        // The public PG alias has one value; DuckDB round_even requires an
-        // explicit INTEGER precision even for rounding to a whole number.
-        if(function_name=="round_even")
-            args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
         if (contract.family == ScalarFamily::TextMeasure) {
             const auto measure = binding_detail::text_measure(contract, blob_argument);
             auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));

@@ -141,9 +141,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         if (!expression->resolved()) throw c::UnsupportedAnalysisPath("native conditional reference probe requires a resolved bound reference");
         return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     }
-    if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
+    if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression))
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
-    }
     if(const auto *round=dynamic_cast<const c::RoundBase *>(&*expression)) {
         (void)restore_native_round(connection,*round);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
@@ -158,84 +157,24 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_string_unary(connection,*ascii);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
-    if(const auto *repeat=dynamic_cast<const c::StringRepeat *>(&*expression)) {
-        if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringRepeat requires qualified provider");
-        (void)restore_native_scalar_function(connection,*repeat->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    NativeStringBinding binding;
+    try {
+        binding = native_string_binding(*expression);
+    } catch (const std::invalid_argument &error) {
+        throw c::UnsupportedAnalysisPath(error.what());
     }
-    if(const auto *instr=dynamic_cast<const c::StringInstr *>(&*expression)) {
-        if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringInstr requires qualified provider");
-        (void)restore_native_scalar_function(connection,*instr->function());
-        // Preserve a computed BIGINT without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *replace=dynamic_cast<const c::StringReplace *>(&*expression)) {
-        if(!replace->binding_matches_input() || !is_native_replace_function(*replace->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringReplace requires qualified provider");
-        (void)restore_native_scalar_function(connection,*replace->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *trim=dynamic_cast<const c::StringTrim *>(&*expression)) {
-        if(!trim->binding_matches_input() || !is_native_trim_function(*trim->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringTrim requires qualified provider");
-        (void)restore_native_scalar_function(connection,*trim->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *ltrim=dynamic_cast<const c::StringTrimLeft *>(&*expression)) {
-        if(!ltrim->binding_matches_input() || !is_native_ltrim_function(*ltrim->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringTrimLeft requires qualified provider");
-        (void)restore_native_scalar_function(connection,*ltrim->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *rtrim=dynamic_cast<const c::StringTrimRight *>(&*expression)) {
-        if(!rtrim->binding_matches_input() || !is_native_rtrim_function(*rtrim->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringTrimRight requires qualified provider");
-        (void)restore_native_scalar_function(connection,*rtrim->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *lpad=dynamic_cast<const c::StringLPad *>(&*expression)) {
-        if(!lpad->binding_matches_input() || !is_native_lpad_function(*lpad->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringLPad requires qualified provider");
-        (void)restore_native_scalar_function(connection,*lpad->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *rpad=dynamic_cast<const c::StringRPad *>(&*expression)) {
-        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
-            throw c::UnsupportedAnalysisPath("native conditional StringRPad requires qualified provider");
-        (void)restore_native_scalar_function(connection,*rpad->function());
-        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *left=dynamic_cast<const c::Left *>(&*expression)) {
-        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
-            throw c::UnsupportedAnalysisPath("native conditional Left requires qualified provider");
-        (void)restore_native_scalar_function(connection,*left->function());
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *right=dynamic_cast<const c::Right *>(&*expression)) {
-        if(!right->binding_matches_input() || !is_native_right_function(*right->function()))
-            throw c::UnsupportedAnalysisPath("native conditional Right requires qualified provider");
-        (void)restore_native_scalar_function(connection,*right->function());
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    if (binding) {
+        // Restore only the typed template. A child may still be an aggregate
+        // or a scalar subquery. Neither is a literal, even when foldable.
+        const auto native = restore_native_scalar_function(connection, *binding.function);
+        if (!native->GetReturnType().EqualsIncludingCollation(type))
+            throw c::UnsupportedAnalysisPath("native conditional string result type changed");
+        return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     }
     if(const auto *reverse=dynamic_cast<const c::Reverse *>(&*expression); reverse && reverse->function()) {
         if(!reverse->binding_matches_input() || !is_native_reverse_function(*reverse->function()))
             throw c::UnsupportedAnalysisPath("native conditional Reverse requires qualified provider");
         (void)restore_native_scalar_function(connection,*reverse->function());
-        return d::make_uniq<d::BoundReferenceExpression>(type,0);
-    }
-    if(const auto *concat=dynamic_cast<const c::ConcatWs *>(&*expression)) {
-        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
-            throw c::UnsupportedAnalysisPath("native conditional ConcatWs requires qualified provider");
-        (void)restore_native_scalar_function(connection,*concat->function());
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
     if(const auto *extract=dynamic_cast<const c::Extract *>(&*expression))
@@ -278,11 +217,6 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         native = restore_native_concat(connection, *concat);
     else if (const auto *conversion = dynamic_cast<const c::CaseConversionExpression *>(&*expression))
         native = restore_native_case_conversion(connection, *conversion);
-    else if (const auto *substring = dynamic_cast<const c::Substring *>(&*expression)) {
-        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
-            throw c::UnsupportedAnalysisPath("native conditional Substring requires qualified provider");
-        native=restore_native_scalar_function(connection,*substring->function());
-    }
     else if (const auto *unary = dynamic_cast<const c::UnaryArithmeticExpression *>(&*expression)) native = restore_native_unary_arithmetic(connection, *unary);
     else if (const auto *binary = dynamic_cast<const c::BinaryArithmetic *>(&*expression)) native = restore_native_binary_arithmetic(connection, *binary);
     else throw c::UnsupportedAnalysisPath("native conditional literal-sensitive binding probe requires qualified provider");
@@ -294,6 +228,14 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
 }
 d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expression::Ptr &expression) {
     auto probe = coercion_binding_probe(connection, expression);
+    // Classify after unwrapping aliases so a typed BIGINT cannot become a
+    // bare INTEGER_LITERAL. Whole-call binding already uses FromValue for
+    // each constant and does not need a separate bind for every operand.
+    if (const auto *literal = dynamic_cast<const d::BoundConstantExpression *>(probe.get())) {
+        const auto &value = literal->GetValue();
+        if (value.type().IsIntegral() && !value.IsNull() && binding_dialect(connection) == SqlDialect::Postgres)
+            return native_query_detail::bind_literal_type(connection, value);
+    }
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
 }
@@ -316,11 +258,7 @@ bool can_implicitly_cast_native_operand(d::Connection &connection,const c::Expre
         const d::LogicalType &target) {
     require_qualified(c::AnnotatedType(expression->data_type(),expression->type_annotations()));
     require_qualified(c::AnnotatedType(target));
-    const auto *literal = dynamic_cast<const c::Literal *>(expression.operator->());
-    const auto source = literal && literal->data_type().IsIntegral() && !literal->value().IsNull() &&
-            binding_dialect(connection) == SqlDialect::Postgres
-        ? native_query_detail::bind_literal_type(connection, literal->value())
-        : conditional_binding_type(connection, expression);
+    const auto source = conditional_binding_type(connection, expression);
     bool accepted=false;
     connection.context->RunFunctionInTransaction([&] {
         accepted=d::CastFunctionSet::ImplicitCastCost(*connection.context,source,target)>=0;

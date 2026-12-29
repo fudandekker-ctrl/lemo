@@ -1,5 +1,6 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/scalar_contracts.hpp"
+#include "lemo/plan/native_scalar.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "../shared/native_query_expression.hpp"
@@ -887,15 +888,18 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         const auto literal=access.cast<const c::Literal>(field);
         auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
         c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
-        const auto declared = value->type == pg_numeric_family ? d::LogicalType::DECIMAL(38,0) :
-            decode_duckdb_type(value->type);
-        if(!result->data_type().EqualsIncludingCollation(declared)) {
-            require(source->data_type()==d::LogicalType::DATE && declared==d::LogicalType::DECIMAL(38,0),
-                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-            consume_entries(1);result=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,result,declared));
-        }
-        return result;
+        if (value->type != pg_numeric_family &&
+                result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) return result;
+        // PG skips type observations inside generator controls. Keep the
+        // existing public numeric conversion for DATE there, outside the
+        // bound date_part. TIME/TIMESTAMP may have fractional fields.
+        const LogicalType date_numeric{LogicalTypeId::Decimal, 38, 0};
+        require(source->data_type() == d::LogicalType::DATE &&
+                (value->type == pg_numeric_family || value->type == date_numeric),
+            "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+        consume_entries(1);
+        return CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)).bind_cast(
+            c::NodeFactory<c::Cast>::make(access, result, decode_duckdb_type(date_numeric)));
     }
     if (value->kind == ExpressionKind::Scalar && value->name == "reverse_codepoints") {
         require(value->children.size() == 1, "Catalyst ingress REVERSE requires one operand");
@@ -916,22 +920,11 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         }
         // Defaults and validation patterns are visible children and count towards
         // the plan budget. DuckDB skips a NULL value, not the separator.
-        const auto append_literal = [&](d::Value literal) {
+        const auto contract = native_scalar_contract(value->name, children.size());
+        if (auto extra = native_query_detail::scalar_trailing_argument(contract, children.size())) {
             consume_entries(1);
-            types.emplace_back(literal.type(), nullptr);
-            children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(literal)));
-        };
-        if ((*id == Id::Lpad || *id == Id::Rpad) && children.size() == 2)
-            append_literal(d::Value(" "));
-        if (*id == Id::Substring && children.size() == 2)
-            append_literal(d::Value::BIGINT(std::numeric_limits<uint32_t>::max()));
-        if (*id == Id::ConcatWs && children.size() == 1)
-            append_literal(d::Value(d::LogicalType::VARCHAR));
-        if (*id == Id::FullMatch) {
-            // The public validator takes only the subject. The pattern is
-            // fixed by the spelling, never supplied by the query.
-            require(children.size() == 1, "Catalyst ingress numeric text validation requires one operand");
-            append_literal(d::Value(numeric_text_validation_pattern(value->name)));
+            types.emplace_back(extra->type(), nullptr);
+            children.push_back(c::NodeFactory<c::Literal>::make(access, std::move(*extra)));
         }
         const auto &signature = binding_detail::mapped_scalar_signature(connection_, *id, types,
             [&](size_t slot, const d::LogicalType &target) {
@@ -1189,7 +1182,9 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         // The PG adapter uses this unary alias for round(double precision).
         require(value->children.size() == 1, "Catalyst ingress ROUND_EVEN arity");
         auto child = scalar(value->children[0], visible);
-        auto scale = c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(0));
+        const auto contract = native_scalar_contract(value->name, value->children.size());
+        auto scale = c::NodeFactory<c::Literal>::make(access,
+            native_query_detail::scalar_trailing_argument(contract, value->children.size()).value());
         return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, child, scale, true));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="round") {

@@ -257,9 +257,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::rdd_scan(
     for (size_t i = 0; i < output.size(); ++i) {
         require(input[i] && output[i] && output[i]->resolved() &&
             bool(access.cast<const c::AttributeReference>(output[i])) &&
-            input[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-            input[i]->nullable() == output[i]->nullable() &&
-            c::same_type_annotations(input[i]->type_annotations(), output[i]->type_annotations()),
+            input[i]->nullable() == output[i]->nullable() && input[i]->same_annotated_type(*output[i]),
             "RDDScan positional input type/NULL/annotation contract differs");
         aliases.push_back(c::NodeFactory<c::Alias>::make(access, input[i], output[i]->name(), output[i]->expr_id(),
             output[i]->qualifier(), std::optional<c::Metadata>(output[i]->metadata())));

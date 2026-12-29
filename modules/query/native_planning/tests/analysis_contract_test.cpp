@@ -399,6 +399,40 @@ TEST(NativeAnalysisContract, IntegerHintsDoNotChooseDivisionOrNarrowScalarResult
     EXPECT_EQ(encode_native_analysis_result(local), encode_native_analysis_result(analyze_native_query(request, {})));
 }
 
+TEST(NativeAnalysisContract, PgAdapterDefaultsAndTemporalFieldsUseNativeTypes) {
+    NativeAnalysisRequest request;
+    auto &query = request.query;
+    query.native_analysis_only = true;
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    query.relational = LogicalPlan{};
+    query.native_root = 1;
+    auto &block = query.native_blocks.emplace_back();
+    const auto text = [](const std::string &value) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            E::TextLiteral, {T::Varchar}, false, 0, 0, {}, value});
+    };
+    const auto add = [&](const std::string &name, LogicalType type, std::vector<Expression> args) {
+        BoundExpression call{E::Scalar, type, true};
+        call.name = name;
+        call.children = std::move(args);
+        const auto id = uint32_t(block.projections.size() + 1);
+        const auto label = "field" + std::to_string(id);
+        block.projections.push_back({label, std::make_shared<const BoundExpression>(call)});
+        block.output_schema.push_back({id, label, type, true});
+    };
+    const auto count = cast_expression(integer_expression(2), {T::Integer});
+    add("substring", {T::Varchar}, {text("abc"), count});
+    add("lpad", {T::Varchar}, {text("a"), count});
+    add("concat_ws", {T::Varchar}, {text(",")});
+    add("date_extract", pg_numeric_family, {text("year"), cast_expression(text("2024-02-03"), {T::Date})});
+    add("date_extract", pg_numeric_family, {text("epoch"), cast_expression(text("00:00:00.125"), {T::Time})});
+    const auto analysis = analyze_native_query(request, {});
+    ASSERT_EQ(analysis.fields.size(), 5U);
+    for (size_t i = 0; i < 3; ++i) EXPECT_EQ(analysis.fields[i].type.kernel_type, "VARCHAR");
+    EXPECT_EQ(analysis.fields[3].type.kernel_type, "BIGINT");
+    EXPECT_EQ(analysis.fields[4].type.kernel_type, "DOUBLE");
+}
+
 TEST(NativeAnalysisContract, NumericProjectionBindsWithoutResultHints) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);

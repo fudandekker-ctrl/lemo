@@ -8627,6 +8627,47 @@ void pg_computation_result_types(d::Connection &owner) {
     negated.children = {integer_expression(2)};
     rejects([&]{ build(negated); }, "expected a bound NUMERIC computation");
 
+    const auto wide = planning_node<c::Literal>(d::Value::BIGINT(7));
+    const auto alias = planning_node<c::Alias>(wide, "typed_count");
+    check(!can_implicitly_cast_native_operand(connection, wide, d::LogicalType::INTEGER) &&
+        !can_implicitly_cast_native_operand(connection, alias, d::LogicalType::INTEGER),
+        "aliasing a typed BIGINT must not grant literal narrowing");
+    const auto narrow = planning_node<c::Literal>(d::Value::SMALLINT(7));
+    check(can_implicitly_cast_native_operand(connection, narrow, d::LogicalType::BIGINT),
+        "native widening remains available");
+
+    const auto string_value = [](const std::string &value) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, value});
+    };
+    BoundExpression extract{ExpressionKind::Scalar, pg_numeric_family, true};
+    extract.name = "date_extract";
+    extract.children = {string_value("year"), cast_expression(string_value("2024-02-03"), {LogicalTypeId::Date})};
+    // Generator arguments bypass PG's observation pass. The DATE field
+    // retains its public NUMERIC bridge below the explicit integer CAST.
+    auto series = test::row_project_set_query_fixture(NativeQueryProjectSetPhase::AfterWindow, {LogicalTypeId::Integer});
+    series.dialect = query.dialect;
+    auto &series_block = series.native_blocks[0];
+    series_block.inputs[0].schema[0].type = {LogicalTypeId::Date};
+    series.relational->relations[0].definition.schema = series_block.inputs[0].schema;
+    auto day = extract;
+    day.children = {string_value("day"), test::query_column(series, 1, "k")};
+    series_block.project_set->generator.end = cast_expression(
+        std::make_shared<const BoundExpression>(day), {LogicalTypeId::Integer});
+    const auto generated = build_readable_query(connection, decode_native_query(encode_native_query(series)));
+    check(generated->resolved(), "DATE EXTRACT without observation is valid inside a series control");
+    extract.type = {LogicalTypeId::BigInt};
+    plan = planning_cast<const c::Project>(build(extract));
+    const auto year = planning_cast<const c::Cast>(planning_cast<const c::Alias>(plan->project_list()[0])->child());
+    check(year && year->child()->data_type() == d::LogicalType::BIGINT, "DATE year stays BIGINT below explicit CAST");
+    extract.type = pg_numeric_family;
+    extract.children = {string_value("epoch"), cast_expression(string_value("00:00:00.125"), {LogicalTypeId::Time})};
+    rejects([&] { (void)build(extract); }, "native prepared result type");
+    extract.type = {LogicalTypeId::Double};
+    plan = planning_cast<const c::Project>(build(extract));
+    const auto epoch = planning_cast<const c::Cast>(planning_cast<const c::Alias>(plan->project_list()[0])->child());
+    check(epoch && epoch->child()->data_type() == d::LogicalType::DOUBLE, "TIME epoch keeps its fractional result type");
+
     // ABS was absent from the old function-name exceptions for wide SUM.
     block.aggregation = true;
     block.aggregates = {{"sum", pg_numeric_family, {integer_expression(-7)}, false, {}}};
@@ -8639,8 +8680,16 @@ void pg_computation_result_types(d::Connection &owner) {
     check(boundary && boundary->child()->data_type() == d::LogicalType::HUGEINT &&
         boundary->child()->resolved(), "ABS must retain the native integer SUM until the CAST");
 
-    const auto text = std::make_shared<const BoundExpression>(BoundExpression{
-        ExpressionKind::TextLiteral, {LogicalTypeId::Varchar}, false, 0, 0, {}, "word"});
+    const auto text = string_value("word");
+    BoundExpression repeat{ExpressionKind::Scalar, {LogicalTypeId::Varchar}, true};
+    repeat.name = "repeat";
+    repeat.children = {text, test::aggregate_reference(pg_numeric_family, 1)};
+    test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(repeat)}});
+    rejects([&] { (void)build_catalyst_query(connection, query); }, "no compatible physical UDF");
+    repeat.children[1] = cast_expression(repeat.children[1], {LogicalTypeId::BigInt});
+    test::query_outputs(query, {{"v", std::make_shared<const BoundExpression>(repeat)}});
+    check(build_catalyst_query(connection, query)->resolved(), "explicit BIGINT cast authorizes a wide SUM as REPEAT count");
+
     block.aggregates = {{"max", pg_numeric_family, {text}, false, {}}};
     const auto slot = test::aggregate_reference(pg_numeric_family, 1);
     test::query_outputs(query, {{"v", cast_expression(slot, {LogicalTypeId::Varchar})}});
@@ -10136,6 +10185,14 @@ void register_scalar_contract_cases() {
             EXPECT_EQ(candidates.select("probe", {integer, small}, mode).id, 2);
             EXPECT_EQ(candidates.select("probe", {small, small}, mode).id, 3);
             EXPECT_EQ(candidates.select("probe", {{d::LogicalType::BIGINT}, integer}, ScalarMatch::Exact).id, 1);
+            const auto implicit = ScalarMatch::RequireNativeImplicitCasts;
+            const auto first_only = [](size_t slot, const d::LogicalType &target) {
+                return slot == 0 && target == d::LogicalType::BIGINT;
+            };
+            EXPECT_EQ(candidates.select("probe", {small, integer}, implicit, first_only).id, 1);
+            EXPECT_EQ(candidates.select("probe", {integer, integer}, implicit).id, 4);
+            EXPECT_THROW(candidates.select("probe", {small, small}, implicit, first_only), std::invalid_argument);
+            EXPECT_THROW(candidates.select("probe", {small, integer}, implicit), std::invalid_argument);
         }
     });
     register_ingress("scalar_overload_conflicts", [](IngressFixture &) {

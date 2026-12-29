@@ -977,7 +977,7 @@ bool rewritten_first_input(d::Connection &connection,
         for (size_t i = groups; i + 1 < keys; ++i) {
             const auto nil = access.cast<const c::Literal>(row[slots[i]]);
             if (!nil || !nil->value().IsNull() ||
-                !nil->data_type().EqualsIncludingCollation(lower.grouping_expressions[i]->data_type())) return false;
+                !nil->same_annotated_type(*lower.grouping_expressions[i])) return false;
         }
     }
     if (regular_rows != 1) return false;

@@ -804,72 +804,20 @@ CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_sca
             });
     } else if (auto transform = access.cast<const c::TransformExpression>(expression)) {
         result = compile_child(transform->resolved_function());
-    } else if (auto repeat = access.cast<const c::StringRepeat>(expression)) {
-        if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
-            throw std::invalid_argument("StringRepeat requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:repeat->children())arguments.push_back(compile_child(child));
-        result=compile_native_repeat_function(connection_,*repeat->function(),std::move(arguments));
-    } else if (auto instr = access.cast<const c::StringInstr>(expression)) {
-        if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
-            throw std::invalid_argument("StringInstr requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:instr->children())arguments.push_back(compile_child(child));
-        result=compile_native_instr_function(connection_,*instr->function(),std::move(arguments));
-    } else if (auto replace = access.cast<const c::StringReplace>(expression)) {
-        if(!replace->binding_matches_input() || !is_native_replace_function(*replace->function()))
-            throw std::invalid_argument("StringReplace requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:replace->children())arguments.push_back(compile_child(child));
-        result=compile_native_replace_function(connection_,*replace->function(),std::move(arguments));
-    } else if (auto trim = access.cast<const c::StringTrim>(expression)) {
-        if(!trim->binding_matches_input() || !is_native_trim_function(*trim->function()))
-            throw std::invalid_argument("StringTrim requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:trim->children())arguments.push_back(compile_child(child));
-        result=compile_native_trim_function(connection_,*trim->function(),std::move(arguments));
-    } else if (auto ltrim = access.cast<const c::StringTrimLeft>(expression)) {
-        if(!ltrim->binding_matches_input() || !is_native_ltrim_function(*ltrim->function()))
-            throw std::invalid_argument("StringTrimLeft requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:ltrim->children())arguments.push_back(compile_child(child));
-        result=compile_native_ltrim_function(connection_,*ltrim->function(),std::move(arguments));
-    } else if (auto rtrim = access.cast<const c::StringTrimRight>(expression)) {
-        if(!rtrim->binding_matches_input() || !is_native_rtrim_function(*rtrim->function()))
-            throw std::invalid_argument("StringTrimRight requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:rtrim->children())arguments.push_back(compile_child(child));
-        result=compile_native_rtrim_function(connection_,*rtrim->function(),std::move(arguments));
-    } else if (auto lpad = access.cast<const c::StringLPad>(expression)) {
-        if(!lpad->binding_matches_input() || !is_native_lpad_function(*lpad->function()))
-            throw std::invalid_argument("StringLPad requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:lpad->children())arguments.push_back(compile_child(child));
-        result=compile_native_lpad_function(connection_,*lpad->function(),std::move(arguments));
-    } else if (auto rpad = access.cast<const c::StringRPad>(expression)) {
-        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
-            throw std::invalid_argument("StringRPad requires its qualified native definition");
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for(const auto &child:rpad->children())arguments.push_back(compile_child(child));
-        result=compile_native_rpad_function(connection_,*rpad->function(),std::move(arguments));
-    } else if (auto left = access.cast<const c::Left>(expression)) {
-        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
-            throw std::invalid_argument("Left requires its qualified native definition");
-        result=compile_child(left->replacement());
+    } else if (auto binding = native_string_binding(*expression)) {
+        if (binding.compile) {
+            std::vector<d::unique_ptr<d::Expression>> arguments;
+            for (const auto &child : expression->children()) arguments.push_back(compile_child(child));
+            result = binding.compile(connection_, *binding.function, std::move(arguments));
+        } else if (auto left = access.cast<const c::Left>(expression)) {
+            result = compile_child(left->replacement());
+        } else if (auto right = access.cast<const c::Right>(expression)) {
+            result = compile_child(right->replacement());
+        } else {
+            result = fill_text_template(*binding.function);
+        }
     } else if (auto extract = access.cast<const c::Extract>(expression)) {
         result=compile_child(extract->replacement());
-    } else if (auto concat = access.cast<const c::ConcatWs>(expression)) {
-        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
-            throw std::invalid_argument("ConcatWs requires its qualified native definition");
-        result = fill_text_template(*concat->function());
-    } else if (auto right = access.cast<const c::Right>(expression)) {
-        if(!right->binding_matches_input() || !is_native_right_function(*right->function()))
-            throw std::invalid_argument("Right requires its qualified native definition");
-        result=compile_child(right->replacement());
-    } else if (auto substring = access.cast<const c::Substring>(expression)) {
-        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
-            throw std::invalid_argument("Substring requires its qualified native definition");
-        result = fill_text_template(*substring->function());
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
         if(is_native_trunc_function(*apply->function()))qualify_native_trunc_application(connection_,*apply);
