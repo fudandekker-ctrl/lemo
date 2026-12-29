@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [单 Stage 交接设计](#single-stage-job)把 Job 限定为对目标输出的一次请求，沿用现有调度和发布机制。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[结果发布、取消与回调异常](#publication-boundary)用例，尚未编译或运行，生产入口保持原状。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [职责划分与接入决策](#execution-handoff)说明固定读可以省去哪些 RDD 职责、哪些信息仍需保留。[六项能力对照](#fragment-read-migration)和[首批候选](#fragment-read-pilot)给出证据范围。已补[结果发布、取消与回调异常](#publication-boundary)用例，尚未编译或运行，生产入口保持原状。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -249,7 +249,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 
 **固定来源读查询建议只维护两种规划视角。** DuckDB LP 描述关系计算，分布式 PP 描述片段如何协作。对已经选定的方案，直接用现有 `ExecutionPlan`（EP）承载展开后的分布式 PP。保留分区依赖的语义，暂不为分支补建通用 RDD 图。生产链仍需解决 Job 来源、结果交付和自适应规划的依赖。
 
-表示取舍最初基于 `b76764fff`，本次按 `799ea240c` 复核接入边界。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
+表示取舍最初基于 `b76764fff`，本次按 `613af787a` 复核[交接边界](#execution-handoff)。分支运行证据以[首批实验](#evidence)、[换键分组](#optimized-group)和[共享读口](#shared-cte)为限。[跨 Stage 共享](#shared-stages)、[在线修订](#exec-06)和本节双路径对照仍待运行。
 
 #### EXEC-07-01 · 追踪同一份信息
 
@@ -434,6 +434,28 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 **原生 Job 的监听器异常单独核对。** [原生结果动作](../../modules/query/integration/src/native_result_stage.cpp)要求编译对象身份一致。`NativeJobListenerFailureKeepsNextReceiptAndPublishedFile` 单独调用 Coordinator 的 Job 入口，复制编译附件注入测试监听器，未经过该工厂。首个输出通知抛错时，[NativeJobExecution](../../modules/query/runtime/master/src/query/native_job.cpp)应将原异常交给动作错误回调和监听器失败回调，继续通知第二个输出，最后向动作观察器同时交付发布回执和原异常。该例核对两个任务对应的位置、同一发布指纹与文件内容。不能由此推断原生结果动作接到错误后对服务调用者的行为。
 
 核读 Spark 4.0.1 的 [handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2859-L2868)、[取消清理](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2996-L3007)和[取消用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L914-L926)，并对照[结果处理器异常](#result-source-evidence)。保留按 Job 状态决定是否取消、清理后通知和异常后继续处理查询的要求。Spark 向动作调用方报告包装异常。Lemo 的本地文件提交、分区通知和服务成功回调有各自的时点，文件提交后不因回调错误回滚。未运行上游测试。
+
+<a id="execution-handoff"></a>
+#### EXEC-07-11 · 职责划分与接入决策（设计结论，待验证）
+
+**固定读只展开一次任务依赖。** 选定片段、分布和交换后，直接将任务及其读口写入 EP。Job 引用检查过的图和目标输出，附上本次请求需要的来源、动作和通知。一次补算可以改变选中的 Attempt，保持 Job 身份和请求的输出位置不变。只有计划本身获准修订时才更换快照。
+
+| 对象 | 固定读建议 | 决策依据 |
+|---|---|---|
+| DuckDB LP 与片段 | 关系计算保留在 LP 中。先比较跨节点移动和分区要求，再展开选定方案。Worker 绑定实际输入后生成本地 PP | [切分与展开](#exec-07)中的换键示例。局部 Pipeline 的增减不改变父分区覆盖 |
+| RDD 分区依赖 | 用 EP 的来源范围、父任务、读口和桶区间表达可重算的输入。已能完整描述这几项的固定读无需再生成一张 RDD 计算图 | [共享读口](#shared-cte)说明共享写出仍须保留每个输入引用。[最终文件补算](#result-fetch-recovery)补充同一图内保留和替换输出的待验条件 |
+| DAG 与运行状态 | EP 快照定义合法任务。DAGScheduler 选择当前需要执行的子集。输出管理保存有效选择，TaskScheduler 分配尝试并调度 | [调度职责](../design/master.md#查询执行与状态交接)。若 Job 也保存每个任务的最新成功尝试，文件丢失时就有两处需要一起撤销 |
+| Job 与来源 | Job 保留请求目标、输出位置及通知进度。现有 RDD 编译链继续提供真实来源和指标。片段路径的来源需要单独证明 | [来源捕获](../../modules/query/integration/src/native_job_compilation.cpp)读取根 RDD、窄依赖祖先、资源配置、确定性及原始指标。[来源校验](../../modules/query/scheduler/src/stage.cpp)要求这些信息匹配，Stage 编号无法替代 |
+| 服务请求 | 保留授权、固定来源、取消、读取租约、对外可见性和释放。它们的生命周期可跨越 Job 的创建和结束 | [派发前取消](#before-dispatch)与[发布窗口](#publication-boundary)分别覆盖两端，尚未联合覆盖执行期元数据租约 |
+
+**同一张图仍需说明请求的用途。** 例如准备广播时，EP 的结果端口仍描述列，但载荷归 Shuffle。[端口选择](../../modules/query/runtime/master/src/query/task_result_port.hpp)及[对应单测](../../modules/query/runtime/master/tests/native_job_test.cpp)根据动作区分普通读、准备和表写入。因此首批仅讨论普通读。沿用 Spark 的[分区与来源约束](#single-stage-job)，把已展开的任务依赖交给现有 DAG。没有证据支持把所有准备作业、缓存、表写入一起改为裸 EP。
+
+**异常交接要同时保留执行结果和动作结果。** [Job 发布](../../modules/query/runtime/master/src/query/native_job.cpp)允许同一通知携带文件回执与动作错误。[原生动作桥](../../modules/query/integration/src/native_result_action.cpp)遇到错误会记录失败，[读取动作结果](../../modules/query/execution/src/adaptive/materialization_future.cpp)时可能重新抛出。此时 Coordinator 已提交文件，调用方仍可能拿不到成功返回值。另一个时点是服务完成登记后的 `read_published`，其异常由[服务](../../modules/query/runtime/master/src/query/query_service.cpp)单独捕获。不能把两类异常折叠成一个成功标志，也不能据此再次调度或重复发布。这是静态调用链结论，尚未演练原生动作异常穿过服务的完整路径。
+
+**接入前的最小决策。** 建议下一步只核对单文件投影在原生结果动作报错时，已提交文件、服务终态和读取释放如何交接。复用原有[动作与回执用例](../../modules/query/runtime/master/tests/native_job_test.cpp)和[结果处理入口](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)，先定位已有证据与最小缺口。之后再讨论以下两项生产变更。
+
+1. **来源和指标如何交接。** 优先评估在现有 Job 编译附件中区分真实 RDD 来源和片段来源。片段来源须能提供请求位置、资源配置、确定性证明和可核对的指标归属。保持现有 RDD 校验，避免伪造 RDD 信息或跳过指标提交。若仍无法提供这些事实，维持实验入口。
+2. **由谁选择首批查询。** 建议服务在知道交付方式时限定本地读资格，integration 在授权和来源固定后检查实际计划。具体限制见[首批接入条件](#fragment-read-pilot)。切换主入口、改变 Job 合同或扩大到远程结果均需另行讨论。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
