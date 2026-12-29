@@ -1295,7 +1295,7 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 
 `rdd/native_shuffle_host` 与native Context宿主均归lemo_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。
 
-[隔离片段 Job](../development/develop-execute.md#isolated-fragment-job) 的 [fragment_job.cpp](../../modules/query/integration/src/fragment_job.cpp) 归 `lemo_spark_read_application`，负责固定输入准入、签发进程内绑定和本地结果动作。上下文与指标捕获复用 `lemo_native_job_capture`。scheduler 只区分 RDD 来源与片段坐标，master 核对校验记录及输入输出映射。两者均不依赖读应用。
+[隔离片段 Job](../development/develop-execute.md#isolated-fragment-job) 的 [fragment_job.cpp](../../modules/query/integration/src/fragment_job.cpp) 归 `lemo_spark_read_application`，负责固定输入准入、签发进程内绑定、核对本地文件或远程分区回执。远程租约交接由 master 负责。上下文与指标捕获复用 `lemo_native_job_capture`。scheduler 只区分 RDD 来源与片段坐标，master 核对校验记录及输入输出映射。两者均不依赖读应用。
 
 Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。`cli/native_job_compilation.{hpp,cpp}` 的 actual RDD Job 附件捕获归 `lemo_native_job_capture`，RDD 图装配归 `lemo_native_rdd_graph`，普通观察者工厂由 `lemo_native_aqe_observer` 接入，source 工厂由 `lemo_native_source_aqe_observer` 提供；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
 

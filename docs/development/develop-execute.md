@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。片段 Job 仍限定本地交付。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定单文件片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，尚未切换生产入口。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -620,7 +620,7 @@ ResultAction → Coordinator
 
 `6298926cd` 和 `ac01f3d66` 增加显式入口 [compile_fragment_job](../../modules/query/integration/src/fragment_job.cpp)。读取由调用方固定并持有。首批限定单表、单个完整文件、直接列投影与受限的确定性过滤。可选行数指标通过既有 DuckDB 绑定器生成，在优化后添加到输出端。[片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp) 返回 EP 及同一次校验的证明，无需再生成 RDD 图或再校验一次整图。
 
-结果工厂每次创建独立动作。动作只允许本地文件，核对本次编译与查询快照，允许测试观察物化及失效。返回前要求一次终态通知、有效轮次和匹配的文件指纹。取消或失败沿现有异常路径返回。无新增执行阶段或 Worker 协议。生产路由、远程分区、缓存、准备作业和图修订均未接入。
+结果工厂每次创建独立动作。首批动作交付本地文件，核对本次编译与查询快照，允许测试观察物化及失效。返回前要求一次终态通知、有效轮次和匹配的文件指纹。取消或失败沿现有异常路径返回。无新增执行阶段或 Worker 协议。[远程分区](#fragment-remote-delivery)随后在隔离服务接入。生产路由、缓存、准备作业和图修订仍不在范围内。
 
 <a id="fragment-job-comparison"></a>
 #### EXEC-07-23 · 同一张执行图的对照（十二例待验）
@@ -639,7 +639,7 @@ ResultAction → Coordinator
 
 `f6afc38b5` 在[读取对照夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)中增加 `scoped_fragment_job`。由真实 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 调用测试配置的规划回调。回调使用 [FixedQuerySources](../../modules/query/integration/src/query_preparation.cpp) 校验读者、固定来源，再将同一目录交给 `compile_fragment_job`。只在完整附件就绪后把作用域放进 `CompiledQuery::lifecycle`，此前失败由回调请求撤销。
 
-这是进程内 IT。元数据服务由受控的 gRPC 对端提供，派发场景使用注册的 Worker。未改 PG 生产路由、规划接口或 Worker 协议，也未启用归档或片段远程交付。
+这是进程内 IT。元数据服务由受控的 gRPC 对端提供，派发场景使用注册的 Worker。未改 PG 生产路由、规划接口或 Worker 协议。本节只针对本地文件，未启用归档。
 
 #### EXEC-07-25 · 分开观察结果释放和读取结束
 
@@ -701,9 +701,9 @@ ResultAction → Coordinator
 **服务登记完整清单才算接管。** [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 从 `execute_read` 得到值后，还要结束输入读取、组织续租、创建令牌或检查归档条件。只在动作内部拦截异常无法覆盖外层失败，动作返回时解除保护又会遗漏登记前的异常。当前采用[普通远程读交接合同](../reference/result-storage.md#result-publication-handoff)，实现与证据范围见[本轮记录](#remote-handoff-implementation)。
 
 <a id="fragment-remote-admission"></a>
-#### EXEC-07-31 · 片段 Job 的远程准入（设计，当前不放行）
+#### EXEC-07-31 · 片段 Job 的远程准入（设计，限隔离服务）
 
-[FragmentAction](../../modules/query/integration/src/fragment_job.cpp) 仍在派发前拒绝远程交付。[裸片段远程对照](#remote-read-comparison)和[原生动作对照](#remote-native-action-comparison)分别覆盖两段路径，尚未证明带片段 Job 的远程交付。建议按以下顺序放行。
+[裸片段远程对照](#remote-read-comparison)和[原生动作对照](#remote-native-action-comparison)分别覆盖两段路径。[带片段 Job 的服务对照](#fragment-remote-delivery)已写入，以下要求仍待运行验收。
 
 1. **先满足失败清理合同。** 确定[服务接管点](#remote-release-handoff)，验证未接管时不会泄露清理责任、已接管时不会提前撤销。处理失败不得回退到另一条计算链重跑查询。
 2. **再做单文件隔离交付。** 保留原固定快照、投影、任务和编译身份校验。核对交付类型、同一执行定义、最终轮次与远程清单指纹，要求无本地文件。每个文件须来自最终选中的任务、正确端口和 Worker 实例。全部过滤时仍交付一个有列定义的空文件，不能与零任务封存结果混用。
@@ -728,7 +728,30 @@ ResultAction → Coordinator
 
 [ResultRetentionContracts](../../modules/query/runtime/master/tests/result_retention_contract_test.cpp) 直接核对发布前取消、多文件释放时排空和回复丢失、错误描述不能重定向清理、登记目标错配、已接管后重复接管及归档异常、零任务封存。受控释放回调还会让诊断抛错，要求其他文件仍得到处理，首个动作错误保持不变。
 
-尚未实测真实 RPC 超时、旧实例拒绝、S3/HDFS 删除、部分归档或重启恢复。[Worker 额度用例](#remote-worker-capacity)与服务交接分开验收。未启用片段 Job 远程交付，下一步可在隔离夹具内验证[远程准入](#fragment-remote-admission)。
+尚未实测真实 RPC 超时、旧实例拒绝、S3/HDFS 删除、部分归档或重启恢复。[Worker 额度用例](#remote-worker-capacity)与服务交接分开验收。
+
+<a id="fragment-remote-delivery"></a>
+#### EXEC-07-36 · 单文件片段 Job 远程交付（源码已写，待验）
+
+`612e7fb34` 在[片段结果动作](../../modules/query/integration/src/fragment_job.cpp)保留同一次编译、固定快照和唯一任务约束，要求任务只有一个单分区输出口，端口与结果端口一致。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 在派发远程片段 Job 前要求已挂接[服务清理责任](#remote-handoff-implementation)。独立片段动作仍可交付本地文件。裸 EP 和已有原生读动作沿用各自的调用合同。
+
+动作检查实际交付类型、同一执行快照、非零 Stage 轮次和清单指纹。远程交付只接受一个文件，核对查询、Stage、任务及输出序号，拒绝本地文件和零任务封存标记。Coordinator 从最终选中尝试的结果端口生成清单，QueryService 在接管前核对每个文件和 Worker 身份。Job 无需维护另一份选中记录或负责续租。
+
+#### EXEC-07-37 · 远程消费与失败对照（五例 IT 待验）
+
+[服务夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)通过 `SubmitCursorPlan` 请求远程分区，复用[固定读取与延迟转交关闭证明](#fragment-service-read)。动作返回前，按选中任务的持有键下载文件，以实测摘要、Worker 实例和任务身份重建清单。服务此时不能提供游标或本地文件。保留前取消例在选中时暂停，不要求已存在文件租约。
+
+| 场景 | 预期 |
+|---|---|
+| 正常消费 | 清单发布后取消被拒绝，游标保留 NULL 和重复行，关游标后仍可续租，释放请求后不能续租 |
+| 全过滤 | 一个有类型的零行文件，三个 BIGINT 列，游标到达 EOF |
+| 选中后取消 | 保留前取消成功，无已发布清单、游标或可续租文件，读取撤销 |
+| 首次保留失败 | 移除首次选中的 Worker 文件，原 DAG 使尝试 0 失效，仅第二轮的尝试 1 进入清单与 Job 通知 |
+| 真实动作交付后抛错 | 保留 Job 成功记录，服务返回注入错误，客户端释放前旧键已拒绝续租，读取撤销 |
+
+成功场景再用生产编译器读取同一文件，分别按手写行集合和列定义验收。失败场景再次提交片段 Job，要求新执行身份可消费、可释放。第二次请求直接使用夹具固定的输入，不重复申请元数据事务。沿用[固定 Spark 4.0.1 源码依据](#isolated-fragment-job)，本轮核读 `DAGScheduler` 的最终分区通知以及 `DAGSchedulerSuite` 的回调失败和重复完成用例。Worker 文件保留与重试复用 Lemo 的[既有恢复路径](#remote-read-recovery)。未运行上游测试。
+
+这里的远程指进程内服务与 Worker 间的 RPC。下一步单独核对启用结果日志后的归档、客户端分离、部分交接、重启恢复及到期清理。未改变生产路由或归档策略。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -800,7 +823,7 @@ ResultAction → Coordinator
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_comparison` 七例和 `native_read_execution_comparison` 四十八例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_comparison` 七例和 `native_read_execution_comparison` 五十三例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 

@@ -23,7 +23,7 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [分支编译器](../../../modules/query/native_planning/src/query/fragment_read.cpp)可直接填充 EP，不必再复制一份通用 DAG 计划或逐算子谱系。[DAGScheduler](../../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检快照的任务输入提取父 Stage，并维护本次执行的就绪状态和轮次。EP 已固定结果 Stage 和端口，普通结果 Job 绑定这个目标。已有准备动作使用受检的 Exchange 目标集合。不能把任意内部端口当成结果发布。
 
-[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。当前范围仅为固定单文件的本地结果实验，生产读入口保持原有路径。
+[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定单文件实验可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。生产读入口保持原有路径。
 
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|

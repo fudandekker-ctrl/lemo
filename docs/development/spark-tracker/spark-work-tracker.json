@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "可单独推进单文件片段 Job 远程隔离交付，核对清单身份、空文件、补算、取消与释放。归档恢复和 PG 生产准入另行评审。",
+        "next": "单独评估结果日志启用后的归档、客户端分离、部分交接、重启和到期清理。PG 生产准入另行评审。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 承载执行 DAG。服务普通远程读在清单发布后至登记前保护原始文件身份，服务接管后沿用现有消费和归档清理。片段 Job 仍限定本地交付。",
+        "note": "EP 承载执行 DAG。固定单文件片段 Job 支持本地文件及隔离服务的远程交付。远程调用须由 QueryService 保护清单，Job 不另管文件租约。生产入口未切换。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "4f78ce0aa2db2ebc6ba780f33172dbb63cbab4d6",
-          "method": "静态核读 Coordinator 发布、QueryService 接管与异常退栈、Worker 按键释放。对照 Spark 4.0.1 DAGScheduler 和 DAGSchedulerSuite 的末次结果回调及异常处理。未编译或运行测试。"
+          "revision": "612e7fb34cad56f43ab5703eea9a2c20adc56b5b",
+          "method": "静态核读片段结果动作、Coordinator 派发前检查、选择与保留、QueryService 接管和游标释放。对照 Spark 4.0.1 DAGScheduler 和 DAGSchedulerSuite 的最终分区通知、回调异常与重复完成。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-32 至 35 已编码，新增六例远程交接 UT 及一例登记失败 IT，更新回调异常 IT。读对照累计七例编译、四十八例执行。注册、模块边界、文档、运行和归档恢复证据待补。"
+        "delivery": "EXEC-07-36 至 37 已编码。新增五例远程片段 Job IT，覆盖正常、全过滤、取消、保留失败补算与动作异常。读对照累计七例编译、五十三例执行。注册、编译、运行和归档恢复证据待补。"
       }
     ],
     "legacy_entries": [
