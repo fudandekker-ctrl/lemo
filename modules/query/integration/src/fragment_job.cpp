@@ -159,8 +159,10 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
                 rows = bind_native_output_rows_metric(connection, counter);
             });
         }
-        CompiledQuery compiled(compile_fragment_read(query, fixed, *runtime_, partitions, JoinStrategy::Auto,
+        std::shared_ptr<const ExecutionPlanValidation> validation;
+        CompiledQuery compiled(compile_fragment_read(query, fixed, *runtime_, partitions, validation,
             std::move(rows)));
+        compiled.validation = std::move(validation);
         check();
         require_fragment(compiled.stages.size() == 1 && compiled.snapshots.size() == 1 &&
             compiled.partition_count == 1, "fragment Job requires a single result task");
@@ -181,8 +183,6 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
         const auto &markers = stage.native_fragment->metrics;
         require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == counter->id() :
             markers.empty(), "fragment Job lost its metric binding");
-        PlanValidationReuse reuse;
-        validate_plan_reusing(compiled, {}, compiled.validation, reuse);
         auto job = capture_fragment_job_metadata(compiled, context_);
         job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
             job->stages.front().provenance, relation.table, relation.id, task.id));

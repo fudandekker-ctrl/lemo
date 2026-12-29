@@ -351,7 +351,6 @@ ExecutionPlan finish_plan(ExecutionPlan plan, PlanStage result) {
     plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
     for (auto &stage : plan.stages)
         stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
-    validate_plan(plan);
     return plan;
 }
 
@@ -402,9 +401,8 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     }
     return result;
 }
-} // namespace
 
-ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
         std::optional<TaskMetricsBinding> output_rows) {
     check_read(query);
@@ -513,6 +511,23 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
         result = grouped_reader(plan.stages.back(), std::move(*group), shuffle_buckets);
     }
     return finish_plan(std::move(plan), std::move(result));
+}
+} // namespace
+
+ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
+    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy, {});
+    validate_plan(plan);
+    return plan;
+}
+
+ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+        NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
+        std::shared_ptr<const ExecutionPlanValidation> &validation, std::optional<TaskMetricsBinding> output_rows) {
+    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, std::move(output_rows));
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, validation, reuse);
+    return plan;
 }
 
 } // namespace lemo
