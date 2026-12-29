@@ -76,6 +76,13 @@ void qualify_metadata(const rdd::RDDNode &rdd,const std::shared_ptr<SparkContext
     const auto actual=rdd.get_resource_profile();
     require(!actual || actual==profile,"native Job capture does not support custom ResourceProfiles");
 }
+auto metric_registration(const std::shared_ptr<SparkContext> &context) {
+    return [context] {
+        auto metrics = std::make_shared<executor::TaskMetrics>();
+        metrics->register_with_context(*context);
+        return metrics;
+    };
+}
 std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::shared_ptr<rdd::RDDNode> &rdd,
         const std::shared_ptr<SparkContext> &context,const resource::ResourceProfile::Ptr &profile) {
     require(bool(rdd),"native Job Stage has no actual RDD provenance");
@@ -89,11 +96,7 @@ std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::sh
     }
     // Register fresh accumulators with the original real host. A Context owns
     // neither the RDD planning services nor its DuckDB compilation database.
-    value->make_registered_metrics=[context] {
-        auto metrics=std::make_shared<executor::TaskMetrics>();
-        metrics->register_with_context(*context);
-        return metrics;
-    };
+    value->make_registered_metrics = metric_registration(context);
     return value;
 }
 }
@@ -131,10 +134,31 @@ static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery 
     };
 }
 
+std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
+        const CompiledQuery &query, const std::shared_ptr<NativeSparkContext> &context) {
+    require(context && query.validation && execution_plan_matches_validation(query, query.validation),
+        "fragment Job requires the original validated plan");
+    const auto profile = context->default_resource_profile();
+    const auto properties = context->get_local_properties();
+    require(profile && properties, "fragment Job requires the current application context");
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->definition = query.validation;
+    job->properties = properties->clone();
+    NativeCompiledStage result;
+    result.execution_stage = query.result_stage;
+    result.output_port = query.result_port;
+    result.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
+        scheduler::FragmentOrigin{query.result_stage, query.result_port}, context->get_call_site(),
+        profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
+    job->stages.push_back(std::move(result));
+    capture_metrics(*job, query);
+    return job;
+}
+
 CompiledQuery compile_exchange_graph(std::vector<CompiledQuery> branches) {
     require(!branches.empty(), "missing native Exchange graph");
     for (const auto &branch : branches)
-        require(bool(branch.native_job), "Exchange graph lost native Job compilation");
+        require(branch.native_job && !branch.native_job->fragment, "Exchange graph requires an RDD Job compilation");
     if (branches.size() == 1) return std::move(branches.front());
 
     using plan_comparison_detail::Comparison;
@@ -356,7 +380,7 @@ bool only_call_site(const LocalProperties &properties) {
 }
 } // namespace
 std::shared_ptr<const NativeJobShape> capture_result_shape(const NativeJobCompilation &job) {
-    if (!job.properties || job.stages.size() != 1 || job.result_stage != 0) return {};
+    if (job.fragment || !job.properties || job.stages.size() != 1 || job.result_stage != 0) return {};
     const auto &stage = job.stages.front();
     if (stage.id || !stage.parents.empty() || stage.broadcast || stage.exchange || stage.shuffle_id ||
             !stage.provenance) return {};
@@ -405,11 +429,7 @@ std::shared_ptr<const NativeJobCompilation> bind_result_shape(const NativeJobSha
             node.name, node.partitions, storage::StorageLevel::none(), false, std::move(parents),
             label, std::nullopt, node.level));
     }
-    provenance->make_registered_metrics = [context] {
-        auto metrics = std::make_shared<executor::TaskMetrics>();
-        metrics->register_with_context(*context);
-        return metrics;
-    };
+    provenance->make_registered_metrics = metric_registration(context);
     auto job = std::make_shared<NativeJobCompilation>();
     job->definition = query.validation;
     job->properties = props->clone();

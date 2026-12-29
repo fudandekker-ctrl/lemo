@@ -245,8 +245,8 @@ struct NativeJobExecution::StageIndex {
         return stage.broadcast || stage.id == job->result_stage;
     }
     bool add(const NativeCompiledStage &stage) {
-        require(std::holds_alternative<s::RddOrigin>(stage.provenance->origin),
-            "native Job has no authenticated fragment binding");
+        require(std::holds_alternative<s::FragmentOrigin>(stage.provenance->origin) == bool(job->fragment),
+            "native Job source kind differs from its binding");
         if (!definitions.emplace(stage.id, &stage).second) return false;
         const auto kind = is_result(stage) ? Role::Result : Role::Map;
         auto it = groups.find(stage.execution_stage);
@@ -448,6 +448,35 @@ struct NativeJobExecution::Impl {
     }
 };
 
+// The immutable validation proof already covers the complete file, schema,
+// snapshot and expressions. Recheck the mapping to this Job before any
+// registration, factory invocation or Task submission.
+static void validate_fragment_job(const NativeJobCompilation &job, const ExecutionPlanSnapshot &snapshot) {
+    const auto &binding = *job.fragment;
+    const auto &plan = snapshot.plan();
+    require(job.action == NativeJobCompilation::Action::Result && !job.source_plan_selected &&
+        job.definition == binding.definition && job.properties && job.stages.size() == 1 &&
+        job.make_metrics_completion && job.make_result_observer && plan.stages.size() == 1 &&
+        plan.snapshots.size() == 1, "fragment Job requires its original single Result binding");
+    const auto &source = job.stages.front();
+    const auto &stage = plan.stages.front();
+    require(source.provenance && source.provenance == binding.provenance &&
+        !source.provenance.owner_before(binding.provenance) && !binding.provenance.owner_before(source.provenance) &&
+        source.id == job.result_stage && source.parents.empty() && !source.exchange && !source.shuffle_id &&
+        !source.broadcast && source.execution_stage == stage.id && stage.id == plan.result_stage &&
+        source.output_port == plan.result_port && stage.tasks.size() == 1 && stage.exchanges.empty() &&
+        stage.native_fragment && stage.native_variants.empty(), "fragment Job changed source or target");
+    const auto *origin = std::get_if<s::FragmentOrigin>(&source.provenance->origin);
+    const auto &task = stage.tasks.front();
+    const auto &sources = stage.native_fragment->sources;
+    require(origin && origin->execution_stage == stage.id && origin->output_port == plan.result_port &&
+        sources.size() == 1 && sources.front().identity == binding.table && sources.front().port == binding.source_port &&
+        task.id == binding.task_id && task.inputs.size() == 1 && task.input_ports.size() == 1 &&
+        task.input_ports.front().kind == PartitionReadKind::Source && task.input_ports.front().port == binding.source_port &&
+        task.input_ports.front().inputs == std::vector<uint32_t>{0} &&
+        !task.inputs.front().uri.empty() && !task.inputs.front().range, "fragment Job changed its fixed read");
+}
+
 NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilation> compilation,
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot, std::shared_ptr<StageOutputTracker> outputs, AsyncLogFile log)
     : impl_(std::make_unique<Impl>()) {
@@ -462,6 +491,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         "native Job action differs from its terminal output contract");
     require(!table_write || !compilation->make_result_observer,
         "native table Job cannot publish a query-result receipt");
+    if (compilation->fragment) validate_fragment_job(*compilation, *snapshot);
     auto index = std::make_shared<StageIndex>(std::move(compilation), snapshot->plan());
     for (const auto &definition : index->job->stages) {
         require(definition.provenance && index->add(definition),
@@ -481,6 +511,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
     require(index->definitions.count(index->job->result_stage), "native Job missing final source Stage");
+    require(!index->job->fragment || impl_->prepare_metrics, "fragment Job has no metrics completion adapter");
     index->validate_metrics(*impl_->initial, impl_->prepare_metrics,
         "native metrics require an unambiguous source Task role and completion adapter");
     const auto &result = *index->definitions.at(index->job->result_stage);
@@ -513,6 +544,8 @@ NativeJobExecution::~NativeJobExecution() {
 }
 NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const ValidatedAdaptivePlan &proof,
         std::shared_ptr<const NativeJobCompilation> replacement) const {
+    require(!impl_->closed && !impl_->index->job->fragment && (!replacement || !replacement->fragment),
+        "fragment Job does not accept plan replacement");
     require(!impl_->closed && !impl_->publication && proof.base() == impl_->installed && proof.snapshot() &&
         proof.snapshot()->query() == impl_->initial->query(), "native Job replacement lost its installed version");
     impl_->outputs->require_active();
