@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先评审远程普通读的清理责任。确认后补上发布至服务登记之间的失败释放，覆盖动作抛错与登记前失败。片段 Job 远程交付、归档恢复和生产准入分步推进。",
+        "next": "可单独推进单文件片段 Job 远程隔离交付，核对清单身份、空文件、补算、取消与释放。归档恢复和 PG 生产准入另行评审。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 承载执行 DAG。片段 Job 保持固定单文件本地交付。远程清单提交后，动作失败或服务登记前异常均可能中断责任交接。建议由服务登记完整清理信息时接管。未改运行逻辑、生产准入或协议。",
+        "note": "EP 承载执行 DAG。服务普通远程读在清单发布后至登记前保护原始文件身份，服务接管后沿用现有消费和归档清理。片段 Job 仍限定本地交付。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "49eef412c0435b1532dcbfefcd05fa05ddf17165",
-          "method": "静态核读原生结果回调、远程文件交付、服务登记和 Worker 字节额度。对照 Spark 4.0.1 DAGScheduler、TaskResultGetter、BlockInfoManager 和相关测试。未编译或运行测试。"
+          "revision": "4f78ce0aa2db2ebc6ba780f33172dbb63cbab4d6",
+          "method": "静态核读 Coordinator 发布、QueryService 接管与异常退栈、Worker 按键释放。对照 Spark 4.0.1 DAGScheduler 和 DAGSchedulerSuite 的末次结果回调及异常处理。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-28 至 29 新增两例远程原生动作 IT 和三例 Worker 字节额度 UT，均待验。EXEC-07-30 至 31 已记录接管点与片段远程准入设计。两组读对照累计七例编译、四十七例执行。注册、模块边界、文档及 EXEC-05、EXEC-06 待统一验证。"
+        "delivery": "EXEC-07-32 至 35 已编码，新增六例远程交接 UT 及一例登记失败 IT，更新回调异常 IT。读对照累计七例编译、四十八例执行。注册、模块边界、文档、运行和归档恢复证据待补。"
       }
     ],
     "legacy_entries": [

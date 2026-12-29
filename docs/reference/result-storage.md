@@ -7,6 +7,10 @@
 
 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 根据提交接口和部署配置选择交付方式。cluster 模式下所有用户读查询共用分区保留路径，内部维护和表写入不参与。
 
+普通远程读的执行线程持有一次 [RemoteResultHandoff](../../modules/query/runtime/master/src/query/remote_result_handoff.hpp)。Coordinator 在进入发布锁前复制最终有序文件描述和清单指纹，发布决定生效时才启用异常清理。动作返回后核对执行身份、交付形式、指纹及每个文件的 Attempt、输出序号、Worker、实例、键和摘要。服务在登记锁内将原清单移交查询记录，随后才能发起归档。已发布结果不再触发缓存回退。零任务封存结果不产生文件释放请求。
+
+发布后至接管前的异常在锁外按原实例和键调用 `ReleaseResult`，沿用一个生命周期 RPC 超时预算，整批共享。读者仍在排空、回复未知或预算耗尽时记录 `remote_result_release_unconfirmed`，保留原错误。剩余清理由 Worker 的租约和后台回收接续。临时交接没有持久日志，不能保证 master 进程退出前完成主动释放。独立调用 Coordinator 的消费者仍自行管理交付值。
+
 | 提交入口 | 交付方式 | 消费与重启 |
 |---|---|---|
 | [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。接入 Catalog 的 S3/HDFS 结果完成归档后可跨重启重新打开。 |
