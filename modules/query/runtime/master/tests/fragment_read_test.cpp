@@ -570,6 +570,66 @@ TEST_F(FragmentRead, SharedJoinRejectsReusingBucketsForAnotherField) {
         EXPECT_NE(std::string(error.what()).find("compatible hash keys"), std::string::npos);
     }
 }
+
+NativeQuery shared_union(const TableDefinition &table) {
+    auto query = test::scan_query_fixture("events", table);
+    auto &blocks = query.native_blocks;
+    blocks.front().materialized = true;
+    blocks.front().parent = 4;
+    const auto columns = blocks.front().output_schema;
+    for (const auto &predicate : {"<=", ">="}) {
+        NativeQueryBlock branch;
+        branch.inputs = {{0, 1, "s", columns}};
+        branch.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}};
+        branch.join_root = 1;
+        const auto k = bind_column(1, "s", columns, "k");
+        branch.filter = comparison_expression(predicate, k, integer_expression(2));
+        branch.projections = {{"k", k}, {"v", bind_column(1, "s", columns, "v")}};
+        branch.output_schema = columns;
+        blocks.push_back(std::move(branch));
+    }
+    NativeQueryBlock root;
+    root.kind = NativeQueryKind::UnionAll;
+    root.left = 2;
+    root.right = 3;
+    root.output_schema = columns;
+    blocks.push_back(std::move(root));
+    query.native_root = 4;
+    return query;
+}
+
+TEST_F(FragmentRead, OverlappingUnionReadersShareOneProducerPerPartition) {
+    const TableDefinition table({input("a", "(1,5),(2,7),(NULL,1)"), input("b", "(2,7),(3,NULL)")}, schema);
+    const auto plan = compile(shared_union(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 1U);
+    const auto &stage = plan.stages.front();
+    EXPECT_TRUE(stage.exchanges.empty());
+    ASSERT_EQ(stage.tasks.size(), 2U);
+    for (const auto &task : stage.tasks) EXPECT_EQ(task.inputs.size(), 1U);
+    const auto &fragment = stage.native_fragment.value();
+    ASSERT_TRUE(is_native_region(fragment));
+    auto region = decode_native_region(fragment);
+    ASSERT_EQ(region.nodes.size(), 2U);
+    EXPECT_TRUE(region.nodes.front().shared);
+    const auto &reads = region.nodes.back().inputs;
+    ASSERT_EQ(reads.size(), 2U);
+    EXPECT_EQ(reads[0].node, 1U);
+    EXPECT_EQ(reads[1].node, 1U);
+    EXPECT_NE(reads[0].port, reads[1].port);
+    region.nodes.front().shared = false;
+    EXPECT_THROW(make_native_region_base(region, fragment.sources), std::invalid_argument);
+    expect_result(plan, "SELECT * FROM (VALUES (1,5),(2,7),(2,7),(2,7),(2,7),(3,NULL)) t(k,v)");
+}
+
+TEST_F(FragmentRead, SharedReaderWithLimitCannotBecomeAPartitionLocalUnion) {
+    const TableDefinition table({root / "a", root / "b"}, schema);
+    auto query = shared_union(table);
+    auto &branch = query.native_blocks[1];
+    branch.has_slice = true;
+    branch.limit = 1;
+    validate_native_query(query);
+    EXPECT_THROW(compile(query, {{"events", table}}), std::invalid_argument);
+}
 } // namespace
 
 int main(int argc, char **argv) {

@@ -37,30 +37,51 @@ void check_block(const NativeQueryBlock &block, bool owner = false) {
         block.subqueries.empty(), "expected projection, filter or ordinary aggregation");
 }
 
+void check_shared_read(const NativeQuery &query) {
+    const auto &blocks = query.native_blocks;
+    const auto &owner = blocks.front();
+    const auto &root = blocks.back();
+    require(owner.inputs.size() == 1 && !owner.aggregation && (!owner.parent || owner.parent == query.native_root),
+        "expected one shared row-local projection");
+    const auto check_reference = [](const NativeQueryInput &input) {
+        require(input.query == 1 && !input.sample && !input.lateral, "expected two reads of the same CTE");
+    };
+    if (blocks.size() == 2) {
+        check_block(root);
+        require(root.inputs.size() == 2 && root.joins.at(root.join_root - 1).kind == NativeJoinKind::Inner,
+            "expected a shared inner join");
+        for (const auto &input : root.inputs) check_reference(input);
+        return;
+    }
+    require(blocks.size() == 4 && root.kind == NativeQueryKind::UnionAll && !root.recursive &&
+        !root.is_cte_definition() && root.order.empty() && !root.has_slice &&
+        ((root.left == 2 && root.right == 3) || (root.left == 3 && root.right == 2)),
+        "expected two shared UNION ALL branches");
+    for (auto id : {root.left, root.right}) {
+        const auto &branch = blocks.at(id - 1);
+        check_block(branch);
+        require(branch.inputs.size() == 1 && !branch.aggregation, "expected row-local shared reader");
+        check_reference(branch.inputs.front());
+    }
+}
+
 void check_read(const NativeQuery &query) {
     validate_native_query(query);
-    require(!query.native_analysis_only && query.relational &&
-        (query.native_blocks.size() == 1 || query.native_blocks.size() == 2) &&
+    require(!query.native_analysis_only && query.relational && !query.native_blocks.empty() &&
         query.native_root == query.native_blocks.size(), "expected an executable read");
     const auto &block = query.native_blocks.front();
-    require(!block.materialized || query.native_blocks.size() == 2, "missing shared consumer");
     check_block(block, block.materialized);
     require((block.inputs.size() == 1 || block.inputs.size() == 2) &&
         query.relational->relations.size() == block.inputs.size(), "expected fixed inputs");
-    if (query.native_blocks.size() == 2) {
+    if (block.materialized) {
+        check_shared_read(query);
+    } else if (query.native_blocks.size() != 1) {
         const auto &outer = query.native_blocks.back();
         check_block(outer);
-        if (block.materialized) {
-            require(block.inputs.size() == 1 && !block.aggregation && (!block.parent || block.parent == 2) &&
-                outer.inputs.size() == 2 && outer.joins.at(outer.join_root - 1).kind == NativeJoinKind::Inner,
-                "expected a shared projection with two inner join reads");
-            for (const auto &input : outer.inputs)
-                require(input.query == 1 && !input.sample && !input.lateral, "expected two reads of the same CTE");
-        } else {
-            require(block.inputs.size() == 2 && !block.aggregation && outer.aggregation && !outer.groups.empty() &&
-                outer.inputs.size() == 1 && outer.inputs.front().query == 1 && !outer.inputs.front().sample &&
-                outer.inputs.front().schema == block.output_schema, "expected grouped read of a join");
-        }
+        require(query.native_blocks.size() == 2 && block.inputs.size() == 2 && !block.aggregation &&
+            outer.aggregation && !outer.groups.empty() && outer.inputs.size() == 1 &&
+            outer.inputs.front().query == 1 && !outer.inputs.front().sample &&
+            outer.inputs.front().schema == block.output_schema, "expected grouped read of a join");
     }
     std::set<uint32_t> ports;
     for (const auto &input : block.inputs)
@@ -277,6 +298,23 @@ PlanStage detach_shared(d::Connection &connection, OptimizedRead &read, std::vec
     return stage;
 }
 
+// Both references consume the same source partition in the same task.
+// The existing region codec restores one local CTE owner and two readers.
+PlanStage local_union(PlanStage producer, NativeTaskFragment consumer) {
+    const auto inputs = producer.native_fragment->sources;
+    const auto port = inputs.front().port;
+    NativeTaskRegion region;
+    region.nodes.push_back({1, std::move(*producer.native_fragment), {{port, 0, port, {}}}, true});
+    NativeExecutionRegionNode branches;
+    branches.identity = 2;
+    for (const auto &reader : consumer.sources) branches.inputs.push_back({reader.port, 1, 0, {}});
+    branches.fragment = std::move(consumer);
+    region.nodes.push_back(std::move(branches));
+    region.outputs = {{0, 2}};
+    producer.native_fragment = make_native_region_base(std::move(region), inputs)->fragment();
+    return producer;
+}
+
 void append_group(ExecutionPlan &plan, NativeTaskFragment fragment, uint32_t buckets) {
     auto &join = plan.stages.back();
     PlanStage group;
@@ -305,9 +343,10 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     configure_native_query_dialect(connection, query);
     auto sources = native_query_detail::bind_sources(connection, query, fixed);
     const auto &block = query.native_blocks.front();
-    require(strategy == JoinStrategy::Auto || (block.materialized && strategy == JoinStrategy::Shuffle) ||
-        (sources.size() == 2 &&
-        (strategy == JoinStrategy::Shuffle || strategy == JoinStrategy::BroadcastRight)), "invalid join strategy");
+    const bool shared_join = block.materialized && query.native_blocks.back().kind == NativeQueryKind::Select;
+    require(strategy == JoinStrategy::Auto || (shared_join && strategy == JoinStrategy::Shuffle) ||
+        (sources.size() == 2 && (strategy == JoinStrategy::Shuffle || strategy == JoinStrategy::BroadcastRight)),
+        "invalid join strategy");
     std::optional<NativeBroadcastJoin> broadcast;
     if (strategy == JoinStrategy::BroadcastRight) {
         const auto &join = block.joins.at(block.join_root - 1);
@@ -331,10 +370,12 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     auto read = optimize(connection, native_query_detail::build_query(connection, query));
     const bool shared = block.materialized && (!complete || strategy == JoinStrategy::Shuffle);
     const auto reserved = shared ? sources.front().port : 0;
-    if (shared) plan.stages.push_back(detach_shared(connection, read, sources, std::move(splits.front())));
+    std::optional<PlanStage> producer_stage;
+    if (shared) producer_stage = detach_shared(connection, read, sources, std::move(splits.front()));
     auto output = scalar_storage_schema(query.native_blocks.back().output_schema);
     std::optional<NativeTaskFragment> group;
-    const bool distributed_join = sources.size() == 2 && (!complete || strategy != JoinStrategy::Auto);
+    const bool distributed_join = sources.size() == 2 && (!shared || shared_join) &&
+        (!complete || strategy != JoinStrategy::Auto);
     auto *boundary = distributed_join ? group_boundary(*read.logical.root, broadcast.has_value()) : nullptr;
     if (boundary) {
         const NativeTaskSource source{free_port(sources, reserved), "join_result",
@@ -346,7 +387,10 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
         result.native_fragment = encode_template(connection, read.logical, sources, std::move(output), broadcast);
     }
     const auto &contract = result.native_fragment->partitioning;
-    if (broadcast) {
+    if (shared && !shared_join) {
+        require(contract.scope == NativePartitionScope::UnionLocal, "missing partition-local UNION ALL proof");
+        result = local_union(std::move(*producer_stage), std::move(*result.native_fragment));
+    } else if (broadcast) {
         const size_t build = sources.front().port == broadcast->build_port ? 0 : 1;
         auto stage = writer(connection, sources[build], 0, std::move(splits[build]));
         stage.exchanges.emplace_back(1, 0, ExchangeKind::Broadcast, 1, 0);
@@ -365,7 +409,8 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
         if (shared) {
             require(hash_keys(contract, sources[0].port) == hash_keys(contract, sources[1].port),
                 "shared CTE join needs compatible hash keys");
-            hash_output(plan.stages.front(), contract, sources.front().port, shuffle_buckets);
+            hash_output(*producer_stage, contract, sources.front().port, shuffle_buckets);
+            plan.stages.push_back(std::move(*producer_stage));
         } else {
             for (uint32_t i = 0; i < sources.size(); ++i) {
                 auto stage = writer(connection, sources[i], i, std::move(splits[i]));
