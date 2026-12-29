@@ -540,6 +540,7 @@ lemo_label_tests(resource_2
   pg_iceberg_create_recovery
   pg_external_iceberg pg_external_iceberg_hdfs pg_external_iceberg_hdfs_real pg_external_iceberg_s3 pg_external_iceberg_rest
   native_read_planning
+  native_read_comparison
   native_optimizer_rules
   spark_native_rdd
   pg_iceberg_master_scan pg_iceberg_master_scan_typed_partitions pg_iceberg_master_scan_join_pruning pg_iceberg_dpp_cost

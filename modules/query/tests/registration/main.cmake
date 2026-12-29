@@ -981,6 +981,14 @@ macro(lemo_register_query_tests_part_013)
   add_test(NAME native_read_planning COMMAND lemo_it_scenario_test native_read_planning -1 -- $<TARGET_FILE:native_read_planning_test>)
   lemo_label_googletest(native_read_planning)
   set_tests_properties(native_read_planning PROPERTIES TIMEOUT 90)
+
+  add_executable(native_read_comparison_test modules/query/integration/tests/native_read_comparison_test.cpp)
+  target_link_libraries(native_read_comparison_test PRIVATE lemo_native_read_environment lemo_spark_read_application
+    lemo_native_query_analysis lemo_master lemo_query_compilation lemo_test_expression_builders)
+  add_test(NAME native_read_comparison COMMAND native_read_comparison_test)
+  lemo_use_googletest(native_read_comparison_test native_read_comparison)
+  set_tests_properties(native_read_comparison PROPERTIES TIMEOUT 90)
+
   add_test(NAME native_optimizer_rules COMMAND lemo_it_scenario_test native_optimizer_rules -1 -- $<TARGET_FILE:native_read_planning_test> --optimizer-rules)
   lemo_label_googletest(native_optimizer_rules)
   set_tests_properties(native_optimizer_rules PROPERTIES TIMEOUT 90)
