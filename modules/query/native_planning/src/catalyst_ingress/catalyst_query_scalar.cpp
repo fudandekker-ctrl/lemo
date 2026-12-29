@@ -7,6 +7,7 @@
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/mapped_text.hpp"
 #include "../shared/mapped_numeric.hpp"
+#include "../shared/scalar_calls.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -376,6 +377,8 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         case ExpressionKind::Scalar:
             if (const auto op = binding_detail::numeric_operation(value->name, value->children.size()))
                 return bind_numeric_scalar(*op, value, visible);
+            if (const auto *call = binding_detail::adapted_call(value->name, value->children.size()))
+                return bind_adapted_scalar(call->op, value, visible);
             [[fallthrough]];
         default:
             return bind_extended_scalar(value, visible);
@@ -622,6 +625,89 @@ c::Expression::Ptr Builder::bind_numeric_scalar(binding_detail::NumericOp op, co
     }
     }
     throw std::logic_error("missing numeric scalar node");
+}
+
+c::Expression::Ptr Builder::bind_adapted_scalar(binding_detail::AdaptedOp op, const Expression &value,
+        const c::LogicalPlan::Attributes &visible) {
+    using Op = binding_detail::AdaptedOp;
+    auto access = execution::CurrentAccess::get();
+    if (op == Op::DateExtract) {
+        const auto &descriptor=value->children[0];
+        require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
+            descriptor->type==LogicalType{LogicalTypeId::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
+        auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
+        require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
+            !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
+            "Catalyst ingress EXTRACT requires plain DATE, TIMESTAMP or TIME source");
+        const auto literal=access.cast<const c::Literal>(field);
+        auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
+        c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
+        if (value->type == pg_numeric_family) {
+            require(binding_series_argument_ && source->data_type() == d::LogicalType::DATE,
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return result;
+        }
+        // Only legacy fixed declarations encode a DATE conversion on
+        // the call itself. PG computation descriptors use the common
+        // bound-result check and user CASTs stay separate.
+        if (dialect() != NativeQueryDialect::Postgres174V1 &&
+                !result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) {
+            require(source->data_type() == d::LogicalType::DATE &&
+                    value->type == LogicalType{LogicalTypeId::Decimal, 38, 0},
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
+            return align_scalar_result(result, c::AnnotatedType(decode_duckdb_type(value->type)),
+                CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
+        }
+        return result;
+    }
+    if (op == Op::Concat || op == Op::ConcatOperator) {
+        const bool operation = op == Op::ConcatOperator;
+        c::Expression::Children children;
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        for(const auto &descriptor:value->children) {
+            auto child=scalar(descriptor,visible);
+            const auto type=child->data_type();
+            require(!type.IsNested() && !type.HasAlias(),"Catalyst ingress concat requires admitted primitive inputs");
+            if(type.id()!=d::LogicalTypeId::VARCHAR && type.id()!=d::LogicalTypeId::BLOB) {
+                consume_entries(1);
+                child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
+            }
+            children.push_back(std::move(child));
+        }
+        // The existing provider resolves the native primitive domain: ||
+        // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
+        return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
+    }
+    auto child = scalar(value->children.front(), visible);
+    if (op == Op::Lower || op == Op::Upper)
+        return bind_native_case_conversion(connection_, op == Op::Upper ? c::CaseConversionKind::Upper :
+            c::CaseConversionKind::Lower, child);
+    if (op == Op::Chr) {
+        require(child->data_type().IsIntegral(),"Catalyst ingress CHR requires an integral input");
+        // For unmarked calls the provider owns slot casts. Only a literal
+        // needs its value-dependent conversion exposed before slot binding.
+        const auto literal = access.cast<const c::Literal>(child);
+        if (dialect() == NativeQueryDialect::Postgres174V1 || (literal && !literal->value().IsNull()))
+            child = implicit_integer(child, visible, "Catalyst ingress chr argument cannot bind INTEGER");
+        return bind_native_string_unary(connection_,c::NodeFactory<c::Chr>::make(access,child));
+    }
+    const auto measure = binding_detail::text_measure(op, child->data_type().id() == d::LogicalTypeId::BLOB,
+        query_dialect_profile(dialect()).text_length);
+    require(child->data_type().id() == measure.input,
+        op == Op::Ascii ? "Catalyst ingress ASCII requires VARCHAR" :
+        "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
+    c::Expression::Ptr result;
+    if (op == Op::Ascii)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::Ascii>::make(access, child));
+    else if (op == Op::OctetLength)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::OctetLength>::make(access, child));
+    else if (op == Op::BitLength)
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::BitLength>::make(access, child));
+    else
+        result = bind_native_string_unary(connection_, c::NodeFactory<c::Length>::make(access, child));
+    if (!measure.cast_to_integer) return result;
+    return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()),
+        CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
 }
 
 c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const c::LogicalPlan::Attributes &visible) {
@@ -979,36 +1065,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="date_extract") {
-        require(value->children.size()==2,"Catalyst ingress DATE EXTRACT arity");
-        const auto &descriptor=value->children[0];
-        require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
-            descriptor->type==LogicalType{LogicalTypeId::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
-        auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
-        require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
-            !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
-            "Catalyst ingress EXTRACT requires plain DATE, TIMESTAMP or TIME source");
-        const auto literal=access.cast<const c::Literal>(field);
-        auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
-        c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
-        if (value->type == pg_numeric_family) {
-            require(binding_series_argument_ && source->data_type() == d::LogicalType::DATE,
-                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-            return result;
-        }
-        // Only legacy fixed declarations encode a DATE conversion on
-        // the call itself. PG computation descriptors use the common
-        // bound-result check and user CASTs stay separate.
-        if (dialect() != NativeQueryDialect::Postgres174V1 &&
-                !result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type))) {
-            require(source->data_type() == d::LogicalType::DATE &&
-                    value->type == LogicalType{LogicalTypeId::Decimal, 38, 0},
-                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
-            return align_scalar_result(result, c::AnnotatedType(decode_duckdb_type(value->type)),
-                CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
-        }
-        return result;
-    }
     if (value->kind == ExpressionKind::Scalar && value->name == "reverse_codepoints") {
         require(value->children.size() == 1, "Catalyst ingress REVERSE requires one operand");
         auto child = scalar(value->children.front(), visible);
@@ -1148,36 +1204,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         if(value->name=="not_like") {consume_entries(1);result=c::NodeFactory<c::Not>::make(access,result);}
         return result;
     }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="concat" || value->name=="concat_operator")) {
-        const bool operation=value->name=="concat_operator";
-        require(operation?value->children.size()==2:!value->children.empty(),"Catalyst ingress concat arity");
-        c::Expression::Children children;
-        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-        for(const auto &descriptor:value->children) {
-            auto child=scalar(descriptor,visible);
-            const auto type=child->data_type();
-            require(!type.IsNested() && !type.HasAlias(),"Catalyst ingress concat requires admitted primitive inputs");
-            if(type.id()!=d::LogicalTypeId::VARCHAR && type.id()!=d::LogicalTypeId::BLOB) {
-                consume_entries(1);
-                child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
-            }
-            children.push_back(std::move(child));
-        }
-        // The existing provider resolves the native primitive domain: ||
-        // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
-        return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
-    }
-    if(value->kind==ExpressionKind::Scalar && value->name=="chr") {
-        require(value->children.size()==1,"Catalyst ingress CHR arity");
-        auto child=scalar(value->children[0],visible);
-        require(child->data_type().IsIntegral(),"Catalyst ingress CHR requires an integral input");
-        // For unmarked calls the provider owns slot casts. Only a literal
-        // needs its value-dependent conversion exposed before slot binding.
-        const auto literal = access.cast<const c::Literal>(child);
-        if (dialect() == NativeQueryDialect::Postgres174V1 || (literal && !literal->value().IsNull()))
-            child = implicit_integer(child, visible, "Catalyst ingress chr argument cannot bind INTEGER");
-        return bind_native_string_unary(connection_,c::NodeFactory<c::Chr>::make(access,child));
-    }
     if (value->kind == ExpressionKind::Scalar && value->name == "last_day") {
         require(value->children.size() == 1, "Catalyst ingress LAST_DAY requires one operand");
         auto date = scalar(value->children.front(), visible);
@@ -1213,35 +1239,6 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
             "Catalyst ingress date normalization requires plain VARCHAR");
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access, bind_native_date_text_normalization(connection_),
             c::Expression::Children{child});
-    }
-    const auto *contract = value->kind == ExpressionKind::Scalar
-        ? scalar_detail::find(scalar_detail::common_contracts, value->name) : nullptr;
-    if (contract && contract->family == ScalarFamily::TextMeasure) {
-        require(value->children.size() == 1, "Catalyst ingress text measure arity requires one operand");
-        const auto child = scalar(value->children.front(), visible);
-        const auto measure = binding_detail::text_measure(*contract, child->data_type().id() == d::LogicalTypeId::BLOB,
-            query_dialect_profile(dialect()).text_length);
-        require(child->data_type().id() == measure.input,
-            value->name == "ascii" ? "Catalyst ingress ASCII requires VARCHAR" :
-            "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
-        c::Expression::Ptr result;
-        if (value->name == "ascii")
-            result = bind_native_string_unary(connection_, c::NodeFactory<c::Ascii>::make(access, child));
-        else if (value->name == "octet_length")
-            result = bind_native_string_unary(connection_, c::NodeFactory<c::OctetLength>::make(access, child));
-        else if (value->name == "bit_length")
-            result = bind_native_string_unary(connection_, c::NodeFactory<c::BitLength>::make(access, child));
-        else
-            result = bind_native_string_unary(connection_, c::NodeFactory<c::Length>::make(access, child));
-        return align_scalar_result(result, c::AnnotatedType(binding_detail::text_result_type()),
-            CatalystExpressionCompiler(connection_, c::AttributeSeq(visible)));
-    }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="upper" || value->name=="lower")) {
-        require(value->children.size()==1,"Catalyst ingress case conversion requires one operand");
-        // Keep the standard Spark node; the existing private native provider
-        // owns Unicode conversion and authenticates its actual kernel.
-        return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
-            c::CaseConversionKind::Lower,scalar(value->children[0],visible));
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="not") {
         require(value->children.size()==1,"Catalyst ingress NOT arity");

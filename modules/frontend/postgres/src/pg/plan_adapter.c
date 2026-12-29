@@ -1,7 +1,6 @@
 #include "internal.h"
 #include "field_contract.h"
-#include "lemo/common/numeric_scalars.h"
-#include "lemo/common/text_scalars.h"
+#include "lemo/common/scalar_calls.h"
 #include <utils/timestamp.h>
 #include <common/int.h>
 #include <utils/fmgroids.h>
@@ -405,35 +404,32 @@ static void native_collect_sublinks(QueryScope *scope,List **seen){
 static void scope_relations(QueryScope *scope,List **relations,List **seen);
 /* Check PG call syntax before consulting the shared expression vocabulary.
  * A native alias is not a PG spelling. Overload checks stay on the PG side. */
-static bool supported_scalar_call(const FuncExpr *f,const char *name) {
+static const char *mapped_scalar_call(const FuncExpr *f,const char *name) {
     static const struct {const char *name;int min_args,max_args;} mapped_calls[] = {
 #define LEMO_PG_SCALAR_CALL(id, spelling, native, lo, hi, family) {spelling, lo, hi},
-        LEMO_MAPPED_TEXT_SCALARS(LEMO_PG_SCALAR_CALL)
-        LEMO_MAPPED_NUMERIC_SCALARS(LEMO_PG_SCALAR_CALL)
+        LEMO_SCALAR_FUNCTIONS(LEMO_PG_SCALAR_CALL)
 #undef LEMO_PG_SCALAR_CALL
     };
-    static const char *const other_calls[] = {
-        "extract","concat","lower","upper","length","char_length","octet_length","bit_length","ascii","chr",
-    };
-    if(!name || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE)return false;
-    if(f->funcformat!=COERCE_EXPLICIT_CALL && f->funcformat!=COERCE_SQL_SYNTAX)return false;
+    if(!name || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE)return NULL;
+    if(f->funcformat!=COERCE_EXPLICIT_CALL && f->funcformat!=COERCE_SQL_SYNTAX)return NULL;
     if(!strcmp(name,"substring")){
         bool positions=(f->funcid==F_SUBSTRING_TEXT_INT4 && list_length(f->args)==2) ||
                        (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3);
-        if(!positions && f->funcformat==COERCE_SQL_SYNTAX)return false;
+        if(!positions && f->funcformat==COERCE_SQL_SYNTAX)return NULL;
         if(!positions)lemo_pg_unsupported("SUBSTRING requires text and integer positions");
-    }else if(f->funcformat==COERCE_SQL_SYNTAX && strcmp(name,"extract"))return false;
+    }else if(f->funcformat==COERCE_SQL_SYNTAX && strcmp(name,"extract"))return NULL;
 
+    /* Only PG EXTRACT can produce the date_extract descriptor. */
+    if(!strcmp(name,LEMO_DATE_EXTRACT_NAME))return NULL;
+    if(!strcmp(name,"extract"))name=LEMO_DATE_EXTRACT_NAME;
     for(size_t i=0;i<lengthof(mapped_calls);++i){
         if(strcmp(name,mapped_calls[i].name))continue;
         int arity=list_length(f->args);
         if(arity<mapped_calls[i].min_args || arity>mapped_calls[i].max_args)
             lemo_pg_unsupported("scalar function argument count");
-        return true;
+        return mapped_calls[i].name;
     }
-    for(size_t i=0;i<lengthof(other_calls);++i)
-        if(!strcmp(name,other_calls[i]))return true;
-    return false;
+    return NULL;
 }
 
 static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth);
@@ -730,7 +726,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         if(name && !strcmp(name,"||") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE &&
             func_strict(o->opfuncid) && list_length(o->args)==2 && (exprType(node)==TEXTOID || exprType(node)==BYTEAOID)){
             /* Do not alias strict || to the NULL-skipping concat function. */
-            out->kind=LEMO_PG_SCALAR;out->value="concat_operator";children(out,o->args,context,depth);return out;
+            out->kind=LEMO_PG_SCALAR;out->value=LEMO_CONCAT_OPERATOR_NAME;children(out,o->args,context,depth);return out;
         }
         if(name && !strcmp(name,"%") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE && func_strict(o->opfuncid)){
             out->kind=LEMO_PG_SCALAR;out->value="mod";children(out,o->args,context,depth);return out;
@@ -770,13 +766,12 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         NullTest *n=(NullTest *)node;if(n->argisrow)lemo_pg_unsupported("row NULL test");out->kind=n->nulltesttype==IS_NULL?LEMO_PG_IS_NULL:LEMO_PG_IS_NOT_NULL;children(out,list_make1(n->arg),context,depth);
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
-        char *name=get_func_name(f->funcid);
-        if(supported_scalar_call(f,name)){
-            if(!strcmp(name,"extract")){
-                if(list_length(f->args)!=2 || !IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
+        const char *name=mapped_scalar_call(f,get_func_name(f->funcid));
+        if(name){
+            if(!strcmp(name,LEMO_DATE_EXTRACT_NAME)){
+                if(!IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
                 Oid source=exprType(lsecond(f->args));
                 if(source!=DATEOID && source!=TIMESTAMPOID && source!=TIMEOID)lemo_pg_unsupported("EXTRACT requires DATE, TIMESTAMP or TIME input");
-                name="date_extract";
             }
             if((!strcmp(name,"lower") || !strcmp(name,"upper")) && !lc_ctype_is_c(f->inputcollid))lemo_pg_unsupported("LOWER requires C character classification");
             if(!strcmp(name,"trunc") && f->funcresulttype==NUMERICOID && list_length(f->args)==2){

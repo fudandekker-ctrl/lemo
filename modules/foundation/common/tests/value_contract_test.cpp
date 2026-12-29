@@ -213,7 +213,11 @@ TEST(FoundationExpression, ScalarWhitelistPreservesAliasesArityAndFamilies) {
     EXPECT_EQ(in.min_args, 2u); EXPECT_EQ(in.max_args, 10000u);
     EXPECT_STREQ(scalar_contract("btrim").native_name, "trim");
     EXPECT_STREQ(scalar_contract("strpos").native_name, "strpos");
-    for (const auto *alias : {"trim", "instr", "substr"})
+    EXPECT_STREQ(scalar_contract("upper").native_name, "upper");
+    EXPECT_STREQ(scalar_contract("lower").native_name, "lower");
+    EXPECT_STREQ(scalar_contract("date_extract").native_name, "date_part");
+    EXPECT_STREQ(scalar_contract("octet_length").native_name, "strlen");
+    for (const auto *alias : {"trim", "instr", "substr", "translate", "strlen", "date_part", "extract", "||"})
         EXPECT_THROW(scalar_contract(alias), std::invalid_argument) << alias;
     EXPECT_STREQ(scalar_contract("null_if").native_name, "nullif");
     EXPECT_STREQ(scalar_contract("concat_operator").native_name, "||");

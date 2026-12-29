@@ -1,6 +1,7 @@
 #include "udf_context.hpp"
 #include "expression_comparison.hpp"
 #include "mapped_scalar.hpp"
+#include "../shared/scalar_calls.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
@@ -21,8 +22,8 @@ constexpr udf::LogicalUdf<c::CaseConversionKind> case_conversion_logical[] = {
 };
 using Kind = c::CaseConversionKind;
 constexpr udf::PhysicalUdf<Kind, FixedScalar> case_conversion_physical[] = {
-    {Kind::Upper, {"upper", {single_function_family<d::UpperFun::GetFunction>, strict_infallible}}},
-    {Kind::Lower, {"lower", {single_function_family<d::LowerFun::GetFunction>, strict_infallible}}},
+    {Kind::Upper, {adapted_contract(AdaptedOp::Upper).native_name, {single_function_family<d::UpperFun::GetFunction>, strict_infallible}}},
+    {Kind::Lower, {adapted_contract(AdaptedOp::Lower).native_name, {single_function_family<d::LowerFun::GetFunction>, strict_infallible}}},
 };
 static_assert(udf::complete(case_conversion_logical, case_conversion_physical));
 

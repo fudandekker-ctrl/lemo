@@ -506,11 +506,47 @@ TEST(NativeAnalysisContract, PgParsedTextCallsMatchTheExecutionAdapters) {
     const auto &search = position->Cast<d::CastExpression>().Child().Cast<d::FunctionExpression>();
     EXPECT_TRUE(search.FunctionName() == "strpos");
     EXPECT_EQ(search.GetArguments().size(), 2u);
-    call.name = "length";
-    call.children = {text};
-    const auto length = pg.parse(std::make_shared<const BoundExpression>(call));
-    const auto &kernel = length->Cast<d::CastExpression>().Child().Cast<d::FunctionExpression>();
-    EXPECT_TRUE(kernel.FunctionName() == "char_length");
+    const auto measure = [&](const char *name, Expression input, const char *native) {
+        SCOPED_TRACE(name);
+        auto parsed = pg.parse(operation(E::Scalar, {input}, name));
+        const auto &kernel = parsed->Cast<d::CastExpression>().Child().Cast<d::FunctionExpression>();
+        EXPECT_TRUE(kernel.FunctionName() == native);
+        EXPECT_EQ(kernel.GetArguments().size(), 1u);
+    };
+    const auto blob = null_expression({T::Blob});
+    measure("length", text, "char_length");
+    measure("char_length", text, "char_length");
+    measure("octet_length", text, "strlen");
+    measure("bit_length", text, "bit_length");
+    measure("length", blob, "octet_length");
+    measure("octet_length", blob, "octet_length");
+    measure("bit_length", blob, "bit_length");
+    for (auto name : {"char_length", "ascii"})
+        EXPECT_THROW(pg.parse(operation(E::Scalar, {blob}, name)), std::invalid_argument) << name;
+}
+
+TEST(NativeAnalysisContract, PgAdaptersPreserveFunctionAndOperatorIdentity) {
+    native_query_detail::NativeExpressionScope pg(NativeQueryDialect::Postgres174V1);
+    const auto text = [](const char *s) {
+        return std::make_shared<const BoundExpression>(
+            BoundExpression{E::TextLiteral, {T::Varchar}, false, 0, 0, {}, s});
+    };
+    const auto check = [&](const char *name, std::vector<Expression> args, const char *native) {
+        SCOPED_TRACE(name);
+        auto parsed = pg.parse(operation(E::Scalar, args, name));
+        const auto &function = parsed->Cast<d::FunctionExpression>();
+        EXPECT_TRUE(function.FunctionName() == native);
+        EXPECT_EQ(function.GetArguments().size(), args.size());
+    };
+    for (auto name : {"lower", "upper", "ascii"}) check(name, {text("A")}, name);
+    check("chr", {cast_expression(integer_expression(65), {T::Integer})}, "chr");
+    check("concat", {text("x"), null_expression({T::Varchar}), text("y")}, "concat");
+    check("concat_operator", {text("x"), text("y")}, "||");
+    check("date_extract", {text("year"), cast_expression(text("2024-02-03"), {T::Date})}, "date_part");
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {}, "concat")), std::invalid_argument);
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {text("x")}, "concat_operator")), std::invalid_argument);
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {text("year")}, "date_extract")), std::invalid_argument);
+    EXPECT_THROW(pg.parse(operation(E::Scalar, {text("a"), text("b")}, "lower")), std::invalid_argument);
 }
 
 TEST(NativeAnalysisContract, PgAdapterDefaultsAndTemporalFieldsUseNativeTypes) {

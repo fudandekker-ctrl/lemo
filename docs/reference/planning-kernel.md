@@ -84,6 +84,16 @@ PG 首期复用 DuckDB 的函数和重载规则。`char_length` 是固定 DuckDB
 | `select` 与 `complete` | 按方言、配置和输入类别选出唯一的物理函数族。族内有多条签名时再按参数匹配。编译期检查各表内的重名、孤立候选、输入类别、全部已登记方言和两项布尔配置的组合。整张表之外的遗漏、具体类型与实现语义仍需入口测试。 |
 | 绑定和恢复 | 将选中入口交给原生 Binder，保存真实类型、原生快照及必要的语义参数和实现身份。恢复时按该族合同检查环境、定义和内核。注册顺序、进程内回调地址和诊断名都不能作为跨进程身份。 |
 
+**PG 普通标量函数入口**
+
+[普通函数清单](../../modules/foundation/common/include/lemo/common/scalar_calls.h)汇总 PG 适配器在 `FuncExpr` 分支直接接收的 39 个函数名，别名单独计数。下文的文本和数值清单分别提供 13 和 16 个名字，另外 10 个由[专用节点映射](../../modules/query/native_planning/src/shared/scalar_calls.hpp)处理。PG 和公共表达式表共用名称及参数个数范围。PG 仍检查调用形式、系统命名空间、权限及允许的重载。此计数不含运算符、特殊语法节点、聚合或窗口函数，也不表示开放所有同名重载。
+
+- LOWER、UPPER 按自身名称选择内核，PG 保留 C 字符分类限制。CHR 和 ASCII 分别保留整数输入和整数结果。PG 的 LENGTH、CHAR_LENGTH 对文本使用 `char_length`，OCTET_LENGTH 使用 `strlen`，BIT_LENGTH 使用 `bit_length`。二进制输入仅允许 LENGTH、OCTET_LENGTH 和 BIT_LENGTH，前两者都使用 `octet_length`。分析和 LP 共用上述选择，长度结果在原生调用外转 INTEGER。
+- CONCAT 跳过 NULL。二元 `||` 由独立的运算符入口生成 `concat_operator`，保留严格 NULL 传播及二进制重载。LP 优化后可以合并符合条件的嵌套拼接，公共入口仍要求两个操作数。类型推导、绑定和恢复按同一身份选择 DuckDB 工厂，恢复时重新核对绑定快照。
+- EXTRACT 要求固定字段及 DATE、TIMESTAMP 或 TIME 输入。PG 将它映射为内部名称 `date_extract`，不会据此开放同名 PG 调用或原生 `date_part`。DuckDB 根据字段和输入选择实际内核及 BIGINT 或 DOUBLE 结果，`FixedScalarFamily` 核对选中重载。外层显式 CAST 保留。
+
+依据包括 PostgreSQL 17.4 的 `gram.y`、`pg_proc.dat` 和回归 SQL `strings.sql`、`date.sql`，以及 DuckDB 2.0.0 的 `length.cpp`、`caseconvert.cpp`、`ascii.cpp`、`chr.cpp`、`concat.cpp` 和 `date_part.cpp`。拼接重载和字段绑定可对照上游 `test_concat_binding.test`、`test_date_part.test` 和 `test_extract.test`。项目用例见 `PgAdaptersPreserveFunctionAndOperatorIdentity`、`PgParsedTextCallsMatchTheExecutionAdapters`、`pg_scalar_adapted_calls_restore` 和 [PG 输出类型用例](../../scripts/pg_native_query_types.py)。
+
 **PG 普通文本函数的登记与恢复**
 
 [文本函数清单](../../modules/foundation/common/include/lemo/common/text_scalars.h)记录 SUBSTRING、REPEAT、LEFT、RIGHT、LPAD、RPAD、BTRIM、LTRIM、RTRIM、REPLACE、REVERSE、STRPOS 和 CONCAT_WS 的身份、公共名、原生名、参数个数和函数族。PG C 入口与 C++ 公共标量表从这份清单读取公共名和参数范围。[PG 适配器](../../modules/frontend/postgres/src/pg/plan_adapter.c)仍负责命名空间、调用形式、重载限制、变参数组和 UNKNOWN 字面量，原有函数权限检查继续使用 PG OID。以 BTRIM 为例，公共名为 `btrim`，原生名为 `trim`，后者不会自动成为可调用的公共名。

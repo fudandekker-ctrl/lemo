@@ -3,6 +3,7 @@
 #include "mapped_scalar.hpp"
 #include "../shared/mapped_text.hpp"
 #include "../shared/mapped_numeric.hpp"
+#include "../shared/scalar_calls.hpp"
 #include "expression_comparison.hpp"
 #include "numeric_resolution.hpp"
 #include <variant>
@@ -242,9 +243,12 @@ duckdb::unique_ptr<duckdb::Expression> restore_fixed_scalar(duckdb::Connection &
 } // namespace binding_detail
 
 namespace {
-enum class ExtractOp { DatePart };
-constexpr udf::LogicalUdf<ExtractOp> extract_ops[] = {{ExtractOp::DatePart, "DATE_EXTRACT", 2, 2}};
-constexpr udf::PhysicalUdf<ExtractOp, const char *> extract_providers[] = {{ExtractOp::DatePart, "date_part"}};
+using binding_detail::AdaptedOp;
+constexpr auto &extract_contract = binding_detail::adapted_contract(AdaptedOp::DateExtract);
+constexpr udf::LogicalUdf<AdaptedOp> extract_ops[] = {
+    {AdaptedOp::DateExtract, "DATE_EXTRACT", extract_contract.min_args, extract_contract.max_args}};
+constexpr udf::PhysicalUdf<AdaptedOp, const char *> extract_providers[] = {
+    {AdaptedOp::DateExtract, extract_contract.native_name}};
 static_assert(udf::complete(extract_ops, extract_providers));
 duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection &connection,
         const duckdb::Value &field,duckdb::unique_ptr<duckdb::Expression> source) {
@@ -252,27 +256,13 @@ duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection
             (source->GetReturnType()!=duckdb::LogicalType::DATE && source->GetReturnType()!=duckdb::LogicalType::TIMESTAMP &&
                 source->GetReturnType()!=duckdb::LogicalType::TIME && source->GetReturnType()!=duckdb::LogicalType::INTERVAL) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
         throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP, TIME or INTERVAL source");
-    const auto native = udf::select(extract_ops[0], 2, binding_detail::udf_facts(connection), extract_providers);
-    duckdb::unique_ptr<duckdb::Expression> result;
-    connection.context->RunFunctionInTransaction([&] {
-        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier(native)));
-        const auto fixed=duckdb::DatePartFun::GetFunctions();
-        if(!entry.internal)throw std::invalid_argument("Extract builtin family changed");
-        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
-        args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(field));args.push_back(std::move(source));
-        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
-        const auto selected=binder.BindFunction(entry.name,entry.functions,args,{},error);
-        if(!selected.IsValid())error.Throw();
-        const auto expected=binder.BindFunction(entry.name,fixed,args,{},error);
-        if(!expected.IsValid())error.Throw();
-        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());
-        const auto &b=fixed.GetFunctionByOffset(expected.GetIndex());
-        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) ||
-                !a->GetSignature().IsSameOverload(b->GetSignature()))
-            throw std::invalid_argument("Extract requires the fixed native DatePart builtin");
-        result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
-    });return result;
+    binding_detail::ScalarInputs args;
+    args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(field));
+    args.push_back(std::move(source));
+    const auto native = udf::select(extract_ops[0], args.size(), binding_detail::udf_facts(connection), extract_providers);
+    const binding_detail::FixedScalarFamily family{
+        native, duckdb::DatePartFun::GetFunctions, binding_detail::ScalarFamilyCheck::SelectedOverload};
+    return family.bind(connection, std::move(args));
 }
 duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &connection,const std::string &field,const duckdb::LogicalType &source_type) {
     auto result=bind_extract_arguments(connection,duckdb::Value(field),
@@ -872,7 +862,7 @@ class ExtractDefinition final : public catalyst::NativeScalarFunction {
     }
 public:
     NativeScalarSelection selection() const {
-        return binding_detail::describe_catalog(ExtractOp::DatePart, 2, snapshot().sql_dialect,
+        return binding_detail::describe_catalog(AdaptedOp::DateExtract, extract_contract.min_args, snapshot().sql_dialect,
             extract_ops, extract_providers, udf::Domain::Standard, NativeScalarKernel::Template);
     }
     ExtractDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}

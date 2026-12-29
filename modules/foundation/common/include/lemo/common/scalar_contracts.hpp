@@ -1,8 +1,7 @@
 #pragma once
 
 #include "lemo/common/expression.hpp"
-#include "lemo/common/numeric_scalars.h"
-#include "lemo/common/text_scalars.h"
+#include "lemo/common/scalar_calls.h"
 #include <string_view>
 
 namespace lemo::scalar_detail {
@@ -10,27 +9,16 @@ namespace lemo::scalar_detail {
 inline constexpr ScalarContract common_contracts[] = {
 #define LEMO_SCALAR_CONTRACT(id, name, native, min_args, max_args, family) \
     {name, native, min_args, max_args, ScalarFamily::family},
-    LEMO_MAPPED_TEXT_SCALARS(LEMO_SCALAR_CONTRACT)
-    LEMO_MAPPED_NUMERIC_SCALARS(LEMO_SCALAR_CONTRACT)
+    LEMO_SCALAR_FUNCTIONS(LEMO_SCALAR_CONTRACT)
 #undef LEMO_SCALAR_CONTRACT
     {"greatest", "greatest", 1, 10000, ScalarFamily::Extremum},
     {"least", "least", 1, 10000, ScalarFamily::Extremum},
     {"null_if", "nullif", 2, 2, ScalarFamily::NullIf},
     {"distinct_from", "", 2, 2, ScalarFamily::NullSafeEquality},
-    {"date_extract", "date_part", 2, 2, ScalarFamily::DateExtract},
-    {"lower", "translate", 1, 1, ScalarFamily::TextCase},
-    {"upper", "translate", 1, 1, ScalarFamily::TextCase},
-    {"length", "length", 1, 1, ScalarFamily::TextMeasure},
-    {"char_length", "length", 1, 1, ScalarFamily::TextMeasure},
-    {"octet_length", "strlen", 1, 1, ScalarFamily::TextMeasure},
-    {"bit_length", "bit_length", 1, 1, ScalarFamily::TextMeasure},
-    {"ascii", "ascii", 1, 1, ScalarFamily::TextMeasure},
-    {"chr", "chr", 1, 1, ScalarFamily::Character},
     {"not", "", 1, 1, ScalarFamily::BooleanNot},
     {"in", "", 2, 10000, ScalarFamily::Membership},
     {"not_in", "", 2, 10000, ScalarFamily::Membership},
-    {"concat", "concat", 1, 10000, ScalarFamily::TextConcat},
-    {"concat_operator", "||", 2, 2, ScalarFamily::TextConcat},
+    {LEMO_CONCAT_OPERATOR_NAME, "||", 2, 2, ScalarFamily::TextConcat},
     {"like", "like_escape", 2, 3, ScalarFamily::TextPredicate},
     {"not_like", "not_like_escape", 2, 3, ScalarFamily::TextPredicate},
 };

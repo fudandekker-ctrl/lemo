@@ -10432,6 +10432,44 @@ void register_scalar_contract_cases() {
             }
         });
     });
+    register_ingress("pg_scalar_adapted_calls_restore", [](IngressFixture &fixture) {
+        fixture.host.invoke([&](Access &) {
+            const LogicalType text{LogicalTypeId::Varchar}, integer{LogicalTypeId::Integer};
+            const auto verify = [&](const Expression &call, const d::Value &expected) {
+                SCOPED_TRACE(call->name);
+                auto query = scalar_constant_query(call);
+                query.dialect = NativeQueryDialect::Postgres174V1;
+                d::Connection origin(fixture.database), recovered(fixture.database);
+                configure_native_query_dialect(origin, query);
+                freeze_native_binding_environment(origin);
+                adopt_native_binding_environment(recovered, capture_native_binding_environment(origin));
+                auto plan = admitted_scalar_query(origin, decode_native_query(encode_native_query(query)));
+                auto project = planning_cast<const c::Project>(plan);
+                ASSERT_TRUE(project && project->project_list().size() == 1);
+                auto alias = planning_cast<const c::Alias>(project->project_list()[0]);
+                ASSERT_TRUE(alias);
+                CatalystExpressionCompiler compiler(recovered, c::AttributeSeq({}));
+                const auto actual = compiler.evaluate_constant(alias->child());
+                EXPECT_EQ(actual.type(), expected.type());
+                EXPECT_TRUE(d::Value::NotDistinctFrom(actual, expected)) << actual.ToString();
+            };
+            const auto upper = cases::call("upper", {cases::text("a")}, text);
+            const auto point = cases::call("ascii", {upper}, integer);
+            const auto letter = cases::call("lower", {cases::call("chr", {point}, text)}, text);
+            const auto joined = cases::call("concat", {letter, null_expression(text), cases::text("花")}, text);
+            verify(joined, d::Value("a花"));
+            verify(cases::call("concat_operator", {letter, null_expression(text)}, text), d::Value(d::LogicalType::VARCHAR));
+            verify(cases::call("concat_operator", {joined, upper}, text), d::Value("a花A"));
+            for (auto name : {"length", "char_length"})
+                verify(cases::call(name, {joined}, integer), d::Value::INTEGER(2));
+            verify(cases::call("octet_length", {joined}, integer), d::Value::INTEGER(4));
+            verify(cases::call("bit_length", {joined}, integer), d::Value::INTEGER(32));
+            const auto date = cast_expression(cases::text("2024-02-03"), {LogicalTypeId::Date});
+            const auto time = cast_expression(cases::text("00:00:00.125"), {LogicalTypeId::Time});
+            verify(cases::call("date_extract", {cases::text("year"), date}, {LogicalTypeId::BigInt}), d::Value::BIGINT(2024));
+            verify(cases::call("date_extract", {cases::text("epoch"), time}, {LogicalTypeId::Double}), d::Value::DOUBLE(0.125));
+        });
+    });
     register_ingress("pg_scalar_numeric_alias_restore", [](IngressFixture &fixture) {
         fixture.host.invoke([&](Access &) {
             const LogicalType dbl{LogicalTypeId::Double}, bigint{LogicalTypeId::BigInt};

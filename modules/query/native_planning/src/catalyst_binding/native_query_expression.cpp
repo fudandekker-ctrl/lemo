@@ -3,6 +3,7 @@
 #include "../shared/numeric_text_validation.hpp"
 #include "../shared/mapped_text.hpp"
 #include "../shared/mapped_numeric.hpp"
+#include "../shared/scalar_calls.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/decimal.hpp>
 #include <duckdb/common/types/uuid.hpp>
@@ -163,8 +164,17 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
                 args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(binding_detail::default_round_scale)));
             return d::make_uniq<d::FunctionExpression>(d::Identifier(binding_detail::numeric_name(*op)), std::move(args));
         }
-        const auto contract=native_scalar_contract(function_name,args.size());
         const auto &profile = query_dialect_profile(dialect);
+        if (const auto *call = binding_detail::adapted_call(function_name, args.size())) {
+            if (call->contract.family == ScalarFamily::TextMeasure) {
+                const auto measure = binding_detail::text_measure(call->op, blob_argument, profile.text_length);
+                auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));
+                if (!measure.cast_to_integer) return result;
+                return d::make_uniq<d::CastExpression>(binding_detail::text_result_type(), std::move(result));
+            }
+            return d::make_uniq<d::FunctionExpression>(d::Identifier(call->contract.native_name), std::move(args));
+        }
+        const auto contract=native_scalar_contract(function_name,args.size());
         if (auto extra = scalar_trailing_argument(contract, args.size(), profile.trim))
             args.push_back(d::ConstantExpression::FromValue(std::move(*extra)));
         if (numeric_text_validation_pattern(function_name))
@@ -177,16 +187,7 @@ d::unique_ptr<d::ParsedExpression> scalar_call(ExpressionKind kind, const std::s
             return d::make_uniq<d::ComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
         if(contract.family==ScalarFamily::TextPredicate && args.size()==2)
             args.push_back(d::ConstantExpression::FromValue(d::Value("\\")));
-        if (contract.family == ScalarFamily::TextMeasure) {
-            const auto measure = binding_detail::text_measure(contract, blob_argument, profile.text_length);
-            auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(measure.native_name), std::move(args));
-            if (function_name == "ascii") return result;
-            return d::make_uniq<d::CastExpression>(binding_detail::text_result_type(), std::move(result));
-        }
-        // Native case conversion uses DuckDB Unicode semantics; the legacy
-        // contract's translate name belongs to its ASCII compatibility adapter.
-        auto name=contract.family==ScalarFamily::TextCase?function_name:contract.native_name;
-        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
+        auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(contract.native_name),std::move(args));
         if (contract.family == ScalarFamily::TextPosition)
             return d::make_uniq<d::CastExpression>(binding_detail::text_result_type(), std::move(result));
         return result;
