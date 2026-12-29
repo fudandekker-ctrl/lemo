@@ -149,7 +149,12 @@ void append_group(ExecutionPlan &plan, const NativeQuery &query, d::Connection &
     auto &block = consumer.native_blocks.back();
     auto &input = block.inputs.front();
     input.query = 0;
-    input.source = static_cast<uint32_t>(query.relational->relations.size() + 1);
+    // Global relation IDs may be sparse. The same connection still owns
+    // both join input proxies, so reuse only a vacant port.
+    const auto &relations = query.relational->relations;
+    input.source = 1;
+    while (std::any_of(relations.begin(), relations.end(),
+            [&](const auto &relation) { return relation.id == input.source; })) ++input.source;
     const TableDefinition schema({}, input.schema);
     const auto source = native_query_detail::register_source(connection,
         {input.source, "join_result", scalar_storage_schema(input.schema)}, schema, {});

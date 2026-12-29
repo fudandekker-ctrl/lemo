@@ -4,6 +4,9 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include <duckdb/main/connection.hpp>
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/master/materialization.hpp"
 #include "lemo/common/cancelled.hpp"
@@ -139,6 +142,27 @@ TEST_F(FragmentRead, RejectsAStaleFixedSchemaBeforeDispatch) {
     }
 }
 
+TEST_F(FragmentRead, RestoreRejectsAConflictingFrozenDialect) {
+    const TableDefinition table({root / "never-open.parquet"}, schema);
+    auto query = test::scan_query_fixture("t", table);
+    query.dialect = NativeQueryDialect::Postgres174V1;
+    const auto plan = compile(query, {{"t", table}});
+    const auto &fragment = plan.stages.front().native_fragment.value();
+    NativePlanningRuntime runtime;
+    duckdb::Connection fresh(runtime.database()), frozen(runtime.database());
+    ASSERT_NO_THROW(restore_native_task_plan(fresh, fragment));
+    EXPECT_EQ(binding_dialect(fresh), SqlDialect::Postgres);
+    freeze_native_binding_environment(frozen);
+    const auto original = capture_native_binding_environment(frozen);
+    try {
+        restore_native_task_plan(frozen, fragment);
+        FAIL() << "conflicting frozen environment accepted";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_NE(std::string(error.what()).find("mixed execution environments"), std::string::npos);
+    }
+    EXPECT_EQ(capture_native_binding_environment(frozen), original);
+}
+
 NativeQuery grouped(const TableDefinition &table) {
     auto query = test::scan_query_fixture("t", table);
     auto &block = query.native_blocks.front();
@@ -164,6 +188,15 @@ TEST_F(FragmentRead, CompleteInputNeedsNoGroupingExchange) {
     ASSERT_EQ(plan.stages.size(), 1U);
     EXPECT_TRUE(plan.stages.front().exchanges.empty());
     expect_result(plan, totals);
+}
+
+TEST_F(FragmentRead, EmptyGroupedInputDoesNotProduceASyntheticGroup) {
+    TableDefinition table({}, schema);
+    table.empty_source = true;
+    const auto plan = compile(grouped(table), {{"t", table}});
+    ASSERT_EQ(plan.stages.size(), 1U);
+    EXPECT_TRUE(plan.stages.front().exchanges.empty());
+    expect_result(plan, "SELECT NULL::BIGINT k, 0::BIGINT n, NULL::DECIMAL(38,0) AS total WHERE FALSE");
 }
 
 TEST_F(FragmentRead, DistributedGroupsReadEveryProducerForEachBucket) {
@@ -263,6 +296,10 @@ TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
     auto tables = join_inputs();
     tables.at("customers").files.push_back(input("c3", "(2,10)"));
     auto query = joined(tables);
+    // The second local input is global source 3. The consumer needs its
+    // own free port even when relation IDs are not dense.
+    query.relational->relations.at(1).id = 3;
+    query.native_blocks.front().inputs.at(1).source = 3;
     auto outer = test::scan_query_fixture("derived", TableDefinition({}, query.native_blocks.front().output_schema));
     const auto region = test::query_column(outer, 1, "region");
     const auto amount = test::query_column(outer, 1, "amount");
@@ -280,6 +317,9 @@ TEST_F(FragmentRead, JoinRepartitionsByRegionBeforeGrouping) {
     const auto plan = compile(query, tables);
     ASSERT_EQ(plan.stages.size(), 4U);
     EXPECT_EQ(plan.stages[2].exchanges.at(0).single_key(), 2U);
+    const auto port = plan.stages.back().native_fragment->sources.at(0).port;
+    EXPECT_NE(port, 1U);
+    EXPECT_NE(port, 3U);
     for (const auto &task : plan.stages.back().tasks) {
         ASSERT_TRUE(task.inputs.at(0).shuffle);
         EXPECT_EQ(task.inputs.front().shuffle->map_end, 4U);
