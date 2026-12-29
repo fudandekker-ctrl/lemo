@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace {
@@ -73,23 +74,32 @@ protected:
             if (id.stage_id != restored.result_stage || injected.exchange(true)) return true;
             const auto key = remote_task_key({id.query_id, 0, 0, 0});
             const auto output = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks" / key / "output";
-            const auto file = output / output_file_name(0, 0);
-            if (!fs::remove(file)) throw std::runtime_error("expected selected build output on disk");
-            return true;
+            const auto &port = restored.stages.at(0).tasks.at(0).output_ports.at(0);
+            for (uint32_t bucket = 0; bucket < port.buckets; ++bucket) {
+                const auto file = output / output_file_name(port.port, bucket);
+                if (fs::is_regular_file(file) && fs::remove(file)) return true;
+            }
+            throw std::runtime_error("expected a selected producer block on disk");
         };
         test::RegisteredCoordinator coordinator(root / "job", {worker.endpoint()}, {}, hooks);
         const auto artifact = coordinator.execute(restored);
-        if (lose_output) {
-            ASSERT_TRUE(injected.load());
-            unsigned repairs = 0;
-            for (const auto &attempt : coordinator.attempts()) {
-                const auto &id = attempt.identity;
-                if (id.stage_id != 0 || !id.attempt_id) continue;
+        std::set<uint32_t> initial;
+        unsigned repairs = 0;
+        for (const auto &attempt : coordinator.attempts()) {
+            const auto &id = attempt.identity;
+            if (id.stage_id != 0) continue;
+            if (!id.attempt_id) {
+                EXPECT_TRUE(initial.insert(id.task_id).second);
+            } else {
                 EXPECT_EQ(id.task_id, 0U);
                 EXPECT_EQ(id.attempt_id, 1U);
                 ++repairs;
             }
-            EXPECT_EQ(repairs, 1U);
+        }
+        EXPECT_EQ(initial.size(), restored.stages.at(0).tasks.size());
+        EXPECT_EQ(repairs, lose_output ? 1U : 0U);
+        if (lose_output) {
+            ASSERT_TRUE(injected.load());
             EXPECT_FALSE(fs::exists(root / "job" / "mirror"));
         }
         const auto actual = "SELECT * FROM read_parquet(" + sql_string(artifact.string()) + ")";
@@ -617,7 +627,12 @@ TEST_F(FragmentRead, OverlappingUnionReadersShareOneProducerPerPartition) {
     EXPECT_EQ(reads[1].node, 1U);
     EXPECT_NE(reads[0].port, reads[1].port);
     region.nodes.front().shared = false;
-    EXPECT_THROW(make_native_region_base(region, fragment.sources), std::invalid_argument);
+    try {
+        make_native_region_base(region, fragment.sources);
+        FAIL() << "accepted two internal reads without a shared owner";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string(error.what()).find("without native sharing"), std::string::npos);
+    }
     expect_result(plan, "SELECT * FROM (VALUES (1,5),(2,7),(2,7),(2,7),(2,7),(3,NULL)) t(k,v)");
 }
 
@@ -629,6 +644,45 @@ TEST_F(FragmentRead, SharedReaderWithLimitCannotBecomeAPartitionLocalUnion) {
     branch.limit = 1;
     validate_native_query(query);
     EXPECT_THROW(compile(query, {{"events", table}}), std::invalid_argument);
+}
+
+TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
+    const TableDefinition table({input("a", "(1,5),(1,5),(2,3),(NULL,7),(4,-1)"),
+        input("b", "(1,7),(2,4),(NULL,8),(4,9)")}, schema);
+    const auto plan = compile(shared_join(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 2U);
+    expect_result(plan, shared_pairs, true);
+}
+
+TEST_F(FragmentRead, SharedJoinCanRegroupOnASeparatePort) {
+    const TableDefinition table({input("a", "(1,5),(2,5)"), input("b", "(1,7),(2,4)")}, schema);
+    auto query = shared_join(table);
+    auto &join = query.native_blocks.back();
+    const auto key = join.projections.front().expression;
+    const LogicalType count{LogicalTypeId::BigInt};
+    join.aggregation = true;
+    join.groups = {key};
+    join.aggregates = {{"count_star", count, {}}};
+    join.projections = {{"a", key}, {"n", test::aggregate_reference(count, 1, false)}};
+    join.output_schema = {{1, "a", {}, true}, {2, "n", count, false}};
+    const auto plan = compile(query, {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 3U);
+    EXPECT_EQ(plan.stages[0].exchanges.size(), 1U);
+    EXPECT_EQ(plan.stages[1].exchanges.size(), 1U);
+    const auto port = plan.stages[2].native_fragment->sources.at(0).port;
+    for (const auto &reader : plan.stages[1].native_fragment->sources) EXPECT_NE(reader.port, port);
+    expect_result(plan, "SELECT * FROM (VALUES (5,4),(7,2),(4,2)) t(a,n)");
+}
+
+TEST_F(FragmentRead, EqualSourceNamesDoNotCreateASharedDefinition) {
+    const TableDefinition table({input("a", "(1,5)"), input("b", "(1,7)")}, schema);
+    const TableCatalog tables{{"events", table}};
+    const auto plan = compile(test::join_query_fixture(tables, "events", "events"), tables);
+    ASSERT_EQ(plan.stages.size(), 3U);
+    const auto &inputs = plan.stages.back().tasks.at(0).inputs;
+    ASSERT_TRUE(inputs.at(0).producer && inputs.at(1).producer);
+    EXPECT_NE(inputs.at(0).producer->stage_id, inputs.at(1).producer->stage_id);
+    expect_result(plan, "SELECT * FROM (VALUES (1,5),(1,5),(1,7),(1,7)) t(k,v)");
 }
 } // namespace
 
