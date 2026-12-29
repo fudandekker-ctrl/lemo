@@ -14,11 +14,13 @@
 #include "lemo/common/cancelled.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 
 namespace {
 using namespace lemo;
@@ -654,6 +656,58 @@ TEST_F(FragmentRead, LostSharedJoinBlockRepairsOnceForBothPorts) {
     const auto plan = compile(shared_join(table), {{"events", table}});
     ASSERT_EQ(plan.stages.size(), 2U);
     expect_result(plan, shared_pairs, true);
+}
+
+TEST_F(FragmentRead, CancelDuringSharedJoinReadFencesPublicationAndDrainsAttempts) {
+    const TableDefinition table({input("a", "(1,5),(2,5)"), input("b", "(1,7),(2,4)")}, schema);
+    const auto plan = compile(shared_join(table), {{"events", table}});
+    ASSERT_EQ(plan.stages.size(), 2u);
+    const auto job = root / "job";
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.start();
+    std::atomic<bool> requested{false};
+    bool accepted = false;
+    ShuffleMetadataPage observed;
+    {
+        // Only the first metadata RPC cancels. Its Worker is already running
+        // and cannot finish reading the bucket before this reply returns.
+        auto cancel_read = [&](NetworkCoordinator &owner, const ShuffleMetadataPage &page) {
+            if (requested.exchange(true)) return;
+            observed = page;
+            accepted = owner.request_cancel();
+        };
+        test::RegisteredCoordinator coordinator(job, {worker.endpoint()}, {}, {}, cancel_read);
+        EXPECT_THROW(coordinator.execute(plan), Cancelled);
+        ASSERT_TRUE(requested.load());
+        EXPECT_FALSE(fs::exists(job / "result.parquet"));
+        EXPECT_FALSE(fs::exists(job / "result.tmp.parquet"));
+
+        // Coordinator exit may only have initiated remote cleanup. Require
+        // the Worker to confirm closure before checking the payloads.
+        NetworkClient client(worker.endpoint(), 1000);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!client.close_query(worker.incarnation(), coordinator.query_id())) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "shared readers did not drain";
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        EXPECT_TRUE(worker.inventory_value().active_attempts.empty());
+        const auto tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        std::set<uint32_t> producers;
+        for (const auto &attempt : coordinator.attempts()) {
+            const auto &id = attempt.identity;
+            EXPECT_EQ(id.attempt_id, 0u) << "cancellation must not trigger a repair";
+            if (id.stage_id == 0) producers.insert(id.task_id);
+            EXPECT_FALSE(fs::exists(tasks / remote_task_key(id)));
+        }
+        EXPECT_EQ(producers.size(), plan.stages[0].tasks.size());
+    } // The metadata host has joined all callbacks before reading their observations.
+    ASSERT_TRUE(accepted);
+    ASSERT_EQ(observed.blocks.size(), 2u);
+    EXPECT_FALSE(observed.snapshot.empty());
+    for (const auto &block : observed.blocks) {
+        EXPECT_EQ(block.identity.producer.stage_id, 0u);
+        EXPECT_EQ(block.identity.snapshot, observed.snapshot);
+    }
 }
 
 // Drive the selection boundary with synthetic receipts. The port layout,

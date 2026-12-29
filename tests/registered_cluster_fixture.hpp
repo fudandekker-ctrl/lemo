@@ -10,6 +10,7 @@
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <algorithm>
@@ -114,8 +115,12 @@ private:
 // Direct-Coordinator fixtures install the same typed RPC at a private endpoint.
 class RegisteredShuffleMetadata : private wire::Cluster::CallbackService {
 protected:
-    explicit RegisteredShuffleMetadata(const std::filesystem::path &job)
-        : transport_({"127.0.0.1",0},"127.0.0.1",job.parent_path()/(job.filename().string()+"-metadata-rpc"),ServerOptions{128,32,2}) {
+    // Runs on the test RPC host after selection, before a Worker can consume
+    // this page. Concurrent requests may invoke the observer concurrently.
+    using BeforeReply = std::function<void(NetworkCoordinator &, const ShuffleMetadataPage &)>;
+    explicit RegisteredShuffleMetadata(const std::filesystem::path &job, BeforeReply before_reply = {})
+        : before_reply_(std::move(before_reply)),
+          transport_({"127.0.0.1",0},"127.0.0.1",job.parent_path()/(job.filename().string()+"-metadata-rpc"),ServerOptions{128,32,2}) {
         transport_.add_service(this);transport_.start();
     }
     NetworkOptions metadata_options(NetworkOptions options) const {
@@ -138,10 +143,12 @@ private:
             auto *coordinator=coordinator_.load();
             if(!coordinator)throw std::runtime_error("test metadata Coordinator unavailable");
             const auto page=coordinator->shuffle_metadata({request->query(),protobuf::from_wire(request->read()),request->offset(),request->count()});
+            if (before_reply_) before_reply_(*coordinator, page);
             response->set_snapshot(page.snapshot);response->set_offset(page.offset);response->set_total(page.total);
             for(const auto &block:page.blocks)*response->add_blocks()=protobuf::to_wire(block);
         });
     }
+    const BeforeReply before_reply_;
     NetworkServer transport_;
     std::atomic<NetworkCoordinator *> coordinator_{nullptr};
 };
@@ -158,8 +165,8 @@ public:
 class RegisteredCoordinator : private RegisteredClusterLease, private RegisteredShuffleMetadata, public NetworkCoordinator {
 public:
     RegisteredCoordinator(std::filesystem::path job, std::vector<Endpoint> workers,
-                          NetworkOptions options = {}, SchedulingHooks injected = {})
-        : RegisteredClusterLease(std::move(workers)),RegisteredShuffleMetadata(job),
+                          NetworkOptions options = {}, SchedulingHooks injected = {}, BeforeReply before_reply = {})
+        : RegisteredClusterLease(std::move(workers)),RegisteredShuffleMetadata(job, std::move(before_reply)),
           NetworkCoordinator(std::move(job), metadata_options(options), RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {metadata_bind(this);}
     ~RegisteredCoordinator() {request_cancel();metadata_stop();}
 };
