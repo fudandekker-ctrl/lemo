@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先以独立双侧 Hash Join 对照两条路径的自适应合并读取，核对最终任务、区间与手写结果。统一验证时在 EXEC-06 的选择上增加 native_read_comparison 和 native_read_execution_comparison。",
+        "next": "汇总生产与分支路径的能力差异，分开列出运行证据、待运行用例与生产接入缺口，界定最小可接入范围。统一验证时在 EXEC-06 的选择上增加 native_read_comparison 和 native_read_execution_comparison。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。生产侧保留 Job 和结果动作，分支直接派发编解码后的 EP。共享读取按显式物化 CTE 身份核对一个生产者和两处引用，分别检查单桶 Gather 与四桶 Hash，并保留定义内重复文件的出现次数。",
+        "note": "沿用 DuckDB LP 和承载分布式 PP 的 EP。生产侧保留 Job 和结果动作，分支直接派发编解码后的 EP。双侧 Hash Join 对照关闭 AQE、开启但禁用合并、开启且允许合并三种模式，核对决策归属、选中任务、原始桶区间、完整 map 范围及手写结果。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "fa7719eb9b1ec59b3fc319448e42dc4972c886b5",
-          "method": "静态审阅 CTE 重写、共享生产者、区域读口、分支 Hash 读取与用例注册。五个编译对照和九个执行对照均待统一编译和运行。"
+          "revision": "1fc41939fa7f81389731a4fa9aad88d23c67a877",
+          "method": "静态审阅来源 AQE 准入、结果动作、Coordinator 重规划、元数据 RPC 及用例注册。五个编译对照和十一个执行对照均待统一编译和运行。"
         },
-        "delivery": "d449ad92e 记录表示取舍。04ece80a4 新增五个编译对照。0b9704bb4、a9c56646d、38d0b2a08、ec5444983 新增七个执行对照。fa7719eb9 复用自连接夹具并新增两个共享读取执行对照。以上及 EXEC-05、EXEC-06 新增用例待运行，生产入口未切换。"
+        "delivery": "d449ad92e 记录表示取舍。04ece80a4 新增五个编译对照。0b9704bb4、a9c56646d、38d0b2a08、ec5444983、fa7719eb9 新增九个执行对照。1fc41939f 加强双侧 Join 基线并新增两例 AQE 对照。以上及 EXEC-05、EXEC-06 新增用例待运行，生产入口未切换。"
       }
     ],
     "legacy_entries": [

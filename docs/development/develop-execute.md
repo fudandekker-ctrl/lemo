@@ -338,7 +338,7 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 <a id="fixed-read-execution"></a>
 #### 双路径执行对照（用例已写，待运行）
 
-[`native_read_execution_comparison`](../../modules/query/integration/tests/native_read_comparison_test.cpp) 为每例生成一批固定 Parquet 文件。两侧使用相同查询和文件，各自启动一个 Worker 和 Coordinator，关闭 AQE。生产侧保留 Job，绑定查询后经结果动作工厂执行。分支侧对 EP 编解码后直接派发。两侧都从交付文件读取结果，分别与手写预期做双向 `EXCEPT ALL`，检查少行、多行和重复次数。
+[`native_read_execution_comparison`](../../modules/query/integration/tests/native_read_comparison_test.cpp) 为每例生成一批固定 Parquet 文件。两侧使用相同查询和文件，各自启动一个 Worker 和 Coordinator。除[自适应对照](#adaptive-read-comparison)外，均关闭 AQE。生产侧保留 Job，绑定查询后经结果动作工厂执行。分支侧对 EP 编解码后直接派发。两侧都从交付文件读取结果，分别与手写预期做双向 `EXCEPT ALL`，检查少行、多行和重复次数。
 
 | 用例与提交 | 预期交换 | 手写结果要点 |
 |---|---|---|
@@ -371,9 +371,26 @@ DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`co
 | 两文件间有重复值、NULL 键和负值 | 键 1 的三行产生九对，键 2 的两行产生四对，键 4 过滤后只剩一对。NULL 键不匹配，共 14 行 |
 | 同一文件在定义内出现两次 | 两个有效键各出现两次，`(5,5)` 与 `(3,3)` 各四行，共 8 行。共享定义必须保留两次文件输入 |
 
-检查范围是计划中的读写依赖、选中任务和最终行袋。没有测量底层文件打开次数或 DuckDB 内的表达式求值次数。统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 九例，并保留使用共用夹具的 `fragment_read`。本批只审阅源码、注册配置和差异，尚未编译或运行。
+共享用例检查计划中的读写依赖、选中任务和最终行袋。没有测量底层文件打开次数或 DuckDB 内的表达式求值次数。
 
-**下一步对照自适应执行。** 先复用双侧独立来源的四桶 Hash Join，分别对照关闭和开启合并读取时的结果。按每条路径最终选定的任务和读取区间检查两侧桶对齐、完整 map 覆盖与原始计划不变。生产侧沿用 SQL 结果动作，分支侧沿用 Coordinator 的原生合并规则。
+<a id="adaptive-read-comparison"></a>
+#### 双侧 Hash Join 的自适应对照（用例已写，待运行）
+
+`1fc41939f` 加强原有多对多 Join 用例，新增两个开启 AQE 的用例。三例使用相同数据和查询，强制双侧 Hash，每侧两个整文件生产任务，初始四桶。关闭自动广播、倾斜拆分和本地 Shuffle 读取，合并目标为 64 MiB，最小分区为 1 MiB。小输入下的预期如下。
+
+| AQE | 合并读取 | 预期选中的结果任务数 | 每侧预期请求的原始桶区间 |
+|---|---|---|---|
+| 关闭 | 关闭 | 4 | `[0,1)`、`[1,2)`、`[2,3)`、`[3,4)` |
+| 开启 | 关闭 | 4 | 同上，单独检查关闭合并规则的行为 |
+| 开启 | 开启 | 1 | `[0,4)` |
+
+开启 AQE 时，生产侧经[来源准入](../../modules/query/integration/src/native_adaptive_plan_services.cpp)和[结果动作](../../modules/query/integration/src/native_adaptive_result_action.cpp)控制重规划。分支侧沿用 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的原生合并规则。用例在物化回调中检查决策归属，避免生产侧意外落入原生规则仍通过结果对照。生产侧原始快照须继续匹配编译校验记录，分支侧派发前后的原始 EP 编码须相同。
+
+[测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
+
+统一验证时在 [EXEC-06 的选择](#exec-06)上增加 `native_read_comparison` 五例和 `native_read_execution_comparison` 十一例。当前仅静态审阅，尚未编译或运行。这批对照限于单 Worker、无故障的小输入，未比较部分合并、动态广播、倾斜拆分或修订后的恢复。
+
+**下一步汇总能力差异。** 按固定来源、结果绑定、分区依赖、共享读取、重规划和恢复逐项列出两侧已有的运行证据、待运行用例和生产接入缺口。再界定可独立接入的最小查询范围，保留原生产入口和 Job 来源。
 
 #### 源码对照与限制
 
