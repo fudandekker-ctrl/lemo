@@ -32937,15 +32937,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "补充旧 Attempt 迟到、运行中取消与读者清理。",
+        "next": "统一验证 dag_recovery_contract、fragment_read、worker_input_budget 的迟到事件、回收与取消断言。对照 develop-execute.md 的共享输出设计核对结果。",
         "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
         "note": "共享 CTE 自连接的两个读口共用一次 Hash 写出，丢块只重算对应生产任务一次。分区内 UNION ALL 共享一个定义。另有广播丢块与预取消证据。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "98084442bfcafe6338534f1c80c5731d335e87b0",
-          "method": "核对优化后 LP、读口和生产任务尝试次数。本地单 Worker 通过 fragment_read 29 例和模块边界检查。"
+          "revision": "fa2482e8f7c25ffeacf110bcfee44201626c56ba",
+          "method": "静态核对共享输出恢复路径与四个新增用例，未编译或运行。已运行证据仅覆盖 98084442b 及此前范围。"
         },
-        "delivery": "6322ac301、38d90532f、98084442b 已在 develop-execute，报告 20261229T061654Z-ee0fcc9d。未测量标量表达式求值次数，恢复与清理仍待验收。"
+        "delivery": "98084442b 的丢块重算证据见 20261229T061654Z-ee0fcc9d。17b7ccffc、c440338c4、6c303fc86、fa2482e8f 新增旧回执、读者释放、运行中取消和旧轮次重放用例，均待运行。"
       },
       {
         "id": "EXEC-06",
@@ -32998,13 +32998,13 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "结合 EXEC-05 核对旧 Attempt 迟到和运行中取消时的共享输出选择与释放。任意多消费者、窗口、关联子查询和排序仍待评估。",
+        "next": "先核对 EXEC-05 的四个待运行用例，再评估多个独立下游 Stage 的失效范围。窗口、关联子查询和排序仍待评估。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "连接后分组和物化 CTE 双读口可沿用 DuckDB LP、片段与端口。保留 ExecutionPlan 和调度器，未增加独立 RDD。",
+        "note": "双读口复用片段与端口。生产者范围在计划中固定，Attempt 选择、元数据快照和读者退出沿用原运行时。保留 ExecutionPlan。恢复边界尚待运行。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "98084442bfcafe6338534f1c80c5731d335e87b0",
-          "method": "核对优化后 LP、读口和生产任务尝试次数。本地单 Worker 通过 fragment_read 29 例和模块边界检查。"
+          "revision": "fa2482e8f7c25ffeacf110bcfee44201626c56ba",
+          "method": "静态核对共享输出恢复路径与四个新增用例，未编译或运行。已运行证据仅覆盖 98084442b 及此前范围。"
         },
         "delivery": "连接后分组见 20261229T055922Z-2a4b5165，双读口共享见 20261229T061654Z-ee0fcc9d。通用图替代与生产切换未验收。"
       }

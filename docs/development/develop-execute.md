@@ -148,7 +148,7 @@ GROUP BY c.v;
 
 两个探测任务完整复用右侧广播。测试沿用 typed_execution 的磁盘输出配置和调度钩子，在首个探测任务派发前删除一份已选中输出，要求仅重算丢失的生产任务。另查派发前取消。
 
-共享输出丢失的结果见[双读口实验](#shared-cte)。后续检查旧 Attempt 迟到、运行中取消与清理。按[执行交接](../design/distributed-execution.md#端到端执行交接)核对既有调度器的选择、重算范围和读者释放，确认已验收的下游结果未被重复计入。故障注入限于测试宿主。
+共享输出丢失的结果见[双读口实验](#shared-cte)。旧 Attempt 迟到、运行中取消与清理见[后续设计和待运行用例](#shared-recovery)。故障注入限于测试宿主。
 
 <a id="shared-cte"></a>
 #### 两个读口共用一个物化 CTE
@@ -166,6 +166,26 @@ GROUP BY c.v;
 DuckDB v2.0.0 对照 `src/planner/operator/logical_cteref.cpp`、`logical_materialized_cte.cpp`、`src/execution/operator/set/physical_cte.cpp` 的 `BuildPipelines` 及 `test/sql/cte/materialized/test_cte_hash_join_exchange.test`、`test/optimizer/materialized_cte_sibling_column_pruning.test`。沿用定义身份与各读者列绑定分离的语义，任务内物化由 DuckDB 执行。Spark 4.0.1 对照 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)、[ReusedExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala) 和 [SPARK-32041 用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala)。保留共享输出与独立读口，限定为同一个显式定义，未引入规范化子树缓存。上游测试未运行。
 
 本地提交 `6322ac301`、`38d90532f`、`98084442b`。以 `98084442b` 执行 `python3 scripts/run_tests.py --tests fragment_read module_boundaries --jobs 2 --build-jobs 2`，报告 `20261229T061654Z-ee0fcc9d` 记录 29 个集成用例和模块边界检查通过。范围为固定 NativeQuery 和一个本地 Worker。
+
+<a id="shared-recovery"></a>
+#### 共享输出失效、取消与释放（设计及用例源码，待运行）
+
+沿用[执行交接](../design/distributed-execution.md#端到端执行交接)。分布式 PP 只固定生产 Stage、输出端口、map 范围和桶范围。选中哪个 Attempt、哪些读者还在用它、何时可删除文件，都留给运行时。两个读口属于同一消费 Stage，[DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 按下游 Stage 计数。这里不能据读口数推断多个下游 Stage 的回滚行为。
+
+以两个 map 共同供给自连接为例，两个读口最初都读快照 `[A0, B0]`。A0 丢失后，第二个读口在补算期间报告同一故障时只能指向待修复的 Stage。补算完成后，新读取绑定 `[A1, B0]`。旧快照仍能描述 A0 的位置，但 A0 已撤销，不能再选用。旧读者退出后，旧令牌失效。保留旧元数据的目的在于识别在途请求，不能凭它续用旧输出。
+
+| 触发时点 | 期望与判错依据 | 本地提交和具名用例 |
+|---|---|---|
+| 新任务回执已到，DAG 尚未收取 | 重放上一轮完成事件，不应提前提交或消耗新回执。处理新回执后再次重放，健康 map 和下游均只派发一次 | `fa2482e8f` · [LateMapCompletionCannotCollectThePendingRepair](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp) |
+| 两个读口先后报告 A0 丢失，修复后又收到 A0 成功和失败 | [输出跟踪器](../../modules/query/runtime/master/src/query/output_tracker.cpp)拒绝旧回执。两个读口的迟到失败均不能撤销 A1。两个旧视图引用依次释放，最后一个退出后旧快照不可查询 | `17b7ccffc` · [LateSharedAttemptCannotReplaceOrRevokeTheRepairedMap](../../modules/query/runtime/master/tests/fragment_read_test.cpp) |
+| Worker 已请求共享块的元数据，首个响应尚未回送 | [测试 RPC 宿主](../../tests/registered_cluster_fixture.hpp)调用协调器取消。要求查询以取消结束，无结果、无重试。收到 Worker 关闭确认后检查活动任务与尝试目录 | `6c303fc86` · [CancelDuringSharedJoinReadFencesPublicationAndDrainsAttempts](../../modules/query/runtime/master/tests/fragment_read_test.cpp) |
+| 两个独立消费者已打开同一块，生产端开始回收 | 阻止新借读。取消并关闭第一个句柄只归还它的内存，第二个仍可读原内容。末个句柄关闭后才通知一次排空，额度归零 | `c440338c4` · [CancellingOneBorrowKeepsTheSharedOutputUntilTheLastHandleCloses](../../modules/cluster/worker/tests/input_budget_test.cpp) |
+
+[Master 的选择与提交](../design/master.md#异步工作与有效输出的交接)、[Shuffle 读者](../design/execution/shuffle.md#块输入副本与读取许可的生命周期)和 [Worker 退出](../design/worker.md#资源退出与活性边界)分别判定。元数据用例采用真实编译计划和合成回执。Worker 借读用例隔离两个独立消费者的取消上下文，不假设同一自连接任务内的两个端口能分别取消。运行中取消用例检查接纳取消后的收尾，未覆盖发布已胜出、远端失联或进程崩溃。
+
+上游对照 Spark 4.0.1 [DAGScheduler.handleTaskCompletion](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1908-L1956)、[cancelRunningIndependentStages](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2774-L2817) 和 [DAGSchedulerSuite 的迟到失败及完成用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1444-L1610)。沿用按轮次过滤迟到事件、避免重复补算的约束。这里用 TaskSet、轮次、精确 Attempt 和 Worker 实例识别旧事件，未引入 Spark 的多 Job 取消流程。读取侧对照 [ShuffleBlockFetcherIterator.cleanup](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala#L184-L236) 和[提前结束用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala#L578-L620)，本地用句柄持有借读和额度，沿用原有取消与回收路径。
+
+本轮按要求只写代码和设计。未编译、未执行注册检查、项目或上游测试。统一验证时选择 `dag_recovery_contract`、`fragment_read`、`worker_input_budget`、`module_boundaries` 和 `documentation`，逐项核对上述断言。上一轮 29 例不覆盖本节。
 
 <a id="exec-06"></a>
 ### EXEC-06 · 只修订未执行的读取
@@ -188,7 +208,7 @@ DuckDB v2.0.0 对照 `src/planner/operator/logical_cteref.cpp`、`logical_materi
 | 物化 CTE 的两个引用 | 保留生产者身份和独立读口 | [同键自连接与分区内 UNION ALL](#shared-cte) 都可复用既有片段和端口，无需另建 RDD |
 | 通用子树切分、任意多消费者、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
 
-连接后分组和双读口共享均未扩展 LP。下一步建议核对共享输出在旧 Attempt 迟到和运行中取消时的选择与释放。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
+连接后分组和双读口共享均未扩展 LP。[恢复设计](#shared-recovery)仍由既有运行时管理选择、取消和释放。待统一验证迟到事件和读者退出后，再评估多个独立下游 Stage 的失效范围。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
 
 ## 如何更新
 
