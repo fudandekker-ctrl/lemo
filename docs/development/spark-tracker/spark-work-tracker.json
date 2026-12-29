@@ -32937,15 +32937,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "统一验证 dag_recovery_contract、fragment_read、worker_input_budget 的迟到事件、回收与取消断言。对照 develop-execute.md 的共享输出设计核对结果。",
+        "next": "统一验证 fragment_read、dag_recovery_contract、worker_input_budget 与模块边界、文档检查。重点核对重派输入、失效集合、取消与读者排空。",
         "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
-        "note": "共享 CTE 自连接的两个读口共用一次 Hash 写出，丢块只重算对应生产任务一次。分区内 UNION ALL 共享一个定义。另有广播丢块与预取消证据。",
+        "note": "两支按同一字段分组时，共享一次 Hash 写出，独立消费后按同号分区汇合。跨 Stage 失效按原调度规则撤销传递下游，保留无关旁支。新用例待运行。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "fa2482e8f7c25ffeacf110bcfee44201626c56ba",
-          "method": "静态核对共享输出恢复路径与四个新增用例，未编译或运行。已运行证据仅覆盖 98084442b 及此前范围。"
+          "revision": "2a8f21f94303648fbbba93e2c30186012e4c6830",
+          "method": "静态审阅分支编译器、调度失效范围和新增用例。未编译或执行测试。"
         },
-        "delivery": "98084442b 的丢块重算证据见 20261229T061654Z-ee0fcc9d。17b7ccffc、c440338c4、6c303fc86、fa2482e8f 新增旧回执、读者释放、运行中取消和旧轮次重放用例，均待运行。"
+        "delivery": "98084442b 的双读口证据见 20261229T061654Z-ee0fcc9d。fa2482e8f 及此前的四个恢复用例、ff4d45285 至 2a8f21f94 的六个跨 Stage 用例未运行。"
       },
       {
         "id": "EXEC-06",
@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "先核对 EXEC-05 的四个待运行用例，再评估多个独立下游 Stage 的失效范围。窗口、关联子查询和排序仍待评估。",
+        "next": "统一核对 EXEC-05 的切分、撤销与重派结果，再判断是否需要扩展分区描述。任意多消费者及异键共享未验收。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "双读口复用片段与端口。生产者范围在计划中固定，Attempt 选择、元数据快照和读者退出沿用原运行时。保留 ExecutionPlan。恢复边界尚待运行。",
+        "note": "分支代码沿用 DuckDB LP、原生片段和任务映射。一个 Stage 的两个读口与两个独立 Stage 共用一组桶，失效范围不同。保留执行计划和运行时输出选择。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "fa2482e8f7c25ffeacf110bcfee44201626c56ba",
-          "method": "静态核对共享输出恢复路径与四个新增用例，未编译或运行。已运行证据仅覆盖 98084442b 及此前范围。"
+          "revision": "2a8f21f94303648fbbba93e2c30186012e4c6830",
+          "method": "静态审阅分支编译器、调度失效范围和新增用例。未编译或执行测试。"
         },
-        "delivery": "连接后分组见 20261229T055922Z-2a4b5165，双读口共享见 20261229T061654Z-ee0fcc9d。通用图替代与生产切换未验收。"
+        "delivery": "既有分组与双读口证据见 20261229T055922Z-2a4b5165、20261229T061654Z-ee0fcc9d。独立分组 Stage 切分见 ff4d45285，未运行。生产入口未切换。"
       }
     ],
     "legacy_entries": [

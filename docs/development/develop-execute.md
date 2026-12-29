@@ -187,6 +187,41 @@ DuckDB v2.0.0 对照 `src/planner/operator/logical_cteref.cpp`、`logical_materi
 
 本轮按要求只写代码和设计。未编译、未执行注册检查、项目或上游测试。统一验证时选择 `dag_recovery_contract`、`fragment_read`、`worker_input_budget`、`module_boundaries` 和 `documentation`，逐项核对上述断言。上一轮 29 例不覆盖本节。
 
+<a id="shared-stages"></a>
+#### 一个 Hash 输出供两个独立 Stage 消费（已写代码，待运行）
+
+[片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp)仍从固定 NativeQuery 进入。下面的 SQL 说明用例语义，不经过生产 SQL 入口。
+
+```sql
+WITH s AS MATERIALIZED (SELECT k, v FROM events)
+SELECT k, count(*) AS n FROM s WHERE v <= 5 GROUP BY k
+UNION ALL
+SELECT k, count(*) AS n FROM s WHERE v >= 5 GROUP BY k
+```
+
+```text
+                            ┌─ S1 按 k 分组 ── 同号分区 ─┐
+S0 固定分片 ── Hash(k) ─────┤                            ├─ S3 UNION ALL
+                            └─ S2 按 k 分组 ── 同号分区 ─┘
+```
+
+完整输入沿用单任务。跨分区时，S0 只写一套桶。编译器从优化后的 DuckDB LP 取出两棵分组子树，分别核对它们对同一物化定义的引用，以及原生 `HashAggregate` 合同映射回生产端的字段序列。S1 和 S2 都要读取各自桶内的全部 map。S3 用原 `UNION ALL` 的两处输入分别连接 S1、S2 的同号任务，保留重复行。每个分支的过滤、分组和计数都在 DuckDB 中执行。
+
+两个独立的分组结果要经任务输出交接给 S3。窄依赖省去再次分桶，仍有物化和读取成本。此切分用于考察独立消费和恢复，未比较与本地融合的性能。只有过滤与投影时仍按[双读口设计](#shared-cte)在同一任务共享。多分区下，分组键不同、全局聚合或一支分组一支逐行处理的组合不走这条路径。未增加第二套写出、公共协议或调度状态。
+
+| 情形 | 预期行为 | 用例入口 |
+|---|---|---|
+| 两文件、四桶，含 NULL 键、重复值和过滤条件交集 | 与完整输入一样得到六行。`(1,2)` 和 `(NULL,1)` 各两次，`(2,2)`、`(2,3)` 各一次。第二支漏读一个 map、汇合时交换两个桶、分组键不兼容都须拒绝 | [fragment_read](../../modules/query/runtime/master/tests/fragment_read_test.cpp) 的独立分组、完整输入和异键用例 |
+| 首个分组任务派发前删除 S0 的一个块 | 原生产任务仅补算一次，健康任务不重跑，两支汇合行袋不变 | `LostSharedMapFeedsBothIndependentGroupsAfterOneRepair` |
+| 共享结果已被两支消费，汇合已选中但尚未对外发布 | 撤销两个直接消费者与汇合结果。独立旁支和健康 map 保持原选择。检查重派请求实际使用的输入 key | [dag_recovery_contract](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp) 的 `SharedMapLossRevokesBothBranchesAndMergeButPreservesIndependentInputs` |
+| 汇合回执已接纳，DAG 尚未收取 | 撤销待收取的回执，迟到完成事件不能提交。汇合任务两次派发，只产生一个有效代次 | `SharedMapLossFencesAnAcceptedButUncollectedMerge` |
+
+前两行使用分支编译入口和本地 Worker 夹具。后两行在 DAG 夹具中另加一个与 S0 无关的旁支，使用合成回执隔离调度顺序。该图的 S3 是旁支，S4 是汇合点。失效规则沿用[原调度器](../reference/spark-scheduler.md#native-fetch-recovery)。一个 Stage 内两次引用与两个 Stage 各读一次对恢复范围的影响不同。
+
+DuckDB v2.0.0 对照 `LogicalSetOperation::GetColumnBindings/ResolveTypes`、`column_binding_replacer.cpp`、`materialized_cte_sibling_column_pruning.test` 和 `test_moderate_union_all.test`，保留集合节点的独立输出绑定和分支列序。Spark 4.0.1 对照 [Exchange 复用](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala#L36-L47)、[SPARK-32041](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala#L26-L63)、[共享 Stage 查找](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L430-L451)、[后继收集](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2165-L2185) 和 [SPARK-25341](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2990-L3033)。沿用一份生产身份和按依赖追踪受影响后继的方式。本项目以显式 CTE 和相同路由为前提，沿用跨 Stage 共享的撤销规则，未引入 Spark 的子树缓存或不确定性分类。
+
+本地提交 `ff4d45285`、`84c1f4be7`、`e12fa59ad`、`2a8f21f94`。仅做源码审阅，未编译或运行任何测试。四个集成用例和两个 DAG 用例与[上轮待验证项](#shared-recovery)一并留待统一验证。任意分支数、跨机恢复、结果对外发布后的行为不在本轮范围。
+
 <a id="exec-06"></a>
 ### EXEC-06 · 只修订未执行的读取
 
@@ -206,9 +241,10 @@ DuckDB v2.0.0 对照 `src/planner/operator/logical_cteref.cpp`、`logical_materi
 | 任务依赖、结果归属、计划快照 | 保留 ExecutionPlan | 现有校验器、派发和修订直接消费这份定义。未验证删除 EP 的替代方案 |
 | 选中输出、重算与取消 | 保留运行时权威 | 两个探测者共用一个生产输出，丢失后由原调度器恢复 |
 | 物化 CTE 的两个引用 | 保留生产者身份和独立读口 | [同键自连接与分区内 UNION ALL](#shared-cte) 都可复用既有片段和端口，无需另建 RDD |
+| 两个分组 Stage 复用同一输出 | 沿用独立读口和各自任务映射，待运行 | [跨 Stage 共享](#shared-stages)只写一次 Hash，两支独立读取，汇合按任务编号配对 |
 | 通用子树切分、任意多消费者、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
 
-连接后分组和双读口共享均未扩展 LP。[恢复设计](#shared-recovery)仍由既有运行时管理选择、取消和释放。待统一验证迟到事件和读者退出后，再评估多个独立下游 Stage 的失效范围。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
+连接后分组和双读口共享均未扩展 LP。[恢复设计](#shared-recovery)仍由既有运行时管理选择、取消和释放。跨 Stage 共享的切分与失效用例已写，待统一核对重派时的输入身份与最终行袋。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
 
 ## 如何更新
 
