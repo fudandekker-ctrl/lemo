@@ -711,8 +711,10 @@ def main():
         if args.case=='physical-input-reads':master_args.extend(['--query-join-strategy','broadcast-right'])
         # The lineage and branch-switch assertions require initial SMJ inputs
         # even when the fixture tables are small enough for automatic broadcast.
-        if args.case in ('native-query-inner-join-lineage', 'spark-shared-branches-aqe-off',
-                         'spark-shared-branches-reuse-off'):
+        # Also exercise independent series with automatic broadcast disabled.
+        if (args.case in ('native-query-inner-join-lineage', 'spark-shared-branches-aqe-off',
+                          'spark-shared-branches-reuse-off') or
+                (args.case == 'native-generators' and args.subcase == 'cross_join_series_sources_no_broadcast')):
             master_args.extend(['--query-auto-broadcast-enabled', 'off'])
         for name,path in native_files.items():fixture_sources[name]=[path]
         if seed_tables is not None:

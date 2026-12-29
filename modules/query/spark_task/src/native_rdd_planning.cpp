@@ -1104,8 +1104,17 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
             !narrow->native_core()->is_checkpointed_and_materialized(),"native broadcast input does not support cached/checkpointed lineage");
         if (const auto generate = access.cast<const e::GenerateExec>(narrow->region())) {
             const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
-            require(complete_build && series && series->lateral_ordinal(),
-                "native broadcast Generate requires its decorrelated ordinal build");
+            // An independent ProjectSet is a computed input on either side.
+            // The Generate region consumes its own seed before the join cutoff.
+            // A decorrelated ordinal series still requires the complete build.
+            bool independent = series && series->project_set() && !series->ordinality() &&
+                !generate->outer() && generate->required_child_output().empty();
+            if (independent) {
+                for (const auto &argument : series->children())
+                    if (!argument->foldable() || !argument->deterministic()) independent = false;
+            }
+            require(independent || (complete_build && series && series->lateral_ordinal()),
+                "native broadcast Generate requires an independent series or a decorrelated ordinal build");
             narrow->validate();
             leaf = narrow->parent();
             continue;

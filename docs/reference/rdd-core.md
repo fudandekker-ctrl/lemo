@@ -766,23 +766,18 @@ PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePar
 
 Project、Filter、Sort、Hash/Sort 聚合、普通非 Range Shuffle 和 TopK 的直接输入沿用父 RDD 的独立物理子树。[单输入复制](../../modules/query/spark_task/src/native_rdd_compile_support.cpp)先核对原始 child 与实际父 RDD 的结构和有序输出，再创建独立根。区域映射中仅同一节点可省去与自身的比较，各算子的布局、资格与分区检查不变。多输入分支保留各自的物理副本。含 Range 的子树仍独立复制，保留解析后的分片数供后续校验。Range 区域沿实际同查询 RDD lineage 找回源，保留独立无依赖、无外部 Task 输入及完整 Partition 校验；物理叶以相同 Range 描述、输出身份和解析后的 `num_slices` 核对，不能要求两个合法副本的对象地址相同，也不能仅凭逻辑相等忽略默认并行度。`native_range_region_contract` 覆盖合法副本与更换 bounds/step/slices/输出身份/默认并行度的拒绝；原完整入口继续保留全部自然分片、P/F、Limit/Sort 和 Worker 重放场景。采用固定 Spark RangeExec 与 DataFrameRangeSuite 的分片及合法 P/F 语义；副本交接是 Lemo 原生 RDD 的适配，不迁入 JVM 执行器。
 
-**Range 输入的 Gather 与 Hash 输出**：Stage 允许独立 Range 计算通过现有 Gather 或 Hash Exchange 发布。范围校验仍要求实际分片索引唯一、完整覆盖或带有现有分片域选择证明，每个 Task 仍无外部输入。Gather 用于全局窗口和 CollectLimit Candidate→Final；Hash 为每个生产 Task 保留完整桶域，空桶也发布实际文件，沿原 [Task85 合同](protocols/task.md#range-input-partition)派发和恢复。对应 Spark 4.0.1 的 `RangeExec.inputRDD` 和 `ShuffleExchangeExec.prepareShuffleDependency` 的 Single/Hash 分支。Lemo 继续以 DuckDB 列式批次及现有 Shuffle 文件执行交接。多片 Project→CollectLimit upper=2/offset=1 曾被无 Exchange 校验拦截，`native_range_rdd_execution` 覆盖该 CollectLimit 组合，`typed_execution` 另覆盖 Range Hash 丢失一个非空桶后的分片重试和完整结果。
+**Range 输入的输出分区**。Stage 允许独立 Range 计算通过现有 Gather 或 Hash Exchange 发布。范围校验仍要求实际分片索引唯一、完整覆盖或带有现有分片域选择证明，每个 Task 仍无外部输入。Gather 用于全局窗口和 CollectLimit Candidate→Final；Hash 为每个生产 Task 保留完整桶域，空桶也发布实际文件，沿原 [Task85 合同](protocols/task.md#range-input-partition)派发和恢复。对应 Spark 4.0.1 的 `RangeExec.inputRDD` 和 `ShuffleExchangeExec.prepareShuffleDependency` 的 Single/Hash 分支。Lemo 继续以 DuckDB 列式批次及现有 Shuffle 文件执行交接。多片 Project→CollectLimit upper=2/offset=1 曾被无 Exchange 校验拦截，`native_range_rdd_execution` 覆盖该 CollectLimit 组合，`typed_execution` 另覆盖 Range Hash 丢失一个非空桶后的分片重试和完整结果。
 
 
 <a id="range-stage-exchange-01"></a>
-**RANGE-STAGE-EXCHANGE-01（Task，分布式规划，L2 专项分析，待分配，待核实并同步总览）**
+**Range 的广播输出（RANGE-STAGE-EXCHANGE-01）**
 
-[PG 交叉连接用例](../../scripts/pg_resident_additional_read_cases.py)中，`integer_execution_cross_join` 和
-`integer_execution_with_ordinality` 对筛选后的一行做 `CROSS JOIN generate_series(1,3)`，
-预期各返回三行，后者还应带序号。基线 `b80d61e37`（报告 `20261228T091440Z-3d3f8b0d`）
-与 `9cb3f35df`（报告 `20261228T091001Z-c46d146a`）均返回 `0A000`，同组其余 57 例通过。
-
-[Range Stage 校验](../../modules/query/plan/src/typed_execution.cpp)收到三个分片、三个 Task、零变体、
-无表写入和一个 Exchange。按该分支的合取条件，拒绝发生在 Exchange 类型不属于 Gather 或 Hash。
-日志未给出实际类型，尚不能判定与 [LATERAL 广播准入](planning-kernel.md#generate-broadcast-01)同因。
-下一步由分布式规划维护者取两条 SQL 的物理计划与生产侧 Exchange 类型，核对规划选路及
-[分片交接合同](protocols/task.md#range-input-partition)，明确最小修改范围后转 L1。
-验证须保留两条结果断言以及既有 Gather、Hash 和非法分片域校验。
+[构建侧](../../modules/query/integration/src/rdd_graph/computations.cpp)还可在端口 0 发布唯一的 Broadcast Exchange。
+[Stage 校验](../../modules/query/plan/src/typed_execution.cpp)要求无键、单桶，每个 Range 分片交付完整输出，
+不能与 Hash 或 Gather 混用。分片域和无外部输入的约束保持不变，每个广播读者须覆盖全部生产者。
+这沿用 Spark 4.0.1 RangeExec 的分片和 BroadcastExchangeExec 的完整输入语义，交接仍走已有的分片文件与 Attempt 选择。
+[PG 交叉连接](../../scripts/pg_resident_additional_read_cases.py)分别检查普通和 WITH ORDINALITY 的三行结果。
+[独立 ProjectSet](planning-kernel.md#generate-broadcast-01)另在广播父输入处校验。
 
 <a id="native-collect-limit-rdd"></a>
 ## CollectLimit 的真实内部 RDD

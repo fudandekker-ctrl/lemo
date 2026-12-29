@@ -2731,18 +2731,15 @@ INNER/CROSS/LEFT 沿原节点构造，LEFT 空 RHS 的 NULL 扩展归标准 Late
 完整类型/相关组合与执行仍未验，下游未资格仍明确拒绝，父目标不关闭。
 
 <a id="generate-broadcast-01"></a>
-**GENERATE-BROADCAST-01（Task，分布式规划，L2 专项分析，待分配，待核实并同步总览）**
+**独立整数序列的广播输入（GENERATE-BROADCAST-01）**
 
-本地 PG 用例 [cross_join_series_sources](../../scripts/pg_resident_read_cases.py) 要求固定参数
-`CROSS JOIN LATERAL generate_series(1,3)` 与派生 SELECT 均返回六行。基线
-`de340949`（报告 `20261228T064337Z-630e32a9`）和 PG 分析类型改动后
-（`20261228T063909Z-908ee098`）均在第一条 SQL 收到 `0A000`，
-[qualify_broadcast_parent](../../modules/query/spark_task/src/native_rdd_planning.cpp)
-要求已去关联且带序号的完整构建侧。第二种写法未执行。已复现测试失败，规划选路与执行准入哪一侧违反合同仍有证据缺口。
-
-下一步由分布式规划维护者对照两种写法的优化计划、广播侧及关闭广播后的计划，
-确定合法执行路径和最小修改范围后转 L1。验收须独立检查两条 SQL 的六行结果及现有
-LEFT 空输入补 NULL 行为。未修改广播准入，关联参数和新增生成器能力不在此项范围。
+[广播输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)允许独立的整数 ProjectSet 位于探测侧或构建侧。
+参数须可折叠且确定，不带序号、outer 或保留的子输入列。Generate 先在自己的区域消费输入，
+Join 读取已生成的结果。已去关联的带序号序列仍要求完整构建侧，关联参数不适用独立序列规则。
+这沿用固定 Spark 4.0.1 的 GenerateExec 按分区展开和 BroadcastNestedLoopJoinExec 读取完整构建侧的语义，
+局部生成由 DuckDB 执行。[PG 回归](../../scripts/pg_resident_read_cases.py)在默认配置和关闭自动广播时
+分别核对直接 LATERAL 函数和派生 SELECT 的六行结果，另保留 LEFT 空序列补 NULL 的检查。
+普通 Range 的广播发布见 [Range Stage 输出](rdd-core.md#range-stage-exchange-01)。
 
 <a id="bound-lateral-ordinality-proposal"></a>
 <a id="bound-lateral-ordinality"></a>

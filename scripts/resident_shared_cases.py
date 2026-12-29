@@ -39,7 +39,7 @@ INDEPENDENT_NATIVE_CASES = {
     'parameter-slice': frozenset({'cached_column_revoke'}),
     'timestamp': frozenset({'text_binary_parameter_roundtrip'}),
     'blob': frozenset({'binary_roundtrip_size_bound_and_recovery'}),
-    'native-generators': frozenset({'prepared_series_permission_revocation'}),
+    'native-generators': frozenset({'prepared_series_permission_revocation', 'cross_join_series_sources_no_broadcast'}),
     'native-query': frozenset({
         'read_and_function_permission_revocation', 'bind_time_function_revocation',
     }),
@@ -2411,6 +2411,7 @@ REVIEWED_SEED_CASES = {
         'count_requires_project_set_evaluation',
         'cross_join_series',
         'cross_join_series_sources',
+        'cross_join_series_sources_no_broadcast',
         'default_series',
         'demanded_bigint_ordinality_zero_step',
         'descending_global_order',

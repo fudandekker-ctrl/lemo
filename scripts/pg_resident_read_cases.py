@@ -383,7 +383,8 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
         'expanded_values_offset', 'count_large_correlated_expansion', 'default_series', 'descending_series',
         'empty_series', 'negative_step_ordinality', 'sparse_filter', 'aggregate_series',
         'window_multiple_partitions', 'cross_join_series', 'ordered_slice', 'left_join_empty_series',
-        'cross_join_series_sources', 'filter_per_input_ordinality', 'repeat_and_null_bounds', 'null_control_with_input',
+        'cross_join_series_sources', 'cross_join_series_sources_no_broadcast',
+        'filter_per_input_ordinality', 'repeat_and_null_bounds', 'null_control_with_input',
         'bare_series_projection', 'command_tag_and_type_for_empty_or_singleton', 'series_projection_integer_singleton', 'series_projection_integer_empty', 'series_projection_integer_null_start', 'series_projection_bigint_singleton', 'series_projection_bigint_empty', 'series_projection_bigint_null_start', 'carry_input_rows', 'unary_series_start', 'null_control_suppresses_zero_step',
         'arithmetic_and_global_order', 'descending_global_order', 'global_order_with_empty_input', 'cast_expanded_value',
         'reuse_identical_generators', 'sorted_billion_row_series_limit', 'billion_row_series_limit', 'prepared_series_reuse_and_error_recovery', 'prepared_series_custom_integer_2_arguments', 'prepared_series_custom_integer_3_arguments', 'prepared_series_custom_bigint_2_arguments', 'prepared_series_custom_bigint_3_arguments', 'prepared_series_generic_integer_2_arguments', 'prepared_series_generic_integer_3_arguments', 'prepared_series_generic_bigint_2_arguments', 'prepared_series_generic_bigint_3_arguments',
@@ -603,7 +604,7 @@ def run_native_generators(*, subcase, client, db, failed, file, literal, query, 
                 "WHERE o.user_id<2 ORDER BY o.user_id",
                 expected=[(0, None, None), (1, None, None)],
             )
-    if subcase in (None, 'cross_join_series_sources'):
+    if subcase in (None, 'cross_join_series_sources', 'cross_join_series_sources_no_broadcast'):
         for lateral_source in ('generate_series(1,3) AS s(v)',
                                '(SELECT generate_series(1,3) AS v) AS s'):
             generator_check(

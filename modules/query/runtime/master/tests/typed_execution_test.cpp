@@ -494,6 +494,26 @@ void source_partition_spec_contract(const fs::path &root) {
             binding={actual,reader->handle()->shuffle_id(),edge.id,producer.id,edge.port,edge.buckets,reader};
         }
         require(found==1 && tasks.size()==3,"fixture must retain actual three-map Hash Shuffle lowering");
+        const auto expect_rejected = [](const ExecutionPlan &plan, std::string_view reason) {
+            try { (void)validate_typed_execution_plan(plan); }
+            catch (const std::invalid_argument &error) {
+                if (std::string_view(error.what()).find(reason) != std::string_view::npos) return;
+                throw;
+            }
+            throw std::runtime_error("expected invalid Range producer: " + std::string(reason));
+        };
+        auto invalid = definition->plan();
+        for (auto &producer : invalid.stages) {
+            if (producer.id != producer_id) continue;
+            // The Hash shuffle and a complete broadcast cannot own the same port.
+            producer.exchanges.emplace_back(binding.exchange_id + 1, port, ExchangeKind::Broadcast, 1, 0);
+            expect_rejected(invalid, "duplicate producing output domain");
+            // Even a single broadcast must not publish the same Range partition twice.
+            producer.exchanges = {{binding.exchange_id, 0, ExchangeKind::Broadcast, 1, 0}};
+            for (auto &task : producer.tasks) task.output_ports = {{0, OutputLayout::Single, 1, 0, 0, {}}};
+            producer.tasks[1].partition_id = producer.tasks[0].partition_id;
+            expect_rejected(invalid, "Range input Stage repeats or changes a Partition");
+        }
         registry=access.export_root(NativeSourceShuffleStageRegistry::create(access,definition,{binding}));
         auto session=make<Session>();auto source_context=make<a::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,logical));
         auto source=make<Controller>(actual,source_context,access.borrow(registry),make<a::QueryStageIdGenerator>());
