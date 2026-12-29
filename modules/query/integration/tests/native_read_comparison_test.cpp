@@ -64,13 +64,15 @@ protected:
         return stage_output_schema(*result, plan.result_port);
     }
 
-    static void expect_inputs(const ExecutionPlan &plan, const std::multiset<std::string> &files) {
+    static void expect_inputs(const ExecutionPlan &plan, const std::multiset<std::string> &files,
+            const std::multiset<std::string> &broadcast_files = {}) {
         // The fixture has only whole-file occurrences. Allow the compilers to
         // pack them differently, but check the reads bound to each source port.
-        std::multiset<std::string> actual;
+        std::multiset<std::string> actual, build;
         size_t empty_inputs = 0;
         for (const auto &stage : plan.stages) {
-            EXPECT_TRUE(stage.exchanges.empty());
+            const bool broadcast = std::any_of(stage.exchanges.begin(), stage.exchanges.end(),
+                [](const auto &exchange) { return exchange.kind == ExchangeKind::Broadcast; });
             for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
                 if (port.kind != PartitionReadKind::Source) continue;
                 for (auto index : port.inputs) {
@@ -82,11 +84,13 @@ protected:
                         ++empty_inputs;
                     } else {
                         actual.insert(input.uri);
+                        if (broadcast) build.insert(input.uri);
                     }
                 }
             }
         }
         EXPECT_EQ(actual, files);
+        EXPECT_EQ(build, broadcast_files);
         EXPECT_EQ(empty_inputs, files.empty() ? 1u : 0u);
     }
 
@@ -100,6 +104,8 @@ protected:
         ASSERT_TRUE(full.query.result_action_factory);
         ASSERT_NO_THROW(validate_plan(full.query));
         ASSERT_NO_THROW(validate_plan(direct));
+        for (const auto &stage : full.query.stages) EXPECT_TRUE(stage.exchanges.empty());
+        for (const auto &stage : direct.stages) EXPECT_TRUE(stage.exchanges.empty());
         const auto storage = result_schema(full.query);
         const auto fragment = result_schema(direct);
         ASSERT_EQ(storage.size(), slots.size());
@@ -238,7 +244,11 @@ protected:
         std::multiset<Task> planned, selected;
         Exchanges actual_exchanges;
         for (const auto &stage : plan.stages) {
-            for (const auto &exchange : stage.exchanges) actual_exchanges.insert(exchange.kind);
+            for (const auto &exchange : stage.exchanges) {
+                actual_exchanges.insert(exchange.kind);
+                if (exchange.kind == ExchangeKind::Hash) EXPECT_EQ(exchange.buckets, 4u);
+                if (exchange.kind == ExchangeKind::Broadcast) EXPECT_EQ(exchange.buckets, 1u);
+            }
             for (const auto &task : stage.tasks) planned.emplace(stage.id, task.id);
         }
         EXPECT_EQ(actual_exchanges, exchanges);
@@ -268,8 +278,40 @@ protected:
         const auto slots = scalar_storage_schema(query.native_blocks.back().output_schema);
         EXPECT_EQ(result_schema(full.query), slots);
         EXPECT_EQ(result_schema(direct), slots);
+        std::multiset<std::string> files, build;
+        const auto &relations = query.relational->relations;
+        for (size_t i = 0; i < relations.size(); ++i) {
+            for (const auto &file : fixed.at(relations[i].table).files) {
+                const auto uri = "file://" + fs::absolute(file).lexically_normal().string();
+                files.insert(uri);
+                if (strategy == JoinStrategy::BroadcastRight && i == 1) build.insert(uri);
+            }
+        }
+        {
+            SCOPED_TRACE("production");
+            expect_inputs(full.query, files, build);
+        }
+        {
+            SCOPED_TRACE("fragment");
+            expect_inputs(direct, files, build);
+        }
         EXPECT_NO_THROW(expect_execution("production", std::move(full.query), exchanges, expected_rows));
         EXPECT_NO_THROW(expect_execution("fragment", std::move(direct), exchanges, expected_rows));
+    }
+
+    void compare_join(JoinStrategy strategy, const Exchanges &exchanges) {
+        // Key 1 matches across both files on both sides. Keys 3 and 4 have no
+        // counterpart, and ordinary equality must not match the two NULL keys.
+        const TableCatalog tables{
+            {"orders", TableDefinition({input("o1", "(1,5),(2,3),(3,11)"),
+                input("o2", "(1,7),(NULL,8)")}, fields)},
+            {"customers", TableDefinition({input("c1", "(1,10),(2,20)"),
+                input("c2", "(1,10),(NULL,9),(4,40)")}, fields)}};
+        auto query = test::join_query_fixture(tables, "orders", "customers");
+        test::query_outputs(query, {{"amount", test::query_column(query, 1, "v")},
+            {"region", test::query_column(query, 2, "v")}});
+        compare_results(query, tables, exchanges,
+            "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)", strategy);
     }
 };
 
@@ -303,6 +345,14 @@ TEST_F(NativeReadExecutionComparison, HashGroupingCombinesNullKeysAndKeepsAllNul
         {"total", test::aggregate_reference(total, 3)}});
     compare_results(query, {{"t", table}}, {ExchangeKind::Hash},
         "SELECT * FROM (VALUES (1,3,2,4),(2,2,0,NULL),(NULL,2,2,12)) t(k,n,non_null_count,total)");
+}
+
+TEST_F(NativeReadExecutionComparison, ShuffledJoinPreservesManyToManyMatches) {
+    compare_join(JoinStrategy::Shuffle, {ExchangeKind::Hash, ExchangeKind::Hash});
+}
+
+TEST_F(NativeReadExecutionComparison, BroadcastJoinReadsTheEntireRightSide) {
+    compare_join(JoinStrategy::BroadcastRight, {ExchangeKind::Broadcast});
 }
 } // namespace
 
