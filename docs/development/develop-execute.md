@@ -148,7 +148,24 @@ GROUP BY c.v;
 
 两个探测任务完整复用右侧广播。测试沿用 typed_execution 的磁盘输出配置和调度钩子，在首个探测任务派发前删除一份已选中输出，要求仅重算丢失的生产任务。另查派发前取消。
 
-让两个消费者引用同一生产输出。分别检查选中输出丢失、旧 Attempt 迟到、取消与清理。按[执行交接](../design/distributed-execution.md#端到端执行交接)核对既有调度器的选择、重算范围和读者释放，确认已验收的下游结果未被重复计入。故障注入限于测试宿主。
+共享输出丢失的结果见[双读口实验](#shared-cte)。后续检查旧 Attempt 迟到、运行中取消与清理。按[执行交接](../design/distributed-execution.md#端到端执行交接)核对既有调度器的选择、重算范围和读者释放，确认已验收的下游结果未被重复计入。故障注入限于测试宿主。
+
+<a id="shared-cte"></a>
+#### 两个读口共用一个物化 CTE
+
+[分支编译入口](../../modules/query/native_planning/src/query/fragment_read.cpp)接受单一固定来源上的显式物化 CTE，生产端限于可按行处理的投影和过滤。自动策略下，完整输入保留在一个 DuckDB 计划内。跨分区处理时，先在优化后的 LP 中确认定义、两处引用和完整消费需求，再取出生产子树。引用分别绑定新端口，按位置校验字段。相同表名不足以证明共享。
+
+| 两处引用的用法 | 生成的执行计划 | [集成用例](../../modules/query/runtime/master/tests/fragment_read_test.cpp)观察结果 |
+|---|---|---|
+| 同键等值内连接 | 两个生产任务共用一个 Hash Exchange。四个消费任务各用两个读口读取本桶，两口均覆盖全部生产任务 | 与单任务一样得到 14 行，保留重复配对，NULL 键不匹配。少读一个 map、两侧换用不同路由字段均被拒绝 |
+| 自连接后按其他字段分组 | 连接后使用新端口重新分桶 | 三个 Stage，分组计数为 `(5,4)`、`(7,2)`、`(4,2)` |
+| 两个过滤分支做 UNION ALL | 每个分区一个任务，原生执行区域内共享一个定义，无 Exchange | 两条 `k=2` 的输入各命中两个分支，共保留四条。去掉共享标记或给分支加 LIMIT 均被拒绝 |
+
+在自连接消费任务派发前删除一个已选中的块。原调度器仅重算丢块的生产任务一次，两个读口得到正确结果。正常路径按第一个 Stage 的任务核对首次执行和重试次数。该证据能区分一份和两份生产任务，尚未测量 DuckDB 内逐表达式求值次数，也未覆盖任意多个独立下游 Stage、易变表达式、旧 Attempt 迟到或运行中取消。
+
+DuckDB v2.0.0 对照 `src/planner/operator/logical_cteref.cpp`、`logical_materialized_cte.cpp`、`src/execution/operator/set/physical_cte.cpp` 的 `BuildPipelines` 及 `test/sql/cte/materialized/test_cte_hash_join_exchange.test`、`test/optimizer/materialized_cte_sibling_column_pruning.test`。沿用定义身份与各读者列绑定分离的语义，任务内物化由 DuckDB 执行。Spark 4.0.1 对照 [ReuseExchangeAndSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala)、[ReusedExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala) 和 [SPARK-32041 用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala)。保留共享输出与独立读口，限定为同一个显式定义，未引入规范化子树缓存。上游测试未运行。
+
+本地提交 `6322ac301`、`38d90532f`、`98084442b`。以 `98084442b` 执行 `python3 scripts/run_tests.py --tests fragment_read module_boundaries --jobs 2 --build-jobs 2`，报告 `20261229T061654Z-ee0fcc9d` 记录 29 个集成用例和模块边界检查通过。范围为固定 NativeQuery 和一个本地 Worker。
 
 <a id="exec-06"></a>
 ### EXEC-06 · 只修订未执行的读取
@@ -168,9 +185,10 @@ GROUP BY c.v;
 | 输入出现、固定范围、字段身份、键和桶覆盖 | 端口和任务已有，须保留校验 | 同桶数换错键与少读一个 map 都会破坏正确性 |
 | 任务依赖、结果归属、计划快照 | 保留 ExecutionPlan | 现有校验器、派发和修订直接消费这份定义。未验证删除 EP 的替代方案 |
 | 选中输出、重算与取消 | 保留运行时权威 | 两个探测者共用一个生产输出，丢失后由原调度器恢复 |
-| 通用子树切分、共享 CTE、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
+| 物化 CTE 的两个引用 | 保留生产者身份和独立读口 | [同键自连接与分区内 UNION ALL](#shared-cte) 都可复用既有片段和端口，无需另建 RDD |
+| 通用子树切分、任意多消费者、关联子查询、窗口、全局排序 | 证据不足 | 当前入口限制查询形态，拒绝一种形态只能说明这个编译入口尚未支持它 |
 
-此次连接后分组无需扩展 LP。下一步建议用两个消费者读取同一个共享 CTE，核对求值次数和分区覆盖能否同时保持。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
+连接后分组和双读口共享均未扩展 LP。下一步建议核对共享输出在旧 Attempt 迟到和运行中取消时的选择与释放。多表代价选择与生产入口切换仍需独立决策。[验证边界](roadmap.md#fragment-design-validation)之外的能力保持未验收。
 
 ## 如何更新
 

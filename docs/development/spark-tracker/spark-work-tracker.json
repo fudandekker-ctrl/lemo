@@ -32939,13 +32939,13 @@
         ],
         "next": "补充旧 Attempt 迟到、运行中取消与读者清理。",
         "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
-        "note": "广播共享块丢失仅重算对应生产任务，预取消未派发。",
+        "note": "共享 CTE 自连接的两个读口共用一次 Hash 写出，丢块只重算对应生产任务一次。分区内 UNION ALL 共享一个定义。另有广播丢块与预取消证据。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "98084442bfcafe6338534f1c80c5731d335e87b0",
+          "method": "核对优化后 LP、读口和生产任务尝试次数。本地单 Worker 通过 fragment_read 29 例和模块边界检查。"
         },
-        "delivery": "b940379b4 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
+        "delivery": "6322ac301、38d90532f、98084442b 已在 develop-execute，报告 20261229T061654Z-ee0fcc9d。未测量标量表达式求值次数，恢复与清理仍待验收。"
       },
       {
         "id": "EXEC-06",
@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "优先用共享 CTE 的重复消费检查切分是否保持求值次数。窗口、关联子查询和排序仍待评估。",
+        "next": "结合 EXEC-05 核对旧 Attempt 迟到和运行中取消时的共享输出选择与释放。任意多消费者、窗口、关联子查询和排序仍待评估。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "两表等值内连接接普通分组可在优化后沿列绑定确定边界。本范围未增加 LP 节点或分布式算子。保留 ExecutionPlan 与调度器。",
+        "note": "连接后分组和物化 CTE 双读口可沿用 DuckDB LP、片段与端口。保留 ExecutionPlan 和调度器，未增加独立 RDD。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "36b3bec81ed84c99af37d86da956ed68603d5109",
-          "method": "核对优化后 LP 与端口合同，本地 fragment_read 通过 21 例，停止在分支入口。"
+          "revision": "98084442bfcafe6338534f1c80c5731d335e87b0",
+          "method": "核对优化后 LP、读口和生产任务尝试次数。本地单 Worker 通过 fragment_read 29 例和模块边界检查。"
         },
-        "delivery": "优化后切分的限定证据见 20261229T055922Z-2a4b5165。通用图替代与生产切换未验收。"
+        "delivery": "连接后分组见 20261229T055922Z-2a4b5165，双读口共享见 20261229T061654Z-ee0fcc9d。通用图替代与生产切换未验收。"
       }
     ],
     "legacy_entries": [
