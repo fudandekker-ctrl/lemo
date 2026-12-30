@@ -1503,8 +1503,8 @@ e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::Pla
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 namespace {
-// Keep planning-heap captures scalar. The isolated probe borrows the same
-// values without constructing a planning owner or emitting scan diagnostics.
+// Both adapters freeze the same scalar policy. Only NativeFixedSplitProvider
+// runs on the planning heap and emits scan diagnostics.
 using ReadSplitPolicy = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
 
 ReadSplitPolicy read_split_policy(const NativePlanningOptions &options, uint32_t partitions) {
@@ -1599,10 +1599,14 @@ bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &
         !selectors.empty() || !options.partition_files.empty() ||
         options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
         options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
-    const auto policy = read_split_policy(options, partitions);
-    return fragment_projection_eligible(query, fixed, [&](physical::SourcePartitionDomain domain) {
+    return supports_fragment_projection(query, fixed);
+}
+
+physical::SourceDomainSplitProvider NativeReadPlanningApplication::fragment_split_provider(
+        const NativePlanningOptions &options, uint32_t partitions) {
+    return [policy = read_split_policy(options, partitions)](physical::SourcePartitionDomain domain) {
         return split_read_source(policy, domain);
-    });
+    };
 }
 
 NativeReadQueryPreparation prepare_native_read_query(

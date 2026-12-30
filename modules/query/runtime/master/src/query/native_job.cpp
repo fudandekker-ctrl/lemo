@@ -448,7 +448,7 @@ struct NativeJobExecution::Impl {
     }
 };
 
-// The immutable validation proof already covers the complete file, schema,
+// The immutable validation proof covers all task inputs, ranges, schema,
 // snapshot and expressions. Recheck the mapping to this Job before any
 // registration, factory invocation or Task submission.
 static void validate_fragment_job(const NativeJobCompilation &job, const ExecutionPlanSnapshot &snapshot) {
@@ -464,17 +464,11 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
         !source.provenance.owner_before(binding.provenance) && !binding.provenance.owner_before(source.provenance) &&
         source.id == job.result_stage && source.parents.empty() && !source.exchange && !source.shuffle_id &&
         !source.broadcast && source.execution_stage == stage.id && stage.id == plan.result_stage &&
-        source.output_port == plan.result_port && stage.tasks.size() == 1 && stage.exchanges.empty() &&
+        source.output_port == plan.result_port && stage.exchanges.empty() &&
         stage.native_fragment && stage.native_variants.empty(), "fragment Job changed source or target");
     const auto *origin = std::get_if<s::FragmentOrigin>(&source.provenance->origin);
-    const auto &task = stage.tasks.front();
-    const auto &sources = stage.native_fragment->sources;
-    require(origin && origin->execution_stage == stage.id && origin->output_port == plan.result_port &&
-        sources.size() == 1 && sources.front().identity == binding.table && sources.front().port == binding.source_port &&
-        task.id == binding.task_id && task.inputs.size() == 1 && task.input_ports.size() == 1 &&
-        task.input_ports.front().kind == PartitionReadKind::Source && task.input_ports.front().port == binding.source_port &&
-        task.input_ports.front().inputs == std::vector<uint32_t>{0} &&
-        !task.inputs.front().uri.empty() && !task.inputs.front().range, "fragment Job changed its fixed read");
+    require(origin && origin->execution_stage == stage.id && origin->output_port == plan.result_port,
+        "fragment Job changed its result origin");
 }
 
 NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilation> compilation,

@@ -337,6 +337,25 @@ TEST(StageCore, FragmentObservesFreshMetricsWithoutRddMetadata) {
     EXPECT_EQ(stage.latest_info(), second);
 }
 
+TEST(StageCore, FragmentKeepsAllResultPartitionsAcrossPartialRetries) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    rejects([&] { s::ResultStage partial(4, input, {0}, {}, 8); }, "full task domain");
+    s::ResultStage stage(4, input, {0, 1}, {}, 8);
+    stage.observe_native_attempt(1, 2);
+    const auto first = stage.latest_info();
+    EXPECT_EQ(first->num_tasks, 2);
+    stage.observe_native_attempt(2, 1);
+    EXPECT_EQ(stage.latest_info()->num_tasks, 1);
+    EXPECT_NE(first->task_metrics, stage.latest_info()->task_metrics);
+    EXPECT_EQ(stage.num_tasks, 2);
+    EXPECT_EQ(stage.num_partitions, 2);
+    EXPECT_EQ(stage.partitions, (std::vector<int32_t>{0, 1}));
+}
+
 TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
     auto context = std::make_shared<Context>();
     auto source = provenance(std::make_shared<Input>(context, 1), context);
@@ -344,7 +363,7 @@ TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
     auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
     auto input = std::make_shared<s::NativeStageInput>(source, domain);
     rejects([&] { s::ShuffleMapStage map(4, input, {}, 8, 11, std::make_shared<Availability>()); },
-        "single parentless Result");
+        "parentless Result");
     source.determinism = r::DeterministicLevel::INDETERMINATE;
     rejects([&] { s::NativeStageInput invalid(source, domain); }, "deterministic input");
     EXPECT_TRUE(context->cleanup->registered.empty());

@@ -52,15 +52,11 @@ struct NativeCompiledStage {
 class FragmentJobBinding final {
     friend class NativeReadPlanningApplication;
     FragmentJobBinding(std::shared_ptr<const ExecutionPlanValidation> proof,
-            std::shared_ptr<const scheduler::NativeStageProvenance> origin,
-            std::string table, uint32_t port, uint32_t task)
-        : definition(std::move(proof)), provenance(std::move(origin)),
-          table(std::move(table)), source_port(port), task_id(task) {}
+            std::shared_ptr<const scheduler::NativeStageProvenance> origin)
+        : definition(std::move(proof)), provenance(std::move(origin)) {}
 public:
     const std::shared_ptr<const ExecutionPlanValidation> definition;
     const std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
-    const std::string table;
-    const uint32_t source_port, task_id;
 };
 struct NativeJobCompilation {
     enum class Action { Result, TableWrite, ExchangePreparation };

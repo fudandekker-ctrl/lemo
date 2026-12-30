@@ -116,8 +116,8 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
       call_site(native(input).provenance().call_site), resource_profile_id(native(input).provenance().profile_id),
       num_partitions(native(input).num_partitions()), name(call_site.short_form), details(call_site.long_form) {
     if (std::holds_alternative<FragmentOrigin>(input->provenance().origin) &&
-            (shuffle_id || !this->parents.empty() || num_tasks != 1 || num_partitions != 1))
-        throw std::invalid_argument("Native fragment requires a single parentless Result task");
+            (shuffle_id || !this->parents.empty() || num_tasks != num_partitions))
+        throw std::invalid_argument("Native fragment requires a parentless Result over the full task domain");
     latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);
 }
 const std::shared_ptr<rdd::RDDNode> &Stage::rdd() const {

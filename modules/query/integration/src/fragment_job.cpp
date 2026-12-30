@@ -4,7 +4,6 @@
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
-#include "lemo/plan/source_inputs.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/rdd/thread_context.hpp"
@@ -60,7 +59,6 @@ public:
             "unexpected fragment execution attachment");
 
         const auto snapshot = definition.plan;
-        const auto task = job_->fragment->task_id;
         auto completion = std::make_shared<Completion>();
         auto execution = std::make_shared<NativeJobCompilation>(*job_);
         job_.reset();
@@ -77,15 +75,20 @@ public:
             receipt->publication.sha256 != delivered.sha256)
             throw std::logic_error("fragment action did not observe its published result");
         if (remote) {
-            // One whole-file task always produces one file, even for zero rows.
-            // Coordinator selects the Attempt and Worker. QueryService verifies
-            // their exact identities against the protected publication.
-            if (!delivered.artifact.empty() || delivered.remote_files.size() != 1)
-                throw std::logic_error("expected one remote fragment output");
-            const auto &file = delivered.remote_files.front();
-            if (file.identity.query_id != snapshot->query() || file.identity.stage_id != snapshot->plan().result_stage ||
-                file.identity.task_id != task || file.output != 0)
-                throw std::logic_error("remote fragment output does not match its task");
+            // Coordinator omits empty outputs unless every task was empty.
+            // The protected QueryService handoff checks exact winning attempts,
+            // owners and digests. Check membership and order in the result DAG.
+            if (!delivered.artifact.empty() || delivered.remote_files.empty())
+                throw std::logic_error("expected remote fragment outputs");
+            const auto &stage = snapshot->plan().stages.front();
+            auto task = stage.tasks.begin();
+            for (const auto &file : delivered.remote_files) {
+                while (task != stage.tasks.end() && task->id != file.identity.task_id) ++task;
+                if (task == stage.tasks.end() || file.identity.query_id != snapshot->query() ||
+                    file.identity.stage_id != stage.id || file.output != 0)
+                    throw std::logic_error("remote fragment output does not match its task");
+                ++task;
+            }
         } else if (delivered.artifact.empty() || !delivered.remote_files.empty()) {
             throw std::logic_error("expected a local fragment output");
         }
@@ -107,15 +110,12 @@ private:
 } // namespace
 
 CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
-        uint32_t partitions, const PlanningCheck &check, bool count_output_rows) const {
+        uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
+        const NativePlanningOptions &options) const {
     check();
-    require_fragment(supports_fragment_projection(query, fixed),
+    require_fragment(can_compile_fragment_job(query, fixed, partitions, options, {}),
         "fragment Job requires a pinned projection with a deterministic filter");
     const auto &relation = query.relational->relations.front();
-    const auto &table = fixed.at(relation.table);
-    // This action accepts exactly one occurrence. Its actual task and port
-    // are checked below, independently of the source's file count.
-    require_fragment(table.files.size() + table.object_uris.size() == 1, "fragment Job requires one pinned file");
     auto compile = [&]() {
         // Only an explicitly requested SQL counter needs the existing
         // aggregate expression binder. No planning graph escapes this frame.
@@ -134,37 +134,35 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
         }
         std::shared_ptr<const ExecutionPlanValidation> validation;
         CompiledQuery compiled(compile_fragment_read(query, fixed, *runtime_, partitions, validation,
-            std::move(rows)));
+            fragment_split_provider(options, partitions), std::move(rows)));
         compiled.validation = std::move(validation);
         check();
-        require_fragment(compiled.stages.size() == 1 && compiled.snapshots.size() == 1 &&
-            compiled.partition_count == 1, "fragment Job requires a single result task");
+        require_fragment(compiled.stages.size() == 1 && compiled.snapshots.size() == 1,
+            "fragment projection requires one result stage and a pinned source");
         const auto &stage = compiled.stages.front();
         require_fragment(stage.id == compiled.result_stage && stage.exchanges.empty() && !stage.table_output &&
-            stage.tasks.size() == 1 && stage.native_fragment && stage.native_variants.empty() &&
+            !stage.tasks.empty() && stage.tasks.size() == compiled.partition_count &&
+            stage.native_fragment && stage.native_variants.empty() &&
             stage.native_fragment->sources.size() == 1 &&
             stage.native_fragment->sources.front().identity == relation.table &&
             stage.native_fragment->sources.front().port == relation.id &&
             stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal &&
             stage_output_schema(stage, compiled.result_port) == scalar_storage_schema(query.native_blocks.front().output_schema),
             "fragment Job changed the fixed projection contract");
-        const auto &task = stage.tasks.front();
-        require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == compiled.result_port &&
-            task.output_ports.front().layout == OutputLayout::Single,
-            "fragment Job requires one result output");
-        const auto location = table.files.empty() ? table.object_uris.front() : table.files.front().string();
-        require_fragment(task.inputs.size() == 1 && !task.inputs.front().range &&
-            task.inputs.front().uri == physical::fixed_source_uri(location) &&
-            task.inputs.front().parquet_read_schema == table.parquet_read_schema &&
-            task.input_ports.size() == 1 && task.input_ports.front().kind == PartitionReadKind::Source &&
-            task.input_ports.front().port == relation.id && task.input_ports.front().inputs == std::vector<uint32_t>{0},
-            "fragment Job requires one whole-file source port");
+        for (const auto &task : stage.tasks) {
+            require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == compiled.result_port &&
+                task.output_ports.front().layout == OutputLayout::Single,
+                "fragment projection requires one output per task");
+            require_fragment(task.input_ports.size() == 1 && task.input_ports.front().kind == PartitionReadKind::Source &&
+                task.input_ports.front().port == relation.id && task.input_ports.front().inputs.size() == task.inputs.size(),
+                "fragment projection changed the source port");
+        }
         const auto &markers = stage.native_fragment->metrics;
         require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == counter->id() :
             markers.empty(), "fragment Job lost its metric binding");
         auto job = capture_fragment_job_metadata(compiled, context_);
         job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
-            job->stages.front().provenance, relation.table, relation.id, task.id));
+            job->stages.front().provenance));
         compiled.native_job = std::move(job);
         compiled.result_action_factory = std::make_shared<FragmentActionFactory>(compiled.native_job);
         check();

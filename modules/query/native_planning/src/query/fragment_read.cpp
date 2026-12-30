@@ -162,12 +162,14 @@ NativeTaskFragment encode_template(d::Connection &connection, NativeLogicalPlan 
     return native_task_fragment(std::move(fragment), std::move(sources), std::move(output));
 }
 
-std::vector<PlanTask> source_tasks(const TableDefinition &table, uint32_t port) {
+std::vector<PlanTask> source_tasks(const TableDefinition &table, uint32_t port,
+        const p::SourceDomainSplitProvider &get_splits) {
     const auto ranges = native_query_detail::fixed_source_ranges(table, table.schema);
     const p::SourcePartitionDomain domain(ranges, table.empty_source);
-    const auto splits = p::fixed_source_domain_partitions(domain);
+    const auto splits = get_splits(domain);
     p::validate_source_domain_partitions(domain, splits);
     std::vector<PlanTask> tasks;
+    tasks.reserve(splits.size());
     for (const auto &split : splits) {
         PlanTask task;
         task.id = split.id;
@@ -433,7 +435,7 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 
 ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
-        std::optional<TaskMetricsBinding> output_rows) {
+        const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows) {
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     d::Connection connection(runtime.database());
@@ -459,15 +461,15 @@ ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &
     for (const auto &source : sources) {
         const auto &table = fixed.at(source.identity);
         if (table.snapshot && seen.insert(source.identity).second) plan.snapshots.push_back(*table.snapshot);
-        splits.push_back(source_tasks(table, source.port));
+        splits.push_back(source_tasks(table, source.port, get_splits));
     }
     PlanStage result;
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
     auto read = optimize(connection, native_query_detail::build_query(connection, query));
     if (output_rows) {
-        require(complete && sources.size() == 1 && query.native_blocks.size() == 1 &&
-            !block.aggregation && !block.materialized, "output metric requires a single projection task");
+        require(sources.size() == 1 && query.native_blocks.size() == 1 &&
+            !block.aggregation && !block.materialized, "output metric requires a row-local projection");
         read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
     }
     const bool shared = block.materialized && (!complete || strategy == JoinStrategy::Shuffle);
@@ -559,35 +561,23 @@ bool supports_fragment_projection(const NativeQuery &query, const TableCatalog &
         !std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
             return projection.expression && projection.expression->kind == ExpressionKind::Column;
         })) return false;
-    return table.snapshot && !table.empty_source;
-}
-
-bool fragment_projection_eligible(const NativeQuery &query, const TableCatalog &fixed,
-        const physical::SourceDomainSplitProvider &split) {
-    if (!supports_fragment_projection(query, fixed)) return false;
-    const auto &table = fixed.at(query.relational->relations.front().table);
-    const auto ranges = native_query_detail::fixed_source_ranges(table, table.schema);
-    const physical::SourcePartitionDomain domain(ranges, table.empty_source);
-    const auto partitions = split(domain);
-    physical::validate_source_domain_partitions(domain, partitions);
-    // The current result action binds one whole occurrence. A partition
-    // may pack many occurrences, and one occurrence may span many tasks.
-    if (partitions.size() != 1 || partitions.front().slices.size() != 1) return false;
-    const auto &slice = partitions.front().slices.front();
-    return slice.range == 0 && !slice.rows && !ranges.front().rows;
+    return table.snapshot.has_value();
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
-    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy, {});
+    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy,
+        physical::fixed_source_domain_partitions, {});
     validate_plan(plan);
     return plan;
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
-        std::shared_ptr<const ExecutionPlanValidation> &validation, std::optional<TaskMetricsBinding> output_rows) {
-    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, std::move(output_rows));
+        std::shared_ptr<const ExecutionPlanValidation> &validation, const physical::SourceDomainSplitProvider &split,
+        std::optional<TaskMetricsBinding> output_rows) {
+    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, split,
+        std::move(output_rows));
     PlanValidationReuse reuse;
     validate_plan_reusing(plan, {}, validation, reuse);
     return plan;

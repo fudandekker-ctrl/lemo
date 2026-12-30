@@ -232,28 +232,31 @@ TEST_F(NativeReadComparison, FragmentAdmissionUsesRowGroupSplitsAndKeepsTheFixed
     const auto query = projection(table);
     NativePlanningOptions options;
     options.source_partition_bytes = 10;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
-
-    // The real compiler must still see both half-open ranges on the same URI.
+    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
     const auto full = production(query, fixed, JoinStrategy::Auto, {}, options);
-    ASSERT_EQ(full.query.stages.size(), 1u);
-    const auto &tasks = full.query.stages.front().tasks;
-    ASSERT_EQ(tasks.size(), 2u);
-    std::set<std::pair<uint64_t, uint64_t>> actual;
-    for (const auto &task : tasks) {
-        ASSERT_EQ(task.inputs.size(), 1u);
-        const auto &input = task.inputs.front();
-        EXPECT_EQ(input.uri, "file:///fixed/large.parquet");
-        ASSERT_TRUE(input.range);
-        actual.emplace(input.range->begin, input.range->end);
-    }
-    const std::set<std::pair<uint64_t, uint64_t>> expected_ranges{{0, 2}, {2, 4}};
-    EXPECT_EQ(actual, expected_ranges);
+    const auto job = application->compile_fragment_job(query, fixed, 4, [] {}, false, options);
+    const auto check_ranges = [](const ExecutionPlan &plan) {
+        ASSERT_EQ(plan.stages.size(), 1u);
+        const auto &tasks = plan.stages.front().tasks;
+        ASSERT_EQ(tasks.size(), 2u);
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            ASSERT_EQ(tasks[i].inputs.size(), 1u);
+            const auto &input = tasks[i].inputs.front();
+            EXPECT_EQ(input.uri, "file:///fixed/large.parquet");
+            ASSERT_TRUE(input.range);
+            EXPECT_EQ(input.range->begin, 2 * i);
+            EXPECT_EQ(input.range->end, 2 * i + 2);
+        }
+    };
+    check_ranges(full.query);
+    check_ranges(job);
     options.source_partition_bytes = 12;
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+    expect_inputs(application->compile_fragment_job(query, fixed, 4, [] {}, false, options),
+        {"file:///fixed/large.parquet"});
     options.source_partition_bytes = 10;
     options.source_row_group_splitting = false;
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+    expect_inputs(application->compile_fragment_job(query, fixed, 4, [] {}, false, options),
+        {"file:///fixed/large.parquet"});
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionPreservesPackedFilesInOneTask) {
@@ -269,18 +272,25 @@ TEST_F(NativeReadComparison, FragmentAdmissionPreservesPackedFilesInOneTask) {
     NativePlanningOptions options;
     options.source_partition_bytes = 10;
     options.source_file_open_cost_bytes = 1;
-    // One packed task has two source slices. The isolated Job cannot
-    // represent it yet. Keep the ordinary compiler's exact assignment.
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
-    const auto packed = production(query, fixed, JoinStrategy::Auto, {}, options, 1);
-    ASSERT_EQ(packed.query.stages.size(), 1u);
-    ASSERT_EQ(packed.query.stages.front().tasks.size(), 1u);
-    expect_inputs(packed.query, {"file:///fixed/a.parquet", "file:///fixed/b.parquet"});
-
-    const auto parallel = production(query, fixed, JoinStrategy::Auto, {}, options, 2);
-    ASSERT_EQ(parallel.query.stages.size(), 1u);
-    ASSERT_EQ(parallel.query.stages.front().tasks.size(), 2u);
-    expect_inputs(parallel.query, {"file:///fixed/a.parquet", "file:///fixed/b.parquet"});
+    for (uint32_t parallelism : {1u, 2u}) {
+        SCOPED_TRACE(parallelism);
+        ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, parallelism, options, {}));
+        const auto full = production(query, fixed, JoinStrategy::Auto, {}, options, parallelism);
+        const auto job = application->compile_fragment_job(query, fixed, parallelism, [] {}, false, options);
+        ASSERT_EQ(full.query.stages.size(), 1u);
+        ASSERT_EQ(job.stages.size(), 1u);
+        const auto &tasks = job.stages.front().tasks;
+        ASSERT_EQ(tasks.size(), parallelism);
+        ASSERT_EQ(full.query.stages.front().tasks.size(), parallelism);
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            const auto &reference = full.query.stages.front().tasks[i];
+            ASSERT_EQ(tasks[i].inputs.size(), 2u / parallelism);
+            ASSERT_EQ(tasks[i].inputs.size(), reference.inputs.size());
+            for (size_t j = 0; j < tasks[i].inputs.size(); ++j)
+                EXPECT_EQ(tasks[i].inputs[j].uri, reference.inputs[j].uri);
+        }
+        expect_inputs(job, {"file:///fixed/a.parquet", "file:///fixed/b.parquet"});
+    }
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionNeverDeduplicatesRepeatedLocations) {
@@ -288,18 +298,20 @@ TEST_F(NativeReadComparison, FragmentAdmissionNeverDeduplicatesRepeatedLocations
     table.files.push_back(table.files.front());
     const TableCatalog fixed{{"t", table}};
     const auto query = projection(table);
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    expect_inputs(fragment_job(table), {"file:///fixed/repeated.parquet", "file:///fixed/repeated.parquet"});
     const auto full = production(query, fixed);
     expect_inputs(full.query, {"file:///fixed/repeated.parquet", "file:///fixed/repeated.parquet"});
 }
 
-TEST_F(NativeReadComparison, FragmentAdmissionDeclinesTypedEmptySource) {
+TEST_F(NativeReadComparison, FragmentJobPreservesTypedEmptySplit) {
     auto table = pinned_file("/fixed/empty.parquet");
     table.files.clear();
     table.empty_source = true;
     const auto query = projection(table);
     const TableCatalog fixed{{"t", table}};
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    expect_inputs(fragment_job(table), {});
     expect_inputs(production(query, fixed).query, {});
 }
 
@@ -366,28 +378,60 @@ TEST_F(NativeReadComparison, FragmentAdmissionPropagatesStaleSnapshot) {
     }
 }
 
-TEST_F(NativeReadComparison, FragmentAdmissionPropagatesInvalidRowGroupCoverage) {
+TEST_F(NativeReadComparison, FragmentExpansionPropagatesInvalidRowGroupCoverage) {
     auto table = pinned_file("/fixed/broken.parquet");
     table.file_statistics["/fixed/broken.parquet"].rows = 4;
     table.file_row_groups["/fixed/broken.parquet"] = {{0, 2, 6}, {3, 1, 6}};
     const auto query = projection(table);
-    EXPECT_THROW(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}),
-        physical::InvalidPhysicalPlan);
+    EXPECT_TRUE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+    EXPECT_THROW(fragment_job(table), physical::InvalidPhysicalPlan);
 }
 
-TEST_F(NativeReadComparison, FragmentAdmissionRejectsAnIncompleteSplitProvider) {
+TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOnce) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    table.files.emplace_back("/fixed/c.parquet");
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        EXPECT_EQ(domain.ranges.size(), 3u);
+        return std::vector<physical::PhysicalSourcePartition>{{19, {{1, {}}, {0, {}}}}, {7, {{2, {}}}}};
+    };
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4, proof, split);
+    EXPECT_EQ(calls, 1u);
+    ASSERT_TRUE(execution_plan_matches_validation(plan, proof));
+    const auto &tasks = plan.stages.at(0).tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    EXPECT_EQ(tasks[0].id, 19u);
+    EXPECT_EQ(tasks[1].id, 7u);
+    ASSERT_EQ(tasks[0].inputs.size(), 2u);
+    EXPECT_EQ(tasks[0].inputs[0].uri, "file:///fixed/b.parquet");
+    EXPECT_EQ(tasks[0].inputs[1].uri, "file:///fixed/a.parquet");
+    EXPECT_EQ(tasks[0].input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1}));
+    ASSERT_EQ(tasks[1].inputs.size(), 1u);
+    EXPECT_EQ(tasks[1].inputs.front().uri, "file:///fixed/c.parquet");
+}
+
+TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) {
     auto table = pinned_file("/fixed/a.parquet");
     table.files.emplace_back("/fixed/b.parquet");
     const auto query = projection(table);
-    const auto incomplete = [](physical::SourcePartitionDomain domain) {
+    unsigned calls = 0;
+    const auto incomplete = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
         auto splits = physical::fixed_source_domain_partitions(domain);
         splits.pop_back();
         return splits;
     };
-    EXPECT_THROW(fragment_projection_eligible(query, {{"t", table}}, incomplete), physical::InvalidPhysicalPlan);
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    EXPECT_THROW(compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, incomplete),
+        physical::InvalidPhysicalPlan);
+    EXPECT_EQ(calls, 1u);
+    EXPECT_FALSE(proof);
 }
 
-TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSingleFileAndDirectColumns) {
+TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSourceAndDirectColumns) {
     auto table = pinned_file("/fixed/a.parquet");
     auto compiled = fragment_job(table);
     ASSERT_TRUE(compiled.validation && compiled.native_job && compiled.result_action_factory);
@@ -402,8 +446,10 @@ TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSingleFileAndDirectColumns
     ASSERT_TRUE(origin);
     EXPECT_EQ(origin->execution_stage, compiled.result_stage);
     EXPECT_EQ(origin->output_port, compiled.result_port);
-    EXPECT_EQ(job.fragment->source_port, 1u);
-    EXPECT_EQ(job.fragment->table, "t");
+    const auto &inputs = compiled.stages.at(0).native_fragment->sources;
+    ASSERT_EQ(inputs.size(), 1u);
+    EXPECT_EQ(inputs.front().port, 1u);
+    EXPECT_EQ(inputs.front().identity, "t");
     EXPECT_TRUE(source.parents.empty());
     EXPECT_TRUE(execution_plan_matches_validation(compiled, compiled.validation));
     expect_inputs(compiled, {"file:///fixed/a.parquet"});
@@ -415,9 +461,6 @@ TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSingleFileAndDirectColumns
     ++changed.snapshot->snapshot_id;
     EXPECT_THROW(application->compile_fragment_job(projection(table), {{"t", changed}}, 4, [] {}),
         NativeQueryPlanningError);
-    changed = table;
-    changed.files.push_back(changed.files.front());
-    EXPECT_THROW(fragment_job(changed), std::invalid_argument);
     table.snapshot.reset();
     EXPECT_THROW(fragment_job(table), std::invalid_argument);
 }
@@ -993,11 +1036,13 @@ protected:
         const auto &stage = plan.stages.front();
         ASSERT_EQ(stage.id, plan.result_stage);
         ASSERT_TRUE(stage.exchanges.empty());
-        ASSERT_EQ(stage.tasks.size(), 1u);
-        const auto &task = stage.tasks.front();
-        ASSERT_EQ(task.input_ports.size(), 1u);
-        ASSERT_EQ(task.input_ports.front().kind, PartitionReadKind::Source);
-        ASSERT_EQ(task.inputs.size(), 1u);
+        ASSERT_FALSE(stage.tasks.empty());
+        for (const auto &task : stage.tasks) {
+            ASSERT_EQ(task.input_ports.size(), 1u);
+            ASSERT_EQ(task.input_ports.front().kind, PartitionReadKind::Source);
+            ASSERT_FALSE(task.inputs.empty());
+            ASSERT_EQ(task.input_ports.front().inputs.size(), task.inputs.size());
+        }
 
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / (name + "-worker"));
         worker.start();
@@ -1012,15 +1057,20 @@ protected:
             definition = fingerprint_bytes(encode_plan(plan, coordinator.query_id())).sha256;
         }
         const auto delivered = execute(coordinator, plan);
-        ASSERT_EQ(coordinator.attempts().size(), 1u);
-        const auto &selected = coordinator.attempts().front();
-        ASSERT_EQ(selected.state, "selected");
-        EXPECT_EQ(selected.identity.query_id, coordinator.query_id());
-        EXPECT_EQ(selected.identity.stage_id, stage.id);
-        EXPECT_EQ(selected.identity.task_id, task.id);
-        EXPECT_GT(selected.stage_round, 0u);
+        const auto &attempts = coordinator.attempts();
+        ASSERT_EQ(attempts.size(), stage.tasks.size());
+        std::vector<TaskIdentity> ordered;
+        for (const auto &task : stage.tasks) {
+            const TaskIdentity id{coordinator.query_id(), stage.id, task.id, 0};
+            const auto selected = std::find_if(attempts.begin(), attempts.end(),
+                [&](const auto &attempt) { return attempt.identity == id; });
+            ASSERT_NE(selected, attempts.end());
+            ASSERT_EQ(selected->state, "selected");
+            EXPECT_EQ(selected->stage_round, 1u);
+            ordered.push_back(id);
+        }
         EXPECT_FALSE(coordinator.request_cancel()); // Publication already won the terminal decision.
-        expect_execution_history(history, {selected.identity}, selected.stage_round, 1, definition, delivered.sha256);
+        expect_execution_history(history, ordered, 1, 1, definition, delivered.sha256);
         expect_local_file(delivered, expected_rows);
     }
 
@@ -1359,6 +1409,7 @@ protected:
         std::promise<void> reached, resume, retired;
         std::shared_future<void> release = resume.get_future().share();
         bool timed_out = false;
+        size_t expected_tasks = 1;
         size_t completions = 0, closes = 0, invalidations = 0, notifications = 0;
         std::exception_ptr error;
         TaskIdentity selected;
@@ -1385,16 +1436,19 @@ protected:
         PublicationObserver(std::shared_ptr<PublicationTrace> trace, PublicationCase scenario)
             : trace_(std::move(trace)), scenario_(scenario) {}
         void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
-            if (!current || current->statistics.stage_id != stage || current->statistics.selected.size() != 1)
-                throw std::logic_error("expected a single selected result");
+            if (!current || current->statistics.stage_id != stage ||
+                current->statistics.selected.size() != trace_->expected_tasks)
+                throw std::logic_error("unexpected selected result count");
             ++trace_->completions;
-            trace_->selected = current->statistics.selected.front();
+            const auto &selected = current->statistics.selected;
+            trace_->selected = *std::max_element(selected.begin(), selected.end(),
+                [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
             trace_->selection = std::move(current);
             if (scenario_ == PublicationCase::RemoteRetry) {
                 if (!loss_) {
                     trace_->recovery = std::make_shared<RecoveryTrace>();
                     loss_ = std::make_unique<LoseResultFile>(trace_->tasks, trace_->selected,
-                        trace_->result_port, trace_->recovery, 1);
+                        trace_->result_port, trace_->recovery, trace_->expected_tasks);
                 }
                 loss_->completed(stage, trace_->selection);
             }
@@ -1942,6 +1996,90 @@ protected:
                 std::this_thread::sleep_for(10ms);
             }
         }
+    }
+
+    void remote_split_delivery(PublicationCase scenario) {
+        using namespace std::chrono_literals;
+        const bool retry = scenario == PublicationCase::RemoteRetry;
+        const bool filtered = scenario == PublicationCase::RemoteFiltered;
+        auto table = pinned_file(input("first", retry ? "(NULL,2)" : "(4,0)"));
+        table.files.push_back(input("second", filtered ? "(2,NULL)" :
+            retry ? "(1,3),(1,3)" : "(NULL,2),(1,3),(1,3)"));
+        const auto query = projection(table);
+        auto trace = std::make_shared<PublicationTrace>();
+        auto reached = trace->reached.get_future();
+        auto retired = trace->retired.get_future();
+        trace->expected_tasks = 2;
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &,
+                const PlanningCheck &check) {
+            auto job = application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
+            trace->result_port = job.result_port;
+            observe_publication(job, trace, scenario);
+            job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(job.result_action_factory, trace, false);
+            return job;
+        };
+        std::optional<test::FileBackedShuffleFixture> file_outputs;
+        if (retry) file_outputs.emplace();
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        file_outputs.reset();
+        worker.start();
+        trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto directory = root / "service";
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
+        WorkerRegistration membership(service.endpoint(), worker, 50);
+        ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
+        ClusterClient client(service.endpoint(), 3000);
+        const auto id = client.submit_plan(4, "reader", query, true);
+        std::vector<TaskIdentity> outputs;
+        {
+            Resume resume{*trace};
+            ASSERT_EQ(reached.wait_for(10s), std::future_status::ready) << client.query_artifact(id).detail();
+            ASSERT_TRUE(trace->selection && trace->delivered);
+            const auto &selection = *trace->selection;
+            const auto &result = *trace->delivered;
+            const auto &execution = selection.statistics.query_id;
+            const auto stage = selection.statistics.stage_id;
+            outputs = {{execution, stage, 0, 0}, {execution, stage, 1, retry ? 1u : 0u}};
+            const auto &selected = selection.statistics.selected;
+            ASSERT_TRUE(std::is_permutation(selected.begin(), selected.end(), outputs.begin(), outputs.end()));
+            if (retry) {
+                ASSERT_TRUE(trace->recovery);
+                const TaskIdentity lost{execution, stage, 1, 0};
+                EXPECT_EQ(trace->recovery->invalidated, std::vector<TaskIdentity>{lost});
+                ASSERT_EQ(trace->recovery->completed.size(), 2u);
+                const auto &first = trace->recovery->completed.front()->statistics.selected;
+                const std::vector<TaskIdentity> initial{outputs.front(), lost};
+                EXPECT_TRUE(std::is_permutation(first.begin(), first.end(), initial.begin(), initial.end()));
+                expect_released_lease(worker, lost);
+            }
+            // A mixed result publishes only the second task. An all-empty
+            // result retains the first typed file. Both tasks get receipts.
+            const auto published = retry ? outputs : std::vector<TaskIdentity>{outputs[filtered ? 0 : 1]};
+            MaterializedBlocks::Producers producers;
+            for (const auto &producer : selection.blocks.producers)
+                if (std::find(published.begin(), published.end(), producer->identity) != published.end())
+                    producers.push_back(producer);
+            ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, producers, published,
+                result.bytes, result.sha256, &result.remote_files));
+            if (!retry) expect_released_lease(worker, outputs[filtered ? 1 : 0]);
+        }
+        const auto status = wait_terminal(client, id);
+        ASSERT_EQ(status.state, "succeeded") << status.message;
+        ASSERT_EQ(retired.wait_for(5s), std::future_status::ready);
+        EXPECT_FALSE(trace->timed_out);
+        EXPECT_EQ(trace->notifications, 1u);
+        EXPECT_EQ(trace->completions, retry ? 2u : 1u);
+        EXPECT_EQ(trace->invalidations, retry ? 1u : 0u);
+        EXPECT_EQ(trace->closes, 1u);
+        const auto artifact = client.query_artifact(id);
+        EXPECT_EQ(artifact.sha256(), trace->delivered->sha256);
+        expect_execution_history(directory / "logs" / "query-history.log", outputs,
+            retry ? 2 : 1, retry ? 2 : 1, trace->definition, artifact.sha256());
+        ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, filtered));
+        release_fragment_request(client, id);
+        for (const auto &output : outputs) expect_released_lease(worker, output);
     }
 
     void fragment_service_read(PublicationCase scenario, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
@@ -2537,6 +2675,66 @@ TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobKeepsFiltered
     compare_fragment_job("(1,0),(2,NULL)", "SELECT NULL::BIGINT k, NULL::BIGINT a, NULL::BIGINT b WHERE FALSE");
 }
 
+TEST_F(NativeReadExecutionComparison, FragmentJobReadsAllPackedOccurrencesInOneTask) {
+    auto table = pinned_file(input("packed-a", "(NULL,2),(1,3)"));
+    table.files.push_back(input("packed-b", "(4,7),(5,0)"));
+    table.files.push_back(table.files.front());
+    for (const auto &file : table.files) {
+        auto &stats = table.file_statistics[file.string()];
+        stats.rows = 2;
+        stats.data_bytes = fs::file_size(file);
+    }
+    const auto job = application->compile_fragment_job(projection(table), {{"t", table}}, 1, [] {});
+    const auto &tasks = job.stages.at(0).tasks;
+    ASSERT_EQ(tasks.size(), 1u);
+    ASSERT_EQ(tasks.front().inputs.size(), 3u);
+    expect_local_delivery("packed", job,
+        "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(NULL,2,2),(1,3,3),(4,7,7)) t(k,a,b)");
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobReadsRealRowGroupsExactlyOnce) {
+    const auto file = root / "groups.parquet";
+    oracle->query("COPY (SELECT i AS k, (i % 3) AS v FROM range(5000) t(i)) TO " +
+        sql_string(file.string()) + " (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    auto table = pinned_file(file);
+    const auto discovered = discover_parquet_table({file});
+    table.file_statistics = discovered.file_statistics;
+    table.file_row_groups = discovered.file_row_groups;
+    const auto &groups = table.file_row_groups.at(file.string());
+    ASSERT_GT(groups.size(), 1u);
+    NativePlanningOptions options;
+    options.source_partition_bytes = 1;
+    const auto job = application->compile_fragment_job(projection(table), {{"t", table}}, 4, [] {}, false, options);
+    const auto &tasks = job.stages.at(0).tasks;
+    ASSERT_EQ(tasks.size(), groups.size());
+    for (size_t i = 0; i < groups.size(); ++i) {
+        ASSERT_EQ(tasks[i].inputs.size(), 1u);
+        const auto &range = tasks[i].inputs.front().range;
+        ASSERT_TRUE(range);
+        EXPECT_EQ(range->begin, groups[i].row_start);
+        EXPECT_EQ(range->end, groups[i].row_start + groups[i].rows);
+    }
+    const std::string rows = "SELECT i AS k, i % 3 AS a, i % 3 AS b FROM range(5000) t(i) WHERE i % 3 > 0";
+    ASSERT_NO_FATAL_FAILURE(expect_local_delivery("bare-splits", static_cast<const ExecutionPlan &>(job), rows));
+    expect_local_delivery("attached-splits", job, rows);
+}
+
+TEST_F(NativeReadExecutionComparison, FragmentJobCountsOnlySelectedOutputsAfterOneOfTwoTasksRetries) {
+    auto table = pinned_file(input("intact", "(NULL,2),(1,3)"));
+    table.files.push_back(input("lost", "(1,3),(4,7),(5,0)"));
+    const auto job = fragment_job(table, true);
+    const auto &markers = job.stages.at(0).native_fragment->metrics;
+    ASSERT_EQ(markers.size(), 1u);
+    auto metric = std::dynamic_pointer_cast<execution::metric::SQLMetric>(
+        util::AccumulatorContext::get(markers.front().binding.accumulator));
+    ASSERT_TRUE(metric);
+    EXPECT_EQ(metric->value(), 0);
+    std::multiset<std::string> files;
+    for (const auto &file : table.files) files.insert("file://" + fs::absolute(file).lexically_normal().string());
+    ASSERT_NO_FATAL_FAILURE(expect_result_recovery(job, files, QueryResultDelivery::LocalFile));
+    EXPECT_EQ(metric->value(), 4);
+}
+
 TEST_F(NativeReadExecutionComparison, SameFragmentLossReplacesOnlyAttemptWithAndWithoutJob) {
     const auto compiled = fragment_job(pinned_file(input("single-loss", "(NULL,2),(1,3),(1,3),(4,0)")));
     ASSERT_NO_FATAL_FAILURE(recover_single_fragment("bare", compiled, false));
@@ -2644,6 +2842,18 @@ TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbort
 
 TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
     fragment_service_read(PublicationCase::FailAfterDelivery);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobSkipsEmptyFirstTaskButNotItsReceipt) {
+    remote_split_delivery(PublicationCase::RemoteRows);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobKeepsOneTypedFileAcrossEmptyTasks) {
+    remote_split_delivery(PublicationCase::RemoteFiltered);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteFragmentJobRepairsOnlyTheMissingSecondTask) {
+    remote_split_delivery(PublicationCase::RemoteRetry);
 }
 
 TEST_F(NativeReadExecutionComparison, RemoteFragmentJobRejectsLateCancellationAndReleasesAfterConsumption) {
