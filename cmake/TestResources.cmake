@@ -542,6 +542,7 @@ lemo_label_tests(resource_2
   native_read_planning
   native_read_comparison
   native_read_execution_comparison
+  native_fragment_archive
   native_optimizer_rules
   spark_native_rdd
   pg_iceberg_master_scan pg_iceberg_master_scan_typed_partitions pg_iceberg_master_scan_join_pruning pg_iceberg_dpp_cost

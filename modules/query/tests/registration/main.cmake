@@ -991,8 +991,10 @@ macro(lemo_register_query_tests_part_013)
     lemo_task_wire lemo_worker lemo_executor lemo_query_result_wire lemo_scheduler_core)
   add_test(NAME native_read_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadComparison.*)
   add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*)
-  lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison)
-  set_tests_properties(native_read_comparison native_read_execution_comparison PROPERTIES TIMEOUT 90)
+  add_test(NAME native_fragment_archive COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/hdfs_fixture.py"
+    $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*)
+  lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison native_fragment_archive)
+  set_tests_properties(native_read_comparison native_read_execution_comparison native_fragment_archive PROPERTIES TIMEOUT 90)
 
   add_test(NAME native_optimizer_rules COMMAND lemo_it_scenario_test native_optimizer_rules -1 -- $<TARGET_FILE:native_read_planning_test> --optimizer-rules)
   lemo_label_googletest(native_optimizer_rules)
