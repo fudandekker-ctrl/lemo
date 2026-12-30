@@ -2386,8 +2386,9 @@ protected:
             // Return a fully compiled, still-live read *after* cancellation.
             // The service must discard it and finish the scope without dispatch.
             validate_plan(result);
-            if (!result.lifecycle || result.stages.size() != 1 || result.stages.front().tasks.size() != 1 ||
-                !result.stages.front().exchanges.empty() ||
+            // Standard planning may fold this read to a zero-task LocalRelation.
+            if (!result.lifecycle || result.stages.size() != 1 ||
+                (!folded && result.stages.front().tasks.size() != 1) || !result.stages.front().exchanges.empty() ||
                 bool(result.native_job) != (scenario != BeforeDispatch::CancelFragment) ||
                 bool(result.native_job && result.native_job->fragment) != attached)
                 throw std::logic_error("unexpected pre-dispatch read");
