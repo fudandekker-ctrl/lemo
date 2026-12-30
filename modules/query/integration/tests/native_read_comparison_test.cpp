@@ -3265,7 +3265,11 @@ protected:
         auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
         auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
         // The source namespace and vector order need not coincide with EP stage IDs.
-        job->stages.front().id = 41;
+        const auto writer_index = compiled.stages.size() - 2;
+        const auto &writer = compiled.stages.at(writer_index);
+        ASSERT_EQ(job->stages.at(writer_index).execution_stage, writer.id);
+        ASSERT_EQ(job->stages.back().parents, (std::vector<int32_t>{job->stages[writer_index].id}));
+        job->stages[writer_index].id = 41;
         job->stages.back().parents = {41};
         job->result_stage = job->stages.back().id = 72;
         std::reverse(job->stages.begin(), job->stages.end());
@@ -3282,17 +3286,16 @@ protected:
             NativeJobExecution &owner;
             ~Close() { owner.close({}); }
         } close{owner};
-        const auto &writer = compiled.stages.front();
-        const auto &edge = writer.exchanges.at(0);
-        const auto select = [&](uint32_t task, uint32_t attempt) {
+        const auto select = [&](const PlanStage &stage, uint32_t task, uint32_t attempt) {
+            const auto &edge = stage.exchanges.at(0);
             ResultManifest receipt;
-            receipt.identity = {snapshot->query(), writer.id, task, attempt};
+            receipt.identity = {snapshot->query(), stage.id, task, attempt};
             for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
                 auto &output = receipt.outputs.emplace_back();
                 output.port = edge.port;
                 output.partition = bucket;
-                output.path = "/metadata/" + std::to_string(task) + "-" + std::to_string(attempt) +
-                    "-" + std::to_string(bucket);
+                output.path = "/metadata/" + std::to_string(stage.id) + "-" + std::to_string(task) +
+                    "-" + std::to_string(attempt) + "-" + std::to_string(bucket);
                 output.bytes = 32;
             }
             outputs->register_selected(test::selected_output(receipt));
@@ -3306,10 +3309,28 @@ protected:
             receipt.metrics.emplace_back();
             EXPECT_TRUE(owner.prepare_task_metrics(spec, receipt)());
         };
-        const auto first = writer.tasks.at(0).id, second = writer.tasks.at(1).id;
-        owner.before_begin(snapshot, writer.id, 1, {first, second});
-        metric(select(first, 0));
-        const auto lost = select(second, 0);
+        std::map<uint32_t, std::shared_ptr<const Materialization>> upstream;
+        for (size_t i = 0; i < writer_index; ++i) {
+            const auto &scan = compiled.stages[i];
+            std::vector<uint32_t> ids;
+            for (const auto &task : scan.tasks) ids.push_back(task.id);
+            owner.before_begin(snapshot, scan.id, 1, ids);
+            for (auto id : ids) select(scan, id, 0);
+            outputs->commit(scan.id, 1);
+            owner.stage_completed(scan.id, 1);
+            auto materialized = outputs->materialization_snapshot(scan.id);
+            ASSERT_TRUE(materialized);
+            upstream.emplace(scan.id, std::move(materialized));
+        }
+        std::vector<uint32_t> maps;
+        for (const auto &task : writer.tasks) maps.push_back(task.id);
+        ASSERT_GE(maps.size(), 2u);
+        owner.before_begin(snapshot, writer.id, 1, maps);
+        const auto first = select(writer, maps.front(), 0);
+        metric(first);
+        const auto second = maps.at(1);
+        const auto lost = select(writer, second, 0);
+        for (size_t i = 2; i < maps.size(); ++i) select(writer, maps[i], 0);
         outputs->commit(writer.id, 1);
         owner.stage_completed(writer.id, 1);
         EXPECT_FALSE(owner.job());
@@ -3321,10 +3342,13 @@ protected:
         ASSERT_TRUE(outputs->invalidate(lost));
         owner.before_begin(snapshot, writer.id, 2, {second});
         EXPECT_THROW(owner.stage_completed(writer.id, 1), std::invalid_argument);
-        metric(select(second, 1));
+        metric(select(writer, second, 1));
         outputs->commit(writer.id, 2);
         owner.stage_completed(writer.id, 2);
         EXPECT_FALSE(outputs->invalidate(lost));
+        for (const auto &[stage, original_output] : upstream)
+            EXPECT_EQ(outputs->materialization_snapshot(stage), original_output);
+        EXPECT_EQ(outputs->find(writer.id, first.task_id)->local.identity, first);
         EXPECT_EQ(outputs->find(writer.id, second)->local.identity.attempt_id, 1u);
         owner.before_begin(snapshot, compiled.result_stage, 2, readers);
         EXPECT_EQ(owner.job(), original);
@@ -3931,6 +3955,13 @@ TEST_F(NativeReadExecutionComparison, GroupedJoinPreservesNullRegionAndAllNullSu
     const auto grouped = application->compile_fragment_job(query, tables, 4, [] {});
     expect_execution("regroup", grouped, {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash},
         "SELECT * FROM (VALUES (2,NULL,NULL),(2,10,8)) t(n,region,total)", {});
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJoinFencesLateIntermediateCompletionAndInvalidation) {
+    const auto tables = pin_join(join_inputs());
+    ASSERT_NO_FATAL_FAILURE(expect_writer_recovery(grouped_join_job(tables, GroupBy::Region,
+        JoinStrategy::Shuffle), false));
+    expect_writer_recovery(grouped_join_job(tables, GroupBy::Region, JoinStrategy::BroadcastRight), false);
 }
 
 TEST_F(NativeReadExecutionComparison, GroupedJoinRejectsFlattenedOrRewiredDependenciesBeforeObservation) {
