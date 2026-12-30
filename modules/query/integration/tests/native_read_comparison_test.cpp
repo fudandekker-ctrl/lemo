@@ -685,6 +685,40 @@ TEST_F(NativeReadComparison, SharedJobRequiresExplicitCompatibleReadersAndContro
     EXPECT_THROW(application->compile_fragment_job(join, fixed, 4, [] {}, true), std::invalid_argument);
 }
 
+TEST_F(NativeReadComparison, SharedJobRejectsNarrowedNullabilityAtDefinitionAndUnion) {
+    const auto table = pinned_file("/fixed/events");
+    const TableCatalog fixed{{"events", table}};
+    const auto eligible = [&](const NativeQuery &query) {
+        return application->can_compile_fragment_job(query, fixed, 4, {}, {});
+    };
+    auto join = test::shared_join_query_fixture(table);
+    auto &definition = join.native_blocks.front();
+    auto &key = definition.projections.front().expression;
+    const auto original = key;
+    auto incorrect = std::make_shared<BoundExpression>(*original);
+    incorrect->nullable = false;
+    key = incorrect;
+    EXPECT_FALSE(eligible(join));
+    key = original;
+    definition.output_schema.front().nullable = false;
+    for (auto &input : join.native_blocks.back().inputs) input.schema = definition.output_schema;
+    EXPECT_FALSE(eligible(join));
+
+    auto groups = test::grouped_union_query(table);
+    auto &root = groups.native_blocks.back();
+    root.output_schema.front().nullable = false;
+    EXPECT_FALSE(eligible(groups));
+    root.output_schema.front().nullable = true;
+    // Only the right operand now contributes NULLs to the second slot.
+    auto &right = groups.native_blocks.at(root.right - 1);
+    std::swap(right.projections.front().expression, right.projections.back().expression);
+    right.output_schema.front().nullable = false;
+    right.output_schema.back().nullable = true;
+    EXPECT_FALSE(eligible(groups));
+    root.output_schema.back().nullable = true;
+    EXPECT_TRUE(eligible(groups));
+}
+
 TEST_F(NativeReadComparison, JoinJobPreservesEachSourceSplitAndExplicitStrategy) {
     auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
     EXPECT_EQ(join_job(tables, JoinStrategy::Auto).stages.size(), 1u);

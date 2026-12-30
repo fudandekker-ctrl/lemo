@@ -137,6 +137,10 @@ bool fixed_shared_read(const NativeQuery &query) {
     const auto &owner = blocks.front();
     const auto &root = blocks.back();
     if (owner.parent && owner.parent != query.native_root) return false;
+    for (size_t i = 0; i < owner.projections.size(); ++i) {
+        const auto &value = owner.projections[i].expression;
+        if (!direct_column(owner, value) || (value->nullable && !owner.output_schema.at(i).nullable)) return false;
+    }
     const auto reference = [&](const NativeQueryInput &input) {
         return input.kind == NativeQueryInputKind::Existing && !input.source && input.query == 1 &&
             !input.sample && !input.lateral && input.schema == owner.output_schema;
@@ -152,6 +156,9 @@ bool fixed_shared_read(const NativeQuery &query) {
         if (!supported_block(branch, false) || branch.inputs.size() != 1 || !reference(branch.inputs.front()) ||
             branch.joins.size() != 1 || branch.joins.front().condition || !branch.aggregation || branch.having ||
             !fixed_group(branch, true)) return false;
+        // UNION ALL aligns by position. Either input can make a slot nullable.
+        for (size_t i = 0; i < branch.output_schema.size(); ++i)
+            if (branch.output_schema[i].nullable && !root.output_schema.at(i).nullable) return false;
     }
     return blocks[1].groups.front()->column_id == blocks[2].groups.front()->column_id;
 }
@@ -692,11 +699,11 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
         block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
         block.joins.size() != 1 || block.joins.front().condition) return false;
     if (block.aggregation) return !block.materialized && fixed_group(block);
-    if (block.materialized && !fixed_shared_read(query)) return false;
-    return block.aggregates.empty() && block.groups.empty() && (!block.filter || fixed_filter(block.filter)) &&
-        std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
-            return projection.expression && projection.expression->kind == ExpressionKind::Column;
-        });
+    if (!block.aggregates.empty() || !block.groups.empty() || (block.filter && !fixed_filter(block.filter))) return false;
+    if (block.materialized) return fixed_shared_read(query);
+    return std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
+        return projection.expression && projection.expression->kind == ExpressionKind::Column;
+    });
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
