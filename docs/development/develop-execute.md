@@ -628,7 +628,7 @@ ResultAction → Coordinator
 
 `6298926cd` 和 `ac01f3d66` 增加显式入口 [compile_fragment_job](../../modules/query/integration/src/fragment_job.cpp)。读取由调用方固定并持有。最初覆盖单表、直接列投影与受限的确定性过滤。扩展范围见[当前准入](#scoped-fragment-read)。[扫描任务](#fragment-split-admission)由固定分片展开。可选行数指标通过既有 DuckDB 绑定器生成，在优化后添加到输出端。[片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp) 返回 EP 及同一次校验的证明，无需再生成 RDD 图或再校验一次整图。
 
-结果工厂每次创建独立动作。首批动作交付本地文件，核对本次编译与查询快照，允许测试观察物化及失效。返回前要求一次终态通知、有效轮次和匹配的文件指纹。取消或失败沿现有异常路径返回。无新增执行阶段或 Worker 协议。[远程分区](#fragment-remote-delivery)随后在隔离服务接入。生产路由、缓存、准备作业和图修订仍不在范围内。
+结果工厂每次创建独立动作。首批动作交付本地文件，核对本次编译与查询快照，允许测试观察物化及失效。返回前要求一次终态通知、有效轮次和匹配的文件指纹。取消或失败沿现有异常路径返回。无新增执行阶段或 Worker 协议。[远程分区](#fragment-remote-delivery)随后在隔离服务接入。生产路由、缓存、准备作业和整图替换仍不在范围内。已接入的读取修订仅限[单表分组的最终读口](#fragment-adaptive-group)。
 
 <a id="fragment-job-comparison"></a>
 #### EXEC-07-23 · 同一张执行图的对照（十二例待验）
@@ -916,7 +916,7 @@ ResultAction → Coordinator
 | 一个 Task 覆盖全部输入，含多文件合并或带类型的空输入 | 在同一个 Task 内由 DuckDB 执行完整分组 | 一个无父依赖的 ResultStage，无 Shuffle ID |
 | M 个扫描任务，M 大于 1，单键 `HashAggregate` 合同成立 | M 个 Map Task 写 B 个桶，B 个 Result Task 各读一个完整桶并执行完整聚合 | 一个 ShuffleMapStage 和一个以它为父的 ResultStage。Job 只请求后者的结果端口 |
 
-`B` 取本次规划确定的正桶数。即使只有一个桶，分散在多个扫描任务上的组仍要汇合。只有[优化明确消除扫描](#optimized-empty-read)等合法不适用情形才能在分片前结束候选选择。分片损坏、来源错配、选定后合同不成立或执行失败直接报错，不跨链重算。
+`B` 取本次规划确定的正桶数。表中列出初始任务布局，[在线合并](#fragment-adaptive-group)可以减少最终读取任务数，保留原桶数。即使只有一个桶，分散在多个扫描任务上的组仍要汇合。只有[优化明确消除扫描](#optimized-empty-read)等合法不适用情形才能在分片前结束候选选择。分片损坏、来源错配、选定后合同不成立或执行失败直接报错，不跨链重算。
 
 ```text
                          同一个 Result Job 的执行 DAG
@@ -1144,9 +1144,9 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 - [读应用](../../modules/query/integration/src/fragment_job.cpp)只给一个扫描 Hash 写端、一个读取组、一个读口且有多个结果任务的单表分组签发合并许可。getSplit 结果、输入范围、原计划校验记录、Job 父集合及 DuckDB 计算保持不变。
 - [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)在首次派发前取选中的写端物化。观察器继续收取完成与失效通知。片段合并不向观察器索取统计。[AdaptivePlanState](../../modules/query/runtime/master/src/recovery/execution_context.cpp)调用原生选择器和 Worker 准入，把这次物化交给原有提交校验，核对对象、代次及选中 Attempt。无合适候选时继续执行原布局。
 - [Job](../../modules/query/runtime/master/src/query/native_job.cpp)只允许专用准备入口接收该候选，通用替换入口保持关闭。按已安装的结果任务顺序登记位置。丢块重试继续用原区间。发布回执携带实际完成的快照，结果动作据此检查远程输出成员和顺序。物化统计继续沿用初始计划摘要。
-- [新增用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)沿用 `NativeReadComparison.*` 和 `NativeReadExecutionComparison.*` 注册。一个编译对照检查默认关闭、单桶、本地和不支持图形。一个执行对照用两个 map、每桶各 32 字节、目标 128 字节推导边界 `[0,2,4]`，核对过期物化、重复安装、旧快照和补算。六个服务对照分别覆盖本地合并、远程丢块、全空远程结果、交付失败与两个运行时开关关闭。合并用例独立构造四桶归入任务 0 的预期快照，核对结果历史、行袋和释放。
+- [新增用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)沿用 `NativeReadComparison.*` 和 `NativeReadExecutionComparison.*` 注册。一个编译对照检查默认关闭、单桶、本地和不支持图形。一个执行对照用两个 map、每桶各 32 字节、目标 128 字节推导边界 `[0,2,4]`，核对过期物化、重复安装、旧快照和补算。`aadf09b69` 继续用合成清单完成第二轮结果，核对位置 0、1 对应任务 0、2，拒绝按初始快照准备结果。六个服务对照分别覆盖本地合并、远程丢块、全空远程结果、交付失败与两个运行时开关关闭。合并用例独立构造四桶归入任务 0 的预期快照，核对结果历史、行袋和释放。
 
-目前只有静态证据。尚未运行[统一验证](#exec-06)。稀疏任务的远程交付、安装期间取消和故障注入仍需专门的端到端证据。下一步先核对同一写端的自连接双读口，再核对双表 Hash Join 的两个物化来源。双分支同号汇合继续固定布局。
+目前只有静态证据。尚未运行[统一验证](#exec-06)。稀疏任务的回执使用合成清单，尚缺真实远程文件交付、安装期间取消和部分安装失败的片段 Job 端到端证据。下一步先核对同一写端的自连接双读口，再核对双表 Hash Join 的两个物化来源。双分支同号汇合继续固定布局。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
