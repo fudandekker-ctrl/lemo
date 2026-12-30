@@ -27,7 +27,7 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [固定分组 Job](../../development/develop-execute.md#fragment-group-job)在隔离读中复用同一份受检 EP。扫描任务覆盖完整输入时直接执行本地分组。多个扫描任务按单键写 Hash Exchange，Result 端每个任务读取完整桶并由 DuckDB 聚合。Job 从结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。扫描任务保留分片顺序，共享读口按升序任务 ID 定位 map 范围。实现待统一验证。
 
-[Join 片段 Job 方案](../../development/develop-execute.md#fragment-join-job)拟将相同的绑定方式扩展到多个直接父节点。双侧 Hash 需要证明两端的桶配对，广播需要区分内部收集与最终结果发布。当前 Join 的分支对照仍使用裸 EP，尚未接入片段 Job。
+[双表 Join 片段 Job](../../development/develop-execute.md#fragment-join-job)沿用各自的扫描分片。两侧都只有一个任务时，默认在一个 DuckDB 实例中执行完整连接。双侧 Hash 按来源绑定两个直接写端，各结果任务读取两侧同号完整桶。显式右侧广播沿用内部收集 Job，最终结果只由左侧探测任务发布。Job 依据受检 EP 核对直接父集合和原始来源，补算沿用原 DAG 与选中输出。当前仅接入隔离读与直接编译，限固定快照的双表单键等值内连接，Join 后分组仍处于设计阶段。实现待统一验证。
 
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|
