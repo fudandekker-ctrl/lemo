@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "建议在同一隔离入口对照多文件归档与重启，核对恢复不重编译、文件顺序与消费释放。生产启用另行决定。",
+        "next": "建议先设计一次 Hash Exchange 的片段 Job，明确从受检 DAG 取得父依赖、Stage 来源与结果目标的方式，复用既有 Shuffle 和补算。生产启用另行决定。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "隔离服务已通过真实 ScopedQueryCompiler 选择固定投影片段 Job，复用同一次授权、固定来源和最终读取交接。分片只在 Task 展开时求取。生产入口不变。",
+        "note": "隔离服务复用真实读编译器和既有分片规则，归档用例区分全部任务回执与实际发布文件。默认生产读入口保持原样。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "59f8bb680de525e73ba9d1ba8f62e60a6b914ac5",
-          "method": "核读 ScopedQueryCompiler、固定读取与 Job 交接、取消订阅和服务用例。对照 Spark 4.0.1 规划顺序、DuckDB 2.0.0 连接中断与空结果优化源码及用例。未编译或运行测试。"
+          "revision": "18c504ab8e31dd620d020c36a0d80afffbbc8744",
+          "method": "核读隔离编译、Coordinator 选中输出、QueryService 归档与恢复及 Worker 文件回收。复核 Spark 4.0.1 结果位置、通知顺序和回调失败用例。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-47 至 49 接入真实读编译器和连接取消，扫描被优化消除时在分片前沿用常规路径。二十一例编译、六十二例执行和四例归档对照待统一验证。"
+        "delivery": "EXEC-07-50 至 51 补充多文件顺序、部分归档、提交应答丢失与到期回收。二十一例编译、六十二例执行和八例归档对照待统一验证。"
       }
     ],
     "legacy_entries": [

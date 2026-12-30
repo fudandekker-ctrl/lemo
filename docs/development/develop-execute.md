@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[归档与恢复对照](#fragment-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[多任务归档与恢复对照](#multi-task-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -751,11 +751,11 @@ ResultAction → Coordinator
 <a id="fragment-archive"></a>
 #### EXEC-07-38 · 片段 Job 的归档交接（IT 已写，待验）
 
-`848cbe6ee` 为[读取对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)增设 `native_fragment_archive` 入口。用[标准 WebHDFS 夹具](../../scripts/hdfs_fixture.py)启动独立的 GoogleTest 组，避免给普通读取对照增加存储环境。输入由夹具固定，只有一份完整的 Parquet 文件。没有额外的执行阶段或生产路由。
+`848cbe6ee` 为[读取对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)增设 `native_fragment_archive` 入口。用[标准 WebHDFS 夹具](../../scripts/hdfs_fixture.py)启动独立的 GoogleTest 组，避免给普通读取对照增加存储环境。单文件与[多任务对照](#multi-task-archive)均通过隔离服务调用真实的读编译器。没有额外的执行阶段或生产路由。
 
 [测试日志适配器](../../modules/query/integration/tests/fragment_archive_journal.hpp)通过现有 `ResultJournal` 接口将查询清单、Worker 文件记录保存到服务会话之外。真实 [Worker](../../modules/cluster/worker/src/result_store.cpp) 写入意图和上传确认，[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 写入待提交清单，Worker 持久化归档回执，最后服务提交清单。按选中尝试定位 WebHDFS 夹具中的实际文件，重算文件摘要和有序清单指纹，分别核对 Worker 回执、查询记录及 Job 通知。Job 的成功通知不能单独证明客户端结果已提交。
 
-#### EXEC-07-39 · 重启和到期（共四例 IT 待验）
+#### EXEC-07-39 · 单文件重启和到期（四例 IT 待验）
 
 重建同地址的 Master 和 Worker，沿用稳定 Worker ID，确认新实例已由 Master 标记为可用。恢复期间规划回调不得再次执行。每例独立建表描述、文件、日志和运行目录。
 
@@ -768,7 +768,7 @@ ResultAction → Coordinator
 
 后三例请求 `SubmitCursorPlan`。复核 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler 和回调异常测试](#isolated-fragment-job)，沿用结果任务完成与外层动作成败分开的约束。持久化语义以 [Lemo 的结果生命周期](../design/master.md#result-storage-modes)为准。未改调度、恢复算法或公共协议，未运行上游测试。
 
-**证据界限。** 两个角色均在进程内依次销毁和重建。日志故障发生在测试适配器，文件服务模拟 WebHDFS。未覆盖真实 Catalog 的代次竞争与分页、进程崩溃、多文件部分成功、自然跨过期限的活跃读者、真实 HDFS 或 S3。[生产读路由设计](#fragment-route)另行核对权限、快照与拆分策略。
+**证据界限。** 两个角色均在进程内依次销毁和重建。日志故障发生在测试适配器，文件服务模拟 WebHDFS。未覆盖真实 Catalog 的代次竞争与分页、进程崩溃、自然跨过期限的活跃读者、真实 HDFS 或 S3。[生产读路由设计](#fragment-route)另行核对权限、快照与拆分策略。
 
 <a id="fragment-route"></a>
 #### EXEC-07-40 · 普通读的选择位置（已接入隔离服务）
@@ -803,7 +803,7 @@ ResultAction → Coordinator
 
 #### EXEC-07-43 · 分阶段验收（尚未运行）
 
-[隔离资格判断与分片展开](#fragment-split-admission)和[真实读编译回调](#scoped-fragment-read)已编码。归档恢复仍使用单文件夹具直接编译。
+[隔离资格判断与分片展开](#fragment-split-admission)和[真实读编译回调](#scoped-fragment-read)已编码。[归档恢复对照](#multi-task-archive)已接入相同的隔离入口，待统一验证。
 
 | 阶段 | 验证入口 | 必须能区分的行为 |
 |---|---|---|
@@ -869,7 +869,27 @@ ResultAction → Coordinator
 
 依据为 DuckDB 2.0.0 的 [PushdownFilter](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_filter.cpp)、[EmptyResultPullup](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/empty_result_pullup.cpp)和[常量比较用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/filter/test_constant_comparisons.test)。Lemo 只识别优化结果，不重复推理过滤条件。[新增用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)分别检查空结果不请求分片和常规 Job 在派发前取消时撤销同一次读取。未运行，统计范围触发的消除仍缺本入口的专项用例。
 
-**下一步**建议将[归档与重启夹具](#fragment-archive)接入同一隔离入口，覆盖多个已发布文件，核对恢复时不重新规划、文件顺序与消费释放。生产启用另行决定。
+<a id="multi-task-archive"></a>
+#### EXEC-07-50 · 从读编译器到多任务结果归档（IT 已写，待验）
+
+`18c504ab8` 将[归档夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)接入[隔离读编译器](#scoped-fragment-read)。[四例单文件对照](#fragment-archive)和下列四例多任务对照沿用同一个 [GoogleTest 入口](../../modules/query/tests/registration/main.cmake)及 WebHDFS 夹具。文件列表来自测试元数据服务，分片仍由现有扫描策略产生。
+
+- **输入读取。** 核对只授权、固定、规划和完成结果 Stage 各一次。夹具延迟转交真实 Worker 关闭确认，确认前应保留输入租约。即使随后归档提交报错，成功交付给服务的读取也应按原决定提交。客户端成功通知只在服务发布成功后出现。
+- **输出清单。** [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)可并发保留文件。[测试日志](../../modules/query/integration/tests/fragment_archive_journal.hpp)按文件键核对上传意图和确认，允许不同文件交错。全部确认后才持久化待提交清单，随后按清单次序归档。用原执行身份、端口、实例、文件键和实际文件摘要重构清单指纹。Job 回执核对所有选中任务，清单只核对发布的文件。
+- **重新打开。** 两个服务停止后，移除夹具创建的输入文件。重启使用原公布地址、同一 Worker ID 和新实例。恢复的查询不应出现新的执行计划或启动时间，规划回调再次调用即失败。成功结果核对原令牌、列定义、指纹和实际行顺序，释放消费句柄后核对持久记录与文件仍在。这里的顺序只约束按已发布清单消费，不承诺无 `ORDER BY` 的 SQL 全局顺序。
+
+#### EXEC-07-51 · 四个多任务恢复场景（待验）
+
+| 场景 | 判据 |
+|---|---|
+| 三任务中间一个全过滤 | 结果任务 0、1、2 都有 Job 回执。清单和游标按 0、2 的顺序消费两个文件。任务 1 没有归档对象或可续租的键 |
+| 待提交清单只完成第一个归档 | 停机后将第二份文件记录换回这一执行实际写过的上传确认。重启不接纳游标。第一份按原键撤销，第二份允许 Worker 自行回收。两份对象和回执都清除后才能删除查询历史 |
+| 两份文件均归档，提交应答丢失 | 首次请求报告 `08007`，持久记录已提交。重启后按原清单取得 NULL 和重复行，释放后保留两份文件及原期限 |
+| 两份文件均到期 | 停机后将查询和两份回执置为相同的过去期限。重启清理全部文件及记录，不按未提交状态撤销。两个键都不能续租 |
+
+**依据与限制。** 复核 Spark 4.0.1 固定提交的 [结果位置和通知顺序](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1962-L2004)及[回调失败用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2354-L2377)。沿用任务完成与外层结果处理分开的约束。持久化与恢复遵循 [Lemo 结果合同](../design/master.md#result-storage-modes)。部分归档通过停机后还原日志状态构造，未注入真实进程崩溃。仍为单 Worker、模拟 WebHDFS 和测试日志，未验证多 Worker、真实 Catalog 或对象存储。未运行本仓库或上游测试。
+
+**下一步**建议先设计带一次 Hash Exchange 的隔离片段 Job。现有[片段来源捕获](../../modules/query/integration/src/native_job_compilation.cpp)和[执行校验](../../modules/query/runtime/master/src/query/native_job.cpp)只接受一个无父依赖的结果 Stage。下一步需明确如何由受检 DAG 取得两个 Stage 的来源、父依赖和结果目标，复用现有 Shuffle 与补算。生产切换另行决定。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -941,7 +961,7 @@ ResultAction → Coordinator
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 二十一例和 `native_read_execution_comparison` 六十二例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例归档恢复对照](#fragment-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 二十一例和 `native_read_execution_comparison` 六十二例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例单文件](#fragment-archive)和[四例多任务归档恢复对照](#multi-task-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 

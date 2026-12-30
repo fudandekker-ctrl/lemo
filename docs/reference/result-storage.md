@@ -89,7 +89,7 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 ## 验证入口与限制
 
-`native_fragment_archive` 的[单文件片段 Job 对照](../development/develop-execute.md#fragment-archive)通过测试日志和模拟 WebHDFS 区分待提交、已提交但应答丢失、消费分离及启动时已到期。进程内重建 Master 和 Worker，未接入真实 Catalog 或生产读路由。四例待统一运行。
+`native_fragment_archive` 的[单文件](../development/develop-execute.md#fragment-archive)及[多任务片段 Job 对照](../development/develop-execute.md#multi-task-archive)通过测试日志和模拟 WebHDFS 区分待提交、已提交但应答丢失、消费分离及启动时已到期。进程内重建 Master 和 Worker，未接入真实 Catalog 或生产读路由。八例待统一运行。
 
 `metadata_runtime` 的 [result_journal_paging_contract](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) 构造最长合法名称，检查原整份目录跨过传输上限时的分页、重读和换代。该用例不加载数万条真实记录。[模拟 HDFS 换盘用例](../../scripts/test_pg_iceberg.py)以单条分页验证应用端恢复和错误处理。
 
