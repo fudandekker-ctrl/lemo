@@ -1445,7 +1445,7 @@ protected:
             uint64_t result_round, size_t completions,
             const std::string &definition, const std::optional<std::string> &publication,
             std::optional<bool> listener_failure = {}, size_t completed_before_registration = 0,
-            size_t broadcast_rounds = 0) {
+            size_t broadcast_rounds = 0, size_t build_tasks = 2) {
         ASSERT_FALSE(outputs.empty());
         drain_logging();
         std::ifstream history(path);
@@ -1474,7 +1474,7 @@ protected:
                     continue;
                 }
                 if (event == "native_job_registered" && broadcast_rounds)
-                    EXPECT_EQ(collections.size(), 4u);
+                    EXPECT_EQ(collections.size(), build_tasks + 2);
                 events.push_back(event);
                 if (events.back() == "native_job_task_succeeded") receipts.push_back(line);
             } else {
@@ -1484,9 +1484,11 @@ protected:
         }
         ASSERT_TRUE(history.eof());
         std::vector<std::string> expected_collections;
-        for (size_t round = 0; round < broadcast_rounds; ++round)
-            expected_collections.insert(expected_collections.end(), {"native_broadcast_job_registered",
-                "native_broadcast_build_selected", "native_broadcast_build_selected", "native_broadcast_job_completed"});
+        for (size_t round = 0; round < broadcast_rounds; ++round) {
+            expected_collections.push_back("native_broadcast_job_registered");
+            expected_collections.insert(expected_collections.end(), build_tasks, "native_broadcast_build_selected");
+            expected_collections.push_back("native_broadcast_job_completed");
+        }
         EXPECT_EQ(collections, expected_collections);
         std::vector<std::string> expected_events(completions, "stage_completed");
         if (definition.empty()) {
@@ -2026,9 +2028,13 @@ protected:
         EXPECT_EQ(releases, 1u);
     }
 
+    enum class CursorShape { Projection, Group, Join, RegionTotals };
     void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
             bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false,
-            bool groups = false, bool join = false) {
+            CursorShape shape = CursorShape::Projection) {
+        const bool groups = shape == CursorShape::Group;
+        const bool join = shape == CursorShape::Join;
+        const bool totals = shape == CursorShape::RegionTotals;
         ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
         ASSERT_FALSE(artifact.key().empty());
         EXPECT_GT(artifact.bytes(), 0u);
@@ -2036,12 +2042,13 @@ protected:
         EXPECT_FALSE(artifact.sealed_empty());
         const auto descriptor = client.open_result(id, cursor, {2, 4096});
         EXPECT_EQ(descriptor.token, artifact.key());
-        ASSERT_EQ(descriptor.schema.size(), join ? 2u : expected.size());
+        ASSERT_EQ(descriptor.schema.size(), join || totals ? 2u : expected.size());
         const std::vector<std::string> names{"k", "n", "total"};
-        const std::vector<std::string> columns{"amount", "region"};
+        const std::vector<std::string> columns = totals ?
+            std::vector<std::string>{"region", "total"} : std::vector<std::string>{"amount", "region"};
         for (size_t i = 0; i < descriptor.schema.size(); ++i) {
-            EXPECT_EQ(descriptor.schema[i].name, join ? columns.at(i) : groups ? names.at(i) : expected[i].name);
-            const LogicalType type = groups && i == 2 ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
+            EXPECT_EQ(descriptor.schema[i].name, join || totals ? columns.at(i) : groups ? names.at(i) : expected[i].name);
+            const LogicalType type = (groups && i == 2) || (totals && i == 1) ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
                 LogicalType{LogicalTypeId::BigInt};
             EXPECT_EQ(descriptor.schema[i].type, type);
         }
@@ -2058,7 +2065,8 @@ protected:
             done = batch->end;
         }
         client.close_result(id, cursor);
-        const auto wanted = join ?
+        const auto wanted = totals ? std::vector<ResultRow>{{"10", "27"}, {"20", "3"}} :
+            join ?
             std::vector<ResultRow>{{"5", "10"}, {"5", "10"}, {"7", "10"}, {"7", "10"}, {"3", "20"}} :
             groups ?
             std::vector<ResultRow>{{"1", "3", "4"}, {"2", "1", std::nullopt}, {std::nullopt, "2", "12"}} :
@@ -2535,11 +2543,11 @@ protected:
         }
     }
 
-    enum class ReadGraph { Group, HashLeft, HashRight, Broadcast };
+    enum class ReadGraph { Group, HashLeft, HashRight, Broadcast, HashRegion, BroadcastRegion };
     enum class ExchangeCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
 
     struct ExchangeTrace : PublicationTrace {
-        std::shared_ptr<const Materialization> sibling;
+        std::map<uint32_t, std::shared_ptr<const Materialization>> untouched;
     };
 
     class ExchangeObserver final : public AdaptiveMaterializationObserver {
@@ -2548,19 +2556,22 @@ protected:
                 const ExecutionPlan &plan)
             : trace_(std::move(trace)), scenario_(scenario), result_(plan.result_stage),
               results_(graph == ReadGraph::Broadcast ? 2 : 4) {
+            const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
             const auto name = graph == ReadGraph::Group ? "t" : graph == ReadGraph::HashLeft ? "orders" : "customers";
             const PlanStage *target = nullptr;
             for (const auto &stage : plan.stages) {
                 if (stage.id == result_) continue;
-                if (stage.native_fragment->sources.at(0).identity == name) target = &stage;
-                else sibling_ = stage.id;
+                const auto &sources = stage.native_fragment->sources;
+                if (regroup ? sources.size() == 2 : sources.at(0).identity == name) target = &stage;
+                else untouched_.emplace(stage.id, stage.tasks.size());
             }
             if (!target) throw std::logic_error("missing target writer");
             const auto &writer = *target;
             map_ = writer.id;
             port_ = writer.exchanges.at(0).port;
-            if (writer.tasks.size() != 2) throw std::logic_error("expected two scan tasks");
-            target_ = writer.tasks.back().id;
+            maps_ = graph == ReadGraph::HashRegion ? 4 : 2;
+            if (writer.tasks.size() != maps_) throw std::logic_error("unexpected writer task domain");
+            if (!regroup) target_ = writer.tasks.back().id;
             trace_->recovery = std::make_shared<RecoveryTrace>();
         }
         void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
@@ -2571,16 +2582,27 @@ protected:
                 trace_->selection = std::move(current);
                 return;
             }
-            if (sibling_ == stage) {
-                if (selected.size() != 2 || trace_->sibling) throw std::logic_error("unexpected sibling recomputation");
-                trace_->sibling = std::move(current);
+            const auto found = untouched_.find(stage);
+            if (found != untouched_.end()) {
+                if (selected.size() != found->second || !trace_->untouched.emplace(stage, std::move(current)).second)
+                    throw std::logic_error("unexpected upstream recomputation");
                 return;
             }
-            if (stage != map_ || selected.size() != 2) throw std::logic_error("unexpected map selection");
+            if (stage != map_ || selected.size() != maps_) throw std::logic_error("unexpected map selection");
             if (scenario_ == ExchangeCase::RepairMap) {
                 if (!loss_) {
-                    const TaskIdentity target{current->statistics.query_id, map_, target_, 0};
-                    loss_ = std::make_unique<LoseSelectedFile>(trace_->tasks, target, port_, trace_->recovery);
+                    // Hash Join buckets can be empty. Lose an actual
+                    // intermediate block before any group reader fetches it.
+                    if (!target_) {
+                        for (const auto &block : current->blocks) {
+                            if (block.output.port != port_ || !block.output.rows) continue;
+                            target_ = block.producer.task_id;
+                            break;
+                        }
+                    }
+                    if (!target_) throw std::logic_error("no nonempty Join output");
+                    const TaskIdentity target{current->statistics.query_id, map_, *target_, 0};
+                    loss_ = std::make_unique<LoseSelectedFile>(trace_->tasks, target, port_, trace_->recovery, maps_);
                 }
                 loss_->completed(stage, std::move(current));
             } else {
@@ -2600,17 +2622,20 @@ protected:
     private:
         std::shared_ptr<ExchangeTrace> trace_;
         ExchangeCase scenario_;
-        uint32_t result_, map_, port_, target_;
-        size_t results_;
-        std::optional<uint32_t> sibling_;
+        uint32_t result_, map_, port_;
+        size_t results_, maps_;
+        std::optional<uint32_t> target_;
+        std::map<uint32_t, size_t> untouched_;
         std::unique_ptr<LoseSelectedFile> loss_;
     };
 
     void exchange_service_read(ExchangeCase scenario, ReadGraph graph = ReadGraph::Group) {
         using namespace std::chrono_literals;
         const bool join = graph != ReadGraph::Group;
-        const bool broadcast = graph == ReadGraph::Broadcast;
-        const bool two_maps = join && !broadcast;
+        const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
+        const bool broadcast = graph == ReadGraph::Broadcast || graph == ReadGraph::BroadcastRegion;
+        const size_t writers = (join && !broadcast ? 2 : 1) + (regroup ? 1 : 0);
+        const auto shape = regroup ? CursorShape::RegionTotals : join ? CursorShape::Join : CursorShape::Group;
         const bool remote = scenario != ExchangeCase::Local && scenario != ExchangeCase::CancelMap;
         const bool retry = scenario == ExchangeCase::RepairMap;
         const bool cancel = scenario == ExchangeCase::CancelMap;
@@ -2627,6 +2652,7 @@ protected:
         const auto tables = [&]() -> TableCatalog {
             if (join) {
                 auto inputs = pin_join(join_inputs());
+                if (regroup) inputs.at("customers").files.push_back(input("c3", "(2,10)"));
                 if (empty) {
                     auto &build = inputs.at("customers");
                     build.files = {file("empty1", ""), file("empty2", "")};
@@ -2637,7 +2663,8 @@ protected:
             table.files.push_back(file("second", "(1,2),(1,NULL),(NULL,7)"));
             return {{"t", table}};
         }();
-        const auto query = join ? joined(tables) : grouped(tables.at("t"));
+        auto query = regroup ? joined_group(tables, GroupBy::Region) : join ? joined(tables) : grouped(tables.at("t"));
+        if (regroup) std::reverse(query.relational->relations.begin(), query.relational->relations.end());
         auto trace = std::make_shared<ExchangeTrace>();
         auto reached = trace->reached.get_future();
         auto retired = trace->retired.get_future();
@@ -2651,8 +2678,9 @@ protected:
                 const PlanningCheck &check, PlanningJobExecutor &jobs) {
             auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
             if (!job.lifecycle || !job.read_published || job.adaptive || !job.result_action_factory ||
-                !job.native_job || !job.native_job->fragment || job.native_job->fragment->writers.size() != (two_maps ? 2u : 1u) ||
-                job.stages.size() != (two_maps ? 3u : 2u) || result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
+                !job.native_job || !job.native_job->fragment || job.native_job->fragment->writers.size() != writers ||
+                job.stages.size() != writers + 1 ||
+                result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
                 throw std::logic_error("missing scoped Exchange Job");
             auto policy = std::make_shared<AdaptivePhysicalPlan>();
             policy->materialization_observer = [trace, scenario, graph](auto snapshot, auto) {
@@ -2699,7 +2727,7 @@ protected:
                 const auto &result = *trace->delivered;
                 outputs = trace->selection->statistics.selected;
                 std::sort(outputs.begin(), outputs.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
-                ASSERT_EQ(outputs.size(), broadcast ? 2u : 4u);
+                ASSERT_EQ(outputs.size(), graph == ReadGraph::Broadcast ? 2u : 4u);
                 if (remote) {
                     MaterializedBlocks::Producers producers;
                     std::vector<TaskIdentity> published;
@@ -2710,7 +2738,7 @@ protected:
                         }
                     }
                     std::sort(published.begin(), published.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
-                    if (!broadcast || empty) EXPECT_LT(published.size(), outputs.size());
+                    if (graph != ReadGraph::Broadcast || empty) EXPECT_LT(published.size(), outputs.size());
                     if (empty) EXPECT_EQ(published.size(), 1u);
                     ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, producers, published,
                         result.bytes, result.sha256, &result.remote_files));
@@ -2730,10 +2758,12 @@ protected:
         ASSERT_EQ(maps.completed.size(), retry ? 2u : 1u);
         ASSERT_EQ(maps.invalidated.size(), retry ? 1u : 0u);
         const auto &first = maps.completed.front()->statistics;
-        if (two_maps && !cancel) {
-            ASSERT_TRUE(trace->sibling);
-            EXPECT_NE(trace->sibling->statistics.stage_id, first.stage_id);
-            for (const auto &id : trace->sibling->statistics.selected) EXPECT_EQ(id.attempt_id, 0u);
+        if (!cancel || regroup) {
+            ASSERT_EQ(trace->untouched.size(), writers - 1);
+            for (const auto &[stage, original] : trace->untouched) {
+                EXPECT_NE(stage, first.stage_id);
+                for (const auto &id : original->statistics.selected) EXPECT_EQ(id.attempt_id, 0u);
+            }
         }
         if (retry) {
             const auto &lost = maps.invalidated.front();
@@ -2751,8 +2781,8 @@ protected:
         if (!cancel) {
             EXPECT_NE(outputs.front().stage_id, first.stage_id);
             expect_execution_history(directory / "logs" / "query-history.log", outputs, retry ? 2 : 1,
-                maps.completed.size() + (two_maps ? 2 : 1), trace->definition, trace->delivered->sha256, {},
-                two_maps ? 2 : 1, broadcast ? maps.completed.size() : 0);
+                maps.completed.size() + writers, trace->definition, trace->delivered->sha256, {}, writers,
+                broadcast ? (regroup ? 1 : maps.completed.size()) : 0, regroup ? 3 : 2);
         } else {
             EXPECT_FALSE(trace->selection || trace->delivered);
             drain_logging();
@@ -2773,7 +2803,7 @@ protected:
         }
         if (success) {
             EXPECT_EQ(artifact.sha256(), trace->delivered->sha256);
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, empty, "exchange", false, !join, join));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, empty, "exchange", false, shape));
         } else {
             EXPECT_TRUE(artifact.key().empty());
             ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
@@ -4092,6 +4122,22 @@ TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbort
 
 TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
     fragment_service_read(PublicationCase::FailAfterDelivery);
+}
+
+TEST_F(NativeReadExecutionComparison, ScopedGroupedJoinRepairsIntermediateWithoutRescanningEitherInput) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::HashRegion);
+}
+
+TEST_F(NativeReadExecutionComparison, ScopedGroupedBroadcastRepairsIntermediateWithoutRecollectingBuild) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::BroadcastRegion);
+}
+
+TEST_F(NativeReadExecutionComparison, ScopedGroupedJoinCancelsBeforeOpeningFinalGroup) {
+    exchange_service_read(ExchangeCase::CancelMap, ReadGraph::HashRegion);
+}
+
+TEST_F(NativeReadExecutionComparison, ScopedGroupedBroadcastClosesBothReadsOnFailedDelivery) {
+    exchange_service_read(ExchangeCase::FailDelivery, ReadGraph::BroadcastRegion);
 }
 
 TEST_F(NativeReadExecutionComparison, ScopedHashJoinRepairsOnlyLostLeftMap) {
