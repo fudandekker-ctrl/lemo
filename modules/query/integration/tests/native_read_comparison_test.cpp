@@ -106,7 +106,7 @@ protected:
 
     NativeReadCompilationResult production(const NativeQuery &query, const TableCatalog &fixed,
             JoinStrategy strategy = JoinStrategy::Auto, std::optional<JoinRead> mode = {},
-            NativePlanningOptions options = {}) const {
+            NativePlanningOptions options = {}, uint32_t partitions = 4) const {
         options.join_strategy = strategy;
         const bool adaptive = mode && *mode != JoinRead::Fixed;
         if (mode) {
@@ -116,7 +116,7 @@ protected:
             options.adaptive_broadcast = false;
             options.adaptive_skew = false;
         }
-        const auto prepared = prepare_native_read_query(query, 4, options, adaptive, mode == JoinRead::Coalesced, false);
+        const auto prepared = prepare_native_read_query(query, partitions, options, adaptive, mode == JoinRead::Coalesced, false);
         if (mode) {
             prepared.conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
             prepared.conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false");
@@ -221,6 +221,171 @@ protected:
         }
     }
 };
+
+TEST_F(NativeReadComparison, FragmentAdmissionUsesRowGroupSplitsAndKeepsTheFixedInput) {
+    auto table = pinned_file("/fixed/large.parquet");
+    auto &stats = table.file_statistics["/fixed/large.parquet"];
+    stats.rows = 4;
+    stats.data_bytes = 12;
+    table.file_row_groups["/fixed/large.parquet"] = {{0, 2, 6}, {2, 2, 6}};
+    const TableCatalog fixed{{"t", table}};
+    const auto query = projection(table);
+    NativePlanningOptions options;
+    options.source_partition_bytes = 10;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+
+    // The real compiler must still see both half-open ranges on the same URI.
+    const auto full = production(query, fixed, JoinStrategy::Auto, {}, options);
+    ASSERT_EQ(full.query.stages.size(), 1u);
+    const auto &tasks = full.query.stages.front().tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    std::set<std::pair<uint64_t, uint64_t>> actual;
+    for (const auto &task : tasks) {
+        ASSERT_EQ(task.inputs.size(), 1u);
+        const auto &input = task.inputs.front();
+        EXPECT_EQ(input.uri, "file:///fixed/large.parquet");
+        ASSERT_TRUE(input.range);
+        actual.emplace(input.range->begin, input.range->end);
+    }
+    const std::set<std::pair<uint64_t, uint64_t>> expected_ranges{{0, 2}, {2, 4}};
+    EXPECT_EQ(actual, expected_ranges);
+    options.source_partition_bytes = 12;
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+    options.source_partition_bytes = 10;
+    options.source_row_group_splitting = false;
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionPreservesPackedFilesInOneTask) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    for (const auto &file : table.files) {
+        auto &stats = table.file_statistics[file.string()];
+        stats.rows = 2;
+        stats.data_bytes = 4;
+    }
+    const auto query = projection(table);
+    const TableCatalog fixed{{"t", table}};
+    NativePlanningOptions options;
+    options.source_partition_bytes = 10;
+    options.source_file_open_cost_bytes = 1;
+    // One packed task has two source slices. The isolated Job cannot
+    // represent it yet. Keep the ordinary compiler's exact assignment.
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    const auto packed = production(query, fixed, JoinStrategy::Auto, {}, options, 1);
+    ASSERT_EQ(packed.query.stages.size(), 1u);
+    ASSERT_EQ(packed.query.stages.front().tasks.size(), 1u);
+    expect_inputs(packed.query, {"file:///fixed/a.parquet", "file:///fixed/b.parquet"});
+
+    const auto parallel = production(query, fixed, JoinStrategy::Auto, {}, options, 2);
+    ASSERT_EQ(parallel.query.stages.size(), 1u);
+    ASSERT_EQ(parallel.query.stages.front().tasks.size(), 2u);
+    expect_inputs(parallel.query, {"file:///fixed/a.parquet", "file:///fixed/b.parquet"});
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionNeverDeduplicatesRepeatedLocations) {
+    auto table = pinned_file("/fixed/repeated.parquet");
+    table.files.push_back(table.files.front());
+    const TableCatalog fixed{{"t", table}};
+    const auto query = projection(table);
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    const auto full = production(query, fixed);
+    expect_inputs(full.query, {"file:///fixed/repeated.parquet", "file:///fixed/repeated.parquet"});
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionDeclinesTypedEmptySource) {
+    auto table = pinned_file("/fixed/empty.parquet");
+    table.files.clear();
+    table.empty_source = true;
+    const auto query = projection(table);
+    const TableCatalog fixed{{"t", table}};
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    expect_inputs(production(query, fixed).query, {});
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionLeavesOrderedLimitToOrdinaryPlanning) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    const TableCatalog fixed{{"t", table}};
+    auto query = projection(table);
+    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    auto &block = query.native_blocks.front();
+    block.order.push_back({test::query_column(query, 1, "k"), false, true});
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    block.has_slice = true;
+    block.limit = 3;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    const auto ordered = production(query, fixed);
+    EXPECT_NO_THROW(validate_plan(ordered.query));
+    block.order.clear();
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionRequiresAnExistingPin) {
+    const TableDefinition table({"/fixed/a.parquet"}, fields);
+    EXPECT_FALSE(application->can_compile_fragment_job(projection(table), {{"t", table}}, 4, {}, {}));
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionDoesNotConsumePendingPruning) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    const auto query = projection(table);
+    const TableCatalog fixed{{"t", table}};
+    bool invoked = false;
+    PartitionFileSelectors selectors;
+    selectors[{"t", "k"}] = PartitionFileSelector{17, [&](const std::set<int64_t> &) {
+        invoked = true;
+        return std::set<std::string>{};
+    }, table.snapshot};
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, selectors));
+    EXPECT_FALSE(invoked);
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionRespectsDisabledProjectionRules) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    const auto query = projection(table);
+    const TableCatalog fixed{{"t", table}};
+    for (const auto rule : {NativeOptimizerRule::FilterPushdown, NativeOptimizerRule::UnusedColumns}) {
+        SCOPED_TRACE(static_cast<int>(rule));
+        NativePlanningOptions options;
+        options.optimizer.rules[rule] = false;
+        EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+    }
+    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionPropagatesStaleSnapshot) {
+    auto table = pinned_file("/fixed/a.parquet");
+    const auto query = projection(table);
+    ++table.snapshot->snapshot_id;
+    try {
+        (void)application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {});
+        FAIL() << "a stale source must stop planning";
+    } catch (const NativeQueryPlanningError &error) {
+        EXPECT_EQ(error.phase, "source_binding");
+        EXPECT_EQ(error.code, "stale_source_snapshot");
+    }
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionPropagatesInvalidRowGroupCoverage) {
+    auto table = pinned_file("/fixed/broken.parquet");
+    table.file_statistics["/fixed/broken.parquet"].rows = 4;
+    table.file_row_groups["/fixed/broken.parquet"] = {{0, 2, 6}, {3, 1, 6}};
+    const auto query = projection(table);
+    EXPECT_THROW(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}),
+        physical::InvalidPhysicalPlan);
+}
+
+TEST_F(NativeReadComparison, FragmentAdmissionRejectsAnIncompleteSplitProvider) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    const auto query = projection(table);
+    const auto incomplete = [](physical::SourcePartitionDomain domain) {
+        auto splits = physical::fixed_source_domain_partitions(domain);
+        splits.pop_back();
+        return splits;
+    };
+    EXPECT_THROW(fragment_projection_eligible(query, {{"t", table}}, incomplete), physical::InvalidPhysicalPlan);
+}
 
 TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSingleFileAndDirectColumns) {
     auto table = pinned_file("/fixed/a.parquet");

@@ -4,65 +4,18 @@
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/plan/source_inputs.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/query_result.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include <duckdb/main/connection.hpp>
-#include <algorithm>
 #include <stdexcept>
 
 namespace lemo {
 namespace {
 void require_fragment(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
-}
-
-// Admit only deterministic, row-local operations. Never infer repeatability
-// from the number of tasks or from a successful physical compilation.
-bool fixed_filter(const Expression &expression) {
-    if (!expression) return false;
-    switch (expression->kind) {
-    case ExpressionKind::Column:
-    case ExpressionKind::Integer:
-    case ExpressionKind::Null:
-    case ExpressionKind::BooleanLiteral:
-    case ExpressionKind::TextLiteral:
-    case ExpressionKind::DecimalLiteral:
-    case ExpressionKind::DateLiteral:
-    case ExpressionKind::DoubleLiteral:
-        return expression->children.empty();
-    case ExpressionKind::Compare:
-    case ExpressionKind::And:
-    case ExpressionKind::Or:
-    case ExpressionKind::IsNull:
-    case ExpressionKind::IsNotNull:
-        return std::all_of(expression->children.begin(), expression->children.end(), fixed_filter);
-    default:
-        return false;
-    }
-}
-
-const BoundRelation &check_projection(const NativeQuery &query, const TableCatalog &fixed) {
-    validate_native_query(query);
-    require_fragment(query.relational && query.relational->relations.size() == 1 &&
-        query.native_blocks.size() == 1 && !query.native_analysis_only, "fragment Job requires one source");
-    const auto &block = query.native_blocks.front();
-    const auto &relation = query.relational->relations.front();
-    require_fragment(block.kind == NativeQueryKind::Select && !block.is_cte_definition() &&
-        !block.aggregation && block.aggregates.empty() && block.groups.empty() && !block.having &&
-        block.inputs.size() == 1 && block.inputs.front().kind == NativeQueryInputKind::Existing &&
-        block.inputs.front().source == relation.id && !block.inputs.front().sample &&
-        block.joins.size() == 1 && !block.joins.front().condition &&
-        (!block.filter || fixed_filter(block.filter)) &&
-        std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
-            return projection.expression && projection.expression->kind == ExpressionKind::Column;
-        }), "fragment Job requires a fixed column projection and deterministic filter");
-    const auto found = fixed.find(relation.table);
-    require_fragment(found != fixed.end() && found->second.snapshot && !found->second.empty_source &&
-        found->second.files.size() + found->second.object_uris.size() == 1,
-        "fragment Job requires one pinned file");
-    return relation;
 }
 
 // The Coordinator publishes before returning. This terminal observation has
@@ -156,7 +109,13 @@ private:
 CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
         uint32_t partitions, const PlanningCheck &check, bool count_output_rows) const {
     check();
-    const auto &relation = check_projection(query, fixed);
+    require_fragment(supports_fragment_projection(query, fixed),
+        "fragment Job requires a pinned projection with a deterministic filter");
+    const auto &relation = query.relational->relations.front();
+    const auto &table = fixed.at(relation.table);
+    // This action accepts exactly one occurrence. Its actual task and port
+    // are checked below, independently of the source's file count.
+    require_fragment(table.files.size() + table.object_uris.size() == 1, "fragment Job requires one pinned file");
     auto compile = [&]() {
         // Only an explicitly requested SQL counter needs the existing
         // aggregate expression binder. No planning graph escapes this frame.
@@ -193,7 +152,10 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
         require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == compiled.result_port &&
             task.output_ports.front().layout == OutputLayout::Single,
             "fragment Job requires one result output");
-        require_fragment(task.inputs.size() == 1 && !task.inputs.front().range && !task.inputs.front().uri.empty() &&
+        const auto location = table.files.empty() ? table.object_uris.front() : table.files.front().string();
+        require_fragment(task.inputs.size() == 1 && !task.inputs.front().range &&
+            task.inputs.front().uri == physical::fixed_source_uri(location) &&
+            task.inputs.front().parquet_read_schema == table.parquet_read_schema &&
             task.input_ports.size() == 1 && task.input_ports.front().kind == PartitionReadKind::Source &&
             task.input_ports.front().port == relation.id && task.input_ports.front().inputs == std::vector<uint32_t>{0},
             "fragment Job requires one whole-file source port");

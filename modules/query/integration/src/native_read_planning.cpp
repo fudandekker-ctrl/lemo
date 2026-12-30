@@ -48,6 +48,7 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/range.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -1502,20 +1503,46 @@ e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::Pla
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 namespace {
+// Keep planning-heap captures scalar. The isolated probe borrows the same
+// values without constructing a planning owner or emitting scan diagnostics.
+using ReadSplitPolicy = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
+
+ReadSplitPolicy read_split_policy(const NativePlanningOptions &options, uint32_t partitions) {
+    return {options.source_row_group_splitting, options.source_small_file_packing,
+        options.source_partition_bytes, options.source_file_open_cost_bytes, partitions,
+        options.single_source_partition};
+}
+
+std::vector<physical::PhysicalSourcePartition> split_read_source(const ReadSplitPolicy &policy,
+        physical::SourcePartitionDomain domain, size_t *before_packing = nullptr) {
+    const auto &[split_groups, pack_files, target, cost, parallelism, single] = policy;
+    if (single) {
+        auto whole = physical::fixed_source_domain_partitions(domain);
+        for (size_t i = 1; i < whole.size(); ++i)
+            whole.front().slices.insert(whole.front().slices.end(), whole[i].slices.begin(), whole[i].slices.end());
+        whole.resize(1);
+        physical::validate_source_domain_partitions(domain, whole);
+        if (before_packing) *before_packing = 1;
+        return whole;
+    }
+    auto result = split_groups ? physical::parquet_source_domain_partitions(domain, target) :
+        physical::fixed_source_domain_partitions(domain);
+    if (before_packing) *before_packing = result.size();
+    if (pack_files)
+        result = physical::pack_source_domain_partitions(domain, std::move(result), target, cost, parallelism);
+    return result;
+}
+
 NativeReadPlanningApplication::Configure native_read_partition_configuration(
     uint32_t partitions, const NativePlanningOptions &native_options, bool exchange_reuse_enabled) {
     const auto count = static_cast<int32_t>(partitions);
-    const auto row_groups = native_options.source_row_group_splitting;
-    const auto packing = native_options.source_small_file_packing;
-    const auto target_bytes = native_options.source_partition_bytes;
-    const auto open_cost = native_options.source_file_open_cost_bytes;
-    const auto single_source = native_options.single_source_partition;
+    const auto policy = read_split_policy(native_options, partitions);
     const auto strategy = native_options.join_strategy;
     const auto row_cap = native_options.non_equi_broadcast_max_rows;
     const auto states = native_options.state_aggregates;
     const auto reuse_hash = native_options.reuse_hash_partitioning;
     const bool disable_topn = native_options.optimizer.disabled(NativeOptimizerRule::DistributedTopN);
-    return [disable_topn, count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
+    return [disable_topn, count, policy, exchange_reuse_enabled, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         configuration.source_preparation_aqe = true;
@@ -1539,46 +1566,23 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         options.preparations.adaptive_execution = false;
         options.preparations.exchange_reuse = exchange_reuse_enabled;
         options.preparations.subquery_reuse = true;
-        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
-        configuration.split = NativeFixedSplitProvider::make(access,
-            Captures(row_groups, packing, target_bytes, open_cost, partitions, single_source),
-            +[](execution::PlanningOwnerAccess &, const Captures &captures,
+        configuration.split = NativeFixedSplitProvider::make(access, policy,
+            +[](execution::PlanningOwnerAccess &, const ReadSplitPolicy &captures,
                     physical::SourcePartitionDomain domain) {
-                const auto split_groups = std::get<0>(captures);
-                const auto pack_files = std::get<1>(captures);
-                const auto target = std::get<2>(captures);
-                const auto cost = std::get<3>(captures);
-                const auto parallelism = std::get<4>(captures);
-                const auto single = std::get<5>(captures);
-                const auto trace = [&](size_t before_packing, size_t after_packing) {
-                    log_planning_decision("planning", "source_partitions", [&](LogRecord &record) {
-                        record.field("query_source_row_group_splitting_enabled", split_groups ? "on" : "off")
-                            .field("query_source_small_file_packing_enabled", pack_files ? "on" : "off")
-                            .field("query_source_partition_bytes", target)
-                            .field("query_source_file_open_cost_bytes", cost)
-                            .field("query_partitions", parallelism)
-                            .field("single_source_partition", single ? "on" : "off")
-                            .field("fixed_ranges", domain.ranges.size())
-                            .field("before_packing", before_packing)
-                            .field("scan_partitions", after_packing);
-                    });
-                };
-                if (single) {
-                    auto whole = physical::fixed_source_domain_partitions(domain);
-                    for(size_t i=1;i<whole.size();++i)
-                        whole.front().slices.insert(whole.front().slices.end(),whole[i].slices.begin(),whole[i].slices.end());
-                    whole.resize(1);
-                    physical::validate_source_domain_partitions(domain,whole);
-                    trace(1, whole.size());
-                    return whole;
-                }
-                auto result = split_groups ?
-                    physical::parquet_source_domain_partitions(domain, target) :
-                    physical::fixed_source_domain_partitions(domain);
-                const auto before_packing = result.size();
-                if (pack_files)
-                    result = physical::pack_source_domain_partitions(domain, std::move(result), target, cost, parallelism);
-                trace(before_packing, result.size());
+                size_t before_packing = 0;
+                auto result = split_read_source(captures, domain, &before_packing);
+                log_planning_decision("planning", "source_partitions", [&](LogRecord &record) {
+                    const auto &[split_groups, pack_files, target, cost, parallelism, single] = captures;
+                    record.field("query_source_row_group_splitting_enabled", split_groups ? "on" : "off")
+                        .field("query_source_small_file_packing_enabled", pack_files ? "on" : "off")
+                        .field("query_source_partition_bytes", target)
+                        .field("query_source_file_open_cost_bytes", cost)
+                        .field("query_partitions", parallelism)
+                        .field("single_source_partition", single ? "on" : "off")
+                        .field("fixed_ranges", domain.ranges.size())
+                        .field("before_packing", before_packing)
+                        .field("scan_partitions", result.size());
+                });
                 return result;
             });
         return configuration;
@@ -1586,6 +1590,20 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
 }
 
 } // namespace
+
+bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
+        const PartitionFileSelectors &selectors) const {
+    if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
+    if (has_shared_planning_owner() || options.single_source_partition || options.source_layout ||
+        !selectors.empty() || !options.partition_files.empty() ||
+        options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
+        options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
+    const auto policy = read_split_policy(options, partitions);
+    return fragment_projection_eligible(query, fixed, [&](physical::SourcePartitionDomain domain) {
+        return split_read_source(policy, domain);
+    });
+}
 
 NativeReadQueryPreparation prepare_native_read_query(
     const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,

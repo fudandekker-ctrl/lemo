@@ -31,11 +31,40 @@ void require(bool condition, const char *reason) {
     if (!condition) throw std::invalid_argument(std::string("fragment read: ") + reason);
 }
 
-void check_block(const NativeQueryBlock &block, bool owner = false) {
-    require(block.kind == NativeQueryKind::Select && block.is_cte_definition() == owner && !block.recursive &&
+// Admit only deterministic, row-local operations. Never infer repeatability
+// from the number of tasks or from a successful physical compilation.
+bool fixed_filter(const Expression &expression) {
+    if (!expression) return false;
+    switch (expression->kind) {
+    case ExpressionKind::Column:
+    case ExpressionKind::Integer:
+    case ExpressionKind::Null:
+    case ExpressionKind::BooleanLiteral:
+    case ExpressionKind::TextLiteral:
+    case ExpressionKind::DecimalLiteral:
+    case ExpressionKind::DateLiteral:
+    case ExpressionKind::DoubleLiteral:
+        return expression->children.empty();
+    case ExpressionKind::Compare:
+    case ExpressionKind::And:
+    case ExpressionKind::Or:
+    case ExpressionKind::IsNull:
+    case ExpressionKind::IsNotNull:
+        return std::all_of(expression->children.begin(), expression->children.end(), fixed_filter);
+    default:
+        return false;
+    }
+}
+
+bool supported_block(const NativeQueryBlock &block, bool owner) {
+    return block.kind == NativeQueryKind::Select && block.is_cte_definition() == owner && !block.recursive &&
         !block.project_set && block.windows.empty() && !block.distinct && block.distinct_on.empty() &&
         block.grouping_sets.empty() && block.order.empty() && !block.has_slice && !block.with_ties &&
-        block.subqueries.empty(), "expected projection, filter or ordinary aggregation");
+        block.subqueries.empty();
+}
+
+void check_block(const NativeQueryBlock &block, bool owner = false) {
+    require(supported_block(block, owner), "expected projection, filter or ordinary aggregation");
 }
 
 void check_shared_read(const NativeQuery &query) {
@@ -513,6 +542,40 @@ ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &
     return finish_plan(std::move(plan), std::move(result));
 }
 } // namespace
+
+bool supports_fragment_projection(const NativeQuery &query, const TableCatalog &fixed) {
+    validate_native_query(query);
+    if (query.native_analysis_only || !query.relational || query.native_root != 1 ||
+        query.native_blocks.size() != 1 || query.relational->relations.size() != 1) return false;
+
+    const auto &relation = query.relational->relations.front();
+    const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
+    const auto &block = query.native_blocks.front();
+    if (!supported_block(block, false) || block.aggregation || !block.aggregates.empty() ||
+        !block.groups.empty() || block.having || block.inputs.size() != 1 || !relation.id ||
+        block.inputs.front().kind != NativeQueryInputKind::Existing || block.inputs.front().source != relation.id ||
+        block.inputs.front().sample || block.inputs.front().lateral || block.joins.size() != 1 ||
+        block.joins.front().condition || (block.filter && !fixed_filter(block.filter)) ||
+        !std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
+            return projection.expression && projection.expression->kind == ExpressionKind::Column;
+        })) return false;
+    return table.snapshot && !table.empty_source;
+}
+
+bool fragment_projection_eligible(const NativeQuery &query, const TableCatalog &fixed,
+        const physical::SourceDomainSplitProvider &split) {
+    if (!supports_fragment_projection(query, fixed)) return false;
+    const auto &table = fixed.at(query.relational->relations.front().table);
+    const auto ranges = native_query_detail::fixed_source_ranges(table, table.schema);
+    const physical::SourcePartitionDomain domain(ranges, table.empty_source);
+    const auto partitions = split(domain);
+    physical::validate_source_domain_partitions(domain, partitions);
+    // The current result action binds one whole occurrence. A partition
+    // may pack many occurrences, and one occurrence may span many tasks.
+    if (partitions.size() != 1 || partitions.front().slices.size() != 1) return false;
+    const auto &slice = partitions.front().slices.front();
+    return slice.range == 0 && !slice.rows && !ranges.front().rows;
+}
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
