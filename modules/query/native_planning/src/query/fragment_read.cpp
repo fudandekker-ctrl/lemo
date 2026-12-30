@@ -63,6 +63,33 @@ bool supported_block(const NativeQueryBlock &block, bool owner) {
         block.subqueries.empty();
 }
 
+bool fixed_group(const NativeQueryBlock &block, uint32_t source) {
+    const LogicalType bigint{LogicalTypeId::BigInt};
+    const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    const auto column = [&](const Expression &value) {
+        return value && value->kind == ExpressionKind::Column && value->relation_id == source &&
+            value->type == bigint && value->children.empty();
+    };
+    if (block.filter || block.groups.size() != 1 || !column(block.groups.front()) ||
+        block.aggregates.empty()) return false;
+    for (const auto &aggregate : block.aggregates) {
+        if (aggregate.distinct || aggregate.filter) return false;
+        if (aggregate.function == "count_star" && aggregate.arguments.empty() && aggregate.type == bigint) continue;
+        if (aggregate.function != "sum" || aggregate.type != total || aggregate.arguments.size() != 1 ||
+            !column(aggregate.arguments.front())) return false;
+    }
+    for (const auto &projection : block.projections) {
+        const auto &value = projection.expression;
+        if (column(value) && value->column_id == block.groups.front()->column_id) continue;
+        if (!value || value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_aggregate" ||
+            !value->children.empty() || value->integer <= 0 ||
+            static_cast<size_t>(value->integer) > block.aggregates.size()) return false;
+        const auto &aggregate = block.aggregates[value->integer - 1];
+        if (value->type != aggregate.type || value->nullable != (aggregate.function == "sum")) return false;
+    }
+    return true;
+}
+
 void check_block(const NativeQueryBlock &block, bool owner = false) {
     require(supported_block(block, owner), "expected projection, filter or ordinary aggregation");
 }
@@ -575,7 +602,7 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
 }
 } // namespace
 
-bool supports_fragment_projection(const NativeQuery &query, const TableCatalog &fixed) {
+bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) {
     validate_native_query(query);
     if (query.native_analysis_only || !query.relational || query.native_root != 1 ||
         query.native_blocks.size() != 1 || query.relational->relations.size() != 1) return false;
@@ -583,15 +610,15 @@ bool supports_fragment_projection(const NativeQuery &query, const TableCatalog &
     const auto &relation = query.relational->relations.front();
     const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
     const auto &block = query.native_blocks.front();
-    if (!supported_block(block, false) || block.aggregation || !block.aggregates.empty() ||
-        !block.groups.empty() || block.having || block.inputs.size() != 1 || !relation.id ||
-        block.inputs.front().kind != NativeQueryInputKind::Existing || block.inputs.front().source != relation.id ||
-        block.inputs.front().sample || block.inputs.front().lateral || block.joins.size() != 1 ||
-        block.joins.front().condition || (block.filter && !fixed_filter(block.filter)) ||
-        !std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
+    if (!table.snapshot || !supported_block(block, false) || block.having || block.inputs.size() != 1 ||
+        !relation.id || block.inputs.front().kind != NativeQueryInputKind::Existing ||
+        block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
+        block.joins.size() != 1 || block.joins.front().condition) return false;
+    if (block.aggregation) return fixed_group(block, relation.id);
+    return block.aggregates.empty() && block.groups.empty() && (!block.filter || fixed_filter(block.filter)) &&
+        std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
             return projection.expression && projection.expression->kind == ExpressionKind::Column;
-        })) return false;
-    return table.snapshot.has_value();
+        });
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,

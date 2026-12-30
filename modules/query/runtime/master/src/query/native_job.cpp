@@ -454,21 +454,37 @@ struct NativeJobExecution::Impl {
 static void validate_fragment_job(const NativeJobCompilation &job, const ExecutionPlanSnapshot &snapshot) {
     const auto &binding = *job.fragment;
     const auto &plan = snapshot.plan();
+    const size_t count = binding.map_provenance ? 2 : 1;
     require(job.action == NativeJobCompilation::Action::Result && !job.source_plan_selected &&
-        job.definition == binding.definition && job.properties && job.stages.size() == 1 &&
-        job.make_metrics_completion && job.make_result_observer && plan.stages.size() == 1 &&
+        job.definition == binding.definition && !job.definition.owner_before(binding.definition) &&
+        !binding.definition.owner_before(job.definition) && job.properties && job.stages.size() == count &&
+        job.make_metrics_completion && job.make_result_observer && plan.stages.size() == count &&
         plan.snapshots.size() == 1, "fragment Job requires its original single Result binding");
-    const auto &source = job.stages.front();
-    const auto &stage = plan.stages.front();
-    require(source.provenance && source.provenance == binding.provenance &&
-        !source.provenance.owner_before(binding.provenance) && !binding.provenance.owner_before(source.provenance) &&
-        source.id == job.result_stage && source.parents.empty() && !source.exchange && !source.shuffle_id &&
-        !source.broadcast && source.execution_stage == stage.id && stage.id == plan.result_stage &&
-        source.output_port == plan.result_port && stage.exchanges.empty() &&
-        stage.native_fragment && stage.native_variants.empty(), "fragment Job changed source or target");
-    const auto *origin = std::get_if<s::FragmentOrigin>(&source.provenance->origin);
-    require(origin && origin->execution_stage == stage.id && origin->output_port == plan.result_port,
-        "fragment Job changed its result origin");
+    const auto source = [&](int32_t id, const auto &expected, const PlanStage &stage, uint32_t port)
+            -> const NativeCompiledStage & {
+        const auto it = std::find_if(job.stages.begin(), job.stages.end(), [id](const auto &s) { return s.id == id; });
+        require(it != job.stages.end() && expected && it->provenance == expected &&
+            !it->provenance.owner_before(expected) && !expected.owner_before(it->provenance) &&
+            !it->broadcast && it->execution_stage == stage.id && it->output_port == port &&
+            stage.native_fragment && stage.native_variants.empty(), "fragment Job changed source or target");
+        const auto *origin = std::get_if<s::FragmentOrigin>(&expected->origin);
+        require(origin && origin->execution_stage == stage.id && origin->output_port == port &&
+            origin->shuffle_id == it->shuffle_id, "fragment Job changed its source identity");
+        return *it;
+    };
+    const auto &target = stage_definition(snapshot, plan.result_stage);
+    const auto &result = source(job.result_stage, binding.provenance, target, plan.result_port);
+    require(!result.exchange && !result.shuffle_id && target.exchanges.empty() && result.parents.size() == count - 1,
+        "fragment Job changed its Result dependencies");
+    if (!binding.map_provenance) return;
+    const auto &read = target.tasks.at(0).inputs.at(0);
+    require(read.producer && read.shuffle, "fragment Job missing Hash input");
+    const auto &writer = stage_definition(snapshot, read.producer->stage_id);
+    const auto &map = source(result.parents.front(), binding.map_provenance, writer, read.producer->port);
+    require(map.id != result.id && map.parents.empty() && map.shuffle_id && *map.shuffle_id >= 0 &&
+        writer.exchanges.size() == 1 && writer.exchanges.front().kind == ExchangeKind::Hash &&
+        map.exchange == writer.exchanges.front().id && map.output_port == writer.exchanges.front().port,
+        "fragment Job changed its Hash producer");
 }
 
 NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilation> compilation,

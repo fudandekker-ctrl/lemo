@@ -115,9 +115,20 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
     : input_(input), id(id), num_tasks(tasks), parents(std::move(parents)), first_job_id(first_job_id),
       call_site(native(input).provenance().call_site), resource_profile_id(native(input).provenance().profile_id),
       num_partitions(native(input).num_partitions()), name(call_site.short_form), details(call_site.long_form) {
-    if (std::holds_alternative<FragmentOrigin>(input->provenance().origin) &&
-            (shuffle_id || !this->parents.empty() || num_tasks != num_partitions))
-        throw std::invalid_argument("Native fragment requires a parentless Result over the full task domain");
+    if (const auto *fragment = std::get_if<FragmentOrigin>(&input->provenance().origin)) {
+        if (num_tasks != num_partitions)
+            throw std::invalid_argument("Native fragment requires the full task domain");
+        if (fragment->shuffle_id != shuffle_id || (shuffle_id && !this->parents.empty()))
+            throw std::invalid_argument("Native fragment Shuffle identity mismatch or non-root writer");
+        if (!this->parents.empty()) {
+            const auto parent = std::dynamic_pointer_cast<ShuffleMapStage>(this->parents.front());
+            const auto *origin = parent && parent->native_input() ?
+                std::get_if<FragmentOrigin>(&parent->native_input()->provenance().origin) : nullptr;
+            if (this->parents.size() != 1 || !origin || parent->id == id ||
+                origin->execution_stage == fragment->execution_stage || origin->shuffle_id != parent->shuffle_id())
+                throw std::invalid_argument("Native fragment Result requires one fragment Shuffle parent");
+        }
+    }
     latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);
 }
 const std::shared_ptr<rdd::RDDNode> &Stage::rdd() const {

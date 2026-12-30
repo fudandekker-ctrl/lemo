@@ -356,6 +356,35 @@ TEST(StageCore, FragmentKeepsAllResultPartitionsAcrossPartialRetries) {
     EXPECT_EQ(stage.partitions, (std::vector<int32_t>{0, 1}));
 }
 
+TEST(StageCore, FragmentWriterOwnsShuffleAndResultOnlyInheritsParent) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3, 11};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    auto view = std::make_shared<Availability>();
+    rejects([&] { s::ShuffleMapStage wrong(4, input, {}, 8, 12, view); }, "Shuffle identity mismatch");
+    rejects([&] { s::ResultStage wrong(4, input, {0, 1}, {}, 8); }, "Shuffle identity mismatch");
+    auto writer = std::make_shared<s::ShuffleMapStage>(4, input, std::vector<s::Stage::Ptr>{}, 8, 11, view);
+    writer->observe_native_attempt(1, 2);
+    const auto first = writer->latest_info();
+    EXPECT_EQ(first->shuffle_dep_id, 11);
+    ASSERT_TRUE(first->fragment);
+    EXPECT_EQ(first->fragment->shuffle_id, 11);
+    source.origin = s::FragmentOrigin{72, 0};
+    auto reader = std::make_shared<s::NativeStageInput>(source, domain);
+    s::ResultStage result(9, reader, {0, 1}, {writer}, 8);
+    result.observe_native_attempt(1, 2);
+    EXPECT_EQ(result.latest_info()->parent_ids, (std::vector<int32_t>{4}));
+    EXPECT_FALSE(result.latest_info()->shuffle_dep_id);
+    EXPECT_NE(first->task_metrics, result.latest_info()->task_metrics);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {writer, writer}, 8); }, "one fragment Shuffle parent");
+    writer->observe_native_attempt(2, 1);
+    EXPECT_NE(first->task_metrics, writer->latest_info()->task_metrics);
+    EXPECT_EQ(writer->latest_info()->num_tasks, 1);
+    EXPECT_EQ(writer->latest_info()->shuffle_dep_id, 11);
+}
+
 TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
     auto context = std::make_shared<Context>();
     auto source = provenance(std::make_shared<Input>(context, 1), context);
@@ -363,7 +392,7 @@ TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
     auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
     auto input = std::make_shared<s::NativeStageInput>(source, domain);
     rejects([&] { s::ShuffleMapStage map(4, input, {}, 8, 11, std::make_shared<Availability>()); },
-        "parentless Result");
+        "Shuffle identity mismatch");
     source.determinism = r::DeterministicLevel::INDETERMINATE;
     rejects([&] { s::NativeStageInput invalid(source, domain); }, "deterministic input");
     EXPECT_TRUE(context->cleanup->registered.empty());

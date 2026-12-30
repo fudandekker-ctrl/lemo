@@ -36,6 +36,7 @@ struct RddOrigin {
 struct FragmentOrigin {
     uint32_t execution_stage;
     uint32_t output_port;
+    std::optional<int32_t> shuffle_id = {}; // Only a Shuffle writer owns an ID.
 };
 struct NativeStageProvenance {
     std::variant<RddOrigin, FragmentOrigin> origin;

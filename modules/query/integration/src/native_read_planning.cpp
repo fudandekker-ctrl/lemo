@@ -1599,7 +1599,7 @@ bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &
         !selectors.empty() || !options.partition_files.empty() ||
         options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
         options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
-    return supports_fragment_projection(query, fixed);
+    return supports_fragment_job(query, fixed);
 }
 
 std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(const NativeQuery &query,
@@ -1608,7 +1608,7 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_f
     return native_read_errors([&]() -> std::optional<CompiledQuery> {
         check();
         if (!can_compile_fragment_job(query, fixed, partitions, options, selectors)) return std::nullopt;
-        return compile_fragment_projection(query, fixed, partitions, check, false, options);
+        return compile_eligible_fragment(query, fixed, partitions, check, false, options);
     }, &check);
 }
 

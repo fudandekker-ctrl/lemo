@@ -7,7 +7,7 @@
 namespace lemo {
 
 // Common shape and pinned binding check. Does not infer task count.
-bool supports_fragment_projection(const NativeQuery &, const TableCatalog &);
+bool supports_fragment_job(const NativeQuery &, const TableCatalog &);
 
 // Internal read compiler for already authorized, pinned sources. The caller
 // retains the read lease through execution. No SQL parsing or catalog lookup.

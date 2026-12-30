@@ -553,6 +553,86 @@ TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSourceAndDirectColumns) {
     EXPECT_THROW(fragment_job(table), std::invalid_argument);
 }
 
+TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPreservesRanges) {
+    auto table = pinned_file("/fixed/large.parquet");
+    auto &stats = table.file_statistics["/fixed/large.parquet"];
+    stats.rows = 4;
+    stats.data_bytes = 12;
+    table.file_row_groups["/fixed/large.parquet"] = {{0, 2, 6}, {2, 2, 6}};
+    NativePlanningOptions options;
+    options.source_partition_bytes = 10;
+    const auto query = grouped(table);
+    for (uint32_t buckets : {1u, 4u}) {
+        const auto compiled = application->compile_fragment_job(query, {{"t", table}}, buckets, [] {}, false, options);
+        ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
+        ASSERT_EQ(compiled.stages.size(), 2u);
+        const auto &job = *compiled.native_job;
+        ASSERT_EQ(job.stages.size(), 2u);
+        const auto &writer = compiled.stages.front();
+        ASSERT_EQ(writer.tasks.size(), 2u);
+        for (size_t i = 0; i < writer.tasks.size(); ++i) {
+            const auto &input = writer.tasks[i].inputs.at(0);
+            ASSERT_TRUE(input.range);
+            EXPECT_EQ(input.range->begin, 2 * i);
+            EXPECT_EQ(input.range->end, 2 * i + 2);
+        }
+        const auto &edge = writer.exchanges.at(0);
+        EXPECT_EQ(edge.single_key(), 17u);
+        EXPECT_EQ(edge.buckets, buckets);
+        EXPECT_EQ(compiled.stages.back().tasks.size(), buckets);
+        const auto &map = job.stages.front();
+        EXPECT_EQ(map.execution_stage, writer.id);
+        EXPECT_EQ(map.exchange, edge.id);
+        EXPECT_EQ(map.output_port, edge.port);
+        ASSERT_TRUE(map.shuffle_id);
+        EXPECT_EQ(map.provenance, job.fragment->map_provenance);
+        EXPECT_EQ(std::get<scheduler::FragmentOrigin>(map.provenance->origin).shuffle_id, map.shuffle_id);
+        const auto &result = job.stages.back();
+        EXPECT_EQ(result.parents, (std::vector<int32_t>{map.id}));
+        EXPECT_EQ(result.id, job.result_stage);
+        EXPECT_EQ(result.execution_stage, compiled.result_stage);
+        EXPECT_FALSE(result.shuffle_id || result.exchange);
+        EXPECT_EQ(result.provenance, job.fragment->provenance);
+    }
+}
+
+TEST_F(NativeReadComparison, GroupedJobKeepsPackedInputLocalAndChecksBoundAggregateSignatures) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    for (const auto &file : table.files) {
+        auto &stats = table.file_statistics[file.string()];
+        stats.rows = 2;
+        stats.data_bytes = 4;
+    }
+    NativePlanningOptions options;
+    options.source_partition_bytes = 10;
+    options.source_file_open_cost_bytes = 1;
+    const TableCatalog fixed{{"t", table}};
+    auto query = grouped(table);
+    auto &block = query.native_blocks.front();
+    test::query_outputs(query, {{"s", block.projections.at(2).expression}, {"key", block.groups.front()},
+        {"c", block.projections.at(1).expression}});
+    const auto compiled = application->compile_fragment_job(query, fixed, 1, [] {}, false, options);
+    ASSERT_EQ(compiled.stages.size(), 1u);
+    ASSERT_EQ(compiled.stages.front().tasks.size(), 1u);
+    EXPECT_EQ(compiled.stages.front().tasks.front().inputs.size(), 2u);
+    EXPECT_TRUE(compiled.stages.front().exchanges.empty());
+    EXPECT_FALSE(compiled.native_job->fragment->map_provenance);
+    const auto schema = result_schema(compiled);
+    EXPECT_EQ(schema.front().name, "s");
+    EXPECT_THROW(application->compile_fragment_job(query, fixed, 1, [] {}, true), std::invalid_argument);
+    block.aggregates.at(1).distinct = true;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    block.aggregates.at(1).distinct = false;
+    block.having = comparison_expression(">", block.projections.at(2).expression, integer_expression(0));
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    block.having.reset();
+    block.groups.clear();
+    test::query_outputs(query, {{"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)},
+        {"s", test::aggregate_reference({LogicalTypeId::Decimal, 38, 0}, 2)}});
+    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+}
+
 TEST_F(NativeReadComparison, FragmentBindingRejectsSwappedProofEvenForEqualPlans) {
     const auto table = pinned_file("/fixed/a.parquet");
     auto first = fragment_job(table);
@@ -3095,6 +3175,59 @@ TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapsho
     }
     EXPECT_TRUE(coordinator.attempts().empty());
     EXPECT_FALSE(fs::exists(root / "job" / "result.parquet"));
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTotalsAcrossLayouts) {
+    const std::string rows = "SELECT * FROM (VALUES (1,3,4),(2,1,NULL),(NULL,2,12)) t(k,n,total)";
+    const auto single = pinned_file(input("all", "(1,2),(2,NULL),(NULL,5),(1,2),(1,NULL),(NULL,7)"));
+    const auto local = application->compile_fragment_job(grouped(single), {{"t", single}}, 4, [] {});
+    const StorageSchema schema{{1, "k", {StorageTypeId::BigInt}, true},
+        {2, "n", {StorageTypeId::BigInt}, false}, {3, "total", {StorageTypeId::Decimal, 38, 0}, true}};
+    EXPECT_EQ(result_schema(local), schema);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("complete", local, {}, rows, {}));
+    auto split = pinned_file(input("left", "(1,2),(2,NULL),(NULL,5)"));
+    split.files.push_back(input("right", "(1,2),(1,NULL),(NULL,7)"));
+    const auto job = application->compile_fragment_job(grouped(split), {{"t", split}}, 4, [] {});
+    EXPECT_EQ(result_schema(job), result_schema(local));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("grouped", job, {ExchangeKind::Hash}, rows, {}));
+    auto empty = single;
+    empty.files.clear();
+    empty.empty_source = true;
+    const auto zero = application->compile_fragment_job(grouped(empty), {{"t", empty}}, 4, [] {});
+    EXPECT_EQ(result_schema(zero), result_schema(local));
+    expect_execution("empty", zero, {}, "SELECT NULL::BIGINT k, 0::BIGINT n, NULL::DECIMAL(38,0) total WHERE FALSE", {});
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJobRejectsForeignWriterOrChangedEdgeBeforeObservation) {
+    auto table = pinned_file(input("left", "(1,2)"));
+    table.files.push_back(input("right", "(1,3)"));
+    const auto compile = [&] { return application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}); };
+    const auto compiled = compile();
+    const auto other = compile();
+    ASSERT_EQ(compiled.native_job->stages.size(), 2u);
+    ASSERT_NE(compiled.native_job->stages.front().shuffle_id, other.native_job->stages.front().shuffle_id);
+    const auto snapshot = make_plan_snapshot_from_validation(compiled, "binding", compiled.validation);
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+    size_t observers = 0;
+    const auto rejected = [&](auto change) {
+        auto copy = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+        copy->make_result_observer = [&](auto) -> std::unique_ptr<NativeResultActionObserver> {
+            ++observers;
+            return {};
+        };
+        change(*copy);
+        EXPECT_THROW({ NativeJobExecution owner(copy, snapshot, outputs, AsyncLogFile{}); }, std::invalid_argument);
+    };
+    rejected([&](auto &job) { job.stages.front().provenance = other.native_job->stages.front().provenance; });
+    rejected([&](auto &job) { job.stages.front().shuffle_id = other.native_job->stages.front().shuffle_id; });
+    rejected([](auto &job) { std::swap(job.stages.front().provenance, job.stages.back().provenance); });
+    rejected([](auto &job) { ++job.stages.front().output_port; });
+    rejected([](auto &job) { ++*job.stages.front().exchange; });
+    rejected([](auto &job) { job.stages.back().parents.clear(); });
+    rejected([](auto &job) { job.stages.pop_back(); });
+    EXPECT_EQ(observers, 0u);
+    outputs->retire();
+    outputs->release();
 }
 
 TEST_F(NativeReadExecutionComparison, FragmentAdmissionRejectsChangedOriginPortAndMissingMetricsBeforeObservation) {

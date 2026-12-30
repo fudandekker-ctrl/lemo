@@ -135,7 +135,7 @@ static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery 
 }
 
 std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
-        const CompiledQuery &query, const std::shared_ptr<NativeSparkContext> &context) {
+        const CompiledQuery &query, const std::shared_ptr<NativeSparkContext> &context, const PlanStage *writer) {
     require(context && query.validation && execution_plan_matches_validation(query, query.validation),
         "fragment Job requires the original validated plan");
     const auto profile = context->default_resource_profile();
@@ -144,13 +144,29 @@ std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
     auto job = std::make_shared<NativeJobCompilation>();
     job->definition = query.validation;
     job->properties = properties->clone();
+    const auto site = context->get_call_site();
+    const auto append = [&](NativeCompiledStage stage) {
+        stage.id = static_cast<int32_t>(job->stages.size());
+        stage.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
+            scheduler::FragmentOrigin{stage.execution_stage, stage.output_port, stage.shuffle_id}, site,
+            profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
+        job->stages.push_back(std::move(stage));
+        return job->stages.back().id;
+    };
     NativeCompiledStage result;
     result.execution_stage = query.result_stage;
     result.output_port = query.result_port;
-    result.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
-        scheduler::FragmentOrigin{query.result_stage, query.result_port}, context->get_call_site(),
-        profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
-    job->stages.push_back(std::move(result));
+    if (writer) {
+        const auto &edge = writer->exchanges.at(0);
+        NativeCompiledStage map;
+        map.execution_stage = writer->id;
+        map.output_port = edge.port;
+        map.exchange = edge.id;
+        map.shuffle_id = context->new_shuffle_id();
+        require(*map.shuffle_id >= 0, "fragment Shuffle identity exhausted");
+        result.parents.push_back(append(std::move(map)));
+    }
+    job->result_stage = append(std::move(result));
     capture_metrics(*job, query);
     return job;
 }
