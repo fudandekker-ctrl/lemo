@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "待确认后在隔离服务接入真实 ScopedQueryCompiler，核对授权、版本固定、取消与生命周期交接。扩展到多文件或部分文件需传递已选分片。",
+        "next": "待确认后在隔离服务接入真实 ScopedQueryCompiler，核对授权、版本固定、取消与生命周期交接。多文件归档重启和生产启用另行决定。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "隔离资格判断已与普通读取共用行组拆分、小文件合并和分片覆盖校验。首批 Job 限一个完整文件切片，生产路由不变。",
+        "note": "固定过滤投影的隔离 Job 绑定受检 DAG 和结果来源。分片只在 Task 展开时求取，支持一任务多文件、一文件多任务及重复引用。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "47c56c30db3d8a0e62964038325fabe315a5eb62",
-          "method": "静态核对 NativeFixedBatch、扫描策略、固定来源、片段 Job 与 GoogleTest 过滤。对照 Spark 4.0.1 DataSourceScanExec、FilePartition 和 FileSourceStrategySuite。未编译或运行测试。"
+          "revision": "35a5792fc8896dc68049c0ad860493f93518c5bb",
+          "method": "核读扫描分片、任务输入、Stage、结果选择与服务交接。复核 Spark 4.0.1 扫描分区、DAGScheduler、重复完成与指标去重用例。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-44 在 native_read_comparison 增加十一例，覆盖分片、合法不适用与错误。十八例编译、五十三例执行和四例归档对照仍待统一验证。"
+        "delivery": "EXEC-07-45 至 46 移除文件数与任务数准入限制，补充 Stage、分片展开、指标、远程交付和补算用例。十九例编译、五十九例执行和四例归档对照待统一验证。"
       }
     ],
     "legacy_entries": [
