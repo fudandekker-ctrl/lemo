@@ -65,34 +65,14 @@ bool supported_block(const NativeQueryBlock &block, bool owner) {
 
 // Join expressions refer to block-local input ordinals. Their scan ports
 // come from the corresponding Existing inputs, even after child reordering.
-bool fixed_join(const NativeQueryBlock &block) {
-    if (block.inputs.size() != 2 || block.joins.size() != 3 || !block.join_root ||
-        block.filter || block.aggregation || !block.groups.empty() || !block.aggregates.empty()) return false;
-    for (const auto &input : block.inputs)
-        if (input.kind != NativeQueryInputKind::Existing || !input.source || input.sample || input.lateral) return false;
-    if (block.inputs[0].source == block.inputs[1].source) return false;
-    const auto &join = block.joins.at(block.join_root - 1);
-    const auto &equal = join.condition;
-    if (join.kind != NativeJoinKind::Inner || !join.left || !join.right || !equal ||
-        equal->kind != ExpressionKind::Compare || equal->name != "=" || equal->children.size() != 2) return false;
-    const auto direct = [&](const Expression &value) {
-        if (!value || value->kind != ExpressionKind::Column || !value->relation_id ||
-            value->relation_id > block.inputs.size() || !value->children.empty()) return false;
-        const auto &schema = block.inputs[value->relation_id - 1].schema;
-        return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
-            return field.id == value->column_id && field.name == value->name &&
-                field.type == value->type && field.nullable == value->nullable;
-        });
-    };
-    const auto &a = equal->children[0], &b = equal->children[1];
-    if (!direct(a) || !direct(b) || a->relation_id == b->relation_id ||
-        a->type != LogicalType{LogicalTypeId::BigInt} || a->type != b->type) return false;
-    for (size_t i = 0; i < block.projections.size(); ++i) {
-        const auto &value = block.projections[i].expression;
-        const auto &field = block.output_schema.at(i);
-        if (!direct(value) || field.type != value->type || field.nullable != value->nullable) return false;
-    }
-    return true;
+bool direct_column(const NativeQueryBlock &block, const Expression &value) {
+    if (!value || value->kind != ExpressionKind::Column || !value->relation_id ||
+        value->relation_id > block.inputs.size() || !value->children.empty()) return false;
+    const auto &schema = block.inputs[value->relation_id - 1].schema;
+    return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
+        return field.id == value->column_id && field.name == value->name &&
+            field.type == value->type && field.nullable == value->nullable;
+    });
 }
 
 bool fixed_group(const NativeQueryBlock &block) {
@@ -100,8 +80,7 @@ bool fixed_group(const NativeQueryBlock &block) {
     const LogicalType total{LogicalTypeId::Decimal, 38, 0};
     // Column references use the block-local input ordinal, not the global source port.
     const auto column = [&](const Expression &value) {
-        return value && value->kind == ExpressionKind::Column && value->relation_id == 1 &&
-            value->type == bigint && value->children.empty();
+        return direct_column(block, value) && value->type == bigint;
     };
     if (block.filter || block.groups.size() != 1 || !column(block.groups.front()) ||
         block.aggregates.empty()) return false;
@@ -111,22 +90,39 @@ bool fixed_group(const NativeQueryBlock &block) {
         if (aggregate.function != "sum" || aggregate.type != total || aggregate.arguments.size() != 1 ||
             !column(aggregate.arguments.front())) return false;
     }
-    const auto &schema = block.inputs.front().schema;
     const auto &group = block.groups.front();
-    const auto key = std::find_if(schema.begin(), schema.end(), [&](const auto &field) {
-        return field.id == group->column_id;
-    });
-    if (key == schema.end() || group->nullable != key->nullable) return false;
     for (size_t i = 0; i < block.projections.size(); ++i) {
         const auto &value = block.projections[i].expression;
         const auto &field = block.output_schema.at(i);
         if (!value || field.type != value->type || field.nullable != value->nullable) return false;
-        if (column(value) && value->column_id == key->id && value->nullable == key->nullable) continue;
+        if (column(value) && value->relation_id == group->relation_id && value->column_id == group->column_id) continue;
         if (value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_aggregate" ||
             !value->children.empty() || value->integer <= 0 ||
             static_cast<size_t>(value->integer) > block.aggregates.size()) return false;
         const auto &aggregate = block.aggregates[value->integer - 1];
         if (value->type != aggregate.type || value->nullable != (aggregate.function == "sum")) return false;
+    }
+    return true;
+}
+
+bool fixed_join(const NativeQueryBlock &block) {
+    if (block.inputs.size() != 2 || block.joins.size() != 3 || !block.join_root || block.filter) return false;
+    for (const auto &input : block.inputs)
+        if (input.kind != NativeQueryInputKind::Existing || !input.source || input.sample || input.lateral) return false;
+    if (block.inputs[0].source == block.inputs[1].source) return false;
+    const auto &join = block.joins.at(block.join_root - 1);
+    const auto &equal = join.condition;
+    if (join.kind != NativeJoinKind::Inner || !join.left || !join.right || !equal ||
+        equal->kind != ExpressionKind::Compare || equal->name != "=" || equal->children.size() != 2) return false;
+    const auto &a = equal->children[0], &b = equal->children[1];
+    if (!direct_column(block, a) || !direct_column(block, b) || a->relation_id == b->relation_id ||
+        a->type != LogicalType{LogicalTypeId::BigInt} || a->type != b->type) return false;
+    if (block.aggregation) return fixed_group(block);
+    if (!block.groups.empty() || !block.aggregates.empty()) return false;
+    for (size_t i = 0; i < block.projections.size(); ++i) {
+        const auto &value = block.projections[i].expression;
+        const auto &field = block.output_schema.at(i);
+        if (!direct_column(block, value) || field.type != value->type || field.nullable != value->nullable) return false;
     }
     return true;
 }

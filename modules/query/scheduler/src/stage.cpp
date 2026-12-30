@@ -118,11 +118,11 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
     if (const auto *fragment = std::get_if<FragmentOrigin>(&input->provenance().origin)) {
         if (num_tasks != num_partitions)
             throw std::invalid_argument("Native fragment requires the full task domain");
-        if (fragment->shuffle_id != shuffle_id || (fragment->broadcast && shuffle_id) ||
-            ((shuffle_id || fragment->broadcast) && !this->parents.empty()))
-            throw std::invalid_argument("Native fragment Shuffle identity mismatch or non-root writer");
+        if (fragment->shuffle_id != shuffle_id || (fragment->broadcast && (shuffle_id || !this->parents.empty())))
+            throw std::invalid_argument("Native fragment Shuffle identity mismatch or non-root broadcast");
         if (this->parents.size() > 2) throw std::invalid_argument("Too many native fragment parents");
         std::unordered_set<int32_t> stages{id}, shuffles;
+        if (shuffle_id) shuffles.insert(*shuffle_id);
         std::unordered_set<uint32_t> executions{fragment->execution_stage};
         for (const auto &parent : this->parents) {
             const auto *origin = parent && parent->native_input() ?
@@ -130,6 +130,11 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
             if (!origin || !stages.insert(parent->id).second || !executions.insert(origin->execution_stage).second)
                 throw std::invalid_argument("Native fragment needs distinct fragment parents");
             if (const auto map = std::dynamic_pointer_cast<ShuffleMapStage>(parent)) {
+                // An intermediate Hash writer consumes both scan maps or
+                // one broadcast collection. Only the Result reads it alone.
+                if ((shuffle_id && this->parents.size() != 2) ||
+                    ((shuffle_id || this->parents.size() == 2) && !map->parents.empty()))
+                    throw std::invalid_argument("Native fragment changed the Join writer parents");
                 if (origin->broadcast || origin->shuffle_id != map->shuffle_id() ||
                     !shuffles.insert(map->shuffle_id()).second)
                     throw std::invalid_argument("Native fragment requires distinct Shuffle writers");

@@ -128,6 +128,30 @@ protected:
         return query;
     }
 
+    enum class GroupBy { Customer, Region };
+    static NativeQuery joined_group(const TableCatalog &tables, GroupBy grouping) {
+        auto query = test::join_query_fixture(tables, "orders", "customers");
+        const bool by_customer = grouping == GroupBy::Customer;
+        const auto key = by_customer ? test::query_column(query, 1, "k") : test::query_column(query, 2, "v");
+        const auto amount = test::query_column(query, 1, "v");
+        const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+        auto &block = query.native_blocks.front();
+        block.aggregation = true;
+        block.groups = {key};
+        block.aggregates = {{"sum", total, {amount}, false, {}}};
+        test::query_outputs(query, {{by_customer ? "customer" : "region", key},
+            {"total", test::aggregate_reference(total, 1)}});
+        return query;
+    }
+
+    CompiledQuery grouped_join_job(const TableCatalog &tables, GroupBy grouping, JoinStrategy strategy,
+            uint32_t buckets = 4) const {
+        NativePlanningOptions options;
+        options.join_strategy = strategy;
+        options.source_small_file_packing = false;
+        return application->compile_fragment_job(joined_group(tables, grouping), tables, buckets, [] {}, false, options);
+    }
+
     CompiledQuery join_job(const TableCatalog &tables, JoinStrategy strategy, uint32_t buckets = 4) const {
         NativePlanningOptions options;
         options.join_strategy = strategy;
@@ -711,6 +735,86 @@ TEST_F(NativeReadComparison, JoinJobChecksBothPinsEqualityAndOptimizerControls) 
     EXPECT_THROW(application->can_compile_fragment_job(query, tables, 4, {}, {}), NativeQueryPlanningError);
     right.table_id = tables.at("orders").snapshot->table_id;
     EXPECT_FALSE(application->can_compile_fragment_job(joined(tables), tables, 4, {}, {}));
+}
+
+TEST_F(NativeReadComparison, GroupedJoinBindsOnlyDirectParentsForEachDistribution) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    for (auto key : {GroupBy::Customer, GroupBy::Region}) {
+        const auto local = grouped_join_job(tables, key, JoinStrategy::Auto);
+        ASSERT_EQ(local.stages.size(), 1u);
+        EXPECT_TRUE(local.native_job->stages.back().parents.empty());
+    }
+    tables.at("orders").files.emplace_back("/fixed/o2");
+    tables.at("customers").files.emplace_back("/fixed/c2");
+    tables.at("customers").files.emplace_back("/fixed/c3");
+    for (auto strategy : {JoinStrategy::Auto, JoinStrategy::Shuffle, JoinStrategy::BroadcastRight}) {
+        for (auto key : {GroupBy::Customer, GroupBy::Region}) {
+            const bool broadcast = strategy == JoinStrategy::BroadcastRight;
+            const bool regroup = broadcast || key == GroupBy::Region;
+            for (uint32_t buckets : {1u, 4u}) {
+                const auto compiled = grouped_join_job(tables, key, strategy, buckets);
+                const auto &job = *compiled.native_job;
+                const size_t scans = broadcast ? 1 : 2;
+                ASSERT_EQ(compiled.stages.size(), scans + (regroup ? 2 : 1));
+                ASSERT_EQ(job.stages.size(), compiled.stages.size());
+                EXPECT_EQ(job.fragment->writers.size(), job.stages.size() - 1);
+                EXPECT_EQ(compiled.stages.back().tasks.size(), buckets);
+                std::vector<int32_t> parents;
+                std::set<int32_t> shuffles;
+                for (size_t i = 0; i < scans; ++i) {
+                    const auto &scan = job.stages[i];
+                    EXPECT_TRUE(scan.parents.empty());
+                    EXPECT_EQ(scan.broadcast, broadcast);
+                    parents.push_back(scan.id);
+                    if (scan.shuffle_id) shuffles.insert(*scan.shuffle_id);
+                }
+                const auto &join = job.stages.at(scans);
+                EXPECT_EQ(join.parents, parents);
+                if (!regroup) {
+                    EXPECT_EQ(join.id, job.result_stage);
+                    EXPECT_EQ(compiled.stages.back().native_fragment->partitioning.scope,
+                        NativePartitionScope::HashJoinAggregate);
+                    continue;
+                }
+                ASSERT_TRUE(join.shuffle_id);
+                EXPECT_TRUE(shuffles.insert(*join.shuffle_id).second);
+                EXPECT_EQ(shuffles.size(), broadcast ? 1u : 3u);
+                EXPECT_EQ(job.stages.back().parents, (std::vector<int32_t>{join.id}));
+                const auto &middle = compiled.stages[scans];
+                const auto &group = *compiled.stages.back().native_fragment;
+                EXPECT_EQ(middle.tasks.size(), broadcast ? 2u : buckets);
+                EXPECT_EQ(group.partitioning.scope, NativePartitionScope::HashAggregate);
+                EXPECT_EQ(stage_output_schema(middle), group.sources.at(0).schema);
+                EXPECT_EQ(middle.exchanges.at(0).single_key(), group.partitioning.keys.at(0).field);
+                for (const auto &task : compiled.stages.back().tasks) {
+                    const auto &input = task.inputs.at(0);
+                    ASSERT_TRUE(input.producer && input.shuffle);
+                    EXPECT_EQ(input.producer->stage_id, middle.id);
+                    EXPECT_EQ(input.shuffle->map_end, middle.tasks.size());
+                }
+            }
+        }
+    }
+}
+
+TEST_F(NativeReadComparison, GroupedJoinDistinguishesSameFieldIdAcrossBindings) {
+    const auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    auto query = joined_group(tables, GroupBy::Region);
+    auto &block = query.native_blocks.front();
+    query.relational->relations[0].id = block.inputs[0].source = 19;
+    query.relational->relations[1].id = block.inputs[1].source = 7;
+    std::reverse(query.relational->relations.begin(), query.relational->relations.end());
+    NativePlanningOptions options;
+    options.join_strategy = JoinStrategy::BroadcastRight;
+    const auto compiled = application->compile_fragment_job(query, tables, 4, [] {}, false, options);
+    ASSERT_EQ(compiled.stages.size(), 3u);
+    EXPECT_EQ(compiled.stages.front().native_fragment->sources.at(0).port, 7u);
+    EXPECT_EQ(compiled.stages[1].native_fragment->partitioning.probe_port, 19u);
+    block.output_schema.back().nullable = false;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
+    block.output_schema.back().nullable = true;
+    block.projections[0].expression = test::query_column(query, 1, "v");
+    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
 }
 
 TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPreservesRanges) {
@@ -3221,23 +3325,12 @@ protected:
             strategy, exchanges, exchanges, mode);
     }
 
-    enum class GroupBy { Customer, Region };
     void compare_grouped_join(GroupBy grouping, const Exchanges &exchanges, const std::string &expected_rows) {
         auto tables = join_inputs();
         // Customer 2 now contributes to both regions. Region 10 spans two
         // customer keys, while customer 1 still has four matching pairs.
         tables.at("customers").files.push_back(input("c3", "(2,10)"));
-        auto query = test::join_query_fixture(tables, "orders", "customers");
-        const bool by_customer = grouping == GroupBy::Customer;
-        const auto key = by_customer ? test::query_column(query, 1, "k") : test::query_column(query, 2, "v");
-        const auto amount = test::query_column(query, 1, "v");
-        const LogicalType total{LogicalTypeId::Decimal, 38, 0};
-        auto &block = query.native_blocks.front();
-        block.aggregation = true;
-        block.groups = {key};
-        block.aggregates = {{"sum", total, {amount}, false, {}}};
-        test::query_outputs(query, {{by_customer ? "customer" : "region", key},
-            {"total", test::aggregate_reference(total, 1)}});
+        const auto query = joined_group(tables, grouping);
         compare_results(query, tables, exchanges, expected_rows, JoinStrategy::Shuffle);
     }
 };
@@ -3771,6 +3864,71 @@ TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLate
     auto table = pinned_file(input("first", "(1,2)"));
     table.files.push_back(input("second", "(1,3)"));
     expect_writer_recovery(application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}), false);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJoinPreservesDuplicateContributionsAcrossExchanges) {
+    auto tables = pin_join(join_inputs());
+    tables.at("customers").files.push_back(input("c3", "(2,10)"));
+    const auto customers = "SELECT * FROM (VALUES (1,24),(2,6)) t(customer,total)";
+    const auto regions = "SELECT * FROM (VALUES (10,27),(20,3)) t(region,total)";
+    const Exchanges hashes{ExchangeKind::Hash, ExchangeKind::Hash};
+    auto rekey = hashes;
+    rekey.insert(ExchangeKind::Hash);
+    const Exchanges broadcast{ExchangeKind::Broadcast, ExchangeKind::Hash};
+    ASSERT_NO_FATAL_FAILURE(expect_execution("fused", grouped_join_job(tables, GroupBy::Customer, JoinStrategy::Auto),
+        hashes, customers, {}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("region", grouped_join_job(tables, GroupBy::Region, JoinStrategy::Shuffle),
+        rekey, regions, {}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("probe", grouped_join_job(tables, GroupBy::Customer,
+        JoinStrategy::BroadcastRight), broadcast, customers, {}));
+    expect_execution("one-bucket", grouped_join_job(tables, GroupBy::Region, JoinStrategy::BroadcastRight, 1),
+        broadcast, regions, {}, 1);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJoinPreservesNullRegionAndAllNullSum) {
+    auto tables = pin_join({{"orders", pinned_file(input("a", "(1,NULL),(2,3)"))},
+        {"customers", pinned_file(input("b", "(1,NULL),(2,10)"))}});
+    const auto local = grouped_join_job(tables, GroupBy::Region, JoinStrategy::Auto);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("local", local, {},
+        "SELECT * FROM (VALUES (NULL,NULL),(10,3)) t(region,total)", {}));
+    tables.at("orders").files.push_back(input("a2", "(1,NULL),(2,5)"));
+    auto query = joined_group(tables, GroupBy::Region);
+    auto &block = query.native_blocks.front();
+    const LogicalType count{LogicalTypeId::BigInt};
+    block.aggregates.push_back({"count_star", count, {}});
+    test::query_outputs(query, {{"n", test::aggregate_reference(count, 2, false)}, {"region", block.groups[0]},
+        {"total", test::aggregate_reference({LogicalTypeId::Decimal, 38, 0}, 1)}});
+    const auto grouped = application->compile_fragment_job(query, tables, 4, [] {});
+    expect_execution("regroup", grouped, {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (2,NULL,NULL),(2,10,8)) t(n,region,total)", {});
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJoinRejectsFlattenedOrRewiredDependenciesBeforeObservation) {
+    const auto tables = pin_join(join_inputs());
+    for (auto strategy : {JoinStrategy::Shuffle, JoinStrategy::BroadcastRight}) {
+        const auto compiled = grouped_join_job(tables, GroupBy::Region, strategy);
+        const auto snapshot = make_plan_snapshot_from_validation(compiled, "group-parents", compiled.validation);
+        auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+        size_t observers = 0;
+        const auto reject = [&](auto change) {
+            auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+            job->make_result_observer = [&](auto) -> std::unique_ptr<NativeResultActionObserver> {
+                ++observers;
+                return {};
+            };
+            auto &middle = job->stages.at(job->stages.size() - 2);
+            change(job->stages.front(), middle, job->stages.back());
+            EXPECT_THROW({ NativeJobExecution owner(job, snapshot, outputs, AsyncLogFile{}); }, std::invalid_argument);
+        };
+        reject([](auto &, auto &join, auto &result) { result.parents = join.parents; });
+        reject([](auto &, auto &join, auto &) { join.parents.clear(); });
+        reject([](auto &, auto &join, auto &result) { join.parents[0] = result.id; });
+        reject([](auto &scan, auto &, auto &result) { result.parents.push_back(scan.id); });
+        reject([](auto &scan, auto &join, auto &) { std::swap(scan.provenance, join.provenance); });
+        EXPECT_EQ(observers, 0u);
+        outputs->retire();
+        outputs->release();
+    }
 }
 
 TEST_F(NativeReadExecutionComparison, JoinJobRecollectsBuildWithoutAcceptingAnOldRoundOrReplacingResult) {

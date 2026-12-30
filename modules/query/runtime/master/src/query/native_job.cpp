@@ -460,55 +460,63 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
         !binding.definition.owner_before(job.definition) && job.properties && job.stages.size() == count &&
         job.make_metrics_completion && job.make_result_observer && plan.stages.size() == count &&
         !plan.snapshots.empty() && plan.snapshots.size() <= 2, "fragment Job requires its original single Result binding");
-    const auto source = [&](int32_t id, const auto &expected, const PlanStage &stage, uint32_t port)
-            -> const NativeCompiledStage & {
-        const auto it = std::find_if(job.stages.begin(), job.stages.end(), [id](const auto &s) { return s.id == id; });
-        require(it != job.stages.end() && expected && it->provenance == expected &&
-            !it->provenance.owner_before(expected) && !expected.owner_before(it->provenance) &&
-            it->execution_stage == stage.id && it->output_port == port &&
-            stage.native_fragment && stage.native_variants.empty(), "fragment Job changed source or target");
-        const auto *origin = std::get_if<s::FragmentOrigin>(&expected->origin);
-        require(origin && origin->execution_stage == stage.id && origin->output_port == port &&
-            origin->shuffle_id == it->shuffle_id && origin->broadcast == it->broadcast,
-            "fragment Job changed its source identity");
-        return *it;
-    };
-    const auto &target = stage_definition(snapshot, plan.result_stage);
-    const auto &result = source(job.result_stage, binding.provenance, target, plan.result_port);
-    require(!result.broadcast && !result.exchange && !result.shuffle_id && target.exchanges.empty() &&
-        result.parents.size() == binding.writers.size(), "fragment Job changed its Result dependencies");
-    // The original proof covers every task's inputs. Each admitted reader
-    // uses the same direct writer per port, independent of task or source order.
-    std::set<std::pair<uint32_t, uint32_t>> remaining;
-    const auto &reader = target.tasks.at(0);
-    for (const auto &port : reader.input_ports) {
-        if (port.kind == PartitionReadKind::Source) continue;
-        const auto &read = reader.inputs.at(port.inputs.at(0));
-        require(read.producer && read.shuffle &&
-            remaining.emplace(read.producer->stage_id, read.producer->port).second,
-            "fragment Job missing or repeated Exchange producer");
-    }
-    require(remaining.size() == binding.writers.size(), "fragment Job changed its writer set");
-    std::set<int32_t> shuffles;
-    for (auto parent : result.parents) {
-        const auto it = std::find_if(job.stages.begin(), job.stages.end(), [parent](const auto &s) { return s.id == parent; });
-        require(it != job.stages.end() && it->id != result.id, "fragment Job missing parent");
-        const auto key = std::make_pair(it->execution_stage, it->output_port);
-        const auto original = binding.writers.find(key);
-        require(original != binding.writers.end() && remaining.erase(key), "fragment Job changed its parent set");
-        const auto &writer = stage_definition(snapshot, key.first);
-        const auto &mapped = source(parent, original->second, writer, key.second);
-        require(mapped.parents.empty() && writer.exchanges.size() == 1 &&
-            mapped.exchange == writer.exchanges.front().id && mapped.output_port == writer.exchanges.front().port,
-            "fragment Job changed its Exchange producer");
-        const auto &edge = writer.exchanges.front();
-        if (mapped.broadcast) {
-            require(!mapped.shuffle_id && result.parents.size() == 1 && edge.kind == ExchangeKind::Broadcast &&
-                edge.buckets == 1, "fragment Job changed its broadcast collection");
+    // Each admitted stage has one bound output. Check the bijection before
+    // resolving parent IDs, which need not match EP IDs or vector positions.
+    std::set<int32_t> ids, shuffles;
+    std::set<uint32_t> executions;
+    for (const auto &source : job.stages) {
+        require(ids.insert(source.id).second && executions.insert(source.execution_stage).second,
+            "fragment Job repeated a stage");
+        const auto &stage = stage_definition(snapshot, source.execution_stage);
+        auto expected = binding.provenance;
+        if (source.id == job.result_stage) {
+            require(stage.id == plan.result_stage && source.output_port == plan.result_port,
+                "fragment Job changed source or target");
+            require(!source.broadcast && !source.exchange && !source.shuffle_id && stage.exchanges.empty(),
+                "fragment Job changed its Result");
         } else {
-            require(mapped.shuffle_id && *mapped.shuffle_id >= 0 && shuffles.insert(*mapped.shuffle_id).second &&
-                edge.kind == ExchangeKind::Hash, "fragment Job changed its Hash producer");
+            const auto it = binding.writers.find({stage.id, source.output_port});
+            require(it != binding.writers.end() && stage.exchanges.size() == 1,
+                "fragment Job changed its writer set");
+            expected = it->second;
+            const auto &edge = stage.exchanges.front();
+            require(source.exchange == edge.id && source.output_port == edge.port,
+                "fragment Job changed its Exchange producer");
+            if (source.broadcast) {
+                require(!source.shuffle_id && source.parents.empty() && edge.kind == ExchangeKind::Broadcast &&
+                    edge.buckets == 1, "fragment Job changed its broadcast collection");
+            } else {
+                require(source.shuffle_id && *source.shuffle_id >= 0 && shuffles.insert(*source.shuffle_id).second &&
+                    edge.kind == ExchangeKind::Hash, "fragment Job changed its Hash producer");
+            }
         }
+        require(expected && source.provenance == expected && !source.provenance.owner_before(expected) &&
+            !expected.owner_before(source.provenance) && stage.native_fragment && stage.native_variants.empty(),
+            "fragment Job changed source or target");
+        const auto *origin = std::get_if<s::FragmentOrigin>(&expected->origin);
+        require(origin && origin->execution_stage == stage.id && origin->output_port == source.output_port &&
+            origin->shuffle_id == source.shuffle_id && origin->broadcast == source.broadcast,
+            "fragment Job changed its source identity");
+    }
+    // The immutable proof and read application already checked every task
+    // against the same direct producer per port. Never flatten ancestors.
+    for (const auto &source : job.stages) {
+        const auto &reader = stage_definition(snapshot, source.execution_stage).tasks.at(0);
+        std::set<std::pair<uint32_t, uint32_t>> remaining;
+        for (const auto &port : reader.input_ports) {
+            if (port.kind == PartitionReadKind::Source) continue;
+            const auto &read = reader.inputs.at(port.inputs.at(0));
+            require(read.producer && read.shuffle &&
+                remaining.emplace(read.producer->stage_id, read.producer->port).second,
+                "fragment Job missing or repeated Exchange producer");
+        }
+        for (auto parent : source.parents) {
+            const auto it = std::find_if(job.stages.begin(), job.stages.end(),
+                [parent](const auto &candidate) { return candidate.id == parent; });
+            require(it != job.stages.end() && remaining.erase({it->execution_stage, it->output_port}),
+                "fragment Job changed its direct parent set");
+        }
+        require(remaining.empty(), "fragment Job missing a direct parent");
     }
 }
 

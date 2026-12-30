@@ -146,32 +146,47 @@ std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
     job->definition = query.validation;
     job->properties = properties->clone();
     const auto site = context->get_call_site();
-    const auto append = [&](NativeCompiledStage stage) {
+    // The reader proof covers all tasks. Resolve only its direct producer
+    // coordinates, after those writers have received their Job-local IDs.
+    const auto append = [&](const PlanStage &reader) {
+        NativeCompiledStage stage;
+        stage.execution_stage = reader.id;
         stage.id = static_cast<int32_t>(job->stages.size());
+        if (reader.id == query.result_stage) {
+            stage.output_port = query.result_port;
+        } else {
+            const auto &edge = reader.exchanges.at(0);
+            stage.output_port = edge.port;
+            stage.exchange = edge.id;
+            stage.broadcast = edge.kind == ExchangeKind::Broadcast;
+            if (!stage.broadcast) {
+                require(edge.kind == ExchangeKind::Hash, "fragment Job requires a Hash or Broadcast writer");
+                stage.shuffle_id = context->new_shuffle_id();
+                require(*stage.shuffle_id >= 0, "fragment Shuffle identity exhausted");
+            }
+        }
+        const auto &task = reader.tasks.at(0);
+        for (const auto &port : task.input_ports) {
+            if (port.kind == PartitionReadKind::Source) continue;
+            const auto &producer = task.inputs.at(port.inputs.at(0)).producer;
+            const auto parent = std::find_if(job->stages.begin(), job->stages.end(), [&](const auto &source) {
+                return producer && source.execution_stage == producer->stage_id &&
+                    source.output_port == producer->port && source.exchange == port.exchange;
+            });
+            require(parent != job->stages.end(), "fragment Job lost a direct Exchange parent");
+            stage.parents.push_back(parent->id);
+        }
         stage.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
             scheduler::FragmentOrigin{stage.execution_stage, stage.output_port, stage.shuffle_id, stage.broadcast}, site,
             profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
         job->stages.push_back(std::move(stage));
         return job->stages.back().id;
     };
-    NativeCompiledStage result;
-    result.execution_stage = query.result_stage;
-    result.output_port = query.result_port;
-    for (const auto *writer : writers) {
-        const auto &edge = writer->exchanges.at(0);
-        NativeCompiledStage parent;
-        parent.execution_stage = writer->id;
-        parent.output_port = edge.port;
-        parent.exchange = edge.id;
-        parent.broadcast = edge.kind == ExchangeKind::Broadcast;
-        if (!parent.broadcast) {
-            require(edge.kind == ExchangeKind::Hash, "fragment Job requires a Hash or Broadcast writer");
-            parent.shuffle_id = context->new_shuffle_id();
-            require(*parent.shuffle_id >= 0, "fragment Shuffle identity exhausted");
-        }
-        result.parents.push_back(append(std::move(parent)));
-    }
-    job->result_stage = append(std::move(result));
+    for (const auto *writer : writers) append(*writer);
+    const auto result = std::find_if(query.stages.begin(), query.stages.end(),
+        [&](const auto &stage) { return stage.id == query.result_stage; });
+    require(result != query.stages.end(), "fragment Job lost the Result");
+    job->result_stage = append(*result);
     capture_metrics(*job, query);
     return job;
 }

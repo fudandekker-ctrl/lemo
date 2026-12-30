@@ -26,10 +26,51 @@ const PlanStage &fragment_stage(const ExecutionPlan &plan, uint32_t id) {
     return *it;
 }
 
-// Plan validation already proves routing, schemas and complete coverage.
-// Bind each logical input to its actual scan or direct Exchange writer.
+// A fragment port has the same producer in every task. The plan proof
+// already covers bucket ownership, source ranges and routing.
+const PlanStage *check_input(const ExecutionPlan &plan, const PlanStage &reader, uint32_t port,
+        PartitionReadKind kind, uint32_t buckets) {
+    const PlanStage *writer = nullptr;
+    for (const auto &task : reader.tasks) {
+        const auto slot = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+            [port](const auto &input) { return input.port == port; });
+        require_fragment(slot != task.input_ports.end() && slot->kind == kind && !slot->inputs.empty(),
+            "fragment Job changed the input port");
+        if (kind == PartitionReadKind::Source) continue;
+        const auto &input = task.inputs.at(slot->inputs.front());
+        require_fragment(slot->inputs.size() == 1 && input.producer && input.shuffle,
+            "fragment Job requires one shared read per Exchange port");
+        if (!writer) {
+            writer = &fragment_stage(plan, input.producer->stage_id);
+            require_fragment(writer->exchanges.size() == 1 && !writer->tasks.empty() &&
+                writer->native_fragment && writer->native_variants.empty() && !writer->table_output &&
+                writer->native_fragment->metrics.empty(), "fragment Job requires a fixed writer");
+            const auto &edge = writer->exchanges.front();
+            if (kind == PartitionReadKind::Broadcast) {
+                require_fragment(edge.kind == ExchangeKind::Broadcast && edge.buckets == 1,
+                    "fragment Job requires one complete broadcast");
+            } else {
+                const auto &keys = reader.native_fragment->partitioning.keys;
+                require_fragment(edge.kind == ExchangeKind::Hash && edge.buckets == buckets &&
+                    edge.key_fields.size() == 1 && std::find(keys.begin(), keys.end(),
+                        NativeHashKey{port, edge.key_fields.front()}) != keys.end(),
+                    "fragment Job changed the Hash key");
+            }
+        }
+        const auto &edge = writer->exchanges.front();
+        require_fragment(input.producer->stage_id == writer->id && input.producer->port == edge.port &&
+            slot->exchange == edge.id && !input.shuffle->map_begin && input.shuffle->map_end == writer->tasks.size() &&
+            input.shuffle->bucket_end == input.producer->partition + 1,
+            "fragment Job requires one complete bucket per Exchange port");
+    }
+    return writer;
+}
+
+// Return the actual writers in producer-first order. A grouped Join can
+// consume the original inputs itself or read a re-keyed intermediate.
 std::vector<const PlanStage *> validate_read_shape(const NativeQuery &query, const ExecutionPlan &plan,
         uint32_t buckets, JoinStrategy strategy) {
+    using Scope = NativePartitionScope;
     const auto &relations = query.relational->relations;
     const auto &block = query.native_blocks.front();
     const auto &result = fragment_stage(plan, plan.result_stage);
@@ -38,37 +79,56 @@ std::vector<const PlanStage *> validate_read_shape(const NativeQuery &query, con
     const bool hash = !broadcast && plan.stages.size() > 1;
     require_fragment(plan.snapshots.size() == relations.size() && result.exchanges.empty() && !result.table_output &&
         result.native_fragment && result.native_variants.empty() && !result.tasks.empty() &&
-        result.tasks.size() == plan.partition_count && result.native_fragment->sources.size() == relations.size() &&
+        result.tasks.size() == plan.partition_count &&
         stage_output_schema(result, plan.result_port) == scalar_storage_schema(block.output_schema),
         "fragment Job changed the fixed result contract");
-    const auto &contract = result.native_fragment->partitioning;
+    for (const auto &task : result.tasks) {
+        require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == plan.result_port &&
+            task.output_ports.front().layout == OutputLayout::Single &&
+            task.input_ports.size() == result.native_fragment->sources.size(), "fragment Job changed the result ports");
+    }
+
+    const PlanStage *intermediate = nullptr;
+    if (join && block.aggregation && result.native_fragment->sources.size() == 1) {
+        const auto &group = *result.native_fragment;
+        const auto &source = group.sources.front();
+        require_fragment(group.partitioning.scope == Scope::HashAggregate && group.partitioning.keys.size() == 1 &&
+            result.tasks.size() == buckets, "fragment Job changed the final grouping");
+        intermediate = check_input(plan, result, source.port, PartitionReadKind::Shuffle, buckets);
+        require_fragment(intermediate && stage_output_schema(*intermediate, intermediate->exchanges.front().port)
+            == source.schema, "fragment Job changed the intermediate schema");
+    }
+    const auto &reader = intermediate ? *intermediate : result;
+    const auto &sources = reader.native_fragment->sources;
+    const auto &contract = reader.native_fragment->partitioning;
+    require_fragment(sources.size() == relations.size(), "fragment Job changed the number of inputs");
     if (broadcast) {
         const auto &root = block.joins.at(block.join_root - 1);
         const auto port = [&](uint32_t node) { return block.inputs.at(block.joins.at(node - 1).source - 1).source; };
-        require_fragment(join && contract.scope == NativePartitionScope::MapPipeline &&
+        require_fragment(join && bool(intermediate) == block.aggregation && contract.scope == Scope::MapPipeline &&
             contract.probe_port == port(root.left) && contract.build_ports.size() == 1 &&
             contract.build_ports.front() == port(root.right), "fragment Job changed the broadcast roles");
     } else {
-        const auto scope = join ? NativePartitionScope::HashJoin :
-            block.aggregation ? NativePartitionScope::HashAggregate : NativePartitionScope::RowLocal;
-        require_fragment(contract.scope == scope && (strategy != JoinStrategy::Shuffle || hash) &&
-            (hash ? (join || block.aggregation) && result.tasks.size() == buckets &&
-                    contract.keys.size() == relations.size() :
-                (!join && !block.aggregation) || result.tasks.size() == 1),
-            "fragment Job changed the distribution contract");
+        const bool fused = join && block.aggregation && !intermediate;
+        const auto scope = fused ? Scope::HashJoinAggregate : join ? Scope::HashJoin :
+            block.aggregation ? Scope::HashAggregate : Scope::RowLocal;
+        // A complete local Join may group on any key without a partitioning proof.
+        require_fragment(contract.scope == scope || (fused && !hash && contract.scope == Scope::Single),
+            "fragment Job changed the computation scope");
+        if (hash) {
+            require_fragment((join || block.aggregation) && reader.tasks.size() == buckets &&
+                contract.keys.size() == relations.size(), "fragment Job changed the Hash domain");
+        } else {
+            require_fragment(strategy != JoinStrategy::Shuffle && ((!join && !block.aggregation) ||
+                reader.tasks.size() == 1), "fragment Job requires a complete local input");
+        }
     }
 
-    for (const auto &task : result.tasks) {
-        require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == plan.result_port &&
-            task.output_ports.front().layout == OutputLayout::Single && task.input_ports.size() == relations.size(),
-            "fragment Job changed the result ports");
-    }
     std::vector<const PlanStage *> writers;
     for (const auto &relation : relations) {
         const auto matches = [&](const NativeTaskSource &source) {
             return source.port == relation.id && source.identity == relation.table;
         };
-        const auto &sources = result.native_fragment->sources;
         require_fragment(relation.definition.snapshot &&
             std::any_of(plan.snapshots.begin(), plan.snapshots.end(), [&](const auto &snapshot) {
                 return plan_comparison_detail::Comparison::same(snapshot, *relation.definition.snapshot);
@@ -77,50 +137,23 @@ std::vector<const PlanStage *> validate_read_shape(const NativeQuery &query, con
         const bool build = broadcast && relation.id == contract.build_ports.front();
         const auto kind = hash ? PartitionReadKind::Shuffle :
             build ? PartitionReadKind::Broadcast : PartitionReadKind::Source;
-        const PlanStage *writer = nullptr;
-        for (const auto &task : result.tasks) {
-            const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
-                [&](const auto &input) { return input.port == relation.id; });
-            require_fragment(port != task.input_ports.end() && port->kind == kind && !port->inputs.empty(),
-                "fragment Job changed the source port");
-            if (kind == PartitionReadKind::Source) continue;
-            const auto &input = task.inputs.at(port->inputs.front());
-            require_fragment(port->inputs.size() == 1 && input.producer && input.shuffle,
-                "fragment Job requires one shared read per Exchange port");
-            if (!writer) {
-                writer = &fragment_stage(plan, input.producer->stage_id);
-                require_fragment(writer->exchanges.size() == 1 && !writer->tasks.empty() &&
-                    writer->native_fragment && writer->native_variants.empty() && !writer->table_output &&
-                    writer->native_fragment->partitioning.scope == NativePartitionScope::RowLocal &&
-                    writer->native_fragment->metrics.empty() && writer->native_fragment->sources.size() == 1 &&
-                    matches(writer->native_fragment->sources.front()), "fragment Job requires a fixed scan writer");
-                for (const auto &scan : writer->tasks) {
-                    require_fragment(scan.input_ports.size() == 1 && scan.input_ports.front().port == relation.id &&
-                        scan.input_ports.front().kind == PartitionReadKind::Source &&
-                        scan.input_ports.front().inputs.size() == scan.inputs.size(), "fragment writer changed scan port");
-                }
-                const auto &edge = writer->exchanges.front();
-                if (build) {
-                    require_fragment(edge.kind == ExchangeKind::Broadcast && edge.buckets == 1,
-                        "fragment Job requires one complete broadcast");
-                } else {
-                    require_fragment(edge.kind == ExchangeKind::Hash && edge.buckets == buckets &&
-                        edge.key_fields.size() == 1 && std::find(contract.keys.begin(), contract.keys.end(),
-                            NativeHashKey{relation.id, edge.key_fields.front()}) != contract.keys.end(),
-                        "fragment Job changed the Hash key");
-                }
-                writers.push_back(writer);
-            }
-            const auto &edge = writer->exchanges.front();
-            require_fragment(input.producer->stage_id == writer->id && input.producer->port == edge.port &&
-                port->exchange == edge.id && !input.shuffle->map_begin && input.shuffle->map_end == writer->tasks.size() &&
-                input.shuffle->bucket_end == input.producer->partition + 1,
-                "fragment Job requires one complete bucket per Exchange port");
+        const auto *writer = check_input(plan, reader, relation.id, kind, buckets);
+        if (!writer) continue;
+        require_fragment(writer->native_fragment->partitioning.scope == Scope::RowLocal &&
+            writer->native_fragment->sources.size() == 1 && matches(writer->native_fragment->sources.front()),
+            "fragment Job requires a fixed scan writer");
+        for (const auto &scan : writer->tasks) {
+            require_fragment(scan.input_ports.size() == 1 && scan.input_ports.front().port == relation.id &&
+                scan.input_ports.front().kind == PartitionReadKind::Source &&
+                scan.input_ports.front().inputs.size() == scan.inputs.size(), "fragment writer changed scan port");
         }
+        writers.push_back(writer);
     }
-    require_fragment(plan.stages.size() == writers.size() + 1 &&
-        (!hash || strategy == JoinStrategy::Shuffle || std::any_of(writers.begin(), writers.end(),
-            [](const auto *writer) { return writer->tasks.size() > 1; })), "fragment Job has unexpected writers");
+    if (hash && strategy == JoinStrategy::Auto)
+        require_fragment(std::any_of(writers.begin(), writers.end(), [](const auto *w) { return w->tasks.size() > 1; }),
+            "fragment Job added a redundant scan exchange");
+    if (intermediate) writers.push_back(intermediate);
+    require_fragment(plan.stages.size() == writers.size() + 1, "fragment Job has unexpected writers");
     return writers;
 }
 

@@ -414,6 +414,34 @@ TEST(StageCore, FragmentJoinAcceptsTwoMapsOrOneInternalCollection) {
         std::make_shared<Availability>()); }, "Shuffle identity mismatch");
 }
 
+TEST(StageCore, RegroupWriterKeepsOnlyItsDirectParentsAndOwnShuffle) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    const auto input = [&](s::FragmentOrigin origin) {
+        source.origin = origin;
+        return std::make_shared<s::NativeStageInput>(source, domain);
+    };
+    using Parents = std::vector<s::Stage::Ptr>;
+    const auto map = [&](int32_t id, int32_t shuffle, Parents parents) {
+        return std::make_shared<s::ShuffleMapStage>(id, input({uint32_t(40 + id), 0, shuffle}),
+            std::move(parents), 8, shuffle, std::make_shared<Availability>());
+    };
+    auto left = map(1, 11, {}), right = map(2, 12, {});
+    auto join = map(3, 13, {left, right});
+    EXPECT_EQ(join->latest_info()->parent_ids, (std::vector<int32_t>{1, 2}));
+    EXPECT_EQ(join->latest_info()->shuffle_dep_id, 13);
+    s::ResultStage group(9, input({70, 0}), {0, 1}, {join}, 8);
+    EXPECT_EQ(group.latest_info()->parent_ids, (std::vector<int32_t>{3}));
+    auto build = std::make_shared<s::ResultStage>(4, input({44, 0, {}, true}), std::vector<int32_t>{0, 1}, Parents{}, 8);
+    auto probe = map(5, 14, {build});
+    EXPECT_EQ(probe->latest_info()->parent_ids, (std::vector<int32_t>{4}));
+    rejects([&] { map(3, 11, {left, right}); }, "distinct Shuffle");
+    rejects([&] { map(3, 13, {left}); }, "Join writer parents");
+    rejects([&] { s::ResultStage wrong(9, input({70, 0}), {0, 1}, {left, join}, 8); }, "Join writer parents");
+    rejects([&] { s::ResultStage wrong(4, input({44, 0, {}, true}), {0, 1}, {left}, 8); }, "non-root broadcast");
+}
+
 TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
     auto context = std::make_shared<Context>();
     auto source = provenance(std::make_shared<Input>(context, 1), context);
