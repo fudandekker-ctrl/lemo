@@ -93,6 +93,21 @@ protected:
         return query;
     }
 
+    static NativeQuery grouped(const TableDefinition &table) {
+        auto query = test::scan_query_fixture("t", table);
+        auto &block = query.native_blocks.front();
+        const auto key = test::query_column(query, 1, "k");
+        const auto value = test::query_column(query, 1, "v");
+        const LogicalType count{LogicalTypeId::BigInt};
+        const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+        block.aggregation = true;
+        block.groups = {key};
+        block.aggregates = {{"count_star", count, {}}, {"sum", total, {value}}};
+        test::query_outputs(query, {{"k", key}, {"n", test::aggregate_reference(count, 1, false)},
+            {"total", test::aggregate_reference(total, 2)}});
+        return query;
+    }
+
     TableDefinition pinned_file(const fs::path &path) const {
         TableDefinition table({path}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
@@ -412,6 +427,41 @@ TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOn
     EXPECT_EQ(tasks[0].input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1}));
     ASSERT_EQ(tasks[1].inputs.size(), 1u);
     EXPECT_EQ(tasks[1].inputs.front().uri, "file:///fixed/c.parquet");
+}
+
+TEST_F(NativeReadComparison, GroupedBucketsUseStableMapDomainWithoutReorderingSplits) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain) {
+        ++calls;
+        return std::vector<physical::PhysicalSourcePartition>{{19, {{0, {}}}}, {7, {{1, {}}}}};
+    };
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    auto plan = try_compile_fragment_read(grouped(table), {{"t", table}}, *runtime, 4, proof, split);
+    EXPECT_EQ(calls, 1u);
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    const auto &maps = plan->stages.at(0).tasks;
+    ASSERT_EQ(maps.size(), 2u);
+    EXPECT_EQ(maps[0].id, 19u);
+    EXPECT_EQ(maps[0].inputs.at(0).uri, "file:///fixed/a.parquet");
+    EXPECT_EQ(maps[1].id, 7u);
+    EXPECT_EQ(maps[1].inputs.at(0).uri, "file:///fixed/b.parquet");
+    auto &buckets = plan->stages.at(1).tasks;
+    ASSERT_EQ(buckets.size(), 4u);
+    for (const auto &task : buckets) {
+        const auto &input = task.inputs.at(0);
+        ASSERT_TRUE(input.producer && input.shuffle);
+        EXPECT_EQ(input.producer->task_id, 7u);
+        EXPECT_EQ(input.shuffle->map_begin, 0u);
+        EXPECT_EQ(input.shuffle->map_end, 2u);
+    }
+    auto &input = buckets.at(2).inputs.at(0);
+    input.producer->task_id = 19;
+    EXPECT_ANY_THROW(validate_plan(*plan));
+    input.producer->task_id = 7;
+    input.shuffle->map_end = 1;
+    EXPECT_ANY_THROW(validate_plan(*plan));
 }
 
 TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeValidation) {

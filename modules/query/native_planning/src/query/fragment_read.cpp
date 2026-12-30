@@ -206,12 +206,21 @@ void hash_output(PlanStage &stage, const NativePartitionContract &contract, uint
     for (auto &task : stage.tasks) task.output_ports.front() = {0, OutputLayout::Hash, buckets, 0, 0, keys};
 }
 
+// The Shuffle domain is sorted by task ID. Keep the split provider's order
+// for scheduling and compute the anchor once per full-domain producer.
+uint32_t first_map_id(const PlanStage &producer) {
+    require(!producer.tasks.empty(), "missing map domain");
+    return std::min_element(producer.tasks.begin(), producer.tasks.end(),
+        [](const auto &left, const auto &right) { return left.id < right.id; })->id;
+}
+
 // One input slot describes a full mapper interval, including empty blocks.
-void read_bucket(PlanTask &task, const PlanStage &producer, uint32_t port, PartitionReadKind kind, uint32_t bucket) {
+void read_bucket(PlanTask &task, const PlanStage &producer, uint32_t anchor, uint32_t port,
+        PartitionReadKind kind, uint32_t bucket) {
     const auto &exchange = producer.exchanges.front();
     const auto slot = static_cast<uint32_t>(task.inputs.size());
     PlanInput input;
-    input.producer = ProducerPartition{producer.id, producer.tasks.front().id, bucket, exchange.port};
+    input.producer = ProducerPartition{producer.id, anchor, bucket, exchange.port};
     input.shuffle = SharedShuffleRead{0, static_cast<uint32_t>(producer.tasks.size()), bucket + 1};
     task.inputs.push_back(std::move(input));
     task.input_ports.push_back({port, {slot}, kind, exchange.id});
@@ -365,11 +374,12 @@ PlanStage grouped_reader(PlanStage &producer, NativeTaskFragment fragment, uint3
         require(producer.exchanges.size() == 1 && edge.kind == ExchangeKind::Hash && edge.buckets == buckets &&
             edge.key_fields == hash_keys(contract, port), "shared grouped readers need compatible hash keys");
     }
+    const auto anchor = first_map_id(producer);
     for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
         PlanTask task;
         task.id = bucket;
         task.output_ports.emplace_back();
-        read_bucket(task, producer, port, PartitionReadKind::Shuffle, bucket);
+        read_bucket(task, producer, anchor, port, PartitionReadKind::Shuffle, bucket);
         group.tasks.push_back(std::move(task));
     }
     return group;
@@ -518,8 +528,9 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
         auto stage = writer(connection, sources[build], 0, std::move(splits[build]));
         stage.exchanges.emplace_back(1, 0, ExchangeKind::Broadcast, 1, 0);
         result.tasks = std::move(splits[1 - build]);
+        const auto anchor = first_map_id(stage);
         for (auto &task : result.tasks)
-            read_bucket(task, stage, broadcast->build_port, PartitionReadKind::Broadcast, 0);
+            read_bucket(task, stage, anchor, broadcast->build_port, PartitionReadKind::Broadcast, 0);
         plan.stages.push_back(std::move(stage));
     } else if (strategy == JoinStrategy::Auto &&
             (complete || (sources.size() == 1 && contract.scope == NativePartitionScope::RowLocal))) {
@@ -541,12 +552,17 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
                 plan.stages.push_back(std::move(stage));
             }
         }
+        std::vector<uint32_t> anchors;
+        for (const auto &producer : plan.stages) anchors.push_back(first_map_id(producer));
         for (uint32_t bucket = 0; bucket < shuffle_buckets; ++bucket) {
             PlanTask task;
             task.id = bucket;
             task.output_ports.emplace_back();
-            for (size_t i = 0; i < sources.size(); ++i)
-                read_bucket(task, plan.stages.at(shared ? 0 : i), sources[i].port, PartitionReadKind::Shuffle, bucket);
+            for (size_t i = 0; i < sources.size(); ++i) {
+                const auto index = shared ? 0 : i;
+                read_bucket(task, plan.stages.at(index), anchors.at(index), sources[i].port,
+                    PartitionReadKind::Shuffle, bucket);
+            }
             result.tasks.push_back(std::move(task));
         }
     }
