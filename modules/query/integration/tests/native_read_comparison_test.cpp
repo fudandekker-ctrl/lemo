@@ -3566,6 +3566,12 @@ protected:
         job->result_stage = job->stages.back().id = 72;
         std::reverse(job->stages.begin(), job->stages.end());
         job->make_result_observer = [](auto) { return std::make_unique<Observer>(); };
+        std::shared_ptr<SingleResultListener> listener;
+        if (job->fragment->coalesce_result) {
+            listener = std::make_shared<SingleResultListener>();
+            listener->pause = false;
+            job->make_listener = [listener] { return listener; };
+        }
         std::vector<bool> roles;
         job->make_metrics_completion = [&] {
             return [&](const TaskSpec &, const ResultManifest &, bool result) {
@@ -3650,7 +3656,42 @@ protected:
         EXPECT_EQ(owner.job(), original);
         metric({snapshot->query(), compiled.result_stage, readers.front(), 1});
         EXPECT_EQ(roles, (std::vector<bool>{collection, collection, true}));
-        owner.close(std::make_exception_ptr(Cancelled()));
+        if (listener) {
+            // Exercise publication against the repaired sparse domain. A
+            // receipt's position is not its Task ID or its original bucket.
+            for (auto task : readers) {
+                ResultManifest result;
+                result.identity = {snapshot->query(), compiled.result_stage, task, 1};
+                auto &file = result.outputs.emplace_back();
+                file.port = compiled.result_port;
+                file.path = "/metadata/result-" + std::to_string(task);
+                file.bytes = 32;
+                outputs->register_selected(test::selected_output(result));
+            }
+            outputs->commit(compiled.result_stage, 2);
+            owner.stage_completed(compiled.result_stage, 2);
+            const auto materialized = outputs->materialization_snapshot(compiled.result_stage);
+            ASSERT_TRUE(materialized);
+            EXPECT_EQ(materialized->statistics.plan_sha256, snapshot->sha256());
+            EXPECT_THROW(owner.prepare_result(snapshot, materialized), std::invalid_argument);
+            owner.prepare_result(installed, materialized);
+            owner.published(fingerprint_bytes("sparse group"), true);
+            ASSERT_FALSE(owner.action_failure());
+            ASSERT_EQ(listener->receipts.size(), 2u);
+            for (size_t i = 0; i < 2; ++i) {
+                const auto &receipt = listener->receipts[i];
+                EXPECT_EQ(receipt.definition, installed);
+                EXPECT_EQ(receipt.output_id, i);
+                EXPECT_EQ(receipt.stage_round, 2u);
+                ASSERT_TRUE(receipt.selected);
+                EXPECT_EQ(receipt.selected->identity.task_id, 2 * i);
+                EXPECT_EQ(receipt.selected->identity.attempt_id, 1u);
+                EXPECT_TRUE(receipt.remote);
+            }
+            owner.close({});
+        } else {
+            owner.close(std::make_exception_ptr(Cancelled()));
+        }
         outputs->retire();
         outputs->release();
     }
