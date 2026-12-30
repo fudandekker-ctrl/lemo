@@ -89,6 +89,8 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 
 ## 验证入口与限制
 
+`native_fragment_archive` 的[单文件片段 Job 对照](../development/develop-execute.md#fragment-archive)通过测试日志和模拟 WebHDFS 区分待提交、已提交但应答丢失、消费分离及启动时已到期。进程内重建 Master 和 Worker，未接入真实 Catalog 或生产读路由。四例待统一运行。
+
 `metadata_runtime` 的 [result_journal_paging_contract](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) 构造最长合法名称，检查原整份目录跨过传输上限时的分页、重读和换代。该用例不加载数万条真实记录。[模拟 HDFS 换盘用例](../../scripts/test_pg_iceberg.py)以单条分页验证应用端恢复和错误处理。
 
 结果发布、消费、保留及重开由 `scheduler_lifecycle_contract`、`master_task_handoff`、`worker_output_contract`、`worker_result_store`、`result_cursor`、现行存储合同及 PG 对应入口分层覆盖。`cluster_service_remote_result` 使用模拟 WebHDFS 检查有序分区导出、重启和损坏文件拒绝。[空结果用例](../../modules/query/integration/tests/native_local_table_rdd_execution_test.cpp)检查归档重启、未提交记录和损坏的 Schema 回执。[PG 期限用例](../../scripts/test_pg_resident_catalog.py)检查游标打开事件中的读取期限。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
