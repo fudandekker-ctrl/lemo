@@ -1134,7 +1134,7 @@ protected:
     static void expect_execution_history(const fs::path &path, const std::vector<TaskIdentity> &outputs,
             uint64_t result_round, size_t completions,
             const std::string &definition, const std::optional<std::string> &publication,
-            std::optional<bool> listener_failure = {}) {
+            std::optional<bool> listener_failure = {}, size_t completed_before_registration = 0) {
         ASSERT_FALSE(outputs.empty());
         drain_logging();
         std::ifstream history(path);
@@ -1169,7 +1169,8 @@ protected:
         }
         // No partition notification until the final selection is published.
         // JobEnd precedes only the last partition callback.
-        expected_events.insert(expected_events.begin(), "native_job_registered");
+        ASSERT_LE(completed_before_registration, completions);
+        expected_events.insert(expected_events.begin() + completed_before_registration, "native_job_registered");
         if (listener_failure.has_value()) {
             EXPECT_EQ(terminal_attempts, 1u);
             // The injected listener records its own receipt instead of logging it.
@@ -1281,9 +1282,9 @@ protected:
     };
 
     // Remove one selected file only once, before the first fetch or hold.
-    class LoseResultFile final : public AdaptiveMaterializationObserver {
+    class LoseSelectedFile final : public AdaptiveMaterializationObserver {
     public:
-        LoseResultFile(fs::path tasks, TaskIdentity target, uint32_t port, std::shared_ptr<RecoveryTrace> trace,
+        LoseSelectedFile(fs::path tasks, TaskIdentity target, uint32_t port, std::shared_ptr<RecoveryTrace> trace,
                 size_t partitions = 2)
             : tasks_(std::move(tasks)), target_(std::move(target)), port_(port), trace_(std::move(trace)),
               partitions_(partitions) {}
@@ -1299,9 +1300,9 @@ protected:
                 throw std::logic_error("expected complete selection including loss target");
             for (const auto &block : current->blocks) {
                 const auto &file = block.output;
-                if (!(block.producer == target_) || file.port != port_) continue;
+                if (!(block.producer == target_) || file.port != port_ || !file.rows) continue;
                 const auto path = tasks_ / remote_task_key(target_) / "output" / output_file_name(port_, file.partition);
-                if (!file.rows || !file.bytes || !fs::is_regular_file(fs::symlink_status(path)) ||
+                if (!file.bytes || !fs::is_regular_file(fs::symlink_status(path)) ||
                     fs::file_size(path) != file.bytes || !fs::remove(path))
                     throw std::runtime_error("cannot remove selected Worker result " + path.string());
                 return;
@@ -1359,7 +1360,7 @@ protected:
         auto trace = std::make_shared<RecoveryTrace>();
         auto observation = std::make_shared<AdaptivePhysicalPlan>();
         observation->materialization_observer = [tasks, lost, port = compiled.result_port, trace](auto, auto) {
-            return std::make_unique<LoseResultFile>(tasks, lost, port, trace, 1);
+            return std::make_unique<LoseSelectedFile>(tasks, lost, port, trace, 1);
         };
         const auto &bare = static_cast<const ExecutionPlan &>(compiled);
         const auto definition = attached ? fingerprint_bytes(encode_plan(bare, query)).sha256 : std::string{};
@@ -1420,7 +1421,7 @@ protected:
             plan.adaptive = observation;
         }
         observation->materialization_observer = [tasks, lost, port = plan.result_port, trace](auto, auto) {
-            return std::make_unique<LoseResultFile>(tasks, lost, port, trace);
+            return std::make_unique<LoseSelectedFile>(tasks, lost, port, trace);
         };
         const auto delivered = [&] {
             if constexpr (std::is_same_v<Plan, CompiledQuery>) return execute(coordinator, plan, delivery);
@@ -1619,7 +1620,7 @@ protected:
             if (scenario_ == PublicationCase::RemoteRetry) {
                 if (!loss_) {
                     trace_->recovery = std::make_shared<RecoveryTrace>();
-                    loss_ = std::make_unique<LoseResultFile>(trace_->tasks, trace_->selected,
+                    loss_ = std::make_unique<LoseSelectedFile>(trace_->tasks, trace_->selected,
                         trace_->result_port, trace_->recovery, trace_->expected_tasks);
                 }
                 loss_->completed(stage, trace_->selection);
@@ -1642,7 +1643,7 @@ protected:
     private:
         std::shared_ptr<PublicationTrace> trace_;
         PublicationCase scenario_;
-        std::unique_ptr<LoseResultFile> loss_;
+        std::unique_ptr<LoseSelectedFile> loss_;
     };
 
     // QueryService makes the terminal state visible before invoking read_published.
@@ -1700,7 +1701,8 @@ protected:
     }
 
     void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
-            bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false) {
+            bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false,
+            bool groups = false) {
         ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
         ASSERT_FALSE(artifact.key().empty());
         EXPECT_GT(artifact.bytes(), 0u);
@@ -1709,9 +1711,12 @@ protected:
         const auto descriptor = client.open_result(id, cursor, {2, 4096});
         EXPECT_EQ(descriptor.token, artifact.key());
         ASSERT_EQ(descriptor.schema.size(), expected.size());
+        const std::vector<std::string> names{"k", "n", "total"};
         for (size_t i = 0; i < expected.size(); ++i) {
-            EXPECT_EQ(descriptor.schema[i].name, expected[i].name);
-            EXPECT_EQ(descriptor.schema[i].type.kind, LogicalTypeId::BigInt);
+            EXPECT_EQ(descriptor.schema[i].name, groups ? names.at(i) : expected[i].name);
+            const LogicalType type = groups && i == 2 ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
+                LogicalType{LogicalTypeId::BigInt};
+            EXPECT_EQ(descriptor.schema[i].type, type);
         }
         std::vector<ResultRow> rows;
         protobuf::ResultBatchDecoder decoder;
@@ -1726,7 +1731,9 @@ protected:
             done = batch->end;
         }
         client.close_result(id, cursor);
-        const std::vector<ResultRow> wanted{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
+        const auto wanted = groups ?
+            std::vector<ResultRow>{{"1", "3", "4"}, {"2", "1", std::nullopt}, {std::nullopt, "2", "12"}} :
+            std::vector<ResultRow>{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
         if (filtered) EXPECT_TRUE(rows.empty());
         else if (ordered) EXPECT_EQ(rows, wanted);
         else EXPECT_TRUE(std::is_permutation(rows.begin(), rows.end(), wanted.begin(), wanted.end()));
@@ -2196,6 +2203,197 @@ protected:
                 std::this_thread::sleep_for(10ms);
             }
         }
+    }
+
+    enum class GroupCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
+
+    class GroupObserver final : public AdaptiveMaterializationObserver {
+    public:
+        GroupObserver(std::shared_ptr<PublicationTrace> trace, GroupCase scenario, const ExecutionPlan &plan)
+            : trace_(std::move(trace)), scenario_(scenario), result_(plan.result_stage) {
+            const auto &writer = plan.stages.at(0).id == result_ ? plan.stages.at(1) : plan.stages.at(0);
+            map_ = writer.id;
+            port_ = writer.exchanges.at(0).port;
+            if (writer.tasks.size() != 2) throw std::logic_error("expected two scan tasks");
+            target_ = writer.tasks.back().id;
+            trace_->recovery = std::make_shared<RecoveryTrace>();
+        }
+        void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
+            if (!current || current->statistics.stage_id != stage) throw std::logic_error("wrong group stage");
+            const auto &selected = current->statistics.selected;
+            if (stage == result_) {
+                if (selected.size() != 4 || trace_->selection) throw std::logic_error("unexpected group selection");
+                trace_->selection = std::move(current);
+                return;
+            }
+            if (stage != map_ || selected.size() != 2) throw std::logic_error("unexpected map selection");
+            if (scenario_ == GroupCase::RepairMap) {
+                if (!loss_) {
+                    const TaskIdentity target{current->statistics.query_id, map_, target_, 0};
+                    loss_ = std::make_unique<LoseSelectedFile>(trace_->tasks, target, port_, trace_->recovery);
+                }
+                loss_->completed(stage, std::move(current));
+            } else {
+                trace_->recovery->completed.push_back(std::move(current));
+                if (scenario_ == GroupCase::CancelMap) trace_->pause();
+            }
+        }
+        void invalidated(const TaskIdentity &id, const std::string &) override {
+            trace_->recovery->invalidated.push_back(id);
+        }
+        std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
+                std::shared_ptr<const Materialization>, uint32_t) override { return {}; }
+        void close(std::exception_ptr error) override {
+            ++trace_->closes;
+            trace_->error = error;
+        }
+    private:
+        std::shared_ptr<PublicationTrace> trace_;
+        GroupCase scenario_;
+        uint32_t result_, map_, port_, target_;
+        std::unique_ptr<LoseSelectedFile> loss_;
+    };
+
+    void grouped_service_read(GroupCase scenario) {
+        using namespace std::chrono_literals;
+        const bool remote = scenario != GroupCase::Local && scenario != GroupCase::CancelMap;
+        const bool retry = scenario == GroupCase::RepairMap;
+        const bool cancel = scenario == GroupCase::CancelMap;
+        const bool fail = scenario == GroupCase::FailDelivery;
+        const bool empty = scenario == GroupCase::RemoteEmpty;
+        const bool success = !cancel && !fail;
+        const auto file = [&](const std::string &name, const std::string &values) {
+            if (!empty) return input(name, values);
+            auto path = root / (name + ".parquet");
+            oracle->query("COPY (SELECT NULL::BIGINT k, NULL::BIGINT v WHERE FALSE) TO " +
+                sql_string(path.string()) + " (FORMAT PARQUET)");
+            return path;
+        };
+        auto table = pinned_file(file("first", "(1,2),(2,NULL),(NULL,5)"));
+        table.files.push_back(file("second", "(1,2),(1,NULL),(NULL,7)"));
+        const auto query = grouped(table);
+        auto trace = std::make_shared<PublicationTrace>();
+        auto reached = trace->reached.get_future();
+        auto retired = trace->retired.get_future();
+        FixedReadPeer peer(root / "journal", table);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace);
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check, PlanningJobExecutor &jobs) {
+            auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            if (!job.lifecycle || !job.read_published || job.adaptive || !job.result_action_factory ||
+                !job.native_job || !job.native_job->fragment || !job.native_job->fragment->map_provenance ||
+                job.stages.size() != 2 || result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
+                throw std::logic_error("missing scoped group Job");
+            auto policy = std::make_shared<AdaptivePhysicalPlan>();
+            policy->materialization_observer = [trace, scenario](auto snapshot, auto) {
+                trace->definition = snapshot->sha256();
+                return std::make_unique<GroupObserver>(trace, scenario, snapshot->plan());
+            };
+            job.adaptive = std::move(policy);
+            if (!cancel) job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(
+                job.result_action_factory, trace, fail);
+            return job;
+        };
+        std::optional<test::FileBackedShuffleFixture> file_outputs;
+        if (retry) file_outputs.emplace();
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        file_outputs.reset();
+        worker.start();
+        trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        NetworkOptions options;
+        options.aqe_enabled = false;
+        const auto directory = root / "service";
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
+            unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
+        DeferredDrain drain(*manager, service);
+        WorkerRegistration membership(service.endpoint(), worker, 50);
+        ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
+        ClusterClient client(service.endpoint(), 3000);
+        const auto id = client.submit_plan(4, "reader", query, remote);
+        std::vector<TaskIdentity> outputs;
+        {
+            Resume resume{*trace};
+            ASSERT_EQ(reached.wait_for(10s), std::future_status::ready) << client.query_artifact(id).detail();
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+            peer.expect_held();
+            if (cancel) {
+                EXPECT_FALSE(trace->selection || trace->delivered);
+                ASSERT_TRUE(client.cancel_query(id));
+            } else {
+                ASSERT_TRUE(trace->selection && trace->delivered);
+                const auto &result = *trace->delivered;
+                outputs = trace->selection->statistics.selected;
+                std::sort(outputs.begin(), outputs.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
+                ASSERT_EQ(outputs.size(), 4u);
+                if (remote) {
+                    MaterializedBlocks::Producers producers;
+                    std::vector<TaskIdentity> published;
+                    for (const auto &producer : trace->selection->blocks.producers) {
+                        if (producer->outputs.at(0).rows || (empty && producer->identity == outputs.front())) {
+                            producers.push_back(producer);
+                            published.push_back(producer->identity);
+                        }
+                    }
+                    std::sort(published.begin(), published.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
+                    EXPECT_LT(published.size(), outputs.size());
+                    if (empty) EXPECT_EQ(published.size(), 1u);
+                    ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, producers, published,
+                        result.bytes, result.sha256, &result.remote_files));
+                }
+                if (!fail) EXPECT_FALSE(client.cancel_query(id));
+            }
+        }
+        const auto status = wait_terminal(client, id);
+        ASSERT_EQ(status.state, cancel ? "cancelled" : fail ? "failed" : "succeeded") << status.message;
+        if (fail) EXPECT_NE(status.message.find("injected failure after fragment delivery"), std::string::npos);
+        ASSERT_EQ(retired.wait_for(5s), std::future_status::ready);
+        EXPECT_EQ(trace->notifications, success ? 1u : 0u);
+        EXPECT_FALSE(trace->timed_out);
+        EXPECT_EQ(trace->closes, 1u);
+        EXPECT_EQ(bool(trace->error), cancel);
+        const auto &maps = *trace->recovery;
+        ASSERT_EQ(maps.completed.size(), retry ? 2u : 1u);
+        ASSERT_EQ(maps.invalidated.size(), retry ? 1u : 0u);
+        const auto &first = maps.completed.front()->statistics;
+        if (retry) {
+            const auto &lost = maps.invalidated.front();
+            EXPECT_EQ(lost.stage_id, first.stage_id);
+            EXPECT_EQ(lost.attempt_id, 0u);
+            auto repaired = first.selected;
+            const auto found = std::find(repaired.begin(), repaired.end(), lost);
+            ASSERT_NE(found, repaired.end());
+            ++found->attempt_id;
+            const auto &last = maps.completed.back()->statistics.selected;
+            EXPECT_TRUE(std::is_permutation(last.begin(), last.end(), repaired.begin(), repaired.end()));
+            EXPECT_GT(maps.completed.back()->generation, maps.completed.front()->generation);
+        }
+        const auto artifact = client.query_artifact(id);
+        if (!cancel) {
+            EXPECT_NE(outputs.front().stage_id, first.stage_id);
+            expect_execution_history(directory / "logs" / "query-history.log", outputs, retry ? 2 : 1,
+                maps.completed.size() + 1, trace->definition, trace->delivered->sha256, {}, 1);
+        } else {
+            EXPECT_FALSE(trace->selection || trace->delivered);
+        }
+        if (success) {
+            EXPECT_EQ(artifact.sha256(), trace->delivered->sha256);
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, empty, "groups", false, true));
+        } else {
+            EXPECT_TRUE(artifact.key().empty());
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+        }
+        ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
+        release_fragment_request(client, id);
+        if (remote) for (const auto &output : outputs) expect_released_lease(worker, output);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), 1u);
+        peer.expect_held();
+        EXPECT_FALSE(manager->query_drained(first.query_id));
+        drain.drained.get()();
+        ASSERT_NO_FATAL_FAILURE(peer.expect_released(first.query_id, &worker, success));
+        EXPECT_TRUE(manager->query_drained(first.query_id));
     }
 
     void remote_split_delivery(PublicationCase scenario) {
@@ -3180,6 +3378,9 @@ TEST_F(NativeReadExecutionComparison, FragmentActionRejectsForeignFactorySnapsho
 TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTotalsAcrossLayouts) {
     const std::string rows = "SELECT * FROM (VALUES (1,3,4),(2,1,NULL),(NULL,2,12)) t(k,n,total)";
     const auto single = pinned_file(input("all", "(1,2),(2,NULL),(NULL,5),(1,2),(1,NULL),(NULL,7)"));
+    const auto standard = production(grouped(single), {{"t", single}});
+    ASSERT_TRUE(standard.query.native_job);
+    EXPECT_FALSE(standard.query.native_job->fragment);
     const auto local = application->compile_fragment_job(grouped(single), {{"t", single}}, 4, [] {});
     const StorageSchema schema{{1, "k", {StorageTypeId::BigInt}, true},
         {2, "n", {StorageTypeId::BigInt}, false}, {3, "total", {StorageTypeId::Decimal, 38, 0}, true}};
@@ -3289,6 +3490,26 @@ TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbort
 
 TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
     fragment_service_read(PublicationCase::FailAfterDelivery);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedReadPublishesOneLocalCursorAfterBothStages) {
+    grouped_service_read(GroupCase::Local);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedRemoteReadRepairsOnlyTheLostMapAndPublishesResultBucketsOnce) {
+    grouped_service_read(GroupCase::RepairMap);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedRemoteReadRetainsOneTypedFileForFourEmptyBuckets) {
+    grouped_service_read(GroupCase::RemoteEmpty);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedReadCancellationAtMapCompletionAbortsAfterDrain) {
+    grouped_service_read(GroupCase::CancelMap);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedRemoteDeliveryFailureWithholdsCursorAndReleasesFiles) {
+    grouped_service_read(GroupCase::FailDelivery);
 }
 
 TEST_F(NativeReadExecutionComparison, RemoteFragmentJobSkipsEmptyFirstTaskButNotItsReceipt) {

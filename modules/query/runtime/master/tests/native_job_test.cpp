@@ -168,12 +168,21 @@ struct Fixture {
     explicit Fixture(bool observe_result = true,
             std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false,
             bool table_write = false, decltype(NativeJobCompilation::make_metrics_completion) metrics_factory = {},
-            bool reverse_result_ids = false) {
+            bool reverse_result_ids = false, bool sparse_maps = false) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
             task.id = task.id ? 5 : 2;
             for (auto &input : task.inputs) if (input.producer) input.producer->task_id = input.producer->task_id ? 5 : 2;
+        }
+        if (sparse_maps) {
+            auto &maps = plan.stages.front().tasks;
+            maps.at(0).id = 19;
+            maps.at(1).id = 7;
+            for (auto &task : plan.stages.back().tasks) {
+                for (auto &input : task.inputs)
+                    input.producer->task_id = input.producer->task_id == 2 ? 19 : 7;
+            }
         }
         if (reverse_result_ids) {
             auto &tasks = plan.stages.back().tasks;
@@ -1153,6 +1162,35 @@ TEST(NativeJob, MissingTaskValidationPreservesUnorderedSubsetsAndRejectsForeignO
     EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 1, {5, 2}));
     EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 2, {5}));
     EXPECT_NO_THROW(f.owner->before_begin(f.snapshot, 0, 3, {}));
+}
+
+TEST(NativeJob, SparseMapRepairUsesPlanPositionAndRejectsLateLossAfterReselection) {
+    Fixture f(false, {}, false, false, {}, false, true);
+    f.owner->before_begin(f.snapshot, 0, 1, {19, 7});
+    f.select(0, 19);
+    f.select(0, 7);
+    f.outputs->commit(0, 1);
+    f.owner->stage_completed(0, 1);
+    EXPECT_EQ(f.state->registrations, 0u);
+    f.owner->before_begin(f.snapshot, 1, 1, {2, 5});
+    const auto job = f.owner->job();
+    ASSERT_TRUE(job);
+    const auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage->parents.at(0));
+    ASSERT_TRUE(map);
+    const TaskIdentity lost{f.snapshot->query(), 0, 7, 0};
+    ASSERT_TRUE(f.outputs->invalidate(lost));
+    EXPECT_EQ(map->find_missing_partitions(), (std::vector<int32_t>{1}));
+    EXPECT_EQ(f.outputs->missing(0), (std::vector<uint32_t>{7}));
+    f.owner->before_begin(f.snapshot, 0, 2, {7});
+    f.select(0, 7, 1);
+    f.outputs->commit(0, 2);
+    f.owner->stage_completed(0, 2);
+    EXPECT_FALSE(f.outputs->invalidate(lost));
+    EXPECT_TRUE(map->is_available());
+    EXPECT_EQ(f.outputs->find(0, 19)->local.identity.attempt_id, 0u);
+    EXPECT_EQ(f.outputs->find(0, 7)->local.identity.attempt_id, 1u);
+    EXPECT_EQ(f.state->registrations, 1u);
+    EXPECT_TRUE(f.state->receipts.empty());
 }
 
 TEST(NativeJob, ShuffleAvailabilityTracksSparseSelectionsAcrossLossAndJobReuse) {
