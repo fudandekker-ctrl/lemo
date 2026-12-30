@@ -145,8 +145,9 @@ protected:
     }
 
     CompiledQuery grouped_join_job(const TableCatalog &tables, GroupBy grouping, JoinStrategy strategy,
-            uint32_t buckets = 4) const {
+            uint32_t buckets = 4, bool reuse = true) const {
         NativePlanningOptions options;
+        options.reuse_hash_partitioning = reuse;
         options.join_strategy = strategy;
         options.source_small_file_packing = false;
         return application->compile_fragment_job(joined_group(tables, grouping), tables, buckets, [] {}, false, options);
@@ -795,6 +796,21 @@ TEST_F(NativeReadComparison, GroupedJoinBindsOnlyDirectParentsForEachDistributio
             }
         }
     }
+}
+
+TEST_F(NativeReadComparison, DisablingHashReuseOnlyAddsTheMissingMultiBucketGroupExchange) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    const auto stages = [&](GroupBy key, JoinStrategy strategy, uint32_t buckets) {
+        return grouped_join_job(tables, key, strategy, buckets, false).stages.size();
+    };
+    EXPECT_EQ(stages(GroupBy::Customer, JoinStrategy::Auto, 4), 1u);
+    tables.at("orders").files.emplace_back("/fixed/o2");
+    for (auto strategy : {JoinStrategy::Auto, JoinStrategy::Shuffle}) {
+        EXPECT_EQ(stages(GroupBy::Customer, strategy, 1), 3u);
+        EXPECT_EQ(stages(GroupBy::Customer, strategy, 4), 4u);
+        EXPECT_EQ(stages(GroupBy::Region, strategy, 4), 4u);
+    }
+    EXPECT_EQ(stages(GroupBy::Customer, JoinStrategy::BroadcastRight, 4), 3u);
 }
 
 TEST_F(NativeReadComparison, GroupedJoinDistinguishesSameFieldIdAcrossBindings) {
@@ -3931,6 +3947,8 @@ TEST_F(NativeReadExecutionComparison, GroupedJoinPreservesDuplicateContributions
     const Exchanges broadcast{ExchangeKind::Broadcast, ExchangeKind::Hash};
     ASSERT_NO_FATAL_FAILURE(expect_execution("fused", grouped_join_job(tables, GroupBy::Customer, JoinStrategy::Auto),
         hashes, customers, {}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("fresh", grouped_join_job(tables, GroupBy::Customer,
+        JoinStrategy::Shuffle, 4, false), rekey, customers, {}));
     ASSERT_NO_FATAL_FAILURE(expect_execution("region", grouped_join_job(tables, GroupBy::Region, JoinStrategy::Shuffle),
         rekey, regions, {}));
     ASSERT_NO_FATAL_FAILURE(expect_execution("probe", grouped_join_job(tables, GroupBy::Customer,

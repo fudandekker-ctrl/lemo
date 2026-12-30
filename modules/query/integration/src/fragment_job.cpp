@@ -288,7 +288,8 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fra
         }
         std::shared_ptr<const ExecutionPlanValidation> validation;
         auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, validation,
-            fragment_split_provider(options, partitions), std::move(rows), cancellation, strategy);
+            fragment_split_provider(options, partitions), std::move(rows), cancellation, strategy,
+            options.reuse_hash_partitioning);
         if (!plan) return std::nullopt;
         CompiledQuery compiled(std::move(*plan));
         compiled.validation = std::move(validation);

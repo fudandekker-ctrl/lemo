@@ -299,14 +299,13 @@ void append_complete(PlanTask &task, PlanTask other) {
 
 // Follow only row-local wrappers. The proof checks the actual join equality
 // and group bindings through projections, not the original query block shape.
-d::LogicalOperator *group_boundary(d::LogicalOperator &root, bool broadcast) {
+d::LogicalOperator *group_boundary(d::LogicalOperator &root, bool reuse_join_distribution) {
     using O = d::LogicalOperatorType;
     auto *op = &root;
     while ((op->type == O::LOGICAL_PROJECTION || op->type == O::LOGICAL_FILTER) && op->children.size() == 1)
         op = op->children.front().get();
     if (op->type != O::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1) return nullptr;
-    // A broadcast probe has no join-key partition guarantee.
-    if (!broadcast && native_partitioned_group_key(*op, 1)) return nullptr;
+    if (reuse_join_distribution && native_partitioned_group_key(*op, 1)) return nullptr;
     const auto demand = native_distribution_requirements(*op, 1).front().children.front();
     require(demand.kind == NativeDistributionKind::Hash && demand.key_field,
         "join aggregate requires a routable grouping key");
@@ -510,7 +509,7 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
         const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
-        const NativePlanningCancellation &cancellation) {
+        const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning) {
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     d::Connection connection(runtime.database());
@@ -568,7 +567,10 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
     std::optional<NativeTaskFragment> group;
     const bool distributed_join = sources.size() == 2 && (!shared || shared_join) &&
         (!complete || strategy != JoinStrategy::Auto);
-    auto *boundary = distributed_join ? group_boundary(*read.logical.root, broadcast.has_value()) : nullptr;
+    // Broadcast probe splits have no inherited Hash guarantee. Match
+    // EnsureRequirements for computed Hash properties over multiple buckets.
+    const bool reuse_join_distribution = !broadcast && (shuffle_buckets == 1 || reuse_hash_partitioning);
+    auto *boundary = distributed_join ? group_boundary(*read.logical.root, reuse_join_distribution) : nullptr;
     if (shared && !shared_join && query.native_blocks.at(query.native_blocks.back().left - 1).aggregation) {
         result = grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
             shuffle_buckets);
@@ -669,7 +671,7 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy,
-        physical::fixed_source_domain_partitions, {}, {});
+        physical::fixed_source_domain_partitions, {}, {}, true);
     require(plan.has_value(), "optimized empty result has no fragment source");
     validate_plan(*plan);
     return std::move(*plan);
@@ -679,10 +681,10 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
         std::shared_ptr<const ExecutionPlanValidation> &validation, const physical::SourceDomainSplitProvider &split,
         std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation,
-        JoinStrategy strategy) {
+        JoinStrategy strategy, bool reuse_hash_partitioning) {
     validation.reset();
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy, split,
-        std::move(output_rows), cancellation);
+        std::move(output_rows), cancellation, reuse_hash_partitioning);
     cancellation.check();
     if (!plan) return std::nullopt;
     PlanValidationReuse reuse;
