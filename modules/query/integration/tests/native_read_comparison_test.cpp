@@ -680,7 +680,17 @@ TEST_F(NativeReadComparison, JoinJobUsesIndependentStableMapDomainsAndPairsBucke
                 EXPECT_EQ(input.producer->partition, broadcast ? 0u : i);
             }
         }
+        auto &build = tasks.front().inputs.at(1);
+        ASSERT_TRUE(build.shuffle);
+        --build.shuffle->map_end;
+        EXPECT_THROW(validate_plan(*plan), std::invalid_argument);
+        ++build.shuffle->map_end;
         if (!broadcast) {
+            auto &key = plan->stages.front().exchanges.front().key_fields.at(0);
+            const auto original = key;
+            key = 28;
+            EXPECT_THROW(validate_plan(*plan), std::invalid_argument);
+            key = original;
             std::swap(tasks[2].inputs.at(1), tasks[3].inputs.at(1));
             EXPECT_THROW(validate_plan(*plan), std::invalid_argument);
         }
@@ -3113,6 +3123,84 @@ protected:
             {ExchangeKind::Gather}, {ExchangeKind::Hash});
     }
 
+    void expect_writer_recovery(const CompiledQuery &compiled, bool collection) {
+        struct Observer final : NativeResultActionObserver {
+            void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) override {}
+        };
+        const auto snapshot = make_plan_snapshot_from_validation(compiled, "writer-roles", compiled.validation);
+        auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+        auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+        // The source namespace and vector order need not coincide with EP stage IDs.
+        job->stages.front().id = 41;
+        job->stages.back().parents = {41};
+        job->result_stage = job->stages.back().id = 72;
+        std::reverse(job->stages.begin(), job->stages.end());
+        job->make_result_observer = [](auto) { return std::make_unique<Observer>(); };
+        std::vector<bool> roles;
+        job->make_metrics_completion = [&] {
+            return [&](const TaskSpec &, const ResultManifest &, bool result) {
+                roles.push_back(result);
+                return [] { return true; };
+            };
+        };
+        NativeJobExecution owner(job, snapshot, outputs, AsyncLogFile{});
+        struct Close {
+            NativeJobExecution &owner;
+            ~Close() { owner.close({}); }
+        } close{owner};
+        const auto &writer = compiled.stages.front();
+        const auto &edge = writer.exchanges.at(0);
+        const auto select = [&](uint32_t task, uint32_t attempt) {
+            ResultManifest receipt;
+            receipt.identity = {snapshot->query(), writer.id, task, attempt};
+            for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
+                auto &output = receipt.outputs.emplace_back();
+                output.port = edge.port;
+                output.partition = bucket;
+                output.path = "/metadata/" + std::to_string(task) + "-" + std::to_string(attempt) +
+                    "-" + std::to_string(bucket);
+                output.bytes = 32;
+            }
+            outputs->register_selected(test::selected_output(receipt));
+            return receipt.identity;
+        };
+        const auto metric = [&](TaskIdentity identity) {
+            TaskSpec spec;
+            spec.identity = identity;
+            ResultManifest receipt;
+            receipt.identity = identity;
+            receipt.metrics.emplace_back();
+            EXPECT_TRUE(owner.prepare_task_metrics(spec, receipt)());
+        };
+        const auto first = writer.tasks.at(0).id, second = writer.tasks.at(1).id;
+        owner.before_begin(snapshot, writer.id, 1, {first, second});
+        metric(select(first, 0));
+        const auto lost = select(second, 0);
+        outputs->commit(writer.id, 1);
+        owner.stage_completed(writer.id, 1);
+        EXPECT_FALSE(owner.job());
+        std::vector<uint32_t> readers;
+        for (const auto &task : compiled.stages.back().tasks) readers.push_back(task.id);
+        owner.before_begin(snapshot, compiled.result_stage, 1, readers);
+        const auto original = owner.job();
+        ASSERT_TRUE(original);
+        ASSERT_TRUE(outputs->invalidate(lost));
+        owner.before_begin(snapshot, writer.id, 2, {second});
+        EXPECT_THROW(owner.stage_completed(writer.id, 1), std::invalid_argument);
+        metric(select(second, 1));
+        outputs->commit(writer.id, 2);
+        owner.stage_completed(writer.id, 2);
+        EXPECT_FALSE(outputs->invalidate(lost));
+        EXPECT_EQ(outputs->find(writer.id, second)->local.identity.attempt_id, 1u);
+        owner.before_begin(snapshot, compiled.result_stage, 2, readers);
+        EXPECT_EQ(owner.job(), original);
+        metric({snapshot->query(), compiled.result_stage, readers.front(), 1});
+        EXPECT_EQ(roles, (std::vector<bool>{collection, collection, true}));
+        owner.close(std::make_exception_ptr(Cancelled()));
+        outputs->retire();
+        outputs->release();
+    }
+
     TableCatalog join_inputs() {
         // Key 1 matches across both files on both sides. Keys 3 and 4 have no
         // counterpart, and ordinary equality must not match the two NULL keys.
@@ -3680,81 +3768,13 @@ TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTota
 }
 
 TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLateMapLoss) {
-    struct Observer final : NativeResultActionObserver {
-        void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) override {}
-    };
     auto table = pinned_file(input("first", "(1,2)"));
     table.files.push_back(input("second", "(1,3)"));
-    auto compiled = application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {});
-    const auto snapshot = make_plan_snapshot_from_validation(compiled, "group-roles", compiled.validation);
-    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
-    auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
-    // The source namespace and vector order need not coincide with EP stage IDs.
-    job->stages.front().id = 41;
-    job->stages.back().parents = {41};
-    job->result_stage = job->stages.back().id = 72;
-    std::reverse(job->stages.begin(), job->stages.end());
-    job->make_result_observer = [](auto) { return std::make_unique<Observer>(); };
-    std::vector<bool> roles;
-    job->make_metrics_completion = [&] {
-        return [&](const TaskSpec &, const ResultManifest &, bool result) {
-            roles.push_back(result);
-            return [] { return true; };
-        };
-    };
-    NativeJobExecution owner(job, snapshot, outputs, AsyncLogFile{});
-    struct Close {
-        NativeJobExecution &owner;
-        ~Close() { owner.close({}); }
-    } close{owner};
-    const auto &writer = compiled.stages.front();
-    const auto &edge = writer.exchanges.at(0);
-    const auto select = [&](uint32_t task, uint32_t attempt) {
-        ResultManifest receipt;
-        receipt.identity = {snapshot->query(), writer.id, task, attempt};
-        for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
-            auto &output = receipt.outputs.emplace_back();
-            output.port = edge.port;
-            output.partition = bucket;
-            output.path = "/metadata/" + std::to_string(task) + "-" + std::to_string(attempt) +
-                "-" + std::to_string(bucket);
-            output.bytes = 32;
-        }
-        outputs->register_selected(test::selected_output(receipt));
-        return receipt.identity;
-    };
-    const auto metric = [&](TaskIdentity identity) {
-        TaskSpec spec;
-        spec.identity = identity;
-        ResultManifest receipt;
-        receipt.identity = identity;
-        receipt.metrics.emplace_back();
-        EXPECT_TRUE(owner.prepare_task_metrics(spec, receipt)());
-    };
-    const auto first = writer.tasks.at(0).id, second = writer.tasks.at(1).id;
-    owner.before_begin(snapshot, writer.id, 1, {first, second});
-    metric(select(first, 0));
-    const auto lost = select(second, 0);
-    outputs->commit(writer.id, 1);
-    owner.stage_completed(writer.id, 1);
-    EXPECT_FALSE(owner.job());
-    owner.before_begin(snapshot, compiled.result_stage, 1, {0, 1, 2, 3});
-    const auto original = owner.job();
-    ASSERT_TRUE(original);
-    ASSERT_TRUE(outputs->invalidate(lost));
-    owner.before_begin(snapshot, writer.id, 2, {second});
-    metric(select(second, 1));
-    outputs->commit(writer.id, 2);
-    owner.stage_completed(writer.id, 2);
-    EXPECT_FALSE(outputs->invalidate(lost));
-    EXPECT_EQ(outputs->find(writer.id, second)->local.identity.attempt_id, 1u);
-    owner.before_begin(snapshot, compiled.result_stage, 2, {0, 1, 2, 3});
-    EXPECT_EQ(owner.job(), original);
-    metric({snapshot->query(), compiled.result_stage, 0, 1});
-    EXPECT_EQ(roles, (std::vector<bool>{false, false, true}));
-    owner.close(std::make_exception_ptr(Cancelled()));
-    outputs->retire();
-    outputs->release();
+    expect_writer_recovery(application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}), false);
+}
+
+TEST_F(NativeReadExecutionComparison, JoinJobRecollectsBuildWithoutAcceptingAnOldRoundOrReplacingResult) {
+    expect_writer_recovery(join_job(pin_join(join_inputs()), JoinStrategy::BroadcastRight), true);
 }
 
 TEST_F(NativeReadExecutionComparison, JoinJobPreservesDuplicatePairsAndRejectsNullMatches) {
@@ -3771,15 +3791,25 @@ TEST_F(NativeReadExecutionComparison, JoinJobPreservesDuplicatePairsAndRejectsNu
         "SELECT * FROM (VALUES (5,10),(3,20)) t(amount,region)", {});
 }
 
-TEST_F(NativeReadExecutionComparison, JoinJobKeepsTypedEmptyBuildAcrossBothStrategies) {
+TEST_F(NativeReadExecutionComparison, JoinJobKeepsEitherTypedEmptyInputAcrossBothStrategies) {
     auto tables = pin_join(join_inputs());
     auto &build = tables.at("customers");
+    auto build_files = std::move(build.files);
     build.files.clear();
     build.empty_source = true;
     const auto rows = "SELECT NULL::BIGINT amount, NULL::BIGINT region WHERE FALSE";
     ASSERT_NO_FATAL_FAILURE(expect_execution("hash", join_job(tables, JoinStrategy::Shuffle),
         {ExchangeKind::Hash, ExchangeKind::Hash}, rows, {}));
-    expect_execution("broadcast", join_job(tables, JoinStrategy::BroadcastRight), {ExchangeKind::Broadcast}, rows, {});
+    ASSERT_NO_FATAL_FAILURE(expect_execution("broadcast", join_job(tables, JoinStrategy::BroadcastRight),
+        {ExchangeKind::Broadcast}, rows, {}));
+    auto &probe = tables.at("orders");
+    build.files = std::move(build_files);
+    build.empty_source = false;
+    probe.files.clear();
+    probe.empty_source = true;
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash-empty-probe", join_job(tables, JoinStrategy::Shuffle),
+        {ExchangeKind::Hash, ExchangeKind::Hash}, rows, {}));
+    expect_execution("empty-probe", join_job(tables, JoinStrategy::BroadcastRight), {ExchangeKind::Broadcast}, rows, {});
 }
 
 TEST_F(NativeReadExecutionComparison, JoinJobRejectsMissingDuplicateAndForeignParentsBeforeObservation) {
