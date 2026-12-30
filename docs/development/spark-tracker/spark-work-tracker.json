@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "核查生产普通读入口的权限、固定来源、拆分策略与路由资格。运行证据与生产切换另行确认。",
+        "next": "待确认后先隔离实现只读资格判断，复用现行切分和打包策略，区分合法不适用与错误。真实编译回调接入、运行验证和生产启用另行决定。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 承载执行 DAG。固定单文件片段 Job 已接入隔离服务远程交付，新增 Master 和 Worker 归档恢复对照。生产入口不变。",
+        "note": "EP 承载执行 DAG。隔离片段 Job 已接入远程交付，归档恢复对照待验。生产读候选位置在授权、固定来源和作业绑定之后，裁剪绑定、配方查找和 RDD 编译之前。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "848cbe6ee7e7670c6f2f75f133b46a997128e643",
-          "method": "核读 QueryService、ResultStore、Catalog 日志接口和 WebHDFS 夹具。用 Spark 4.0.1 DAGScheduler 和 DAGSchedulerSuite 核对任务完成与回调失败边界。仅静态检查，未编译或运行。"
+          "revision": "06561dfd75190e3e56ba40268b733ddea01af455",
+          "method": "核读普通读回调、ScopedQueryCompiler、固定来源与行组拆分、片段编译和服务交接。对照 Spark 4.0.1 QueryExecution、文件扫描分区及相关用例。仅源码与设计核查，未编译或运行测试。"
         },
-        "delivery": "EXEC-07-38 至 39 新增 native_fragment_archive 四例 IT，覆盖消费分离、待提交清理、应答丢失和已过期恢复。读对照另有七例编译、五十三例执行。测试日志、模拟 WebHDFS 和进程内重启的注册与运行待验证。"
+        "delivery": "EXEC-07-40 至 43 记录普通读选择位置、单文件切分反例、错误与读取生命周期、分步验收方案。本轮只改设计与进度。既有七例编译、五十三例执行与四例归档对照仍待统一验证。"
       }
     ],
     "legacy_entries": [
