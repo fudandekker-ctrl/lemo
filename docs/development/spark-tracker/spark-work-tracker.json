@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "统一编译验证固定分组、共享读口、任务补算、服务交付和既有投影归档。扩大准入和生产切换另行决定。",
+        "next": "待确认第 1 批，贯通两个固定来源的完整本地 Join 与双侧 Hash 片段 Job，覆盖不对称分片、单侧补算与隔离服务交付。后续再接显式右侧广播和 Join 后分组。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "固定分组由一个 Result Job 绑定受检 EP。完整输入直接聚合，多任务经一个 Hash Exchange 汇合。保留 getSplit 任务顺序，全域读口按最小任务 ID 定位。生产入口不变。",
+        "note": "固定分组已编码。Join 方案沿用受检执行 DAG 与原分片策略，按直接父边绑定多个来源。广播内部收集和面向调用方的最终发布分别核对。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "c8f47fc1c309548e7d8c37fe4ebef774e88dae3c",
-          "method": "静态核读分组 Job、稳定读取起点、固定图与取消交接。对照 Spark 4.0.1 调度和 DuckDB 2.0.0 分组，未编译或运行测试。"
+          "revision": "66fc59b2c6d78c10be03bc097bbaa8df28b1aea9",
+          "method": "静态核读片段 Join 展开、Stage 来源、广播收集与 Worker 共享读取，对照 Spark 4.0.1 和 DuckDB 2.0.0。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-52 至 55 两批代码已写，含非单调任务 ID 读取起点修复、可选 Map 来源绑定、隔离服务、补算与取消用例。静态复核后增加输出空性和固定图检查。25 例编译、70 例执行和 8 例归档待统一验证。"
+        "delivery": "EXEC-07-56 至 60 完成 Join 片段 Job 分批设计，未实现。EXEC-07-52 至 55 的固定分组与非单调 Task ID 修复已编码，25 例编译、70 例执行和 8 例归档待统一验证。"
       }
     ],
     "legacy_entries": [
