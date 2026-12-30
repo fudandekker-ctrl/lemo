@@ -33003,10 +33003,10 @@
         "note": "固定分组由一个 Result Job 绑定受检 EP。完整输入直接聚合，多任务经一个 Hash Exchange 汇合。保留 getSplit 任务顺序，全域读口按最小任务 ID 定位。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "9b2daf4f1bb69b95e1b87d441bc91df9efd05529",
-          "method": "本地实现与用例源码，保留生产路由，待统一编译和运行验证。"
+          "revision": "c8f47fc1c309548e7d8c37fe4ebef774e88dae3c",
+          "method": "静态核读分组 Job、稳定读取起点、固定图与取消交接。对照 Spark 4.0.1 调度和 DuckDB 2.0.0 分组，未编译或运行测试。"
         },
-        "delivery": "EXEC-07-52 至 55 两批代码已写，含非单调任务 ID 读取起点修复、可选 Map 来源绑定、隔离服务、补算与取消用例。24 例编译、69 例执行和 8 例归档待统一验证。"
+        "delivery": "EXEC-07-52 至 55 两批代码已写，含非单调任务 ID 读取起点修复、可选 Map 来源绑定、隔离服务、补算与取消用例。静态复核后增加输出空性和固定图检查。25 例编译、70 例执行和 8 例归档待统一验证。"
       }
     ],
     "legacy_entries": [
