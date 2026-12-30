@@ -63,11 +63,12 @@ bool supported_block(const NativeQueryBlock &block, bool owner) {
         block.subqueries.empty();
 }
 
-bool fixed_group(const NativeQueryBlock &block, uint32_t source) {
+bool fixed_group(const NativeQueryBlock &block) {
     const LogicalType bigint{LogicalTypeId::BigInt};
     const LogicalType total{LogicalTypeId::Decimal, 38, 0};
+    // Column references use the block-local input ordinal, not the global source port.
     const auto column = [&](const Expression &value) {
-        return value && value->kind == ExpressionKind::Column && value->relation_id == source &&
+        return value && value->kind == ExpressionKind::Column && value->relation_id == 1 &&
             value->type == bigint && value->children.empty();
     };
     if (block.filter || block.groups.size() != 1 || !column(block.groups.front()) ||
@@ -78,10 +79,18 @@ bool fixed_group(const NativeQueryBlock &block, uint32_t source) {
         if (aggregate.function != "sum" || aggregate.type != total || aggregate.arguments.size() != 1 ||
             !column(aggregate.arguments.front())) return false;
     }
-    for (const auto &projection : block.projections) {
-        const auto &value = projection.expression;
-        if (column(value) && value->column_id == block.groups.front()->column_id) continue;
-        if (!value || value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_aggregate" ||
+    const auto &schema = block.inputs.front().schema;
+    const auto &group = block.groups.front();
+    const auto key = std::find_if(schema.begin(), schema.end(), [&](const auto &field) {
+        return field.id == group->column_id;
+    });
+    if (key == schema.end() || group->nullable != key->nullable) return false;
+    for (size_t i = 0; i < block.projections.size(); ++i) {
+        const auto &value = block.projections[i].expression;
+        const auto &field = block.output_schema.at(i);
+        if (!value || field.type != value->type || field.nullable != value->nullable) return false;
+        if (column(value) && value->column_id == key->id && value->nullable == key->nullable) continue;
+        if (value->kind != ExpressionKind::Scalar || value->name != "__lemo_native_aggregate" ||
             !value->children.empty() || value->integer <= 0 ||
             static_cast<size_t>(value->integer) > block.aggregates.size()) return false;
         const auto &aggregate = block.aggregates[value->integer - 1];
@@ -614,7 +623,7 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
         !relation.id || block.inputs.front().kind != NativeQueryInputKind::Existing ||
         block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
         block.joins.size() != 1 || block.joins.front().condition) return false;
-    if (block.aggregation) return fixed_group(block, relation.id);
+    if (block.aggregation) return fixed_group(block);
     return block.aggregates.empty() && block.groups.empty() && (!block.filter || fixed_filter(block.filter)) &&
         std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
             return projection.expression && projection.expression->kind == ExpressionKind::Column;

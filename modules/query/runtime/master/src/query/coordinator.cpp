@@ -900,6 +900,12 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         dag_callbacks.prepare = [&](uint32_t id) {
+            // Fragment Jobs bind the exact checked task domains. Recovery may
+            // resubmit missing tasks, but cannot install an adaptive read revision.
+            if (native_job_compilation && native_job_compilation->fragment) {
+                check_cancelled();
+                return;
+            }
             // A cache fill has already admitted the exact result partition domain.
             // Keep it fixed while the ordinary DAG handles selected-output recovery.
             if (!options.aqe_enabled || cache_fill) return;

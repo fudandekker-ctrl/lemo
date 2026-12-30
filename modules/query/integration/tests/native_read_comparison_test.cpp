@@ -4,6 +4,7 @@
 #include "read_scope_peer.hpp"
 #include "observed_native_read.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
+#include "../../../../tests/selected_output_fixture.hpp"
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/adaptive/materialization.hpp"
 #include "lemo/cli/fixed_sources.hpp"
@@ -457,11 +458,19 @@ TEST_F(NativeReadComparison, GroupedBucketsUseStableMapDomainWithoutReorderingSp
         EXPECT_EQ(input.shuffle->map_end, 2u);
     }
     auto &input = buckets.at(2).inputs.at(0);
+    const auto rejected = [&](const char *reason) {
+        try {
+            validate_plan(*plan);
+            FAIL() << "accepted malformed Shuffle read";
+        } catch (const std::invalid_argument &error) {
+            EXPECT_NE(std::string(error.what()).find(reason), std::string::npos) << error.what();
+        }
+    };
     input.producer->task_id = 19;
-    EXPECT_ANY_THROW(validate_plan(*plan));
+    rejected("shared map anchor differs from stable domain");
     input.producer->task_id = 7;
     input.shuffle->map_end = 1;
-    EXPECT_ANY_THROW(validate_plan(*plan));
+    rejected("incomplete/overlapping shared Shuffle coverage");
 }
 
 TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeValidation) {
@@ -593,6 +602,26 @@ TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPrese
         EXPECT_EQ(result.execution_stage, compiled.result_stage);
         EXPECT_FALSE(result.shuffle_id || result.exchange);
         EXPECT_EQ(result.provenance, job.fragment->provenance);
+    }
+}
+
+TEST_F(NativeReadComparison, GroupedJobChecksPublicNullabilityAndDistinguishesInputOrdinalFromPort) {
+    auto table = pinned_file("/fixed/a.parquet");
+    table.files.emplace_back("/fixed/b.parquet");
+    const TableCatalog fixed{{"t", table}};
+    auto query = grouped(table);
+    auto &block = query.native_blocks.front();
+    query.relational->relations.front().id = 9;
+    block.inputs.front().source = 9;
+    const auto compiled = application->compile_fragment_job(query, fixed, 4, [] {});
+    ASSERT_EQ(compiled.stages.size(), 2u);
+    EXPECT_EQ(compiled.stages.front().tasks.at(0).input_ports.at(0).port, 9u);
+    EXPECT_EQ(compiled.stages.front().exchanges.at(0).single_key(), 17u);
+    for (auto &field : block.output_schema) {
+        SCOPED_TRACE(field.name);
+        field.nullable = !field.nullable;
+        EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+        field.nullable = !field.nullable;
     }
 }
 
@@ -2303,7 +2332,9 @@ protected:
         worker.start();
         trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
         NetworkOptions options;
-        options.aqe_enabled = false;
+        // The same frozen graph must run with the Coordinator's default AQE enabled.
+        options.aqe_enabled = scenario == GroupCase::Local || retry;
+        options.aqe_rules.coalesce_min_bytes = 1024 * 1024;
         const auto directory = root / "service";
         ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
             unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
@@ -2376,6 +2407,16 @@ protected:
                 maps.completed.size() + 1, trace->definition, trace->delivered->sha256, {}, 1);
         } else {
             EXPECT_FALSE(trace->selection || trace->delivered);
+            drain_logging();
+            std::ifstream history(directory / "logs" / "query-history.log");
+            ASSERT_TRUE(history.is_open());
+            size_t closes = 0;
+            for (std::string line; std::getline(history, line);) {
+                if (line.find(R"("component":"native_job")") == std::string::npos) continue;
+                EXPECT_NE(line.find(R"("event":"native_job_closed_failure")"), std::string::npos) << line;
+                ++closes;
+            }
+            EXPECT_EQ(closes, 1u);
         }
         if (success) {
             EXPECT_EQ(artifact.sha256(), trace->delivered->sha256);
@@ -3397,6 +3438,84 @@ TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTota
     const auto zero = application->compile_fragment_job(grouped(empty), {{"t", empty}}, 4, [] {});
     EXPECT_EQ(result_schema(zero), result_schema(local));
     expect_execution("empty", zero, {}, "SELECT NULL::BIGINT k, 0::BIGINT n, NULL::DECIMAL(38,0) total WHERE FALSE", {});
+}
+
+TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLateMapLoss) {
+    struct Observer final : NativeResultActionObserver {
+        void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) override {}
+    };
+    auto table = pinned_file(input("first", "(1,2)"));
+    table.files.push_back(input("second", "(1,3)"));
+    auto compiled = application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {});
+    const auto snapshot = make_plan_snapshot_from_validation(compiled, "group-roles", compiled.validation);
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+    auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+    // The source namespace and vector order need not coincide with EP stage IDs.
+    job->stages.front().id = 41;
+    job->stages.back().parents = {41};
+    job->result_stage = job->stages.back().id = 72;
+    std::reverse(job->stages.begin(), job->stages.end());
+    job->make_result_observer = [](auto) { return std::make_unique<Observer>(); };
+    std::vector<bool> roles;
+    job->make_metrics_completion = [&] {
+        return [&](const TaskSpec &, const ResultManifest &, bool result) {
+            roles.push_back(result);
+            return [] { return true; };
+        };
+    };
+    NativeJobExecution owner(job, snapshot, outputs, AsyncLogFile{});
+    struct Close {
+        NativeJobExecution &owner;
+        ~Close() { owner.close({}); }
+    } close{owner};
+    const auto &writer = compiled.stages.front();
+    const auto &edge = writer.exchanges.at(0);
+    const auto select = [&](uint32_t task, uint32_t attempt) {
+        ResultManifest receipt;
+        receipt.identity = {snapshot->query(), writer.id, task, attempt};
+        for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
+            auto &output = receipt.outputs.emplace_back();
+            output.port = edge.port;
+            output.partition = bucket;
+            output.path = "/metadata/" + std::to_string(task) + "-" + std::to_string(attempt) +
+                "-" + std::to_string(bucket);
+            output.bytes = 32;
+        }
+        outputs->register_selected(test::selected_output(receipt));
+        return receipt.identity;
+    };
+    const auto metric = [&](TaskIdentity identity) {
+        TaskSpec spec;
+        spec.identity = identity;
+        ResultManifest receipt;
+        receipt.identity = identity;
+        receipt.metrics.emplace_back();
+        EXPECT_TRUE(owner.prepare_task_metrics(spec, receipt)());
+    };
+    const auto first = writer.tasks.at(0).id, second = writer.tasks.at(1).id;
+    owner.before_begin(snapshot, writer.id, 1, {first, second});
+    metric(select(first, 0));
+    const auto lost = select(second, 0);
+    outputs->commit(writer.id, 1);
+    owner.stage_completed(writer.id, 1);
+    EXPECT_FALSE(owner.job());
+    owner.before_begin(snapshot, compiled.result_stage, 1, {0, 1, 2, 3});
+    const auto original = owner.job();
+    ASSERT_TRUE(original);
+    ASSERT_TRUE(outputs->invalidate(lost));
+    owner.before_begin(snapshot, writer.id, 2, {second});
+    metric(select(second, 1));
+    outputs->commit(writer.id, 2);
+    owner.stage_completed(writer.id, 2);
+    EXPECT_FALSE(outputs->invalidate(lost));
+    EXPECT_EQ(outputs->find(writer.id, second)->local.identity.attempt_id, 1u);
+    owner.before_begin(snapshot, compiled.result_stage, 2, {0, 1, 2, 3});
+    EXPECT_EQ(owner.job(), original);
+    metric({snapshot->query(), compiled.result_stage, 0, 1});
+    EXPECT_EQ(roles, (std::vector<bool>{false, false, true}));
+    owner.close(std::make_exception_ptr(Cancelled()));
+    outputs->retire();
+    outputs->release();
 }
 
 TEST_F(NativeReadExecutionComparison, GroupedJobRejectsForeignWriterOrChangedEdgeBeforeObservation) {
