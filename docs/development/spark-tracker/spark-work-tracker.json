@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "建议先设计一次 Hash Exchange 的片段 Job，明确从受检 DAG 取得父依赖、Stage 来源与结果目标的方式，复用既有 Shuffle 和补算。生产启用另行决定。",
+        "next": "待确认第 1 批，贯通隔离分组 Job 的直接编译与执行，处理非单调任务 ID 的共享读取起点，覆盖单 Stage 和双 Stage。故障与服务接入随后单独推进。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "隔离服务复用真实读编译器和既有分片规则，归档用例区分全部任务回执与实际发布文件。默认生产读入口保持原样。",
+        "note": "建议固定分组只绑定一个 Result Job，由受检 EP 提供可选的 Hash Exchange 父依赖。分片顺序与 Shuffle 的稳定 map 域分别处理。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "18c504ab8e31dd620d020c36a0d80afffbbc8744",
-          "method": "核读隔离编译、Coordinator 选中输出、QueryService 归档与恢复及 Worker 文件回收。复核 Spark 4.0.1 结果位置、通知顺序和回调失败用例。未编译或运行测试。"
+          "revision": "b523cd2a4107772eac281b31da6ff83aa2147c12",
+          "method": "静态核读裸 EP 分组、Shuffle 稳定 map 域、Job 来源与动作、Stage 注册和输出补算。对照 Spark 4.0.1 的父 Stage 与 FetchFailed 用例、DuckDB 2.0.0 聚合物理规划与分组用例。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-50 至 51 补充多文件顺序、部分归档、提交应答丢失与到期回收。二十一例编译、六十二例执行和八例归档对照待统一验证。"
+        "delivery": "EXEC-07-52 至 55 完成一次 Hash Exchange 的分组 Job 设计与任务拆分。已识别 read_bucket 取首项和稳定域升序之间的差异，尚未实施。既有 21 例编译、62 例执行和 8 例归档待统一验证。"
       }
     ],
     "legacy_entries": [

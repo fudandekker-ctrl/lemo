@@ -25,6 +25,8 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定投影按[现行分片策略展开扫描任务](../../development/develop-execute.md#fragment-split-admission)，可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。[隔离服务的普通读回调](../../development/develop-execute.md#scoped-fragment-read)在授权和固定来源之后显式选择路径，两条路径共用最终读取交接。生产读入口保持原有路径。
 
+[一次 Hash Exchange 的分组 Job 设计](../../development/develop-execute.md#fragment-group-job)提出从受检 EP 的结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。当前分组实验只覆盖裸 EP，片段 Job 尚未接入这种双 Stage 图。
+
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|
 | Job | 引用受检定义和本次动作的目标，绑定请求上下文、输出位置及完成通知 | 记录此次动作的完成与失败，按发布回执通知调用方。依赖推进和重算归 DAG 调度器 |

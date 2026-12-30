@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[多任务归档与恢复对照](#multi-task-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[多任务归档与恢复对照](#multi-task-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。[一次 Hash Exchange 的分组 Job](#fragment-group-job)已形成设计，尚未实现。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -889,7 +889,75 @@ ResultAction → Coordinator
 
 **依据与限制。** 复核 Spark 4.0.1 固定提交的 [结果位置和通知顺序](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1962-L2004)及[回调失败用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2354-L2377)。沿用任务完成与外层结果处理分开的约束。持久化与恢复遵循 [Lemo 结果合同](../design/master.md#result-storage-modes)。部分归档通过停机后还原日志状态构造，未注入真实进程崩溃。仍为单 Worker、模拟 WebHDFS 和测试日志，未验证多 Worker、真实 Catalog 或对象存储。未运行本仓库或上游测试。
 
-**下一步**建议先设计带一次 Hash Exchange 的隔离片段 Job。现有[片段来源捕获](../../modules/query/integration/src/native_job_compilation.cpp)和[执行校验](../../modules/query/runtime/master/src/query/native_job.cpp)只接受一个无父依赖的结果 Stage。下一步需明确如何由受检 DAG 取得两个 Stage 的来源、父依赖和结果目标，复用现有 Shuffle 与补算。生产切换另行决定。
+<a id="fragment-group-job"></a>
+#### EXEC-07-52 · 一次 Hash Exchange 的分组 Job（设计，未实现）
+
+**建议由一个 Result Job 请求最终端口，沿同一份受检 EP 执行零次或一次交换。** [裸 EP 实验](#exec-03)已有两种形态。[片段 Job](#fragment-job-interfaces)当前只绑定无父依赖的固定投影。这里要扩展的是 Job 对已有 DAG 的绑定能力。保留 DuckDB LP、扫描分片、Shuffle 传输、输出选择和恢复各自的现有职责。
+
+首批从单个已授权且固定快照的表读取。沿用[分组夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)的能力边界，按一个可空的 BIGINT 来源列分组，支持 `COUNT(*)` 和对可空 BIGINT 来源列求 `SUM`。分组键和求和参数直接引用来源列。夹具中计数列为非空 BIGINT，求和列为可空 DECIMAL(38,0)。按绑定后的列与函数签名判断，允许列别名和投影重排。先走[完整聚合](../design/planning/operators.md)，不交换聚合状态。无分组总计、分组集、DISTINCT、聚合内排序或过滤、HAVING、Join、缓存替换和 AQE 图替换保留原路径。先只开放隔离编译调用，生产读入口及写入保持原样。
+
+**如何形成图。** [片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp)已有 `writer`、`hash_output`、`read_bucket` 和 `finish_plan`。复用[既有分片策略](#fragment-split-admission)，每个来源只调用一次提供者。由返回的完整任务域决定图形，Job 不参与切分。
+
+| 输入与证明 | 展开后的 EP | Job 看到的目标 |
+|---|---|---|
+| 一个 Task 覆盖全部输入，含多文件合并或带类型的空输入 | 在同一个 Task 内由 DuckDB 执行完整分组 | 一个无父依赖的 ResultStage，无 Shuffle ID |
+| M 个扫描任务，M 大于 1，单键 `HashAggregate` 合同成立 | M 个 Map Task 写 B 个桶，B 个 Result Task 各读一个完整桶并执行完整聚合 | 一个 ShuffleMapStage 和一个以它为父的 ResultStage。Job 只请求后者的结果端口 |
+
+`B` 取本次规划确定的正桶数。即使只有一个桶，分散在多个扫描任务上的组仍要汇合。只有[优化明确消除扫描](#optimized-empty-read)等合法不适用情形才能在分片前结束候选选择。分片损坏、来源错配、选定后合同不成立或执行失败直接报错，不跨链重算。
+
+```text
+                         同一个 Result Job 的执行 DAG
+Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分组 Task ──→ Result 端口
+                   DuckDB 读取      Shuffle        DuckDB 聚合
+```
+
+分区键从[优化后的分组列到来源字段的映射](../../modules/query/native_fragment/src/fragment_partition.cpp)取得，按[现有计划校验](../../modules/query/plan/src/typed_execution.cpp)证明路由键、端口、类型和整组覆盖。夹具中的字段 ID 17 与投影位置、桶号无关。
+
+**必须分别处理计划顺序和 Shuffle 读取顺序。** 以 M=2、B=4、提供者按 `[19, 7]` 返回扫描任务为例。
+
+| 使用位置 | 顺序及含义 |
+|---|---|
+| EP 与 [Master 的 Domain 和 Availability](../../modules/query/runtime/master/src/query/native_job.cpp) | 保留 `[19, 7]` 及每个 Task 的实际切片。若任务 7 的输出丢失，`Availability` 返回缺失位置 1，DAG 补算的任务 ID 为 7 |
+| [PlanShuffleDomains](../../modules/query/plan/include/lemo/plan/shared_shuffle.hpp) | 以升序 `[7, 19]` 建立稳定 map 域。桶 2 的读口覆盖 map 位置 `[0,2)` 和桶区间 `[2,3)`，起点任务 ID 为 7，两个生产者的空块也在覆盖范围内 |
+| Result 回执 | 按结果 Stage 的计划位置通知。Map 位置、结果位置和 Task ID 不互换 |
+
+**已确认的静态缺口。** 当前 [read_bucket](../../modules/query/native_planning/src/query/fragment_read.cpp) 使用 `producer.tasks.front().id`，上述输入会填 19，与 `PlanShuffleDomains::check` 要求的 7 冲突。现有[非连续 ID 用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)只展开逐行投影，未经过此读口。第 1 批应在生产端任务集合固定后，为完整 map 区间一次求出稳定域起点，供各桶复用。全域起点即最小任务 ID。禁止逐桶排序、重排扫描任务或改动分片提供者。该函数也服务 Join 和 Broadcast，修改时须保留其他读口的既有行为。尚未复现或修复。
+
+#### EXEC-07-53 · 把受检 DAG 绑定到一个结果动作（建议）
+
+保留现有 [NativeCompiledStage 和 FragmentJobBinding](../../modules/query/api/execution/include/lemo/query/native_job.hpp)。直接从 `result_stage` 和 `result_port` 定位终点，沿任务输入的 `producer`、读口的 Exchange ID 及生产输出端口找唯一父边。多个桶引用同一父 Stage，在 `parents` 中只记一次，各自的读取范围留在 EP。`NativeJobCompilation::result_stage` 指向 Job 内的来源 ID，`NativeCompiledStage::execution_stage` 指向 EP 的 Stage ID，最终应命中 `ExecutionPlan::result_stage`。两者分别解析，不能靠数值相等、容器首项或文件数量判断角色。
+
+| 位置 | 当前约束 | 最小改动建议 |
+|---|---|---|
+| [读应用](../../modules/query/integration/src/fragment_job.cpp) | 只接受单 Stage、逐行投影，远程结果检查使用 `stages.front()` | 分开校验扫描端、交换边与结果端。扫描端核对固定来源和实际切片，结果端核对公开 Schema 和输出位置。远程清单只遍历实际结果 Stage 的任务 |
+| [来源捕获](../../modules/query/integration/src/native_job_compilation.cpp) | 只签发一份 Result 来源 | 复用真实上下文的调用位置、资源配置和指标工厂。按图签发 Result 来源和可选的 Map 来源。Map 记录生产端口、Exchange ID 和 Shuffle ID。Result 只记录父来源 ID 和目标，不携带写端身份 |
+| [scheduler](../../modules/query/scheduler/src/stage.cpp) | 片段一律要求无父、无 Shuffle 的完整 Result | 建议为 [FragmentOrigin](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp) 增加可选的写端 Shuffle ID。只允许无父的 Map，或有零到一个片段 Map 父节点的 Result。保留确定性、完整任务域、轮次和新指标检查。现有 RDD 来源规则不变 |
+| [Master](../../modules/query/runtime/master/src/query/native_job.cpp) | `validate_fragment_job` 固定一个 Result，`StageIndex` 和 `ensure_stage` 已能区分 Map、Result | 绑定中保留原校验证明、原 Result 来源对象和可选的原 Map 来源对象。先按 EP 精确核对来源集合、对象和共享所有权、两端坐标、父关系及写端身份，再注册观察者和指标。拒绝孤立、额外、重复、混用 RDD 或跨编译替换的来源 |
+
+**Shuffle 身份。** 建议仅在确有交换时，通过[读应用上下文](../../modules/query/integration/src/native_read_application.cpp)调用一次 [new_shuffle_id](../../modules/query/rdd/src/native_spark_context.cpp)，在同一 Job 的补算中保持不变。该 ID 供原生 Stage 与诊断关联，实际物化继续按本次查询的生产 Stage、端口、桶及选中尝试解析。Exchange ID 只标识图上的边。上下文缺少声明能力或返回非法 ID 时不得填常量。现有 `NativeShuffleRegistration` 要求真实的 RDD 依赖，片段不构造虚拟 RDD、Dependency 或 Handle。这个选择限定在原生读应用的无外部驱动配置，不能据此承诺支持外部 Shuffle 注册。
+
+**取舍。** 保持现状能执行裸 EP，但无法对照完整结果动作。为 Map 单独提交准备 Job 会多出独立终态和物化交接，本例的父依赖已经足够。保留一个 Result Job 只需扩展进程内来源与准入检查，DAG 继续拥有调度顺序，Worker 协议、分片策略及 Shuffle 数据路径均无需变化。
+
+#### EXEC-07-54 · 调度、失败和结果交接（设计约束）
+
+1. **正常执行。** [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检输入提取父依赖。沿用 `NativeJobExecution::before_begin`，首次启动 Map 时建原生 ShuffleMapStage，消费端必须等待父输出完整就绪。首次启动 Result 时复用该父对象，登记一次 ActiveJob。编译时目标已确定，运行中无需提前登记一份 Map Job。
+2. **Map 提前失败或取消。** 若 Result 尚未启动，允许没有 ActiveJob。沿原关闭流程撤销读取、排空 Worker、结束结果动作观察，不能发出成功回执或虚构 Result 监听器事件。服务接管前后的清理分界沿用[读取交接](#scoped-fragment-read)。
+3. **拉取失败。** [StageOutputTracker](../../modules/query/runtime/master/src/query/stage_outputs.cpp)拥有选中尝试。[DAG 恢复](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)按实际丢失身份失效，按既有规则决定缺失任务和轮次。旧尝试的迟到失败不能撤销新选择。Map 的可用性由 `Availability` 查询，补算不重取分片，也不重建 Job。关闭后保留的来源可读，动态可用性必须失效。
+4. **结果和指标。** [指标完成](../../modules/query/integration/src/metrics_completion.cpp)沿用 Map 与 Result 的实际角色，结果位置去重只适用于 Result。第一批保留每轮 TaskMetrics 和现有指标工厂，不新增聚合状态或行数标记。结果 Task 的输出位置来自计划顺序。空桶参与完成，远程文件沿用全空与部分空规则。发布后只对结果位置通知，归档与消费沿用[既有合同](#multi-task-archive)。
+
+**上游依据。** 核读 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [createResultStage 与父 Stage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L646-L675)、[提交缺失分区](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1547-L1617)、[FetchFailed](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2042-L2106)及[两生产分区丢失其一的恢复用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1000-L1022)。沿用父 Stage 可用性、缺失分区和过期失败隔离原则。Lemo 从 EP 读取依赖，用本地输出跟踪器管理尝试，不照搬 Spark 的 RDD 遍历及按宿主失效策略。
+
+核读 DuckDB 2.0.0 的 [PhysicalPlanGenerator::CreatePlan(LogicalAggregate)](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/physical_plan/plan_aggregate.cpp#L249-L308)、[分组](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/group/test_group_by.test#L48-L71)和[空输入总计](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregates/test_empty_aggregate.test)用例。分布式层保证整组到达同一任务，具体聚合算法由 DuckDB 选择。空分组输入返回零行，无分组总计另有语义。未运行上游用例。
+
+#### EXEC-07-55 · 最小交付顺序（待确认，未编码）
+
+| 批次 | 交付边界 | 计划验收 |
+|---|---|---|
+| 1 · 直接编译和执行 | 贯通固定分组准入、零或一次交换的来源绑定、scheduler 校验、Master 和结果动作。保留已有投影与 RDD 路径。暂不接入服务自动选择 | [编译与执行对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)核对[预期行及重复次数](#exec-03)、NULL、重复行、全空和类型。对照小文件合并与单文件行组拆分，按 `[19, 7]` 展开并核对锚点 7，拒绝错误锚点 19。覆盖空桶、一个桶及两个 Map 四个桶。核对只有一个 Result Job |
+| 1 · 同批反例 | 同一份实现必须能拒绝错误身份与不完整读取 | [stage_core](../../modules/query/rdd/tests/stage_core_test.cpp)保留默认片段冒充 Map 的拒绝用例，增加合格 Map 和带父 Result。[native_job](../../modules/query/runtime/master/tests/native_job_test.cpp)与编译夹具覆盖同形计划交换来源、错端口、缺失父边、跨编译换号和遗漏 map。拒绝发生在派发前 |
+| 2 · 故障与服务 | 在隔离普通读入口复用一次授权和固定快照，核对本地和远程交付 | 受控丢失一个已选 Map 输出，检查丢失项补算、迟到失败、指标角色和唯一发布。另测 Map 失败或取消、Result 发布失败、读租约排空、远程文件只来自结果端和生产入口不变 |
+
+**下一步**建议实施第 1 批，让同一个分组查询随输入布局产生单 Stage 或双 Stage Job。第 2 批及生产切换单独决定。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
