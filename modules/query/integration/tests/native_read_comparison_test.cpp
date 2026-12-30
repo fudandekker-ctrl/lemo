@@ -399,10 +399,10 @@ TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOn
         return std::vector<physical::PhysicalSourcePartition>{{19, {{1, {}}, {0, {}}}}, {7, {{2, {}}}}};
     };
     std::shared_ptr<const ExecutionPlanValidation> proof;
-    const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4, proof, split);
+    const auto plan = try_compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4, proof, split);
     EXPECT_EQ(calls, 1u);
-    ASSERT_TRUE(execution_plan_matches_validation(plan, proof));
-    const auto &tasks = plan.stages.at(0).tasks;
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    const auto &tasks = plan->stages.at(0).tasks;
     ASSERT_EQ(tasks.size(), 2u);
     EXPECT_EQ(tasks[0].id, 19u);
     EXPECT_EQ(tasks[1].id, 7u);
@@ -427,11 +427,11 @@ TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeV
         return physical::fixed_source_domain_partitions(domain);
     };
     std::shared_ptr<const ExecutionPlanValidation> proof;
-    EXPECT_THROW(compile_fragment_read(query, fixed, *runtime, 4, proof, split, {}, scope.cancellation()), Cancelled);
+    EXPECT_THROW(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split, {}, scope.cancellation()), Cancelled);
     EXPECT_EQ(calls, 1u);
     EXPECT_FALSE(proof);
-    const auto next = compile_fragment_read(query, fixed, *runtime, 4, proof, physical::fixed_source_domain_partitions);
-    EXPECT_TRUE(execution_plan_matches_validation(next, proof));
+    const auto next = try_compile_fragment_read(query, fixed, *runtime, 4, proof, physical::fixed_source_domain_partitions);
+    EXPECT_TRUE(next && execution_plan_matches_validation(*next, proof));
 }
 
 TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) {
@@ -446,10 +446,27 @@ TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) 
         return splits;
     };
     std::shared_ptr<const ExecutionPlanValidation> proof;
-    EXPECT_THROW(compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, incomplete),
+    EXPECT_THROW(try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, incomplete),
         physical::InvalidPhysicalPlan);
     EXPECT_EQ(calls, 1u);
     EXPECT_FALSE(proof);
+}
+
+TEST_F(NativeReadComparison, OptimizedEmptyProjectionDeclinesBeforeSplitExpansion) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    auto query = projection(table);
+    query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
+    const TableCatalog fixed{{"t", table}};
+    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    EXPECT_FALSE(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split));
+    EXPECT_FALSE(proof);
+    EXPECT_EQ(calls, 0u);
 }
 
 TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSourceAndDirectColumns) {
@@ -2317,14 +2334,18 @@ protected:
     }
 
     enum class BeforeDispatch {
-        StaleSnapshot, StaleFragmentJob, CancelProduction, CancelFragment, CancelFragmentJob, DeniedFragmentJob
+        StaleSnapshot, StaleFragmentJob, CancelProduction, CancelFragment, CancelFragmentJob, DeniedFragmentJob,
+        CancelOptimizedEmpty
     };
 
     void expect_before_dispatch(BeforeDispatch scenario) {
         using namespace std::chrono_literals;
         TableDefinition table({input("pinned", "(1,3)")}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
-        const auto query = projection(table);
+        auto query = projection(table);
+        const bool folded = scenario == BeforeDispatch::CancelOptimizedEmpty;
+        if (folded)
+            query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
         const bool denied = scenario == BeforeDispatch::DeniedFragmentJob;
         const bool attached = denied || scenario == BeforeDispatch::CancelFragmentJob ||
             scenario == BeforeDispatch::StaleFragmentJob;
@@ -2344,7 +2365,8 @@ protected:
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
                 const PlanningCheck &check, PlanningJobExecutor &jobs) -> CompiledQuery {
             auto result = [&]() -> CompiledQuery {
-                if (attached) return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+                if (attached || folded)
+                    return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
                 if (scenario != BeforeDispatch::CancelFragment)
                     return compiler(plan, partitions, principal, check, {}, {}, false, &jobs);
                 // Test-only handoff. Keep the acquired scope outside the EP, as
@@ -2908,6 +2930,10 @@ TEST_F(NativeReadExecutionComparison, NativeActionSuccessCommitsReadOnlyAfterWor
 
 TEST_F(NativeReadExecutionComparison, DisabledColumnPruningReusesScopedReadForStandardJob) {
     fragment_service_read(PublicationCase::CancelPublished, QueryResultDelivery::LocalFile, true);
+}
+
+TEST_F(NativeReadExecutionComparison, OptimizedEmptyProjectionKeepsTheScopedReadForStandardPlanning) {
+    expect_before_dispatch(BeforeDispatch::CancelOptimizedEmpty);
 }
 
 TEST_F(NativeReadExecutionComparison, DeniedFragmentJobNeverAcquiresReadOrDispatches) {

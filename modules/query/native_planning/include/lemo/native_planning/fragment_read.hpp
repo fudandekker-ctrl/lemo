@@ -16,7 +16,9 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 
 // The application supplies the scan policy. It runs once per source while
 // expanding tasks. The Job retains the resulting proof, never the provider.
-ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+// An optimized empty result has no scan to expand. Return nullopt before
+// requesting splits in that case only. Binding and compilation errors propagate.
+std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
     NativePlanningRuntime &runtime, uint32_t shuffle_buckets, std::shared_ptr<const ExecutionPlanValidation> &validation,
     const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows = {},
     const NativePlanningCancellation &cancellation = {});

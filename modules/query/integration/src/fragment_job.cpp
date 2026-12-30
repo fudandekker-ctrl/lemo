@@ -115,16 +115,18 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
     check();
     require_fragment(can_compile_fragment_job(query, fixed, partitions, options, {}),
         "fragment Job requires a pinned projection with a deterministic filter");
-    return compile_fragment_projection(query, fixed, partitions, check, count_output_rows, options);
+    auto job = compile_fragment_projection(query, fixed, partitions, check, count_output_rows, options);
+    require_fragment(job.has_value(), "optimized empty result has no fragment source");
+    return std::move(*job);
 }
 
-CompiledQuery NativeReadPlanningApplication::compile_fragment_projection(const NativeQuery &query,
+std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_projection(const NativeQuery &query,
         const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
     NativePlanningCancellationScope cancellation_scope(check);
     const auto cancellation = cancellation_scope.cancellation();
     const auto &relation = query.relational->relations.front();
-    auto compile = [&]() {
+    auto compile = [&]() -> std::optional<CompiledQuery> {
         // Only an explicitly requested SQL counter needs the existing
         // aggregate expression binder. No planning graph escapes this frame.
         execution::metric::SQLMetric::Ptr counter;
@@ -142,8 +144,10 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_projection(const N
             });
         }
         std::shared_ptr<const ExecutionPlanValidation> validation;
-        CompiledQuery compiled(compile_fragment_read(query, fixed, *runtime_, partitions, validation,
-            fragment_split_provider(options, partitions), std::move(rows), cancellation));
+        auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, validation,
+            fragment_split_provider(options, partitions), std::move(rows), cancellation);
+        if (!plan) return std::nullopt;
+        CompiledQuery compiled(std::move(*plan));
         compiled.validation = std::move(validation);
         check();
         require_fragment(compiled.stages.size() == 1 && compiled.snapshots.size() == 1,

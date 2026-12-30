@@ -433,7 +433,7 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     return result;
 }
 
-ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
         const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
         const NativePlanningCancellation &cancellation) {
@@ -457,6 +457,18 @@ ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &
         broadcast = NativeBroadcastJoin{port(join.right), port(join.left)};
     }
 
+    cancellation.check();
+    auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    cancellation.check();
+    // DuckDB can prove a filter unsatisfiable, including from column
+    // statistics. A scan Job cannot claim a port that no longer exists.
+    using Operator = d::LogicalOperatorType;
+    const auto *root = read.logical.root.get();
+    while ((root->type == Operator::LOGICAL_PROJECTION || root->type == Operator::LOGICAL_FILTER) &&
+           root->children.size() == 1)
+        root = root->children.front().get();
+    if (root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty()) return std::nullopt;
+
     ExecutionPlan plan;
     std::vector<std::vector<PlanTask>> splits;
     std::set<std::string> seen;
@@ -464,13 +476,11 @@ ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &
         const auto &table = fixed.at(source.identity);
         if (table.snapshot && seen.insert(source.identity).second) plan.snapshots.push_back(*table.snapshot);
         splits.push_back(source_tasks(table, source.port, get_splits));
+        cancellation.check();
     }
     PlanStage result;
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
-    cancellation.check();
-    auto read = optimize(connection, native_query_detail::build_query(connection, query));
-    cancellation.check();
     if (output_rows) {
         require(sources.size() == 1 && query.native_blocks.size() == 1 &&
             !block.aggregation && !block.materialized, "output metric requires a row-local projection");
@@ -572,19 +582,22 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy,
         physical::fixed_source_domain_partitions, {}, {});
-    validate_plan(plan);
-    return plan;
+    require(plan.has_value(), "optimized empty result has no fragment source");
+    validate_plan(*plan);
+    return std::move(*plan);
 }
 
-ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
         std::shared_ptr<const ExecutionPlanValidation> &validation, const physical::SourceDomainSplitProvider &split,
         std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation) {
+    validation.reset();
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, split,
         std::move(output_rows), cancellation);
     cancellation.check();
+    if (!plan) return std::nullopt;
     PlanValidationReuse reuse;
-    validate_plan_reusing(plan, {}, validation, reuse);
+    validate_plan_reusing(*plan, {}, validation, reuse);
     return plan;
 }
 
