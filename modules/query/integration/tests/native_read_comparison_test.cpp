@@ -2751,6 +2751,13 @@ protected:
             EXPECT_TRUE(manager->query_drained(stats.query_id));
         }
 
+        // Each case owns a fresh service root. Its small append-only history
+        // spans both boots, even though their execution directories differ.
+        drain_logging();
+        const auto log = root / "master" / "logs" / "query-history.log";
+        const auto first_boot = fs::file_size(log);
+        ASSERT_GT(first_boot, 0u);
+
         // Both services are stopped. Seed exactly the persisted states that
         // distinguish a deadline from a handoff interrupted between files.
         if (pending && multiple) {
@@ -2858,6 +2865,19 @@ protected:
                 EXPECT_EQ(fingerprint.sha256, file.record.sha256());
             }
         }
+        // Cursor activity may append service events. Recovery must not
+        // register another Job, schedule a Stage or finish another attempt.
+        drain_logging();
+        ASSERT_GE(fs::file_size(log), first_boot);
+        std::ifstream resumed(log, std::ios::binary);
+        resumed.seekg(static_cast<std::streamoff>(first_boot));
+        ASSERT_TRUE(resumed.good());
+        for (std::string line; std::getline(resumed, line);) {
+            EXPECT_EQ(line.find(R"("component":"native_job")"), std::string::npos) << line;
+            EXPECT_EQ(line.find(R"("event":"stage_state")"), std::string::npos) << line;
+            EXPECT_EQ(line.find(R"("event":"attempt_state")"), std::string::npos) << line;
+        }
+        EXPECT_TRUE(resumed.eof());
         EXPECT_EQ(plans.load(), 1u);
         EXPECT_EQ(reads.authorizations.load(), 1u);
         EXPECT_EQ(reads.observations.load(), 1u);
