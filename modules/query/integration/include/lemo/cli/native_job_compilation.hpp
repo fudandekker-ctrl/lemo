@@ -26,10 +26,10 @@ private:
 struct CompiledQuery;
 struct NativeJobCompilation;
 class NativeSparkContext;
-// Capture the Result and its optional Hash producer and retain all original metric targets.
+// Capture the Result and its direct Exchange producers and retain all original metric targets.
 // The read application separately seals the fixed input and action identity.
 std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
-    const CompiledQuery &, const std::shared_ptr<NativeSparkContext> &, const PlanStage *writer);
+    const CompiledQuery &, const std::shared_ptr<NativeSparkContext> &, const std::vector<const PlanStage *> &writers);
 // Inputs share a NativeJobStageIds namespace. Only the action-local source
 // indices are renumbered; physical Stage, Exchange and Task identities stay put.
 CompiledQuery compile_exchange_graph(std::vector<CompiledQuery>);

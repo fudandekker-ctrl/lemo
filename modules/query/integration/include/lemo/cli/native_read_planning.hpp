@@ -98,7 +98,7 @@ public:
     // owns authorization, request purpose and the read scope. No Job is run.
     bool can_compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const NativePlanningOptions &, const PartitionFileSelectors &) const;
-    // Isolated entry for an already authorized, pinned projection or grouping.
+    // Isolated entry for an already authorized, pinned projection, grouping or equi-join.
     // Caller retains the read scope. No route selection or cache fallback.
     CompiledQuery compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const PlanningCheck &, bool count_output_rows = false, const NativePlanningOptions &options = {}) const;

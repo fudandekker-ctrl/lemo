@@ -1599,6 +1599,8 @@ bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &
         !selectors.empty() || !options.partition_files.empty() ||
         options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
         options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
+    if (query.relational && query.relational->relations.size() == 2 &&
+        options.optimizer.disabled(NativeOptimizerRule::JoinOrder)) return false;
     return supports_fragment_job(query, fixed);
 }
 

@@ -378,11 +378,40 @@ TEST(StageCore, FragmentWriterOwnsShuffleAndResultOnlyInheritsParent) {
     EXPECT_EQ(result.latest_info()->parent_ids, (std::vector<int32_t>{4}));
     EXPECT_FALSE(result.latest_info()->shuffle_dep_id);
     EXPECT_NE(first->task_metrics, result.latest_info()->task_metrics);
-    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {writer, writer}, 8); }, "one fragment Shuffle parent");
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {writer, writer}, 8); }, "distinct fragment parents");
     writer->observe_native_attempt(2, 1);
     EXPECT_NE(first->task_metrics, writer->latest_info()->task_metrics);
     EXPECT_EQ(writer->latest_info()->num_tasks, 1);
     EXPECT_EQ(writer->latest_info()->shuffle_dep_id, 11);
+}
+
+TEST(StageCore, FragmentJoinAcceptsTwoMapsOrOneInternalCollection) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = [&](s::FragmentOrigin origin) {
+        source.origin = origin;
+        return std::make_shared<s::NativeStageInput>(source, domain);
+    };
+    const std::vector<s::Stage::Ptr> none;
+    auto map = [&](int32_t id, int32_t shuffle) {
+        return std::make_shared<s::ShuffleMapStage>(id, input({uint32_t(id + 40), 0, shuffle}),
+            none, 8, shuffle, std::make_shared<Availability>());
+    };
+    const auto reader = input({70, 0});
+    auto left = map(1, 11), right = map(2, 12);
+    s::ResultStage hash(9, reader, {0, 1}, {left, right}, 8);
+    EXPECT_EQ(hash.latest_info()->parent_ids, (std::vector<int32_t>{1, 2}));
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {left, map(2, 11)}, 8); }, "distinct Shuffle");
+    auto collect = std::make_shared<s::ResultStage>(3, input({43, 0, {}, true}), std::vector<int32_t>{0, 1}, none, 8);
+    s::ResultStage probe(9, reader, {0, 1}, {collect}, 8);
+    EXPECT_EQ(probe.latest_info()->parent_ids, (std::vector<int32_t>{3}));
+    EXPECT_FALSE(collect->latest_info()->shuffle_dep_id);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {left, collect}, 8); }, "single broadcast");
+    auto final = std::make_shared<s::ResultStage>(4, input({44, 0}), std::vector<int32_t>{0, 1}, none, 8);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {final}, 8); }, "single broadcast");
+    rejects([&] { s::ShuffleMapStage wrong(4, input({44, 0, 11, true}), {}, 8, 11,
+        std::make_shared<Availability>()); }, "Shuffle identity mismatch");
 }
 
 TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {

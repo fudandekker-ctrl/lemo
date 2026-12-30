@@ -115,6 +115,26 @@ protected:
         return table;
     }
 
+    static TableCatalog pin_join(TableCatalog tables) {
+        for (auto &[name, table] : tables)
+            table.snapshot = SourceSnapshot{name + "-table", 7, "file:///" + name + ".metadata.json", 11};
+        return tables;
+    }
+
+    static NativeQuery joined(const TableCatalog &tables) {
+        auto query = test::join_query_fixture(tables, "orders", "customers");
+        test::query_outputs(query, {{"amount", test::query_column(query, 1, "v")},
+            {"region", test::query_column(query, 2, "v")}});
+        return query;
+    }
+
+    CompiledQuery join_job(const TableCatalog &tables, JoinStrategy strategy, uint32_t buckets = 4) const {
+        NativePlanningOptions options;
+        options.join_strategy = strategy;
+        options.source_small_file_packing = false;
+        return application->compile_fragment_job(joined(tables), tables, buckets, [] {}, false, options);
+    }
+
     CompiledQuery fragment_job(const TableDefinition &table, bool counter = false) const {
         return application->compile_fragment_job(projection(table), {{"t", table}}, 4, [] {}, counter);
     }
@@ -562,6 +582,127 @@ TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSourceAndDirectColumns) {
     EXPECT_THROW(fragment_job(table), std::invalid_argument);
 }
 
+TEST_F(NativeReadComparison, JoinJobPreservesEachSourceSplitAndExplicitStrategy) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    EXPECT_EQ(join_job(tables, JoinStrategy::Auto).stages.size(), 1u);
+    EXPECT_EQ(join_job(tables, JoinStrategy::Shuffle, 1).stages.size(), 3u);
+    EXPECT_EQ(join_job(tables, JoinStrategy::BroadcastRight).stages.size(), 2u);
+    auto &orders = tables.at("orders");
+    auto &customers = tables.at("customers");
+    orders.file_statistics["/fixed/o"].rows = 4;
+    orders.file_statistics["/fixed/o"].data_bytes = 12;
+    orders.file_row_groups["/fixed/o"] = {{0, 2, 6}, {2, 2, 6}};
+    customers.files.emplace_back("/fixed/d");
+    customers.schema.front().id = 31;
+    for (const auto &file : customers.files) {
+        customers.file_statistics[file.string()].rows = 2;
+        customers.file_statistics[file.string()].data_bytes = 4;
+    }
+    auto query = joined(tables);
+    auto &relations = query.relational->relations;
+    auto &inputs = query.native_blocks.front().inputs;
+    relations[0].id = inputs[0].source = 9;
+    relations[1].id = inputs[1].source = 8;
+    std::reverse(relations.begin(), relations.end());
+    NativePlanningOptions options;
+    options.source_partition_bytes = 10;
+    options.source_file_open_cost_bytes = 1;
+    for (const auto strategy : {JoinStrategy::Auto, JoinStrategy::BroadcastRight}) {
+        options.join_strategy = strategy;
+        const bool broadcast = strategy == JoinStrategy::BroadcastRight;
+        const auto plan = application->compile_fragment_job(query, tables, 1, [] {}, false, options);
+        ASSERT_TRUE(plan.native_job && plan.native_job->fragment);
+        const auto &job = *plan.native_job;
+        ASSERT_EQ(job.stages.size(), broadcast ? 2u : 3u);
+        ASSERT_EQ(job.fragment->writers.size(), job.stages.size() - 1);
+        ASSERT_EQ(job.stages.back().parents.size(), job.stages.size() - 1);
+        EXPECT_EQ(plan.stages.back().tasks.size(), broadcast ? 2u : 1u);
+        if (!broadcast) EXPECT_NE(job.stages[0].shuffle_id, job.stages[1].shuffle_id);
+        for (const auto &stage : plan.stages) {
+            if (stage.id == plan.result_stage && !broadcast) continue;
+            if (stage.id != plan.result_stage) {
+                const auto &edge = stage.exchanges.at(0);
+                const auto &origin = std::get<scheduler::FragmentOrigin>(
+                    job.fragment->writers.at({stage.id, edge.port})->origin);
+                EXPECT_EQ(origin.broadcast, broadcast);
+                EXPECT_EQ(bool(origin.shuffle_id), !broadcast);
+                if (!broadcast) EXPECT_EQ(edge.single_key(), stage.tasks.size() == 1 ? 31u : 17u);
+            }
+            if (stage.tasks.size() == 1) {
+                EXPECT_EQ(stage.tasks[0].input_ports.at(0).port, 8u);
+                EXPECT_EQ(stage.tasks[0].inputs.size(), 2u);
+            } else {
+                ASSERT_EQ(stage.tasks.size(), 2u);
+                for (size_t i = 0; i < 2; ++i) {
+                    const auto &task = stage.tasks[i];
+                    EXPECT_EQ(task.input_ports.at(0).port, 9u);
+                    ASSERT_TRUE(task.inputs.at(0).range);
+                    EXPECT_EQ(task.inputs[0].range->begin, i * 2);
+                    EXPECT_EQ(task.inputs[0].range->end, i * 2 + 2);
+                    if (broadcast) EXPECT_EQ(task.input_ports.at(1).kind, PartitionReadKind::Broadcast);
+                }
+            }
+        }
+    }
+}
+
+TEST_F(NativeReadComparison, JoinJobUsesIndependentStableMapDomainsAndPairsBuckets) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    tables.at("orders").files.emplace_back("/fixed/o2");
+    tables.at("customers").files.emplace_back("/fixed/c2");
+    tables.at("customers").files.emplace_back("/fixed/c3");
+    const auto query = joined(tables);
+    for (auto strategy : {JoinStrategy::Shuffle, JoinStrategy::BroadcastRight}) {
+        std::multiset<size_t> calls;
+        const auto split = [&](physical::SourcePartitionDomain domain) {
+            calls.insert(domain.ranges.size());
+            using Parts = std::vector<physical::PhysicalSourcePartition>;
+            if (domain.ranges.size() == 2) return Parts{{19, {{0, {}}}}, {7, {{1, {}}}}};
+            return Parts{{42, {{0, {}}}}, {5, {{1, {}}}}, {11, {{2, {}}}}};
+        };
+        std::shared_ptr<const ExecutionPlanValidation> proof;
+        auto plan = try_compile_fragment_read(query, tables, *runtime, 4, proof, split, {}, {}, strategy);
+        ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+        EXPECT_EQ(calls, (std::multiset<size_t>{2, 3}));
+        auto &tasks = plan->stages.back().tasks;
+        const bool broadcast = strategy == JoinStrategy::BroadcastRight;
+        ASSERT_EQ(tasks.size(), broadcast ? 2u : 4u);
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            const auto &task = tasks[i];
+            if (broadcast) EXPECT_EQ(task.id, i ? 7u : 19u);
+            for (const auto &port : task.input_ports) {
+                if (port.kind == PartitionReadKind::Source) continue;
+                const auto &input = task.inputs.at(port.inputs.at(0));
+                ASSERT_TRUE(input.shuffle && input.producer);
+                EXPECT_EQ(input.producer->task_id, port.port == 1 ? 7u : 5u);
+                EXPECT_EQ(input.shuffle->map_begin, 0u);
+                EXPECT_EQ(input.shuffle->map_end, port.port == 1 ? 2u : 3u);
+                EXPECT_EQ(input.producer->partition, broadcast ? 0u : i);
+            }
+        }
+        if (!broadcast) {
+            std::swap(tasks[2].inputs.at(1), tasks[3].inputs.at(1));
+            EXPECT_THROW(validate_plan(*plan), std::invalid_argument);
+        }
+    }
+}
+
+TEST_F(NativeReadComparison, JoinJobChecksBothPinsEqualityAndOptimizerControls) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    const auto query = joined(tables);
+    NativePlanningOptions options;
+    options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
+    EXPECT_FALSE(application->can_compile_fragment_job(test::join_query_fixture(tables, "orders", "customers",
+        NativeJoinKind::Inner, true), tables, 4, {}, {}));
+    EXPECT_THROW(application->compile_fragment_job(query, tables, 4, [] {}, true), std::invalid_argument);
+    auto &right = *tables.at("customers").snapshot;
+    ++right.snapshot_id;
+    EXPECT_THROW(application->can_compile_fragment_job(query, tables, 4, {}, {}), NativeQueryPlanningError);
+    right.table_id = tables.at("orders").snapshot->table_id;
+    EXPECT_FALSE(application->can_compile_fragment_job(joined(tables), tables, 4, {}, {}));
+}
+
 TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPreservesRanges) {
     auto table = pinned_file("/fixed/large.parquet");
     auto &stats = table.file_statistics["/fixed/large.parquet"];
@@ -594,7 +735,7 @@ TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPrese
         EXPECT_EQ(map.exchange, edge.id);
         EXPECT_EQ(map.output_port, edge.port);
         ASSERT_TRUE(map.shuffle_id);
-        EXPECT_EQ(map.provenance, job.fragment->map_provenance);
+        EXPECT_EQ(map.provenance, job.fragment->writers.at({writer.id, edge.port}));
         EXPECT_EQ(std::get<scheduler::FragmentOrigin>(map.provenance->origin).shuffle_id, map.shuffle_id);
         const auto &result = job.stages.back();
         EXPECT_EQ(result.parents, (std::vector<int32_t>{map.id}));
@@ -646,7 +787,7 @@ TEST_F(NativeReadComparison, GroupedJobKeepsPackedInputLocalAndChecksBoundAggreg
     ASSERT_EQ(compiled.stages.front().tasks.size(), 1u);
     EXPECT_EQ(compiled.stages.front().tasks.front().inputs.size(), 2u);
     EXPECT_TRUE(compiled.stages.front().exchanges.empty());
-    EXPECT_FALSE(compiled.native_job->fragment->map_provenance);
+    EXPECT_TRUE(compiled.native_job->fragment->writers.empty());
     const auto schema = result_schema(compiled);
     EXPECT_EQ(schema.front().name, "s");
     EXPECT_THROW(application->compile_fragment_job(query, fixed, 1, [] {}, true), std::invalid_argument);
@@ -1096,7 +1237,7 @@ protected:
 
     template<class Plan>
     void expect_execution(const std::string &name, const Plan &plan, const Exchanges &exchanges,
-            const std::string &expected_rows, std::optional<JoinRead> mode) {
+            const std::string &expected_rows, std::optional<JoinRead> mode, uint32_t hash_buckets = 4) {
         SCOPED_TRACE(name);
         const bool adaptive = mode && *mode != JoinRead::Fixed;
         const bool merged = mode == JoinRead::Coalesced;
@@ -1108,7 +1249,7 @@ protected:
         for (const auto &stage : plan.stages) {
             for (const auto &exchange : stage.exchanges) {
                 actual_exchanges.insert(exchange.kind);
-                if (exchange.kind == ExchangeKind::Hash) EXPECT_EQ(exchange.buckets, 4u);
+                if (exchange.kind == ExchangeKind::Hash) EXPECT_EQ(exchange.buckets, hash_buckets);
                 if (exchange.kind == ExchangeKind::Broadcast) EXPECT_EQ(exchange.buckets, 1u);
             }
             if (merged && stage.id == plan.result_stage) {
@@ -2312,7 +2453,7 @@ protected:
                 const PlanningCheck &check, PlanningJobExecutor &jobs) {
             auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
             if (!job.lifecycle || !job.read_published || job.adaptive || !job.result_action_factory ||
-                !job.native_job || !job.native_job->fragment || !job.native_job->fragment->map_provenance ||
+                !job.native_job || !job.native_job->fragment || job.native_job->fragment->writers.size() != 1 ||
                 job.stages.size() != 2 || result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
                 throw std::logic_error("missing scoped group Job");
             auto policy = std::make_shared<AdaptivePhysicalPlan>();
@@ -3516,6 +3657,62 @@ TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLate
     owner.close(std::make_exception_ptr(Cancelled()));
     outputs->retire();
     outputs->release();
+}
+
+TEST_F(NativeReadExecutionComparison, JoinJobPreservesDuplicatePairsAndRejectsNullMatches) {
+    const auto tables = pin_join(join_inputs());
+    const auto rows = "SELECT * FROM (VALUES (5,10),(5,10),(7,10),(7,10),(3,20)) t(amount,region)";
+    const Exchanges hashes{ExchangeKind::Hash, ExchangeKind::Hash};
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash", join_job(tables, JoinStrategy::Auto), hashes, rows, {}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("one", join_job(tables, JoinStrategy::Shuffle, 1), hashes, rows, {}, 1));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("broadcast", join_job(tables, JoinStrategy::BroadcastRight),
+        {ExchangeKind::Broadcast}, rows, {}));
+    auto local = tables;
+    for (auto &entry : local) entry.second.files.resize(1);
+    expect_execution("local", join_job(local, JoinStrategy::Auto), {},
+        "SELECT * FROM (VALUES (5,10),(3,20)) t(amount,region)", {});
+}
+
+TEST_F(NativeReadExecutionComparison, JoinJobKeepsTypedEmptyBuildAcrossBothStrategies) {
+    auto tables = pin_join(join_inputs());
+    auto &build = tables.at("customers");
+    build.files.clear();
+    build.empty_source = true;
+    const auto rows = "SELECT NULL::BIGINT amount, NULL::BIGINT region WHERE FALSE";
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash", join_job(tables, JoinStrategy::Shuffle),
+        {ExchangeKind::Hash, ExchangeKind::Hash}, rows, {}));
+    expect_execution("broadcast", join_job(tables, JoinStrategy::BroadcastRight), {ExchangeKind::Broadcast}, rows, {});
+}
+
+TEST_F(NativeReadExecutionComparison, JoinJobRejectsMissingDuplicateAndForeignParentsBeforeObservation) {
+    const auto tables = pin_join(join_inputs());
+    for (const auto strategy : {JoinStrategy::Shuffle, JoinStrategy::BroadcastRight}) {
+        const auto compiled = join_job(tables, strategy);
+        const auto other = join_job(tables, strategy);
+        const auto snapshot = make_plan_snapshot_from_validation(compiled, "parents", compiled.validation);
+        auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+        size_t observers = 0;
+        const auto reject = [&](auto change) {
+            auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+            job->make_result_observer = [&](auto) -> std::unique_ptr<NativeResultActionObserver> {
+                ++observers;
+                return {};
+            };
+            change(job->stages);
+            EXPECT_THROW({ NativeJobExecution owner(job, snapshot, outputs, AsyncLogFile{}); }, std::invalid_argument);
+        };
+        reject([](auto &stages) { stages.back().parents.pop_back(); });
+        reject([](auto &stages) { stages[0].broadcast = !stages[0].broadcast; });
+        reject([&](auto &stages) { stages[0].provenance = other.native_job->stages[0].provenance; });
+        if (strategy == JoinStrategy::Shuffle) {
+            reject([](auto &stages) { stages.back().parents[1] = stages.back().parents[0]; });
+            reject([](auto &stages) { stages[1].shuffle_id = stages[0].shuffle_id; });
+            reject([](auto &stages) { std::swap(stages[0].provenance, stages[1].provenance); });
+        }
+        EXPECT_EQ(observers, 0u);
+        outputs->retire();
+        outputs->release();
+    }
 }
 
 TEST_F(NativeReadExecutionComparison, GroupedJobRejectsForeignWriterOrChangedEdgeBeforeObservation) {

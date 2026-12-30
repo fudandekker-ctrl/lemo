@@ -118,15 +118,25 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
     if (const auto *fragment = std::get_if<FragmentOrigin>(&input->provenance().origin)) {
         if (num_tasks != num_partitions)
             throw std::invalid_argument("Native fragment requires the full task domain");
-        if (fragment->shuffle_id != shuffle_id || (shuffle_id && !this->parents.empty()))
+        if (fragment->shuffle_id != shuffle_id || (fragment->broadcast && shuffle_id) ||
+            ((shuffle_id || fragment->broadcast) && !this->parents.empty()))
             throw std::invalid_argument("Native fragment Shuffle identity mismatch or non-root writer");
-        if (!this->parents.empty()) {
-            const auto parent = std::dynamic_pointer_cast<ShuffleMapStage>(this->parents.front());
+        if (this->parents.size() > 2) throw std::invalid_argument("Too many native fragment parents");
+        std::unordered_set<int32_t> stages{id}, shuffles;
+        std::unordered_set<uint32_t> executions{fragment->execution_stage};
+        for (const auto &parent : this->parents) {
             const auto *origin = parent && parent->native_input() ?
                 std::get_if<FragmentOrigin>(&parent->native_input()->provenance().origin) : nullptr;
-            if (this->parents.size() != 1 || !origin || parent->id == id ||
-                origin->execution_stage == fragment->execution_stage || origin->shuffle_id != parent->shuffle_id())
-                throw std::invalid_argument("Native fragment Result requires one fragment Shuffle parent");
+            if (!origin || !stages.insert(parent->id).second || !executions.insert(origin->execution_stage).second)
+                throw std::invalid_argument("Native fragment needs distinct fragment parents");
+            if (const auto map = std::dynamic_pointer_cast<ShuffleMapStage>(parent)) {
+                if (origin->broadcast || origin->shuffle_id != map->shuffle_id() ||
+                    !shuffles.insert(map->shuffle_id()).second)
+                    throw std::invalid_argument("Native fragment requires distinct Shuffle writers");
+            } else if (this->parents.size() != 1 || !origin->broadcast ||
+                       !std::dynamic_pointer_cast<ResultStage>(parent)) {
+                throw std::invalid_argument("Native fragment requires a single broadcast collection parent");
+            }
         }
     }
     latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);

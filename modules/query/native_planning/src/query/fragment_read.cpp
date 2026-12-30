@@ -63,6 +63,38 @@ bool supported_block(const NativeQueryBlock &block, bool owner) {
         block.subqueries.empty();
 }
 
+// Join expressions refer to block-local input ordinals. Their scan ports
+// come from the corresponding Existing inputs, even after child reordering.
+bool fixed_join(const NativeQueryBlock &block) {
+    if (block.inputs.size() != 2 || block.joins.size() != 3 || !block.join_root ||
+        block.filter || block.aggregation || !block.groups.empty() || !block.aggregates.empty()) return false;
+    for (const auto &input : block.inputs)
+        if (input.kind != NativeQueryInputKind::Existing || !input.source || input.sample || input.lateral) return false;
+    if (block.inputs[0].source == block.inputs[1].source) return false;
+    const auto &join = block.joins.at(block.join_root - 1);
+    const auto &equal = join.condition;
+    if (join.kind != NativeJoinKind::Inner || !join.left || !join.right || !equal ||
+        equal->kind != ExpressionKind::Compare || equal->name != "=" || equal->children.size() != 2) return false;
+    const auto direct = [&](const Expression &value) {
+        if (!value || value->kind != ExpressionKind::Column || !value->relation_id ||
+            value->relation_id > block.inputs.size() || !value->children.empty()) return false;
+        const auto &schema = block.inputs[value->relation_id - 1].schema;
+        return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
+            return field.id == value->column_id && field.name == value->name &&
+                field.type == value->type && field.nullable == value->nullable;
+        });
+    };
+    const auto &a = equal->children[0], &b = equal->children[1];
+    if (!direct(a) || !direct(b) || a->relation_id == b->relation_id ||
+        a->type != LogicalType{LogicalTypeId::BigInt} || a->type != b->type) return false;
+    for (size_t i = 0; i < block.projections.size(); ++i) {
+        const auto &value = block.projections[i].expression;
+        const auto &field = block.output_schema.at(i);
+        if (!direct(value) || field.type != value->type || field.nullable != value->nullable) return false;
+    }
+    return true;
+}
+
 bool fixed_group(const NativeQueryBlock &block) {
     const LogicalType bigint{LogicalTypeId::BigInt};
     const LogicalType total{LogicalTypeId::Decimal, 38, 0};
@@ -614,11 +646,19 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
 bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) {
     validate_native_query(query);
     if (query.native_analysis_only || !query.relational || query.native_root != 1 ||
-        query.native_blocks.size() != 1 || query.relational->relations.size() != 1) return false;
-
-    const auto &relation = query.relational->relations.front();
-    const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
+        query.native_blocks.size() != 1) return false;
+    const auto &relations = query.relational->relations;
     const auto &block = query.native_blocks.front();
+    if (relations.size() == 2) {
+        if (relations[0].table == relations[1].table || !supported_block(block, false) ||
+            block.having || !fixed_join(block)) return false;
+        const auto &left = native_query_detail::require_fixed_native_source(relations[0], fixed);
+        const auto &right = native_query_detail::require_fixed_native_source(relations[1], fixed);
+        return left.snapshot && right.snapshot && left.snapshot->table_id != right.snapshot->table_id;
+    }
+    if (relations.size() != 1) return false;
+    const auto &relation = relations.front();
+    const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
     if (!table.snapshot || !supported_block(block, false) || block.having || block.inputs.size() != 1 ||
         !relation.id || block.inputs.front().kind != NativeQueryInputKind::Existing ||
         block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
@@ -642,9 +682,10 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
         std::shared_ptr<const ExecutionPlanValidation> &validation, const physical::SourceDomainSplitProvider &split,
-        std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation) {
+        std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation,
+        JoinStrategy strategy) {
     validation.reset();
-    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, split,
+    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy, split,
         std::move(output_rows), cancellation);
     cancellation.check();
     if (!plan) return std::nullopt;

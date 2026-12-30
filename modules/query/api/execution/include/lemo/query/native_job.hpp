@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <memory>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -50,15 +51,19 @@ struct NativeCompiledStage {
 // owns the fixed input and the newly validated plan. The provenance shared
 // object itself is the per-compilation identity, never an EP or RDD id.
 class FragmentJobBinding final {
+public:
+    using Writers = std::map<std::pair<uint32_t, uint32_t>, // EP stage and output port
+        std::shared_ptr<const scheduler::NativeStageProvenance>>;
+private:
     friend class NativeReadPlanningApplication;
     FragmentJobBinding(std::shared_ptr<const ExecutionPlanValidation> proof,
             std::shared_ptr<const scheduler::NativeStageProvenance> origin,
-            std::shared_ptr<const scheduler::NativeStageProvenance> writer)
-        : definition(std::move(proof)), provenance(std::move(origin)), map_provenance(std::move(writer)) {}
+            Writers producers)
+        : definition(std::move(proof)), provenance(std::move(origin)), writers(std::move(producers)) {}
 public:
     const std::shared_ptr<const ExecutionPlanValidation> definition;
     const std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
-    const std::shared_ptr<const scheduler::NativeStageProvenance> map_provenance;
+    const Writers writers;
 };
 struct NativeJobCompilation {
     enum class Action { Result, TableWrite, ExchangePreparation };

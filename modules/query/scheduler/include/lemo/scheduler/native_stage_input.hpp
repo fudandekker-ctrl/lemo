@@ -37,6 +37,7 @@ struct FragmentOrigin {
     uint32_t execution_stage;
     uint32_t output_port;
     std::optional<int32_t> shuffle_id = {}; // Only a Shuffle writer owns an ID.
+    bool broadcast = false; // Internal collection ResultStage, never the final result.
 };
 struct NativeStageProvenance {
     std::variant<RddOrigin, FragmentOrigin> origin;

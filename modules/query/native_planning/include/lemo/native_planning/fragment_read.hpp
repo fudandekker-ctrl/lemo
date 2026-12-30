@@ -21,6 +21,6 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
     NativePlanningRuntime &runtime, uint32_t shuffle_buckets, std::shared_ptr<const ExecutionPlanValidation> &validation,
     const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows = {},
-    const NativePlanningCancellation &cancellation = {});
+    const NativePlanningCancellation &cancellation = {}, JoinStrategy strategy = JoinStrategy::Auto);
 
 } // namespace lemo
