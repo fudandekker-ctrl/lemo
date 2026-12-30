@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定单文件片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[归档与恢复对照](#fragment-archive)。[生产读路由](#fragment-route)已定位选择位置与准入条件，尚未接线。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定单文件片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[归档与恢复对照](#fragment-archive)。[隔离资格判断](#fragment-split-admission)已复用现行分片策略，尚未接入[生产读路由](#fragment-route)。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -788,7 +788,7 @@ ResultAction → Coordinator
 **一个文件名、一个任务都不足以证明等价。** [片段任务展开](../../modules/query/native_planning/src/query/fragment_read.cpp)按固定文件的出现顺序生成整文件任务。[现行分区配置](../../modules/query/integration/src/native_read_planning.cpp)允许按行组切分，也允许打包小文件。应按以下顺序检查。
 
 1. 共用 [片段 Job](../../modules/query/integration/src/fragment_job.cpp) 与片段编译器的形状限制。只考虑单个 SELECT 块、一次有固定快照的表引用、直接列投影和可选的确定性逐行过滤。双方均无快照的合法来源沿原链。合法的排序、LIMIT、聚合、窗口、子查询或多次引用等直接沿原链。固定目录可以合并相同绑定，目录大小不能证明引用次数。
-2. 从同一物理读模式和固定文件生成 `fixed_source_ranges`。建议从 `native_read_partition_configuration` 提取调用[切分、打包与校验逻辑](../../modules/query/plan/src/physical_rdd.cpp)的部分，与资格判断共用。保留行组开关、目标字节、打开成本与并行度。沿用可选提示缺失时的处理，已检出的范围空洞、重叠或行数不一致仍报错。
+2. 从同一物理读模式和固定文件生成 `fixed_source_ranges`。`native_read_partition_configuration` 和隔离判断共用 [切分、打包与校验逻辑](../../modules/query/plan/src/physical_rdd.cpp)。保留行组开关、目标字节、打开成本与并行度。沿用可选提示缺失时的处理，已检出的范围空洞、重叠或行数不一致仍报错。
 3. 首批要求非空来源恰有一次文件出现，拆分后只有一个分区、一个切片，指向出现序号 0，且无行范围限制。按[任务输入](../../modules/query/plan/src/source_inputs.cpp)核对实际读口、规范化 URI、物理读模式和有效行范围。不能关闭拆分、强制单分区或按路径去重来满足资格。
 
 | 固定输入与策略 | 预期决定 |
@@ -809,17 +809,35 @@ ResultAction → Coordinator
 
 **启用前尚缺的证据。** 原链在 DuckDB 规划连接上订阅取消并映射中断错误。片段编译和指标绑定另建连接，检查点不足以证明运行中的调用能被中断。还需对照方言与类型转换、优化规则关闭、指标开关和真实读取租约。现有[服务对照](#fragment-remote-delivery)从夹具绑定进入，尚未证明上述生产编译回调的行为。
 
-#### EXEC-07-43 · 下一步的最小交付与验收（待确认）
+#### EXEC-07-43 · 分阶段验收（尚未运行）
 
-**先在隔离环境实现只读资格判断。** 在 query/integration 复用现行分区策略，在 query/native_planning 复用来源与查询形状检查。判断只返回是否适用，真实错误按原合同传播。不启动 Job，不生成第二份执行图，不修改服务、协议或默认路线。下表为后续计划，尚未新增或执行这些场景。
+首阶段的[隔离资格判断](#fragment-split-admission)已编码。后两阶段尚未实施。
 
-| 阶段 | 拟扩展的现有用例 | 必须能区分的行为 |
+| 阶段 | 验证入口 | 必须能区分的行为 |
 |---|---|---|
 | 资格判断 | `native_read_comparison`、`native_read_planning` | 对照上表的切分、打包、重复出现与空来源。合法排序或 LIMIT 能继续原链。过期快照和损坏行组保留具体错误。判断前后固定输入不变 |
 | 隔离接入真实编译回调 | `native_read_execution_comparison`、`metadata_read_scope` | 一次授权与版本固定，拒绝访问不发任务，版本变化不换读，取消不重跑，成功通知与失败释放各按所属阶段发生 |
 | 决定是否启用前 | [远程交接](#remote-handoff-implementation)与 `native_fragment_archive` | 用同一选择入口对照全过滤、发布失败、归档恢复与释放。关闭选择后新请求沿原链，在途 DAG 不变 |
 
 **上游依据。** 核读 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [QueryExecution](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L180-L253)、[计划隔离](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/QueryExecutionSuite.scala#L169-L212)与[分析失败用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/QueryExecutionSuite.scala#L388-L399)，沿用分析检查先于缓存替换和执行、失败保留在原阶段的约束。[文件扫描](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala#L715-L753)、[FilePartition](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L52-L88)与[分区数上限用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L554-L571)说明要在切分和分组后判断分区。Lemo 继续按固定 Parquet 行组和本地任务预算处理，保留自身的读取作用域与归档合同。未运行上游用例，未证明两侧分区数或恢复行为相同。
+
+<a id="fragment-split-admission"></a>
+#### EXEC-07-44 · 按实际分片判断隔离 Job 的适用范围（已编码，待验）
+
+`47c56c30d` 让 [can_compile_fragment_job](../../modules/query/integration/src/native_read_planning.cpp) 与 [NativeFixedBatch::plan_input_partitions](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp) 使用同一套 `read_split_policy` 和 `split_read_source`。原链通过规划域的 `NativeFixedSplitProvider` 调用，仍由它记录扫描诊断。隔离入口同步借用固定输入，只判断是否适用，无需创建规划堆、访问文件或提交作业。授权、读取作用域与请求用途由外层保证。
+
+**先决定读取分配，再判断当前 Job 能否承接。** [资格判断](../../modules/query/native_planning/src/query/fragment_read.cpp)与[隔离 Job](../../modules/query/integration/src/fragment_job.cpp)共用投影形状和固定绑定检查。对符合形状的候选，资格判断按原策略拆分大文件、合并小文件，校验全部出现次数与行区间覆盖后，才判断是否为一个完整文件切片。此限制来自当前 Job 的结果动作和来源绑定。不能为了满足它改变分片。隔离 Job 编译后另查实际输入 URI、物理读模式和端口。待裁剪、共享规划宿主、强制单分区及关闭过滤下推或列裁剪等情形不进入试点。
+
+[新增十一例编译对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)沿用 [NativeReadComparison 的注册](../../modules/query/tests/registration/main.cmake)，不更改运行资源或超时。下表为预期，尚无运行结果。
+
+| 场景 | 关键断言 |
+|---|---|
+| 一个大文件与两个小文件 | 大文件沿原链分别读取 `[0, 2)` 和 `[2, 4)`。相同两个小文件在给定预算下，参考并行度为 1 时同属一个任务，为 2 时分开。两种分配保留全部输入 |
+| 重复 URI、带类型的空来源、排序与 LIMIT | 不丢文件引用或空来源的输出定义。超出形状的查询仍能交给原链 |
+| 无快照、待裁剪、禁用优化规则 | 不自行取得新版本，不调用裁剪回调，不绕过请求的规则设置 |
+| 过期快照、行组空洞、分片提供者遗漏输入 | 保留来源错误或物理计划错误，禁止把损坏的覆盖当作普通不适用 |
+
+**下一步**在隔离服务调用真实 `ScopedQueryCompiler`，检查授权、版本、取消与读取交接。当前判断只返回布尔值，未把所选分片传给编译器。将来扩展到多文件或部分文件时，应让片段展开直接消费已校验的分片，避免重新按文件枚举任务。多任务的结果动作与恢复另行设计。生产请求仍走原链。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -891,7 +909,7 @@ ResultAction → Coordinator
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_comparison` 七例和 `native_read_execution_comparison` 五十三例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例归档恢复对照](#fragment-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 十八例和 `native_read_execution_comparison` 五十三例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例归档恢复对照](#fragment-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 

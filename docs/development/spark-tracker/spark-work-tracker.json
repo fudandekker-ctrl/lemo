@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "待确认后先隔离实现只读资格判断，复用现行切分和打包策略，区分合法不适用与错误。真实编译回调接入、运行验证和生产启用另行决定。",
+        "next": "待确认后在隔离服务接入真实 ScopedQueryCompiler，核对授权、版本固定、取消与生命周期交接。扩展到多文件或部分文件需传递已选分片。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EP 承载执行 DAG。隔离片段 Job 已接入远程交付，归档恢复对照待验。生产读候选位置在授权、固定来源和作业绑定之后，裁剪绑定、配方查找和 RDD 编译之前。生产入口不变。",
+        "note": "隔离资格判断已与普通读取共用行组拆分、小文件合并和分片覆盖校验。首批 Job 限一个完整文件切片，生产路由不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "06561dfd75190e3e56ba40268b733ddea01af455",
-          "method": "核读普通读回调、ScopedQueryCompiler、固定来源与行组拆分、片段编译和服务交接。对照 Spark 4.0.1 QueryExecution、文件扫描分区及相关用例。仅源码与设计核查，未编译或运行测试。"
+          "revision": "47c56c30db3d8a0e62964038325fabe315a5eb62",
+          "method": "静态核对 NativeFixedBatch、扫描策略、固定来源、片段 Job 与 GoogleTest 过滤。对照 Spark 4.0.1 DataSourceScanExec、FilePartition 和 FileSourceStrategySuite。未编译或运行测试。"
         },
-        "delivery": "EXEC-07-40 至 43 记录普通读选择位置、单文件切分反例、错误与读取生命周期、分步验收方案。本轮只改设计与进度。既有七例编译、五十三例执行与四例归档对照仍待统一验证。"
+        "delivery": "EXEC-07-44 在 native_read_comparison 增加十一例，覆盖分片、合法不适用与错误。十八例编译、五十三例执行和四例归档对照仍待统一验证。"
       }
     ],
     "legacy_entries": [

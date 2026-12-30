@@ -23,7 +23,7 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [分支编译器](../../../modules/query/native_planning/src/query/fragment_read.cpp)可直接填充 EP，不必再复制一份通用 DAG 计划或逐算子谱系。[DAGScheduler](../../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检快照的任务输入提取父 Stage，并维护本次执行的就绪状态和轮次。EP 已固定结果 Stage 和端口，普通结果 Job 绑定这个目标。已有准备动作使用受检的 Exchange 目标集合。不能把任意内部端口当成结果发布。
 
-[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定单文件实验可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。生产读入口保持原有路径。[分支路由设计](../../development/develop-execute.md#fragment-route)记录授权与固定来源之后的候选选择位置和准入条件。
+[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定单文件实验可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。生产读入口保持原有路径。[分支路由设计](../../development/develop-execute.md#fragment-route)记录授权与固定来源之后的候选选择位置。[隔离资格判断](../../development/develop-execute.md#fragment-split-admission)已复用现行拆分策略。
 
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|
@@ -34,7 +34,7 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 ### 分区切分与合并
 
-- **固定输入。** 按来源的固定分片和读取约束划分任务。同一表的两次引用保持独立的输入身份。窄依赖只有在每次生产分区引用均归同一个最终任务、求值次数和顺序保持时才允许合入片段。跨任务共享要有明确的生产和读取关系，不能靠复制子树消除依赖。
+- **固定输入。** 按[扫描分片策略](../../reference/scan-planning.md)为任务分配输入。一个分区可以包含多个小文件，同一大文件的多个行组范围也可以分到不同分区。按校验后的分区展开扫描任务，保留每次文件引用和半开行区间。同一表的两次引用保持独立的输入身份。窄依赖只有在每次生产分区引用均归同一个最终任务、求值次数和顺序保持时才允许合入片段。跨任务共享要有明确的生产和读取关系，不能靠复制子树消除依赖。
 - **交换输入。** 例如四个生产任务各写六个 Hash 桶。若三个消费者分别负责桶 `{0,1}`、`{2,3}`、`{4,5}`，第一个必须从四个生产任务的选中输出各读桶 0 和 1。空桶也要有覆盖证据。不能只读前两个生产任务，也不能把六个桶当成六个 Worker。双侧 Join 必须对齐两侧的键语义和读取映射。
 - **复制与汇集。** Broadcast 让每个指定消费者取得完整一侧，须先证明复制不会重复产生应唯一输出的行。Gather 汇集全部指定分区，不天然保证全局有序。合并读取范围只改变数据归属，求和、去重、状态合并和排序仍由片段中的 DuckDB 计划完成。
 - **输出。** [Worker](../../../modules/cluster/worker/src/fragment_execution.cpp)按固定端口绑定输入，执行原生计算并交接批次。中间分区和物化归 [Shuffle](../execution/shuffle.md)，结果端口与表写端口各走原交付合同。Task 边界本身不要求增加落盘或通用编解码。
