@@ -58,12 +58,15 @@ private:
     friend class NativeReadPlanningApplication;
     FragmentJobBinding(std::shared_ptr<const ExecutionPlanValidation> proof,
             std::shared_ptr<const scheduler::NativeStageProvenance> origin,
-            Writers producers)
-        : definition(std::move(proof)), provenance(std::move(origin)), writers(std::move(producers)) {}
+            Writers producers, std::optional<uint32_t> coalesce)
+        : definition(std::move(proof)), provenance(std::move(origin)), writers(std::move(producers)),
+          coalesce_result(coalesce) {}
 public:
     const std::shared_ptr<const ExecutionPlanValidation> definition;
     const std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
     const Writers writers;
+    // EP stage authorized for a single native read revision before its first attempt.
+    const std::optional<uint32_t> coalesce_result;
 };
 struct NativeJobCompilation {
     enum class Action { Result, TableWrite, ExchangePreparation };

@@ -992,6 +992,36 @@ TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPrese
     }
 }
 
+TEST_F(NativeReadComparison, OnlyExplicitDistributedGroupingCanReviseItsResultRead) {
+    auto table = pinned_file("/fixed/a");
+    NativePlanningOptions options;
+    const auto compile = [&](uint32_t buckets) {
+        return application->compile_fragment_job(grouped(table), {{"t", table}}, buckets, [] {}, false, options);
+    };
+    options.coalesce_fragment_result = true;
+    EXPECT_FALSE(compile(4).native_job->fragment->coalesce_result);
+    table.files.emplace_back("/fixed/b");
+    EXPECT_FALSE(compile(1).native_job->fragment->coalesce_result);
+    options.adaptive_coalesce = false;
+    EXPECT_FALSE(compile(4).native_job->fragment->coalesce_result);
+    options.adaptive_coalesce = true;
+    options.coalesce_fragment_result = false;
+    EXPECT_FALSE(compile(4).native_job->fragment->coalesce_result);
+    options.coalesce_fragment_result = true;
+    const auto plan = compile(4);
+    EXPECT_EQ(plan.native_job->fragment->coalesce_result, plan.result_stage);
+    ASSERT_EQ(plan.stages.back().tasks.size(), 4u);
+    EXPECT_EQ(plan.stages.back().shuffle_reads.at(0).revision, 0u);
+    EXPECT_FALSE(application->compile_fragment_job(projection(table), {{"t", table}}, 4, [] {}, false, options)
+        .native_job->fragment->coalesce_result);
+    for (const auto &shared : {test::shared_join_query_fixture(table), test::grouped_union_query(table)})
+        EXPECT_FALSE(application->compile_fragment_job(shared, {{"events", table}}, 4, [] {}, false, options)
+            .native_job->fragment->coalesce_result);
+    const auto tables = pin_join({{"orders", table}, {"customers", pinned_file("/fixed/c")}});
+    EXPECT_FALSE(application->compile_fragment_job(joined(tables), tables, 4, [] {}, false, options)
+        .native_job->fragment->coalesce_result);
+}
+
 TEST_F(NativeReadComparison, GroupedJobChecksPublicNullabilityAndDistinguishesInputOrdinalFromPort) {
     auto table = pinned_file("/fixed/a.parquet");
     table.files.emplace_back("/fixed/b.parquet");
@@ -2607,8 +2637,11 @@ protected:
     ScopedQueryCompiler scoped_compiler(const std::shared_ptr<MetadataReadManager> &manager,
             const FixedQuerySources &sources, ReadTrace &reads, const std::shared_ptr<PublicationTrace> &trace,
             bool disable_pruning = false, JoinStrategy strategy = JoinStrategy::Auto,
-            std::map<std::string, std::string> catalog = {{"t", "local.default.t"}}) const {
+            std::map<std::string, std::string> catalog = {{"t", "local.default.t"}},
+            bool coalesce_fragment = false) const {
         ScopedQueryCompilerOptions options{};
+        options.coalesce_fragment_result = coalesce_fragment;
+        options.adaptive_coalesce = coalesce_fragment;
         options.strategy = strategy;
         options.source = {false, true, 128ULL << 20, 4ULL << 20};
         if (disable_pruning) options.native_optimizer.rules[NativeOptimizerRule::UnusedColumns] = false;
@@ -2686,7 +2719,10 @@ protected:
     enum class ReadGraph { Group, HashLeft, HashRight, Broadcast, HashRegion, BroadcastRegion, SharedJoin, SharedGroups };
     enum class ExchangeCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
 
+    enum class GroupRead { Fixed, Merge, DisableAQE, DisableCoalesce };
+
     struct ExchangeTrace : PublicationTrace {
+        std::string expected_revision;
         std::map<uint32_t, std::shared_ptr<const Materialization>> other_stages;
     };
 
@@ -2695,7 +2731,7 @@ protected:
         ExchangeObserver(std::shared_ptr<ExchangeTrace> trace, ExchangeCase scenario, ReadGraph graph,
                 const ExecutionPlan &plan)
             : trace_(std::move(trace)), scenario_(scenario), result_(plan.result_stage),
-              results_(graph == ReadGraph::Broadcast ? 2 : 4) {
+              results_(!trace_->expected_revision.empty() ? 1 : graph == ReadGraph::Broadcast ? 2 : 4) {
             const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
             const bool shared = graph == ReadGraph::SharedJoin || graph == ReadGraph::SharedGroups;
             const auto name = shared ? "events" : graph == ReadGraph::Group ? "t" :
@@ -2771,8 +2807,11 @@ protected:
         std::unique_ptr<LoseSelectedFile> loss_;
     };
 
-    void exchange_service_read(ExchangeCase scenario, ReadGraph graph = ReadGraph::Group) {
+    void exchange_service_read(ExchangeCase scenario, ReadGraph graph = ReadGraph::Group,
+            GroupRead read = GroupRead::Fixed) {
         using namespace std::chrono_literals;
+        const bool opt_in = read != GroupRead::Fixed;
+        const bool merge = read == GroupRead::Merge;
         const bool branches = graph == ReadGraph::SharedGroups;
         const bool shared = branches || graph == ReadGraph::SharedJoin;
         const bool join = !shared && graph != ReadGraph::Group;
@@ -2826,7 +2865,7 @@ protected:
         ReadTrace reads;
         const auto strategy = broadcast ? JoinStrategy::BroadcastRight : join ? JoinStrategy::Shuffle : JoinStrategy::Auto;
         const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace, false, strategy,
-            peer.catalog());
+            peer.catalog(), opt_in);
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
                 const PlanningCheck &check, PlanningJobExecutor &jobs) {
             auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
@@ -2836,8 +2875,25 @@ protected:
                 result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
                 throw std::logic_error("missing scoped Exchange Job");
             auto policy = std::make_shared<AdaptivePhysicalPlan>();
-            policy->materialization_observer = [trace, scenario, graph](auto snapshot, auto) {
+            if (job.native_job->fragment->coalesce_result.has_value() != opt_in)
+                throw std::logic_error("unexpected fragment read permission");
+            policy->materialization_observer = [trace, scenario, graph, merge](auto snapshot, auto) {
                 trace->definition = snapshot->sha256();
+                if (merge) {
+                    // Independently describe the expected one-Task layout.
+                    // History must name this plan, while map statistics keep
+                    // the initial digest across recovery.
+                    auto expected = snapshot->plan();
+                    auto &result = expected.stages.back();
+                    if (result.tasks.size() != 4) throw std::logic_error("missing initial buckets");
+                    result.tasks.resize(1);
+                    result.tasks.front().inputs.at(0).shuffle.value().bucket_end = 4;
+                    auto &group = result.shuffle_reads.at(0);
+                    group.revision = 1;
+                    group.tasks = {0};
+                    group.boundaries = {0, 4};
+                    trace->expected_revision = make_plan_snapshot(std::move(expected), snapshot->query())->sha256();
+                }
                 return std::make_unique<ExchangeObserver>(trace, scenario, graph, snapshot->plan());
             };
             job.adaptive = std::move(policy);
@@ -2855,8 +2911,9 @@ protected:
         worker.start();
         trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
         NetworkOptions options;
-        // The same frozen graph must run with the Coordinator's default AQE enabled.
-        options.aqe_enabled = scenario == ExchangeCase::Local || retry;
+        // The existing fixed graph must remain frozen even with AQE enabled.
+        options.aqe_enabled = opt_in ? read != GroupRead::DisableAQE : scenario == ExchangeCase::Local || retry;
+        options.aqe_rules.coalesce = read != GroupRead::DisableCoalesce;
         options.aqe_rules.coalesce_min_bytes = 1024 * 1024;
         const auto directory = root / "service";
         ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
@@ -2880,7 +2937,12 @@ protected:
                 const auto &result = *trace->delivered;
                 outputs = trace->selection->statistics.selected;
                 std::sort(outputs.begin(), outputs.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
-                ASSERT_EQ(outputs.size(), graph == ReadGraph::Broadcast ? 2u : 4u);
+                ASSERT_EQ(outputs.size(), merge ? 1u : graph == ReadGraph::Broadcast ? 2u : 4u);
+                if (merge) {
+                    EXPECT_NE(trace->expected_revision, trace->definition);
+                    EXPECT_EQ(outputs.front().task_id, 0u);
+                    EXPECT_EQ(outputs.front().attempt_id, retry ? 1u : 0u);
+                }
                 if (remote) {
                     MaterializedBlocks::Producers producers;
                     std::vector<TaskIdentity> published;
@@ -2891,7 +2953,7 @@ protected:
                         }
                     }
                     std::sort(published.begin(), published.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
-                    if (graph != ReadGraph::Broadcast || empty) EXPECT_LT(published.size(), outputs.size());
+                    if (!merge && (graph != ReadGraph::Broadcast || empty)) EXPECT_LT(published.size(), outputs.size());
                     if (empty) EXPECT_EQ(published.size(), 1u);
                     ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, producers, published,
                         result.bytes, result.sha256, &result.remote_files));
@@ -2910,6 +2972,7 @@ protected:
         const auto &maps = *trace->recovery;
         ASSERT_EQ(maps.completed.size(), retry ? 2u : 1u);
         const auto &first = maps.completed.front()->statistics;
+        for (const auto &map : maps.completed) EXPECT_EQ(map->statistics.plan_sha256, trace->definition);
         if (branches && retry) {
             // output_lost reports the failed map first, then any outputs
             // already selected in either branch before the shared loss.
@@ -2955,7 +3018,8 @@ protected:
             EXPECT_NE(outputs.front().stage_id, first.stage_id);
             const bool early_repair = branches && retry;
             expect_execution_history(directory / "logs" / "query-history.log", outputs, retry && !early_repair ? 2 : 1,
-                maps.completed.size() + upstream, trace->definition, trace->delivered->sha256, {},
+                maps.completed.size() + upstream, merge ? trace->expected_revision : trace->definition,
+                trace->delivered->sha256, {},
                 upstream + (early_repair ? 1 : 0),
                 broadcast ? (regroup ? 1 : maps.completed.size()) : 0, regroup ? 3 : 2);
         } else {
@@ -3432,6 +3496,59 @@ protected:
             {ExchangeKind::Gather}, {ExchangeKind::Hash});
     }
 
+    static void install_group_read(NativeJobExecution &owner, StageOutputTracker &outputs,
+            std::shared_ptr<const ExecutionPlanSnapshot> &installed, uint32_t writer) {
+        const auto initial = installed;
+        const auto result = initial->plan().result_stage;
+        const auto maps = outputs.materialization_snapshot(writer);
+        ASSERT_TRUE(maps);
+        AdaptivePlanState state(initial);
+        AdaptiveOptimizationOptions rules;
+        // Two maps write 32 bytes per bucket. Each interval fits two buckets.
+        rules.target_bytes = 128;
+        rules.coalesce_min_bytes = 1;
+        const auto prepare = [&](bool allow) {
+            return state.prepare_fragment_coalesce(result, maps, rules, nullptr, [allow](const auto &) { return allow; });
+        };
+        EXPECT_FALSE(prepare(false));
+        EXPECT_EQ(state.validated_plan().snapshot(), initial);
+        auto stale = prepare(true);
+        ASSERT_TRUE(stale);
+        EXPECT_THROW(state.commit_revision(std::move(*stale), [](const auto &) { ADD_FAILURE(); },
+            [](uint32_t) { return std::shared_ptr<const Materialization>{}; }), std::runtime_error);
+        EXPECT_EQ(state.validated_plan().snapshot(), initial);
+        auto candidate = prepare(true);
+        ASSERT_TRUE(candidate);
+        EXPECT_THROW(owner.prepare_plan(candidate->proof()), std::invalid_argument);
+        auto token = owner.prepare_fragment_read(*candidate);
+        auto duplicate = owner.prepare_fragment_read(*candidate);
+        state.commit_revision(std::move(*candidate), [&](const auto &revision) {
+            const auto &next = revision.revision();
+            outputs.replace_unstarted_tasks(next.plan(), next.revised_stages, &revision.proof());
+            owner.install_plan(std::move(token));
+        }, [&](uint32_t id) { return outputs.materialization_snapshot(id); });
+        EXPECT_THROW(owner.install_plan(std::move(duplicate)), std::invalid_argument);
+        installed = state.validated_plan().snapshot();
+        ASSERT_NE(installed, initial);
+        EXPECT_EQ(initial->plan().stages.back().tasks.size(), 4u);
+        EXPECT_EQ(installed->plan().partition_count, 4u);
+        EXPECT_EQ(outputs.materialization_snapshot(writer), maps);
+        const auto &reader = installed->plan().stages.back();
+        const auto &read = reader.shuffle_reads.at(0);
+        EXPECT_EQ(read.tasks, (std::vector<uint32_t>{0, 2}));
+        EXPECT_EQ(read.boundaries, (std::vector<uint32_t>{0, 2, 4}));
+        ASSERT_EQ(reader.tasks.size(), 2u);
+        for (const auto &task : reader.tasks) {
+            const auto &input = task.inputs.at(0);
+            ASSERT_TRUE(input.shuffle && input.producer);
+            EXPECT_EQ(input.producer->partition, task.id);
+            EXPECT_EQ(input.shuffle->bucket_end, task.id + 2);
+            EXPECT_EQ(input.shuffle->map_begin, 0u);
+            EXPECT_EQ(input.shuffle->map_end, 2u);
+        }
+        EXPECT_THROW(owner.before_begin(initial, result, 1, read.tasks), std::invalid_argument);
+    }
+
     void expect_writer_recovery(const CompiledQuery &compiled, bool collection) {
         struct Observer final : NativeResultActionObserver {
             void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) override {}
@@ -3509,13 +3626,17 @@ protected:
         outputs->commit(writer.id, 1);
         owner.stage_completed(writer.id, 1);
         EXPECT_FALSE(owner.job());
+        auto installed = snapshot;
+        if (job->fragment->coalesce_result) {
+            ASSERT_NO_FATAL_FAILURE(install_group_read(owner, *outputs, installed, writer.id));
+        }
         std::vector<uint32_t> readers;
-        for (const auto &task : compiled.stages.back().tasks) readers.push_back(task.id);
-        owner.before_begin(snapshot, compiled.result_stage, 1, readers);
+        for (const auto &task : installed->plan().stages.back().tasks) readers.push_back(task.id);
+        owner.before_begin(installed, compiled.result_stage, 1, readers);
         const auto original = owner.job();
         ASSERT_TRUE(original);
         ASSERT_TRUE(outputs->invalidate(lost));
-        owner.before_begin(snapshot, writer.id, 2, {second});
+        owner.before_begin(installed, writer.id, 2, {second});
         EXPECT_THROW(owner.stage_completed(writer.id, 1), std::invalid_argument);
         metric(select(writer, second, 1));
         outputs->commit(writer.id, 2);
@@ -3525,7 +3646,7 @@ protected:
             EXPECT_EQ(outputs->materialization_snapshot(stage), original_output);
         EXPECT_EQ(outputs->find(writer.id, first.task_id)->local.identity, first);
         EXPECT_EQ(outputs->find(writer.id, second)->local.identity.attempt_id, 1u);
-        owner.before_begin(snapshot, compiled.result_stage, 2, readers);
+        owner.before_begin(installed, compiled.result_stage, 2, readers);
         EXPECT_EQ(owner.job(), original);
         metric({snapshot->query(), compiled.result_stage, readers.front(), 1});
         EXPECT_EQ(roles, (std::vector<bool>{collection, collection, true}));
@@ -4089,6 +4210,16 @@ TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTota
     expect_execution("empty", zero, {}, "SELECT NULL::BIGINT k, 0::BIGINT n, NULL::DECIMAL(38,0) total WHERE FALSE", {});
 }
 
+TEST_F(NativeReadExecutionComparison, RevisedGroupKeepsSparseReaderIdsAndRejectsStaleInstallation) {
+    auto table = pinned_file(input("first", "(1,2)"));
+    table.files.push_back(input("second", "(1,3)"));
+    NativePlanningOptions options;
+    options.coalesce_fragment_result = true;
+    const auto job = application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}, false, options);
+    ASSERT_EQ(job.native_job->fragment->coalesce_result, job.result_stage);
+    expect_writer_recovery(job, false);
+}
+
 TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLateMapLoss) {
     auto table = pinned_file(input("first", "(1,2)"));
     table.files.push_back(input("second", "(1,3)"));
@@ -4433,6 +4564,30 @@ TEST_F(NativeReadExecutionComparison, ScopedHashJoinAbortsBothReadsOnDeliveryFai
 
 TEST_F(NativeReadExecutionComparison, GroupedReadPublishesOneLocalCursorAfterBothStages) {
     exchange_service_read(ExchangeCase::Local);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedGroupPublishesOneLocalResultFromFourBuckets) {
+    exchange_service_read(ExchangeCase::Local, ReadGraph::Group, GroupRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedGroupRepairsOneMapAndPublishesOnlyTheNewRemoteAttempt) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::Group, GroupRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedEmptyGroupRetainsOneTypedRemoteFile) {
+    exchange_service_read(ExchangeCase::RemoteEmpty, ReadGraph::Group, GroupRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedGroupDeliveryFailureWithholdsCursorAndReleasesLease) {
+    exchange_service_read(ExchangeCase::FailDelivery, ReadGraph::Group, GroupRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupReadKeepsAllBucketsWhenAQEIsDisabled) {
+    exchange_service_read(ExchangeCase::Local, ReadGraph::Group, GroupRead::DisableAQE);
+}
+
+TEST_F(NativeReadExecutionComparison, GroupReadKeepsAllBucketsWhenCoalescingIsDisabled) {
+    exchange_service_read(ExchangeCase::Local, ReadGraph::Group, GroupRead::DisableCoalesce);
 }
 
 TEST_F(NativeReadExecutionComparison, GroupedRemoteReadRepairsOnlyTheLostMapAndPublishesResultBucketsOnce) {

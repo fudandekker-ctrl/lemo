@@ -16,6 +16,10 @@ public:
         PreparedRevision(PreparedRevision &&) noexcept = default;
         const AdaptivePlanRevision &revision() const noexcept { return revision_; }
         const ValidatedAdaptivePlan &proof() const noexcept { return proof_; }
+        // Only the native single-source selector can issue this evidence.
+        const Materialization *fragment_source() const noexcept {
+            return fragment_read_ && source_fences_.size() == 1 ? source_fences_.front().source.get() : nullptr;
+        }
     private:
         friend class AdaptivePlanState;
         PreparedRevision(const AdaptivePlanState *owner, AdaptivePlanRevision revision,
@@ -34,6 +38,7 @@ public:
             std::vector<TaskIdentity> selected;
         };
         std::vector<SourceFence> source_fences_;
+        bool fragment_read_ = false;
         // Prepared before installation so publication never allocates.
         std::set<uint32_t> retired_stage_ids_;
     };
@@ -50,6 +55,9 @@ public:
         const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
         const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
         const AdaptiveShuffleStatistics *statistics = nullptr) const;
+    std::optional<PreparedRevision> prepare_fragment_coalesce(uint32_t stage,
+        std::shared_ptr<const Materialization> source, const AdaptiveOptimizationOptions &options,
+        AdaptiveDecisionDiagnostic *diagnostic, const std::function<bool(AdaptivePlanRevision)> &admit) const;
     using CurrentMaterialization = std::function<std::shared_ptr<const Materialization>(uint32_t)>;
     std::optional<PreparedRevision> prepare_source_revision(SourceAdaptiveRevision,
         const CurrentMaterialization &, const std::function<bool(AdaptivePlanRevision)> &admit,

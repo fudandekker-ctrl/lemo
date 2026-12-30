@@ -834,6 +834,7 @@ struct NetworkCoordinator::Impl {
         };
         // The decision owner is fixed once for this execution, never toggled
         // between source and native selection as individual Stages advance.
+        const auto *fragment = native_job_compilation ? native_job_compilation->fragment.get() : nullptr;
         const bool source_controls_replanning = materialization_observer && materialization_observer->source_controls_replanning();
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_state;
@@ -861,7 +862,13 @@ struct NetworkCoordinator::Impl {
             if (!compilation) compilation=prepared.revision().native_job;
             else check(!prepared.revision().native_job || compilation==prepared.revision().native_job,
                 "adaptive candidate has conflicting native compilation witnesses");
-            if (native_job) job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
+            if (fragment) {
+                check(native_job && !compilation, "fragment read cannot replace the original Job");
+                job_installation.emplace(native_job->prepare_fragment_read(prepared));
+                check_cancelled();
+            } else if (native_job) {
+                job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
+            }
             try {
                 adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                     const auto &decision = installation.revision();
@@ -900,11 +907,14 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         dag_callbacks.prepare = [&](uint32_t id) {
-            // Fragment Jobs bind the exact checked task domains. Recovery may
-            // resubmit missing tasks, but cannot install an adaptive read revision.
-            if (native_job_compilation && native_job_compilation->fragment) {
+            if (fragment) {
                 check_cancelled();
-                return;
+                // A retry may be Waiting again. It must reuse the installed
+                // intervals even when a new map generation would size differently.
+                if (fragment->coalesce_result != id || !options.aqe_rules.coalesce ||
+                    task_scheduler->last_stage_round(id)) return;
+                check(!source_controls_replanning && !shuffle_policy && !adaptive_controller &&
+                    (!physical_plan || physical_plan->regions.empty()), "foreign fragment read policy");
             }
             // A cache fill has already admitted the exact result partition domain.
             // Keep it fixed while the ordinary DAG handles selected-output recovery.
@@ -1066,7 +1076,9 @@ struct NetworkCoordinator::Impl {
                 adaptive_state.emplace(active_plan);
             }
             std::optional<AdaptiveShuffleStatistics> observed_statistics;
-            if (materialization_observer) {
+            // Fragment observers see completion and loss only. The selected
+            // materialization already owns all bucket sizes for this read.
+            if (materialization_observer && !fragment) {
                 check(!secondary, "query-stage statistics require a single selected source");
                 const auto current = outputs->materialization_snapshot(materialized->statistics.stage_id);
                 check(current && current.get() == materialized, "adaptive selected source changed");
@@ -1130,8 +1142,16 @@ struct NetworkCoordinator::Impl {
                 });
             };
             check_cancelled();
-            auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
-                physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);
+            AdaptivePlanState::CurrentMaterialization selected;
+            if (fragment) {
+                check(!secondary, "fragment read requires one selected writer");
+                selected = [&](uint32_t producer) { return outputs->materialization_snapshot(producer); };
+            }
+            auto prepared = fragment ?
+                adaptive_state->prepare_fragment_coalesce(id, selected(materialized->statistics.stage_id),
+                    adaptive_rules, &choice, admit_adaptive_candidate) :
+                adaptive_state->prepare_revision(plan(), id, *materialized, secondary, adaptive_rules, &choice,
+                    physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {
                 log_decision(choice.outcome,tasks_before,0);
@@ -1142,7 +1162,7 @@ struct NetworkCoordinator::Impl {
             const auto revised_stages = prepared->revision().revised_stages.size();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
-            install_adaptive_candidate(std::move(*prepared), {});
+            install_adaptive_candidate(std::move(*prepared), selected);
 
             if (rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
                 LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");

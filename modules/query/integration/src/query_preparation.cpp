@@ -354,6 +354,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             adaptive_broadcast = options.adaptive_broadcast, adaptive_skew = options.adaptive_skew,
             auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes,
             non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows,
+            coalesce_fragment_result = options.coalesce_fragment_result,
             adaptive_coalesce = options.adaptive_coalesce, source_aqe_enabled = options.source_aqe_enabled,
             source_coalesce_enabled = options.source_coalesce_enabled,
             source_exchange_reuse = options.source_exchange_reuse,
@@ -473,6 +474,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     // Decide while both paths can still borrow the same authorized
                     // snapshot. Never retry a failed fragment via recipe planning.
                     if (route == Route::IsolatedRead && read_query && scope && fixed_jobs) {
+                        native_options.coalesce_fragment_result = coalesce_fragment_result;
                         auto fragment = spark_read_application->try_compile_scoped_fragment(
                             plan, fixed, partitions, native_options, selectors, check_cancelled);
                         if (fragment) return bind_result(std::move(*fragment));

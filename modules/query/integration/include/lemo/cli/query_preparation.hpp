@@ -68,6 +68,7 @@ struct ScopedQueryCompilerOptions {
     Observe observe = {};
     std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
         const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
+    bool coalesce_fragment_result = false;
 };
 class ScopedQueryCompiler final {
 public:

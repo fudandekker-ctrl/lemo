@@ -597,6 +597,35 @@ NativeJobExecution::~NativeJobExecution() {
         if (impl_->result_observer) std::terminate();
     }
 }
+NativeJobExecution::PlanInstallation NativeJobExecution::prepare_fragment_read(
+        const AdaptivePlanState::PreparedRevision &prepared) const {
+    const auto &binding = impl_->index->job->fragment;
+    const auto &proof = prepared.proof();
+    const auto &revision = prepared.revision();
+    const auto *source = prepared.fragment_source();
+    require(binding && binding->coalesce_result && source && !impl_->closed && !impl_->publication &&
+        !impl_->result_job && impl_->installed == impl_->initial && proof.base() == impl_->installed &&
+        proof.snapshot() && proof.snapshot() == revision.snapshot && proof.snapshot()->query() == impl_->initial->query(),
+        "fragment read revision is unauthorized or stale");
+    const auto result = *binding->coalesce_result;
+    require(!proof.graph_replacement() && !revision.native_job && revision.retired_stages.empty() &&
+        revision.rule == AdaptiveRule::Coalesce && revision.revised_stages.size() == 1 &&
+        revision.revised_stages.front() == result && proof.snapshot()->plan().result_stage == result &&
+        !impl_->domains.count(result), "fragment read revision changed the Job graph");
+    impl_->outputs->require_active();
+    const auto writer = source->statistics.stage_id;
+    require(binding->writers.size() == 1 && binding->writers.begin()->first.first == writer &&
+        impl_->outputs->materialization_snapshot(writer).get() == source && impl_->domains.count(writer),
+        "fragment read revision lost its selected writer");
+    impl_->domains.at(writer)->matches(*proof.snapshot());
+    PlanInstallation installation;
+    installation.owner_ = this;
+    installation.base_ = proof.base();
+    installation.next_ = proof.snapshot();
+    installation.base_index_ = impl_->index;
+    return installation;
+}
+
 NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const ValidatedAdaptivePlan &proof,
         std::shared_ptr<const NativeJobCompilation> replacement) const {
     require(!impl_->closed && !impl_->index->job->fragment && (!replacement || !replacement->fragment),
@@ -709,6 +738,10 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
 void NativeJobExecution::install_plan(PlanInstallation prepared) {
     require(prepared.owner_==this && !impl_->closed && prepared.base_==impl_->installed &&
         prepared.base_index_ == impl_->index,"native Job installation receipt is stale or foreign");
+    if (const auto &fragment = impl_->index->job->fragment) {
+        require(fragment->coalesce_result && !impl_->publication && !impl_->result_job &&
+            !impl_->domains.count(*fragment->coalesce_result), "fragment Result already started");
+    }
     if (prepared.next_index_) {
         std::atomic_store(&impl_->index, std::move(prepared.next_index_));
         impl_->retired_stage_ids.swap(prepared.retired_stage_ids_);
@@ -942,6 +975,7 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
     try {
         require(impl_->index->job->action == NativeJobCompilation::Action::Result &&
             impl_->result_job && impl_->prepared && impl_->prepared_definition && receipt.sha256.size() == 64 &&
+            (!impl_->index->job->fragment || impl_->prepared_definition == impl_->installed) &&
             receipt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
             "native Job publication missing prepared receipt");
         round = impl_->completed_result_round("native Job publication missing completed source round");

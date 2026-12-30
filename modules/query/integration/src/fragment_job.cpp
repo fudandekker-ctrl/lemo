@@ -248,8 +248,8 @@ public:
             definition.plan->query() == coordinator.query_id() &&
             execution_plan_matches_validation(definition.plan->plan(), job_->definition),
             "fragment action received a foreign compilation");
-        // A read-only materialization observer may follow recovery, but
-        // this binding cannot authorize a different graph or read policy.
+        // Observation never authorizes replanning. The original fragment
+        // binding alone may permit coalescing the final read.
         const auto &adaptive = definition.adaptive;
         require_fragment(!definition.result_action_factory && !definition.preparation &&
             !definition.adaptive_controller && definition.cache_generations.empty() && !job_->make_result_observer &&
@@ -258,6 +258,7 @@ public:
             "unexpected fragment execution attachment");
 
         const auto snapshot = definition.plan;
+        const auto coalesce = job_->fragment->coalesce_result;
         auto completion = std::make_shared<Completion>();
         auto execution = std::make_shared<NativeJobCompilation>(*job_);
         job_.reset();
@@ -269,17 +270,25 @@ public:
         auto delivered = coordinator.execute_result(std::move(definition), delivery);
         if (completion->error) std::rethrow_exception(completion->error);
         const auto &receipt = completion->publication;
-        if (!completion->finished || !receipt || receipt->definition != snapshot || !receipt->stage_round ||
+        if (!completion->finished || !receipt || !receipt->definition || !receipt->stage_round ||
             receipt->remote != remote || delivered.sealed_empty || receipt->publication.bytes != delivered.bytes ||
             receipt->publication.sha256 != delivered.sha256)
             throw std::logic_error("fragment action did not observe its published result");
+        // Only the observer created above for this execution receives the
+        // installed snapshot from NativeJobExecution::published.
+        const auto &final = receipt->definition;
+        const auto &stage = fragment_stage(final->plan(), final->plan().result_stage);
+        if (final != snapshot && (!coalesce || *coalesce != stage.id || final->query() != snapshot->query() ||
+                final->plan().result_port != snapshot->plan().result_port || stage.shuffle_reads.size() != 1 ||
+                stage.shuffle_reads.front().revision != 1 ||
+                stage.tasks.size() >= fragment_stage(snapshot->plan(), *coalesce).tasks.size()))
+            throw std::logic_error("fragment action received an unexpected result revision");
         if (remote) {
             // Coordinator omits empty outputs unless every task was empty.
             // The protected QueryService handoff checks exact winning attempts,
             // owners and digests. Check membership and order in the result DAG.
             if (!delivered.artifact.empty() || delivered.remote_files.empty())
                 throw std::logic_error("expected remote fragment outputs");
-            const auto &stage = fragment_stage(snapshot->plan(), snapshot->plan().result_stage);
             auto task = stage.tasks.begin();
             for (const auto &file : delivered.remote_files) {
                 while (task != stage.tasks.end() && task->id != file.identity.task_id) ++task;
@@ -368,8 +377,16 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fra
             else require_fragment(origins.emplace(std::make_pair(source.execution_stage, source.output_port),
                 source.provenance).second, "fragment Job repeated a writer");
         }
+        std::optional<uint32_t> coalesce;
+        if (options.coalesce_fragment_result && options.adaptive_coalesce && !join && !shared &&
+            query.native_blocks.front().aggregation && writers.size() == 1) {
+            const auto &result = fragment_stage(compiled, compiled.result_stage);
+            if (result.tasks.size() > 1 && result.shuffle_reads.size() == 1 &&
+                result.shuffle_reads.front().inputs.size() == 1)
+                coalesce = result.id;
+        }
         job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
-            std::move(result_origin), std::move(origins)));
+            std::move(result_origin), std::move(origins), coalesce));
         compiled.native_job = std::move(job);
         compiled.result_action_factory = std::make_shared<FragmentActionFactory>(compiled.native_job);
         check();
