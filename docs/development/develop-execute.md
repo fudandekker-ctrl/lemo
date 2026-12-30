@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**当前在 EXEC-07 的隔离读接入阶段。** [共享 CTE 与多消费者](#fragment-shared-job)已编码。[在线读取合并](#fragment-adaptive-review)已完成静态核查，首批建议只修订单表分组的最终读取。片段 Job 仍固定原图，生产入口仍走原链。
+**当前在 EXEC-07 的隔离读接入阶段。** [单表分组最终读取合并](#fragment-adaptive-group)已编码，待统一验证。下一步核对共享自连接的两个读口。PG 生产查询链保持原状。
 
 <a id="overall-progress"></a>
 ## 整体计划与剩余工作
@@ -10,8 +10,8 @@
 | [EXEC-00](#exec-00) / [01](#exec-01) 设计与接入点 | 已记录 DuckDB LP、分布式 PP、执行 DAG 和 Job 的边界。固定来源已有独立入口 | 复核示例切分、生产绑定与分支输入的差异，完成设计验收 |
 | [EXEC-02](#exec-02) / [03](#exec-03) / [04](#exec-04) 片段与 Exchange | 单片段、分组、双表连接与换键已有[早期实验记录](#evidence) | 复核多任务共置证明、投影改写和错误路由，用当前分支复验 |
 | [EXEC-05](#exec-05) 共享与恢复 | 裸 EP 有共享、丢块和取消实验，[跨 Stage 多消费者](#shared-stages)已写用例 | 验证重派输入、失效隔离、读者排空和恢复后的唯一贡献 |
-| [EXEC-06](#exec-06) 未执行读取修订 | 裸 EP 已写在线合并、修订与恢复对照 | 验证修订前后覆盖、旧计划拒绝及补算。片段 Job 的接入边界见 [EXEC-07-62](#fragment-adaptive-review) |
-| **[EXEC-07](#exec-07) 当前阶段** | [投影与切片](#fragment-split-admission)、[分组](#fragment-group-job)、[Join 三批](#fragment-join-job)、[共享 CTE](#fragment-shared-job)、[服务读](#scoped-fragment-read)、[远程交付](#fragment-remote-delivery)和[归档恢复](#multi-task-archive)已写代码或用例 | 确认并实现首批读取合并，核对指标与交付差异。验证共享写端只补缺失任务、两个读者都按新选择恢复。统一编译测试后，按[六项能力](#fragment-read-migration)给出保留、合并或证据不足的结论 |
+| [EXEC-06](#exec-06) 未执行读取修订 | 裸 EP 已写在线合并、修订与恢复对照 | 验证修订前后覆盖、旧计划拒绝及补算。片段 Job 首批接入见 [EXEC-07-63](#fragment-adaptive-group) |
+| **[EXEC-07](#exec-07) 当前阶段** | [投影与切片](#fragment-split-admission)、[分组](#fragment-group-job)、[Join 三批](#fragment-join-job)、[共享 CTE](#fragment-shared-job)、[服务读](#scoped-fragment-read)、[远程交付](#fragment-remote-delivery)和[归档恢复](#multi-task-archive)已写代码或用例 | 复验[单表分组的读取合并](#fragment-adaptive-group)，核对协同读口、指标与交付差异。验证共享写端只补缺失任务、两个读者都按新选择恢复。统一编译测试后，按[六项能力](#fragment-read-migration)给出保留、合并或证据不足的结论 |
 
 **验收口径。** 当前开发已进入最后一个工作项，前面各项仍有待验证内容。历史裸 EP 结果不能代替当前 Job 验收。全局 TopN、多表优化、关联子查询和窗口等仍是[设计验证边界](roadmap.md#fragment-design-validation)中的开放问题。[生产切换](#production-admission)、移除旧链与合入 main 均需另行决定。
 
@@ -970,7 +970,7 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 | 1 · 来源与反例 | [StageCore](../../modules/query/rdd/tests/stage_core_test.cpp) 与编译夹具中的 `GroupedJobRejectsForeignWriterOrChangedEdgeBeforeObservation` | 写端身份、父依赖、每轮指标、完整任务域。跨编译替换来源和 Shuffle ID、错端口、错误交换边或缺少来源均须在观察者启动前拒绝 |
 | 2 · 恢复与服务 | `9b2daf4f1` 的[Master 用例](../../modules/query/runtime/master/tests/native_job_test.cpp)和[分组服务夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp) | Master 以位置 1 补算任务 7，拒绝旧尝试迟到失效。服务夹具在两个 Map 选定后删除一个非空块，检查保留另一 Map、四个结果位置、一次 Job 登记和一次发布。另覆盖本地交付、全空远程桶、Map 完成时取消、交付后失败与排空后释放读取 |
 
-**静态复核修订。** `c8f47fc1c` 按公开输出位置核对表达式类型、可空性和原表分组键。块内列引用使用第一个输入的序号，交换边使用全局来源端口。夹具以端口 9、字段 17 和块内序号 1 对照。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 在准备片段 Stage 时检查取消并保留原图，避免默认 AQE 合并桶后与固定来源冲突。调度仍可补算缺失任务。参考 Spark 4.0.1 [取消后忽略完成事件](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1909-L1914)与[父级重试期间取消的用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2273-L2312)。本地用例在父级首次完成时取消，要求结果 Job 尚未登记，关闭记录只出现一次。
+**静态复核修订。** `c8f47fc1c` 按公开输出位置核对表达式类型、可空性和原表分组键。块内列引用使用第一个输入的序号，交换边使用全局来源端口。夹具以端口 9、字段 17 和块内序号 1 对照。[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 在准备片段 Stage 时检查取消，默认保留原图。[显式合并最终读取](#fragment-adaptive-group)有独立的准入条件。调度仍可补算缺失任务。参考 Spark 4.0.1 [取消后忽略完成事件](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1909-L1914)与[父级重试期间取消的用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2273-L2312)。本地用例在父级首次完成时取消，要求结果 Job 尚未登记，关闭记录只出现一次。
 
 **证据边界。** 稀疏 ID 分别在编译器和 Master 夹具核对。片段来源的独立用例调换来源顺序并改用 41、72 两个 Job 内编号，检查 Map 补算前后及 Result 的指标角色，重选后再次失效旧尝试须返回失败。该用例观测指标路由，不证明实际 SQL 累计值。服务用例采用真实分片策略，故障注入只改动测试 Worker 的选中输出。交付后失败发生在结果动作完成、服务接收结果之前，检查客户端无游标且读取中止。生产入口沿用原来的编译链。没有新增 Worker 协议、Shuffle 存储或调度阶段。
 
@@ -1097,9 +1097,9 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 **上游依据与差异。** 核读 Spark 4.0.1 的 [DAGScheduler 直接父依赖](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L715-L737)、[复用依赖的补算用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1798-L1822)和 [Exchange 复用用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala#L32-L85)，采用沿窄依赖查找首个 Shuffle 并按身份去重的语义。核读 DuckDB 2.0.0 的 [PhysicalCTE::BuildPipelines](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/set/physical_cte.cpp) 和 [CTE 连接用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/cte/materialized/test_cte_hash_join_exchange.test)，保留独立读者。复用依据限于显式定义和受检路由。未实现任意子树复用或通用窄依赖遍历。
 
 <a id="fragment-adaptive-review"></a>
-#### EXEC-07-62 · 片段 Job 与在线读取合并（已核查，方案待确认）
+#### EXEC-07-62 · 片段 Job 与在线读取合并（接入前核查）
 
-**结论。** 基线 `35ae8e6a3` 的[裸 EP](#exec-06)已有按物化统计合并读取的路径，片段 Job 仍固定原图。建议先在隔离入口显式允许**单表单键分组的最终 Hash 读取**合并一次。保持现有默认行为、生产规划、公共传输协议和恢复职责。此处只记录设计，尚未改变运行行为。
+**结论。** 基线 `35ae8e6a3` 的[裸 EP](#exec-06)已有按物化统计合并读取的路径，当时的片段 Job 固定原图。以下对照记录该基线的限制与接入方案，当前实现见 [EXEC-07-63](#fragment-adaptive-group)。
 
 **取舍。** 保持固定计划可保留现有交付保证，但小输入仍须启动原定数量的读取任务。直接放开全部原生 AQE 规则会超出片段 Job 已证明的计算与父依赖范围。建议复用[现有读取组](../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)和单次安装流程。代价是检查统计、生成候选快照与逐任务核对 Worker 能力。没有新增数据扫描或 Exchange，耗时与资源收益待测。
 
@@ -1123,7 +1123,7 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 
 **版本和恢复。** [MaterializationState](../../modules/query/runtime/master/src/query/materialization.cpp) 进行读取修订时替换计划引用，保留查询原始摘要。`ordered_selection` 仍按初始摘要检查物化统计。结果通知的 `definition_sha256` 则来自实际完成的计划。丢块后仅补缺失 map，按新选中 Attempt 重取读取视图，已经尝试的 Result 沿用已安装的区间和任务 ID。回到 Waiting 也不能重新切分。候选过期、错读口和覆盖损坏必须拒绝。无适用候选或 Worker 不支持优化时继续执行合法原布局。发布后观察失败遵守原有交付与清理合同。
 
-**验收计划，未运行。** 首批改动须覆盖应用编译与结果动作、Master 准备和安装，以及现有隔离服务的本地与远程交付。以下均为待写或待复验场景。
+**验收计划，未运行。** 首批改动须覆盖应用编译与结果动作、Master 准备和安装，以及现有隔离服务的本地与远程交付。实施后的用例范围与证据缺口见下节。
 
 | 验收边界 | 必须能区分的结果 |
 |---|---|
@@ -1135,6 +1135,18 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 统一验证复用 [dataset](../../modules/query/runtime/master/tests/dataset_test.cpp)、[fragment_read](../../modules/query/runtime/master/tests/fragment_read_test.cpp)、[dag_event_contract](../../modules/query/runtime/master/tests/dag_lifecycle_test.cpp)、`dag_recovery_contract`、[native_job](../../modules/query/runtime/master/tests/native_job_test.cpp)、`native_read_comparison`、`native_read_execution_comparison` 和已有模块、文档检查。旧用例可对照选择、拒绝和恢复边界，仍缺片段 Job 成功安装后直至交付的证据。
 
 **上游对照。** 核读 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [CoalesceShufflePartitions](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala#L63-L171)、[SPARK-34899 与 SPARK-34980](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L1985-L2064)、[FetchFailed 处理](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2042-L2078)与[复用依赖补算用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1798-L1831)。沿用协同读取对齐、无收益保留原计划、旧轮次失败隔离和缺失输出补算。Spark 可以独立合并无需配对的 Union 子计划。本项目的同号窄依赖需要更强的配对证明。未核查任意多分支联合改写或多机时序，未运行上游和本项目测试。
+
+<a id="fragment-adaptive-group"></a>
+#### EXEC-07-63 · 单表分组最终读取合并（已编码，待验证）
+
+`d12bbe406` 接入[上一节](#fragment-adaptive-review)的单来源方案。沿用其中核读的 Spark 4.0.1 读取分组与失败隔离语义。PG 侧的权限、固定快照与 Portal 消费不变。隔离读直接编译使用 `NativePlanningOptions`，隔离服务使用 `ScopedQueryCompilerOptions`。两者都要显式打开 `coalesce_fragment_result` 并允许 `adaptive_coalesce`。运行时还需开启 AQE 和 coalesce。默认固定布局，未增加 PG 参数、传输字段或执行阶段。
+
+- [读应用](../../modules/query/integration/src/fragment_job.cpp)只给一个扫描 Hash 写端、一个读取组、一个读口且有多个结果任务的单表分组签发合并许可。getSplit 结果、输入范围、原计划校验记录、Job 父集合及 DuckDB 计算保持不变。
+- [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)在首次派发前取选中的写端物化。观察器继续收取完成与失效通知。片段合并不向观察器索取统计。[AdaptivePlanState](../../modules/query/runtime/master/src/recovery/execution_context.cpp)调用原生选择器和 Worker 准入，把这次物化交给原有提交校验，核对对象、代次及选中 Attempt。无合适候选时继续执行原布局。
+- [Job](../../modules/query/runtime/master/src/query/native_job.cpp)只允许专用准备入口接收该候选，通用替换入口保持关闭。按已安装的结果任务顺序登记位置。丢块重试继续用原区间。发布回执携带实际完成的快照，结果动作据此检查远程输出成员和顺序。物化统计继续沿用初始计划摘要。
+- [新增用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)沿用 `NativeReadComparison.*` 和 `NativeReadExecutionComparison.*` 注册。一个编译对照检查默认关闭、单桶、本地和不支持图形。一个执行对照用两个 map、每桶各 32 字节、目标 128 字节推导边界 `[0,2,4]`，核对过期物化、重复安装、旧快照和补算。六个服务对照分别覆盖本地合并、远程丢块、全空远程结果、交付失败与两个运行时开关关闭。合并用例独立构造四桶归入任务 0 的预期快照，核对结果历史、行袋和释放。
+
+目前只有静态证据。尚未运行[统一验证](#exec-06)。稀疏任务的远程交付、安装期间取消和故障注入仍需专门的端到端证据。下一步先核对同一写端的自连接双读口，再核对双表 Hash Join 的两个物化来源。双分支同号汇合继续固定布局。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -1206,7 +1218,7 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、暂按源码计数的 `native_read_comparison` 三十四例和 `native_read_execution_comparison` 九十五例，含[双表 Join 片段 Job](#fragment-join-job)与[共享 CTE](#fragment-shared-job)用例。[固定分组 Job](#fragment-group-job)新增四例编译和八例执行。原有九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例单文件](#fragment-archive)和[四例多任务归档恢复对照](#multi-task-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、暂按源码计数的 `native_read_comparison` 三十五例和 `native_read_execution_comparison` 一百零二例，含[双表 Join 片段 Job](#fragment-join-job)与[共享 CTE](#fragment-shared-job)用例。[固定分组 Job](#fragment-group-job)新增四例编译和八例执行。原有九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例单文件](#fragment-archive)和[四例多任务归档恢复对照](#multi-task-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 
