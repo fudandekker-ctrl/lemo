@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[归档与恢复对照](#fragment-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，尚未接入[生产读路由](#fragment-route)。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[归档与恢复对照](#fragment-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -632,7 +632,7 @@ ResultAction → Coordinator
 <a id="fragment-service-read"></a>
 #### EXEC-07-24 · 通过隔离服务提交片段 Job
 
-`f6afc38b5` 在[读取对照夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)中增加 `scoped_fragment_job`。由真实 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 调用测试配置的规划回调。回调使用 [FixedQuerySources](../../modules/query/integration/src/query_preparation.cpp) 校验读者、固定来源，再将同一目录交给 `compile_fragment_job`。只在完整附件就绪后把作用域放进 `CompiledQuery::lifecycle`，此前失败由回调请求撤销。
+[读取对照夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp)通过真实 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 接收请求。最初由夹具管理来源解析和作用域交接，现已[交给 ScopedQueryCompiler](#scoped-fragment-read)。
 
 这是进程内 IT。元数据服务由受控的 gRPC 对端提供，派发场景使用注册的 Worker。未改 PG 生产路由、规划接口或 Worker 协议。本节只针对本地文件，未启用归档。
 
@@ -771,9 +771,9 @@ ResultAction → Coordinator
 **证据界限。** 两个角色均在进程内依次销毁和重建。日志故障发生在测试适配器，文件服务模拟 WebHDFS。未覆盖真实 Catalog 的代次竞争与分页、进程崩溃、多文件部分成功、自然跨过期限的活跃读者、真实 HDFS 或 S3。[生产读路由设计](#fragment-route)另行核对权限、快照与拆分策略。
 
 <a id="fragment-route"></a>
-#### EXEC-07-40 · 生产普通读的选择位置（设计，尚未接线）
+#### EXEC-07-40 · 普通读的选择位置（已接入隔离服务）
 
-**建议在 [ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 内完成选择。** 具体位置在 `prepare_native_read_query` 和 `bind_metadata_read_jobs` 返回之后，早于复制缓存回退来源、绑定独立分区裁剪、查找 `ReadKey` 配方和调用 `compile_with_recipe`。此时已有请求配置、固定输入和作业适配器，尚未启动准备作业。若等到 [SQLPlanningRDD](../../modules/query/integration/src/native_read_planning.cpp) 才分流，可能已经复用配方或执行了子查询及 Exchange 准备。
+**隔离服务在 [ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 内完成选择。** 具体位置在 `prepare_native_read_query` 和 `bind_metadata_read_jobs` 返回之后，早于复制缓存回退来源、绑定独立分区裁剪、查找 `ReadKey` 配方和调用 `compile_with_recipe`。此时已有请求配置、固定输入和作业适配器，尚未启动准备作业。若等到 [SQLPlanningRDD](../../modules/query/integration/src/native_read_planning.cpp) 才分流，可能已经复用配方或执行了子查询及 Exchange 准备。
 
 | 边界 | 已核对的行为 | 试点约束 |
 |---|---|---|
@@ -785,7 +785,7 @@ ResultAction → Coordinator
 
 #### EXEC-07-41 · 查询准入与任务展开分开
 
-**准入只检查计算能力、固定绑定和请求约束。** 首批覆盖单个 SELECT 块、一个已固定快照的表引用、直接列投影和可选的确定性逐行过滤。合法的无快照读取、排序、LIMIT、聚合、窗口、子查询或多次引用仍沿原链。输入文件数、文件大小、行组和任务数均不参与路由决定。
+**初筛只检查计算能力、固定绑定和请求约束。** 首批覆盖单个 SELECT 块、一个已固定快照的表引用、直接列投影和可选的确定性逐行过滤。合法的无快照读取、排序、LIMIT、聚合、窗口、子查询或多次引用仍沿原链。输入文件数、文件大小、行组和任务数均不参与路由决定。初筛后还要确认 DuckDB 优化没有消除扫描，详见[空结果处理](#optimized-empty-read)。
 
 [任务展开](#fragment-split-admission)调用既有分片策略，按已校验的分区与切片生成读取任务。损坏的来源、行组或分片覆盖必须保留原错误。禁止通过更改分片策略迁就结果动作。
 
@@ -799,11 +799,11 @@ ResultAction → Coordinator
 
 **两条路径必须汇合到同一处读生命周期交接。** 保留 `bind_final_read`、`compiled.read_published` 和缺省作用域绑定。编译异常仍由现有保护调用 `scope->finish(false)`。服务接管后按原顺序确认结果交接、结束读取、归档和通知成功。读取结束早于归档，归档失败不能反向改写已结束的读取。不要在片段分支提前返回裸 Job。
 
-**启用前尚缺的证据。** 原链在 DuckDB 规划连接上订阅取消并映射中断错误。片段编译和指标绑定另建连接，检查点不足以证明运行中的调用能被中断。还需对照方言与类型转换、优化规则关闭、指标开关和真实读取租约。现有[服务对照](#fragment-remote-delivery)从夹具绑定进入，尚未证明上述生产编译回调的行为。
+**启用前尚缺的证据。** [隔离编译与取消](#scoped-fragment-read)已编码，尚未验证 DuckDB 调用中的中断时机和真实租约行为。还需对照方言与类型转换、优化规则关闭、指标开关及归档恢复。
 
 #### EXEC-07-43 · 分阶段验收（尚未运行）
 
-首阶段的[隔离资格判断与分片展开](#fragment-split-admission)已编码。后两阶段尚未实施。
+[隔离资格判断与分片展开](#fragment-split-admission)和[真实读编译回调](#scoped-fragment-read)已编码。归档恢复仍使用单文件夹具直接编译。
 
 | 阶段 | 验证入口 | 必须能区分的行为 |
 |---|---|---|
@@ -837,7 +837,39 @@ ResultAction → Coordinator
 | [native_read_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) | 原链与片段对照行组边界和不同并行度下的小文件分配。检查提供者只调用一次、非连续任务编号、切片顺序、重复 URI、带类型空输入及缺失覆盖 |
 | 同一夹具的 `native_read_execution_comparison` | 新增六例。真实 Parquet 行组、合并重复文件、本地丢失一个输出后的计数去重、远程第二个输出丢失、部分和全部过滤。对照结果行袋、最终回执与文件释放 |
 
-**下一步**在隔离服务接入真实 `ScopedQueryCompiler`，对照一次授权与固定、取消和读取交接。现有多任务服务夹具使用测试固定输入，未覆盖生产入口、多文件归档重启或真实跨机存储。
+<a id="scoped-fragment-read"></a>
+#### EXEC-07-47 · 通过读编译器选择片段 Job（已编码，待验）
+
+`e9cd245d9` 在 [ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp) 增加显式入口 `compile_isolated_read`，仅由隔离服务的普通读 Job 回调调用。标准 master、写入与 EXPLAIN 沿用原入口。两个入口共用主体授权、固定快照、行组信息、请求配置和成功通知。传入作业执行器本身不会开启片段路径。
+
+1. [读应用](../../modules/query/integration/src/native_read_planning.cpp)在[请求准备完成后](#fragment-route)检查资格。仅在合法但不适用时返回空值，后续裁剪和配方编译使用同一份固定输入。选定后的错误沿原请求返回。没有第二轮授权、切分或跨编译链重试。
+2. [片段 Job](../../modules/query/integration/src/fragment_job.cpp)与常规读共用 [bind_final_read](../../modules/query/integration/src/read/metadata_read_scope.cpp) 和成功通知交接。编译失败由编译器撤销读取。服务接管后沿用原有发布和 Worker 排空逻辑，Job 无须保存租约副本。
+3. 片段规划连接和可选的指标绑定连接复用 [NativePlanningCancellation](../../modules/engine/duckdb/src/planning_connection.cpp)。订阅先于连接析构。切分后、优化后和签发校验证明前检查请求。遇到 DuckDB 中断时由原请求判断是否取消。分片算法和 Task 输入不变。
+
+**依据。** 路由顺序沿用[上文核对的 Spark 4.0.1 约束](#fragment-route)。核读 DuckDB 2.0.0 的 [Connection::Interrupt](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/connection.cpp)、[ClientContext::Interrupt 和 InterruptCheck](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp)及[中断用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_api.cpp)。复用连接级中断信号，Lemo 的请求令牌仍负责识别取消和隔离后续请求。连接在 DuckDB 检查点响应，不能据此保证任意调用立即停止。未运行上游测试。
+
+#### EXEC-07-48 · 隔离服务与编译取消对照（用例已写，未运行）
+
+[对照用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)沿用[现有注册](../../modules/query/tests/registration/main.cmake)。以下是待验条件。
+
+| 入口 | 观察点 |
+|---|---|
+| `native_read_comparison` | 在分片回调内触发取消，提供者只调用一次，不产生校验证明，下一次独立编译能生成有效证明 |
+| `native_read_execution_comparison` | 拒绝授权返回 `42501`，不申请读取。过期快照和派发前取消不启动任务。关闭列裁剪时走常规 Job，仍只授权和固定一次 |
+| 同一执行夹具 | [本地](#fragment-service-read)和[远程](#fragment-remote-delivery)交接从真实编译回调进入。两文件场景也由元数据对端返回清单，核对全过滤、部分过滤和单个输出丢失。成功通知来自编译器，释放结果后仍须等待 Worker 关闭确认再结束读取 |
+
+主体授权由测试回调控制，元数据使用进程内 gRPC 对端。保留裸 EP 和后续独立请求作对照。未覆盖完整生产权限、真实跨机存储或服务进程崩溃。
+
+<a id="optimized-empty-read"></a>
+#### EXEC-07-49 · 在任务展开前识别被消除的扫描（已编码，待验）
+
+独立审查发现，合法的 `WHERE 1=0` 可通过形状初筛，DuckDB 优化却可能移除整个扫描。此时沿用原表端口会违反[片段输入校验](../../modules/query/native_fragment/src/fragment_restore.cpp)要求的实际来源与声明端口一致性。
+
+`59f8bb680` 让[片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp)先取得优化后的 LP。穿过单输入投影和过滤后，若叶子是 `LOGICAL_EMPTY_RESULT`，隔离入口沿用原链，复用本次固定目录。此时片段尚未调用分片提供者，也未签发 DAG 证明。强制片段的独立调用仍报错。保留扫描的空输入、运行时全部过滤继续按原有分片与交付规则处理。没有捕获规划错误再重试。
+
+依据为 DuckDB 2.0.0 的 [PushdownFilter](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_filter.cpp)、[EmptyResultPullup](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/empty_result_pullup.cpp)和[常量比较用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/filter/test_constant_comparisons.test)。Lemo 只识别优化结果，不重复推理过滤条件。[新增用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)分别检查空结果不请求分片和常规 Job 在派发前取消时撤销同一次读取。未运行，统计范围触发的消除仍缺本入口的专项用例。
+
+**下一步**建议将[归档与重启夹具](#fragment-archive)接入同一隔离入口，覆盖多个已发布文件，核对恢复时不重新规划、文件顺序与消费释放。生产启用另行决定。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -909,7 +941,7 @@ ResultAction → Coordinator
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 十九例和 `native_read_execution_comparison` 五十九例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例归档恢复对照](#fragment-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 二十一例和 `native_read_execution_comparison` 六十二例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例归档恢复对照](#fragment-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 
