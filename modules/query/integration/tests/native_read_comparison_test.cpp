@@ -686,21 +686,25 @@ TEST_F(NativeReadComparison, SharedJobRequiresExplicitCompatibleReadersAndContro
 }
 
 TEST_F(NativeReadComparison, SharedJobRejectsNarrowedNullabilityAtDefinitionAndUnion) {
-    const auto table = pinned_file("/fixed/events");
+    auto table = pinned_file("/fixed/events");
+    // Neither alias reads this column. A Join key or projection mismatch
+    // must not mask a missing check at the definition boundary.
+    table.schema.push_back({39, "unused", {LogicalTypeId::BigInt}, true});
     const TableCatalog fixed{{"events", table}};
     const auto eligible = [&](const NativeQuery &query) {
         return application->can_compile_fragment_job(query, fixed, 4, {}, {});
     };
     auto join = test::shared_join_query_fixture(table);
     auto &definition = join.native_blocks.front();
-    auto &key = definition.projections.front().expression;
-    const auto original = key;
+    ASSERT_TRUE(eligible(join));
+    auto &unused = definition.projections.back().expression;
+    const auto original = unused;
     auto incorrect = std::make_shared<BoundExpression>(*original);
     incorrect->nullable = false;
-    key = incorrect;
+    unused = incorrect;
     EXPECT_FALSE(eligible(join));
-    key = original;
-    definition.output_schema.front().nullable = false;
+    unused = original;
+    definition.output_schema.back().nullable = false;
     for (auto &input : join.native_blocks.back().inputs) input.schema = definition.output_schema;
     EXPECT_FALSE(eligible(join));
 
