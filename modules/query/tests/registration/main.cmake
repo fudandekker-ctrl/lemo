@@ -995,6 +995,9 @@ macro(lemo_register_query_tests_part_013)
     $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*)
   lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison native_fragment_archive)
   set_tests_properties(native_read_comparison native_read_execution_comparison native_fragment_archive PROPERTIES TIMEOUT 90)
+  # Keep live archives at the service default across restart. Only the
+  # expired-history case seeds past deadlines, with both roles stopped.
+  set_property(TEST native_fragment_archive APPEND PROPERTY ENVIRONMENT "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS=28800000")
 
   add_test(NAME native_optimizer_rules COMMAND lemo_it_scenario_test native_optimizer_rules -1 -- $<TARGET_FILE:native_read_planning_test> --optimizer-rules)
   lemo_label_googletest(native_optimizer_rules)
