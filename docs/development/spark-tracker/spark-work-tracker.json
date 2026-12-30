@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "待确认第 1 批，贯通隔离分组 Job 的直接编译与执行，处理非单调任务 ID 的共享读取起点，覆盖单 Stage 和双 Stage。故障与服务接入随后单独推进。",
+        "next": "统一编译验证固定分组、共享读口、任务补算、服务交付和既有投影归档。扩大准入和生产切换另行决定。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "建议固定分组只绑定一个 Result Job，由受检 EP 提供可选的 Hash Exchange 父依赖。分片顺序与 Shuffle 的稳定 map 域分别处理。生产入口不变。",
+        "note": "固定分组由一个 Result Job 绑定受检 EP。完整输入直接聚合，多任务经一个 Hash Exchange 汇合。保留 getSplit 任务顺序，全域读口按最小任务 ID 定位。生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "b523cd2a4107772eac281b31da6ff83aa2147c12",
-          "method": "静态核读裸 EP 分组、Shuffle 稳定 map 域、Job 来源与动作、Stage 注册和输出补算。对照 Spark 4.0.1 的父 Stage 与 FetchFailed 用例、DuckDB 2.0.0 聚合物理规划与分组用例。未编译或运行测试。"
+          "revision": "9b2daf4f1bb69b95e1b87d441bc91df9efd05529",
+          "method": "本地实现与用例源码，保留生产路由，待统一编译和运行验证。"
         },
-        "delivery": "EXEC-07-52 至 55 完成一次 Hash Exchange 的分组 Job 设计与任务拆分。已识别 read_bucket 取首项和稳定域升序之间的差异，尚未实施。既有 21 例编译、62 例执行和 8 例归档待统一验证。"
+        "delivery": "EXEC-07-52 至 55 两批代码已写，含非单调任务 ID 读取起点修复、可选 Map 来源绑定、隔离服务、补算与取消用例。24 例编译、69 例执行和 8 例归档待统一验证。"
       }
     ],
     "legacy_entries": [

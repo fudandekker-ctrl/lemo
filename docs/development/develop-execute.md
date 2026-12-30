@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[多任务归档与恢复对照](#multi-task-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。[一次 Hash Exchange 的分组 Job](#fragment-group-job)已形成设计，尚未实现。
+**分布式 PP 展开后直接用 ExecutionPlan 表达执行 DAG。** [片段 Job](#isolated-fragment-job)复用这张图，绑定来源、指标和结果动作。[远程清单交接](#remote-handoff-implementation)已在普通远程读路径编码，测试待统一运行。固定投影片段 Job 已接入[隔离服务远程交付](#fragment-remote-delivery)，新增[多任务归档与恢复对照](#multi-task-archive)。[扫描任务展开](#fragment-split-admission)已复用现行分片策略，支持一个任务读取多个文件或一个文件分配给多个任务，隔离服务已通过[真实读编译器](#scoped-fragment-read)选择路径。[生产读路由](#fragment-route)保持原样。[固定分组 Job](#fragment-group-job)已接入隔离读，按扫描任务域选择零次或一次 Hash Exchange。非单调任务 ID 的全域读取起点已修正。两批代码待统一验证。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -515,7 +515,7 @@ ResultAction → Coordinator
 | 接口与归属 | 职责 | 沿用的约束 |
 |---|---|---|
 | integration 读应用 | 在[已有应用上下文](../../modules/query/integration/src/native_read_application.cpp)内构造片段的来源和结果动作。由同一次编译产生计划、校验记录和附件，编译时不分配 Worker 或 Attempt | 复用[上下文的默认资源配置与调用位置](../../modules/query/rdd/src/native_spark_context.cpp)。不得将上下文、回调或选中 Attempt 编码进 EP |
-| [NativeCompiledStage](../../modules/query/api/execution/include/lemo/query/native_job.hpp) 与 scheduler | 来源作为互斥选择，保留原有 RDD 来源，增加持有校验依据的片段来源。每个来源显式关联执行 Stage 和端口。首批只允许一个 Result 来源、无父依赖、无准备目标 | [Stage](../../modules/query/scheduler/src/stage.cpp)按来源分别校验。片段分支须落实[来源与指标](#fragment-provenance)，StageInfo 及其消费者须能识别该来源。原 RDD 校验和配方命中条件不放宽 |
+| [NativeCompiledStage](../../modules/query/api/execution/include/lemo/query/native_job.hpp) 与 scheduler | 来源作为互斥选择，保留原有 RDD 来源，增加持有校验依据的片段来源。每个来源显式关联执行 Stage 和端口。只有一个 Result 来源，无准备目标。[固定分组](#fragment-group-job)可带一个 Map 父依赖 | [Stage](../../modules/query/scheduler/src/stage.cpp)按来源分别校验。片段分支须落实[来源与指标](#fragment-provenance)，StageInfo 及其消费者须能识别该来源。原 RDD 校验和配方命中条件不放宽 |
 | master 结果 Job | 复用 `StageIndex`、`Domain`、`before_begin`、`stage_completed`、`prepare_result` 和 `published`。用原任务顺序映射输出位置。只在当前来源和编译记录匹配快照时注册 | [Domain](../../modules/query/runtime/master/src/query/native_job.cpp)核对真实任务与读口。首轮接收完整任务域，补算只接受当前缺失子集。新轮次撤销旧准备视图，保留原 Job，按最终有效选择通知 |
 | integration 结果动作 | 在已有 `ResultActionFactory` 接口提供只服务片段的实现。工厂捕获编译身份及证明，每次执行创建独立观察器。复用 `make_result_observer` 和 Coordinator 执行入口 | 入口核对同一编译附件、计划、目标与交付方式。成功须有同一查询、定义、结果轮次、交付类型和指纹的回执。动作错误按[异常交接](#action-failure)处理。原生工厂继续校验真实 SparkPlan 与 Session |
 
@@ -586,9 +586,9 @@ ResultAction → Coordinator
 
 | 位置 | 输入和输出 | 校验及生命周期 |
 |---|---|---|
-| scheduler 的 `NativeStageProvenance` | 公共字段保留 `call_site`、`profile_id`、`determinism`、`make_registered_metrics`。`RddOrigin` 持有根 ID 和祖先列表，`FragmentOrigin` 只有执行 Stage 和结果端口 | 来源用 `variant` 表达。Job 用同一次编译产生的不可变来源对象核对身份。scheduler 保留 RDD 冻结和根一致性校验，片段分支拒绝 ShuffleMapStage |
+| scheduler 的 `NativeStageProvenance` | 公共字段保留 `call_site`、`profile_id`、`determinism`、`make_registered_metrics`。`RddOrigin` 持有根 ID 和祖先列表，`FragmentOrigin` 记录执行 Stage、端口和仅写端持有的 Shuffle ID | 来源用 `variant` 表达。Job 用同一次编译产生的不可变来源对象核对身份。scheduler 保留 RDD 冻结和根一致性校验，片段分支检查写端身份与父依赖 |
 | integration 与 [NativeJobCompilation](../../modules/query/api/execution/include/lemo/query/native_job.hpp) | `FragmentJobBinding` 只关联来源对象和 `definition`。完整快照、任务、读口、文件与范围由校验记录覆盖。结果工厂捕获原 Job | 一次编译一个身份，禁止根据 EP 摘要重建。调用位置、默认资源、指标注册来自真实应用上下文。片段不能命中 RDD 配方捕获或重绑 |
-| master 的 `StageIndex` 与 `Domain` | 先核对 Job、来源、动作工厂同属一次编译，再用既有计划校验记录和执行快照检查读口、任务域和目标。来源 Stage 的 `id`、EP 的 `execution_stage`、任务 ID 和输出位置分别解析 | 固定投影接收一个 Result 来源、完整任务域、零父依赖和零 Exchange。来源与绑定必须成对存在，错配在注册指标或派发前失败。轮次、缺失子集和有效尝试仍取自原 DAG 与输出管理 |
+| master 的 `StageIndex` 与 `Domain` | 先核对 Job、来源、动作工厂同属一次编译，再用既有计划校验记录和执行快照检查读口、任务域和目标。来源 Stage 的 `id`、EP 的 `execution_stage`、任务 ID 和输出位置分别解析 | 固定投影与单任务分组只接收一个完整 Result，多任务分组还需一个 Hash 写端。来源与绑定必须成对存在，错配在注册指标或派发前失败。轮次、缺失子集和有效尝试仍取自原 DAG 与输出管理 |
 | scheduler 的 `StageInfo` | 只暴露来源类别和片段执行坐标。片段的 RDD 列表为空，RDD 路径继续复制原列表 | 调用者按来源分支，不能靠空列表猜测。不得向诊断对象泄露编译身份、事务、回调或文件租约。首批不改序列化格式 |
 
 **两种指标的寿命不同。**
@@ -785,7 +785,7 @@ ResultAction → Coordinator
 
 #### EXEC-07-41 · 查询准入与任务展开分开
 
-**初筛只检查计算能力、固定绑定和请求约束。** 首批覆盖单个 SELECT 块、一个已固定快照的表引用、直接列投影和可选的确定性逐行过滤。合法的无快照读取、排序、LIMIT、聚合、窗口、子查询或多次引用仍沿原链。输入文件数、文件大小、行组和任务数均不参与路由决定。初筛后还要确认 DuckDB 优化没有消除扫描，详见[空结果处理](#optimized-empty-read)。
+**初筛只检查计算能力、固定绑定和请求约束。** 隔离读要求单个 SELECT 块、一个已固定快照的表引用，允许直接列投影与可选的确定性逐行过滤，或[受限的单键分组](#fragment-group-job)。合法的无快照读取、排序、LIMIT、其他聚合、窗口、子查询或多次引用仍沿原链。输入文件数、文件大小、行组和任务数均不参与路由决定。初筛后还要确认 DuckDB 优化没有消除扫描，详见[空结果处理](#optimized-empty-read)。
 
 [任务展开](#fragment-split-admission)调用既有分片策略，按已校验的分区与切片生成读取任务。损坏的来源、行组或分片覆盖必须保留原错误。禁止通过更改分片策略迁就结果动作。
 
@@ -794,7 +794,7 @@ ResultAction → Coordinator
 | 决定 | 后续行为 |
 |---|---|
 | 合法但不适用 | 继续执行原有裁剪、配方查找与编译。保留原链的缓存失效处理。不能先试编译片段再捕获 `invalid_argument`，来源错误也可能属于该异常类型 |
-| 符合资格 | 只编译一次片段 Job。核对一个结果 Stage、完整分区覆盖、每个任务的来源端口、零 Exchange，以及快照、输入、输出列顺序、类型、可空性和指标约定。产物不符合约定即失败 |
+| 符合资格 | 只编译一次片段 Job。核对一个结果 Stage、完整分区覆盖、任务的来源或交换端口、允许的交换形态，以及快照、输入、输出列顺序、类型、可空性和指标约定。产物不符合约定即失败 |
 | 授权、绑定或快照校验失败，取消，选定后编译或动作失败 | 保留原错误和现有清理责任。允许既有 DAG 内的恢复，禁止改走另一条编译链重跑 |
 
 **两条路径必须汇合到同一处读生命周期交接。** 保留 `bind_final_read`、`compiled.read_published` 和缺省作用域绑定。编译异常仍由现有保护调用 `scope->finish(false)`。服务接管后按原顺序确认结果交接、结束读取、归档和通知成功。读取结束早于归档，归档失败不能反向改写已结束的读取。不要在片段分支提前返回裸 Job。
@@ -820,7 +820,7 @@ ResultAction → Coordinator
 
 #### EXEC-07-45 · Split 到 Task、DAG 和 Job（已编码，待验）
 
-`35a5792fc` 取消了 `47c56c30d` 的单文件、单切片和单任务准入条件。适用范围仍为一个固定来源的确定性过滤与直接列投影，结果 Stage 无父依赖和 Exchange。
+`35a5792fc` 取消了 `47c56c30d` 的单文件、单切片和单任务准入条件。确定性过滤与直接列投影的结果 Stage 无父依赖和 Exchange。分组复用相同切分规则，见[分组 Job](#fragment-group-job)。
 
 1. **复用拆分。** [读应用](../../modules/query/integration/src/native_read_planning.cpp)向片段编译器提供同步回调，复用 [NativeFixedBatch](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp) 所用的 `read_split_policy` 和 `split_read_source`。行组拆分、小文件合并、打开成本、并行度与预算均沿用[现行规则](../reference/scan-planning.md)。没有改动分片算法。独立裸 EP 对照入口仍默认按整文件出现次数分区。
 2. **展开一次。** [source_tasks](../../modules/query/native_planning/src/query/fragment_read.cpp) 对每个来源调用一次提供者，校验范围覆盖，再按返回顺序与 ID 建 Task。[append_fixed_source_inputs](../../modules/query/plan/src/source_inputs.cpp) 保留同一读口的多个文件、重复引用、半开行区间及带类型空输入。每个任务复用同一个 DuckDB 模板。行组损坏或分片缺失在建图时抛错。
@@ -890,11 +890,11 @@ ResultAction → Coordinator
 **依据与限制。** 复核 Spark 4.0.1 固定提交的 [结果位置和通知顺序](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1962-L2004)及[回调失败用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2354-L2377)。沿用任务完成与外层结果处理分开的约束。持久化与恢复遵循 [Lemo 结果合同](../design/master.md#result-storage-modes)。部分归档通过停机后还原日志状态构造，未注入真实进程崩溃。仍为单 Worker、模拟 WebHDFS 和测试日志，未验证多 Worker、真实 Catalog 或对象存储。未运行本仓库或上游测试。
 
 <a id="fragment-group-job"></a>
-#### EXEC-07-52 · 一次 Hash Exchange 的分组 Job（设计，未实现）
+#### EXEC-07-52 · 零次或一次 Hash Exchange 的分组 Job（已编码，待验）
 
-**建议由一个 Result Job 请求最终端口，沿同一份受检 EP 执行零次或一次交换。** [裸 EP 实验](#exec-03)已有两种形态。[片段 Job](#fragment-job-interfaces)当前只绑定无父依赖的固定投影。这里要扩展的是 Job 对已有 DAG 的绑定能力。保留 DuckDB LP、扫描分片、Shuffle 传输、输出选择和恢复各自的现有职责。
+**一个 Result Job 请求最终端口，沿同一份受检 EP 执行零次或一次交换。** [裸 EP 实验](#exec-03)已有两种形态。[片段 Job](#fragment-job-interfaces)直接绑定同一张 DAG。保留 DuckDB LP、扫描分片、Shuffle 传输、输出选择和恢复各自的现有职责。
 
-首批从单个已授权且固定快照的表读取。沿用[分组夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)的能力边界，按一个可空的 BIGINT 来源列分组，支持 `COUNT(*)` 和对可空 BIGINT 来源列求 `SUM`。分组键和求和参数直接引用来源列。夹具中计数列为非空 BIGINT，求和列为可空 DECIMAL(38,0)。按绑定后的列与函数签名判断，允许列别名和投影重排。先走[完整聚合](../design/planning/operators.md)，不交换聚合状态。无分组总计、分组集、DISTINCT、聚合内排序或过滤、HAVING、Join、缓存替换和 AQE 图替换保留原路径。先只开放隔离编译调用，生产读入口及写入保持原样。
+首批从单个已授权且固定快照的表读取。沿用[分组夹具](../../modules/query/runtime/master/tests/fragment_read_test.cpp)的能力边界，按一个可空的 BIGINT 来源列分组，支持 `COUNT(*)` 和对可空 BIGINT 来源列求 `SUM`。分组键和求和参数直接引用来源列。夹具中计数列为非空 BIGINT，求和列为可空 DECIMAL(38,0)。按绑定后的列与函数签名判断，允许列别名和投影重排。先走[完整聚合](../design/planning/operators.md)，不交换聚合状态。无分组总计、分组集、DISTINCT、聚合内排序或过滤、HAVING、Join、缓存替换和 AQE 图替换保留原路径。分组暂不合并 WHERE 过滤或输出行数标记。直接编译和[隔离读](#scoped-fragment-read)共用准入条件，生产读入口及写入保持原样。
 
 **如何形成图。** [片段编译器](../../modules/query/native_planning/src/query/fragment_read.cpp)已有 `writer`、`hash_output`、`read_bucket` 和 `finish_plan`。复用[既有分片策略](#fragment-split-admission)，每个来源只调用一次提供者。由返回的完整任务域决定图形，Job 不参与切分。
 
@@ -921,22 +921,22 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 | [PlanShuffleDomains](../../modules/query/plan/include/lemo/plan/shared_shuffle.hpp) | 以升序 `[7, 19]` 建立稳定 map 域。桶 2 的读口覆盖 map 位置 `[0,2)` 和桶区间 `[2,3)`，起点任务 ID 为 7，两个生产者的空块也在覆盖范围内 |
 | Result 回执 | 按结果 Stage 的计划位置通知。Map 位置、结果位置和 Task ID 不互换 |
 
-**已确认的静态缺口。** 当前 [read_bucket](../../modules/query/native_planning/src/query/fragment_read.cpp) 使用 `producer.tasks.front().id`，上述输入会填 19，与 `PlanShuffleDomains::check` 要求的 7 冲突。现有[非连续 ID 用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)只展开逐行投影，未经过此读口。第 1 批应在生产端任务集合固定后，为完整 map 区间一次求出稳定域起点，供各桶复用。全域起点即最小任务 ID。禁止逐桶排序、重排扫描任务或改动分片提供者。该函数也服务 Join 和 Broadcast，修改时须保留其他读口的既有行为。尚未复现或修复。
+**全域读取起点已修正，待运行验证。** 原 [read_bucket](../../modules/query/native_planning/src/query/fragment_read.cpp) 取首个扫描任务 19，与 `PlanShuffleDomains::check` 要求的 7 冲突。`f4f46851c` 在生产端任务集合固定后，以 `first_map_id` 一次求出全域最小 ID，供各桶复用。分组、Join 与 Broadcast 共用此规则。保留原有分片提供者和任务顺序，不逐桶排序。局部区间的起点仍按实际 `map_begin` 定位。
 
-#### EXEC-07-53 · 把受检 DAG 绑定到一个结果动作（建议）
+#### EXEC-07-53 · 把受检 DAG 绑定到一个结果动作（已编码，待验）
 
 保留现有 [NativeCompiledStage 和 FragmentJobBinding](../../modules/query/api/execution/include/lemo/query/native_job.hpp)。直接从 `result_stage` 和 `result_port` 定位终点，沿任务输入的 `producer`、读口的 Exchange ID 及生产输出端口找唯一父边。多个桶引用同一父 Stage，在 `parents` 中只记一次，各自的读取范围留在 EP。`NativeJobCompilation::result_stage` 指向 Job 内的来源 ID，`NativeCompiledStage::execution_stage` 指向 EP 的 Stage ID，最终应命中 `ExecutionPlan::result_stage`。两者分别解析，不能靠数值相等、容器首项或文件数量判断角色。
 
-| 位置 | 当前约束 | 最小改动建议 |
+| 位置 | 校验对象 | 实现边界 |
 |---|---|---|
-| [读应用](../../modules/query/integration/src/fragment_job.cpp) | 只接受单 Stage、逐行投影，远程结果检查使用 `stages.front()` | 分开校验扫描端、交换边与结果端。扫描端核对固定来源和实际切片，结果端核对公开 Schema 和输出位置。远程清单只遍历实际结果 Stage 的任务 |
-| [来源捕获](../../modules/query/integration/src/native_job_compilation.cpp) | 只签发一份 Result 来源 | 复用真实上下文的调用位置、资源配置和指标工厂。按图签发 Result 来源和可选的 Map 来源。Map 记录生产端口、Exchange ID 和 Shuffle ID。Result 只记录父来源 ID 和目标，不携带写端身份 |
-| [scheduler](../../modules/query/scheduler/src/stage.cpp) | 片段一律要求无父、无 Shuffle 的完整 Result | 建议为 [FragmentOrigin](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp) 增加可选的写端 Shuffle ID。只允许无父的 Map，或有零到一个片段 Map 父节点的 Result。保留确定性、完整任务域、轮次和新指标检查。现有 RDD 来源规则不变 |
-| [Master](../../modules/query/runtime/master/src/query/native_job.cpp) | `validate_fragment_job` 固定一个 Result，`StageIndex` 和 `ensure_stage` 已能区分 Map、Result | 绑定中保留原校验证明、原 Result 来源对象和可选的原 Map 来源对象。先按 EP 精确核对来源集合、对象和共享所有权、两端坐标、父关系及写端身份，再注册观察者和指标。拒绝孤立、额外、重复、混用 RDD 或跨编译替换的来源 |
+| [读应用](../../modules/query/integration/src/fragment_job.cpp) | `validate_read_shape` 与远程结果清单 | 分开校验扫描端、交换边与结果端。扫描端核对固定来源和实际切片，结果端核对公开 Schema 和输出位置。远程清单只遍历实际结果 Stage 的任务 |
+| [来源捕获](../../modules/query/integration/src/native_job_compilation.cpp) | `capture_fragment_job_metadata` | 复用真实上下文的调用位置、资源配置和指标工厂。按图签发 Result 来源和可选的 Map 来源。Map 记录生产端口、Exchange ID 和 Shuffle ID。Result 只记录父来源 ID 和目标，不携带写端身份 |
+| [scheduler](../../modules/query/scheduler/src/stage.cpp) | 片段 Stage 构造与轮次 | [FragmentOrigin](../../modules/query/scheduler/include/lemo/scheduler/native_stage_input.hpp) 记录可选的写端 Shuffle ID。只允许无父的 Map，或有零到一个片段 Map 父节点的 Result。保留确定性、完整任务域、轮次和新指标检查。现有 RDD 来源规则不变 |
+| [Master](../../modules/query/runtime/master/src/query/native_job.cpp) | `validate_fragment_job` 与已有的 `StageIndex`、`ensure_stage` | 绑定中保留原校验证明、原 Result 来源对象和可选的原 Map 来源对象。先按 EP 精确核对来源集合、对象和共享所有权、两端坐标、父关系及写端身份，再注册观察者和指标。拒绝孤立、额外、重复、混用 RDD 或跨编译替换的来源 |
 
-**Shuffle 身份。** 建议仅在确有交换时，通过[读应用上下文](../../modules/query/integration/src/native_read_application.cpp)调用一次 [new_shuffle_id](../../modules/query/rdd/src/native_spark_context.cpp)，在同一 Job 的补算中保持不变。该 ID 供原生 Stage 与诊断关联，实际物化继续按本次查询的生产 Stage、端口、桶及选中尝试解析。Exchange ID 只标识图上的边。上下文缺少声明能力或返回非法 ID 时不得填常量。现有 `NativeShuffleRegistration` 要求真实的 RDD 依赖，片段不构造虚拟 RDD、Dependency 或 Handle。这个选择限定在原生读应用的无外部驱动配置，不能据此承诺支持外部 Shuffle 注册。
+**Shuffle 身份。** 仅在确有交换时，通过[读应用上下文](../../modules/query/integration/src/native_read_application.cpp)调用一次 [new_shuffle_id](../../modules/query/rdd/src/native_spark_context.cpp)，在同一 Job 的补算中保持不变。该 ID 供原生 Stage 与诊断关联，实际物化继续按本次查询的生产 Stage、端口、桶及选中尝试解析。Exchange ID 只标识图上的边。上下文缺少声明能力或返回非法 ID 时不得填常量。现有 `NativeShuffleRegistration` 要求真实的 RDD 依赖，片段不构造虚拟 RDD、Dependency 或 Handle。这个选择限定在原生读应用的无外部驱动配置，不能据此承诺支持外部 Shuffle 注册。
 
-**取舍。** 保持现状能执行裸 EP，但无法对照完整结果动作。为 Map 单独提交准备 Job 会多出独立终态和物化交接，本例的父依赖已经足够。保留一个 Result Job 只需扩展进程内来源与准入检查，DAG 继续拥有调度顺序，Worker 协议、分片策略及 Shuffle 数据路径均无需变化。
+**取舍。** 为 Map 单独提交准备 Job 会多出独立终态和物化交接，本例的父依赖已经足够。保留一个 Result Job 只需扩展进程内来源与准入检查，DAG 继续拥有调度顺序，Worker 协议、分片策略及 Shuffle 数据路径均无需变化。
 
 #### EXEC-07-54 · 调度、失败和结果交接（设计约束）
 
@@ -949,15 +949,17 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 
 核读 DuckDB 2.0.0 的 [PhysicalPlanGenerator::CreatePlan(LogicalAggregate)](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/physical_plan/plan_aggregate.cpp#L249-L308)、[分组](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/group/test_group_by.test#L48-L71)和[空输入总计](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregates/test_empty_aggregate.test)用例。分布式层保证整组到达同一任务，具体聚合算法由 DuckDB 选择。空分组输入返回零行，无分组总计另有语义。未运行上游用例。
 
-#### EXEC-07-55 · 最小交付顺序（待确认，未编码）
+#### EXEC-07-55 · 两批交付与验证范围（源码已写，待验）
 
-| 批次 | 交付边界 | 计划验收 |
+| 批次 | 代码与用例 | 关键断言 |
 |---|---|---|
-| 1 · 直接编译和执行 | 贯通固定分组准入、零或一次交换的来源绑定、scheduler 校验、Master 和结果动作。保留已有投影与 RDD 路径。暂不接入服务自动选择 | [编译与执行对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)核对[预期行及重复次数](#exec-03)、NULL、重复行、全空和类型。对照小文件合并与单文件行组拆分，按 `[19, 7]` 展开并核对锚点 7，拒绝错误锚点 19。覆盖空桶、一个桶及两个 Map 四个桶。核对只有一个 Result Job |
-| 1 · 同批反例 | 同一份实现必须能拒绝错误身份与不完整读取 | [stage_core](../../modules/query/rdd/tests/stage_core_test.cpp)保留默认片段冒充 Map 的拒绝用例，增加合格 Map 和带父 Result。[native_job](../../modules/query/runtime/master/tests/native_job_test.cpp)与编译夹具覆盖同形计划交换来源、错端口、缺失父边、跨编译换号和遗漏 map。拒绝发生在派发前 |
-| 2 · 故障与服务 | 在隔离普通读入口复用一次授权和固定快照，核对本地和远程交付 | 受控丢失一个已选 Map 输出，检查丢失项补算、迟到失败、指标角色和唯一发布。另测 Map 失败或取消、Result 发布失败、读租约排空、远程文件只来自结果端和生产入口不变 |
+| 1 · 直接编译和执行 | `f4f46851c`、`d603d7a74` 的[编译与执行对照](../../modules/query/integration/tests/native_read_comparison_test.cpp) | 小文件合并后本地聚合，单文件行组拆分后两个 Map 对应一桶或四桶。按 `[19, 7]` 展开，接受起点 7，拒绝 19 和漏读 Map。手写期望结果对照 NULL、重复行、全空与类型 |
+| 1 · 来源与反例 | [StageCore](../../modules/query/rdd/tests/stage_core_test.cpp) 与编译夹具中的 `GroupedJobRejectsForeignWriterOrChangedEdgeBeforeObservation` | 写端身份、父依赖、每轮指标、完整任务域。跨编译替换来源和 Shuffle ID、错端口、错误交换边或缺少来源均须在观察者启动前拒绝 |
+| 2 · 恢复与服务 | `9b2daf4f1` 的[Master 用例](../../modules/query/runtime/master/tests/native_job_test.cpp)和[分组服务夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp) | Master 以位置 1 补算任务 7，拒绝旧尝试迟到失效。服务夹具在两个 Map 选定后删除一个非空块，检查保留另一 Map、四个结果位置、一次 Job 登记和一次发布。另覆盖本地交付、全空远程桶、Map 完成时取消、交付后失败与排空后释放读取 |
 
-**下一步**建议实施第 1 批，让同一个分组查询随输入布局产生单 Stage 或双 Stage Job。第 2 批及生产切换单独决定。
+**证据边界。** 稀疏 ID 分别在编译器和 Master 夹具核对。服务用例采用真实分片策略，故障注入只改动测试 Worker 的选中输出。交付后失败发生在结果动作完成、服务接收结果之前，检查客户端无游标且读取中止。生产入口沿用原来的编译链。没有新增 Worker 协议、Shuffle 存储或调度阶段。
+
+**下一步**在统一验证窗口运行 `stage_core`、`native_job`、`native_read_comparison`、`native_read_execution_comparison` 和覆盖共享读口的 `fragment_read`，复核既有投影归档。当前只有源码和静态检查，未编译、未运行用例。扩大查询范围和生产切换另行决定。
 
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照（用例已写，待运行）
@@ -1029,7 +1031,7 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 
 [测试 RPC 夹具](../../tests/registered_cluster_fixture.hpp)观察 Worker 请求的区间和对应的 Shuffle 元数据页。按生产 Stage 核对 Exchange、输出端口、完整 map 范围和独立快照。分页或重复请求按块身份去重。两侧合计须覆盖 16 个块位置，包含空桶。两边各自核对选中任务及五行手写结果。元数据页没有消费任务 ID，区间按生产端统计，不能据此推断单个任务的实际网络传输量。
 
-统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 二十一例和 `native_read_execution_comparison` 六十二例。其中九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例单文件](#fragment-archive)和[四例多任务归档恢复对照](#multi-task-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
+统一验证时在 [EXEC-06 的选择](#exec-06)上覆盖 `native_read_planning`、`native_read_comparison` 二十四例和 `native_read_execution_comparison` 六十九例。[固定分组 Job](#fragment-group-job)新增三例编译和七例执行。原有九例属于[片段 Job 对照](#fragment-job-comparison)，五例属于[本地服务交接](#fragment-service-read)，三例属于[远程服务交接](#remote-handoff-implementation)，五例属于[远程片段 Job](#fragment-remote-delivery)。单独选择 `native_fragment_archive` 的[四例单文件](#fragment-archive)和[四例多任务归档恢复对照](#multi-task-archive)。另选 `scheduler_lifecycle_contract` 中的 `ResultRetentionContracts` 和 `cluster_result_lifecycle` 中的[额度检查](#remote-worker-capacity)。同时核对 `stage_core`、`stage_metadata`、`native_job`、`native_exchange_preparation`、`metrics_completion_contract`、`fragment_read`、`module_boundaries` 与 `documentation`。[查询目标](../../modules/query/tests/registration/main.cmake)与 [Worker 目标](../../modules/cluster/tests/registration/main.cmake)沿用既有 GoogleTest 过滤和资源配置。注册、编译、运行和逐例报告均待统一验证。
 
 双路径用例的证据范围见[六项能力对照](#fragment-read-migration)，后续接入条件见[生产准入](#production-admission)。
 
