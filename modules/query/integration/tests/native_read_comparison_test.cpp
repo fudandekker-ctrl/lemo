@@ -607,6 +607,84 @@ TEST_F(NativeReadComparison, FragmentJobRequiresPinnedSourceAndDirectColumns) {
     EXPECT_THROW(fragment_job(table), std::invalid_argument);
 }
 
+TEST_F(NativeReadComparison, SharedJobKeepsOneSplitDomainAndTwoIndependentReads) {
+    auto table = pinned_file("/fixed/events");
+    const auto join = test::shared_join_query_fixture(table);
+    const auto groups = test::grouped_union_query(table);
+    for (const auto &query : {join, groups}) {
+        const auto local = application->compile_fragment_job(query, {{"events", table}}, 4, [] {});
+        ASSERT_EQ(local.stages.size(), 1u);
+        EXPECT_TRUE(local.native_job->fragment->writers.empty());
+    }
+    NativePlanningOptions options;
+    options.join_strategy = JoinStrategy::Shuffle;
+    const auto forced = application->compile_fragment_job(join, {{"events", table}}, 1, [] {}, false, options);
+    ASSERT_EQ(forced.stages.size(), 2u);
+    EXPECT_EQ(forced.stages.back().tasks.at(0).input_ports.size(), 2u);
+
+    table.file_statistics["/fixed/events"].rows = 4;
+    table.file_statistics["/fixed/events"].data_bytes = 12;
+    table.file_row_groups["/fixed/events"] = {{0, 2, 6}, {2, 2, 6}};
+    options.join_strategy = JoinStrategy::Auto;
+    options.source_partition_bytes = 10;
+    options.source_file_open_cost_bytes = 1;
+    for (const bool grouped : {false, true}) {
+        auto plan = application->compile_fragment_job(grouped ? groups : join, {{"events", table}}, 4,
+            [] {}, false, options);
+        ASSERT_TRUE(plan.native_job && plan.native_job->fragment);
+        const auto &job = *plan.native_job;
+        ASSERT_EQ(plan.stages.size(), grouped ? 4u : 2u);
+        ASSERT_EQ(job.stages.size(), 2u);
+        ASSERT_EQ(job.fragment->writers.size(), 1u);
+        EXPECT_EQ(job.stages.back().parents, (std::vector<int32_t>{job.stages.front().id}));
+        EXPECT_EQ(job.stages.back().execution_stage, plan.result_stage);
+        const auto &writer = plan.stages.front();
+        ASSERT_EQ(writer.tasks.size(), 2u);
+        for (size_t i = 0; i < 2; ++i) {
+            const auto &range = writer.tasks[i].inputs.at(0).range;
+            ASSERT_TRUE(range);
+            EXPECT_EQ(range->begin, i * 2);
+            EXPECT_EQ(range->end, i * 2 + 2);
+        }
+        for (const auto &task : plan.stages.back().tasks) {
+            ASSERT_EQ(task.input_ports.size(), 2u);
+            EXPECT_NE(task.input_ports[0].port, task.input_ports[1].port);
+            for (const auto &input : task.inputs) {
+                ASSERT_TRUE(input.producer);
+                if (grouped) {
+                    EXPECT_FALSE(input.shuffle);
+                    EXPECT_EQ(input.producer->task_id, task.id);
+                } else {
+                    EXPECT_EQ(input.producer->stage_id, writer.id);
+                    EXPECT_EQ(input.producer->partition, task.id);
+                }
+            }
+        }
+        auto &second = plan.stages.at(grouped ? 2 : 1).tasks.back().inputs.back();
+        ASSERT_TRUE(second.shuffle);
+        EXPECT_EQ(second.shuffle->map_begin, 0u);
+        EXPECT_EQ(second.shuffle->map_end, 2u);
+        --second.shuffle->map_end;
+        EXPECT_THROW(validate_plan(plan), std::invalid_argument);
+    }
+}
+
+TEST_F(NativeReadComparison, SharedJobRequiresExplicitCompatibleReadersAndControls) {
+    const auto table = pinned_file("/fixed/events");
+    const TableCatalog fixed{{"events", table}};
+    const auto join = test::shared_join_query_fixture(table);
+    for (const auto &unsupported : {test::shared_join_query_fixture(table, true),
+            test::grouped_union_query(table, true), test::shared_union(table)})
+        EXPECT_FALSE(application->can_compile_fragment_job(unsupported, fixed, 4, {}, {}));
+    NativePlanningOptions options;
+    options.join_strategy = JoinStrategy::BroadcastRight;
+    EXPECT_FALSE(application->can_compile_fragment_job(join, fixed, 4, options, {}));
+    options.join_strategy = JoinStrategy::Auto;
+    options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+    EXPECT_FALSE(application->can_compile_fragment_job(join, fixed, 4, options, {}));
+    EXPECT_THROW(application->compile_fragment_job(join, fixed, 4, [] {}, true), std::invalid_argument);
+}
+
 TEST_F(NativeReadComparison, JoinJobPreservesEachSourceSplitAndExplicitStrategy) {
     auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
     EXPECT_EQ(join_job(tables, JoinStrategy::Auto).stages.size(), 1u);
@@ -2044,13 +2122,16 @@ protected:
         EXPECT_EQ(releases, 1u);
     }
 
-    enum class CursorShape { Projection, Group, Join, RegionTotals };
+    enum class CursorShape { Projection, Group, Join, RegionTotals, SharedJoin, SharedGroups };
     void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
             bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false,
             CursorShape shape = CursorShape::Projection) {
         const bool groups = shape == CursorShape::Group;
         const bool join = shape == CursorShape::Join;
         const bool totals = shape == CursorShape::RegionTotals;
+        const bool aliases = shape == CursorShape::SharedJoin;
+        const bool branches = shape == CursorShape::SharedGroups;
+        const bool pair = join || totals || aliases || branches;
         ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
         ASSERT_FALSE(artifact.key().empty());
         EXPECT_GT(artifact.bytes(), 0u);
@@ -2058,12 +2139,13 @@ protected:
         EXPECT_FALSE(artifact.sealed_empty());
         const auto descriptor = client.open_result(id, cursor, {2, 4096});
         EXPECT_EQ(descriptor.token, artifact.key());
-        ASSERT_EQ(descriptor.schema.size(), join || totals ? 2u : expected.size());
+        ASSERT_EQ(descriptor.schema.size(), pair ? 2u : expected.size());
         const std::vector<std::string> names{"k", "n", "total"};
-        const std::vector<std::string> columns = totals ?
+        const std::vector<std::string> columns = aliases ? std::vector<std::string>{"a", "b"} :
+            branches ? std::vector<std::string>{"k", "n"} : totals ?
             std::vector<std::string>{"region", "total"} : std::vector<std::string>{"amount", "region"};
         for (size_t i = 0; i < descriptor.schema.size(); ++i) {
-            EXPECT_EQ(descriptor.schema[i].name, join || totals ? columns.at(i) : groups ? names.at(i) : expected[i].name);
+            EXPECT_EQ(descriptor.schema[i].name, pair ? columns.at(i) : groups ? names.at(i) : expected[i].name);
             const LogicalType type = (groups && i == 2) || (totals && i == 1) ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
                 LogicalType{LogicalTypeId::BigInt};
             EXPECT_EQ(descriptor.schema[i].type, type);
@@ -2081,7 +2163,11 @@ protected:
             done = batch->end;
         }
         client.close_result(id, cursor);
-        const auto wanted = totals ? std::vector<ResultRow>{{"10", "27"}, {"20", "3"}} :
+        const auto wanted = aliases ?
+            std::vector<ResultRow>{{"5", "5"}, {"5", "7"}, {"7", "5"}, {"7", "7"}, {"4", "4"}} :
+            branches ?
+            std::vector<ResultRow>{{"1", "1"}, {"1", "2"}, {"2", "1"}, {std::nullopt, "1"}, {std::nullopt, "1"}} :
+            totals ? std::vector<ResultRow>{{"10", "27"}, {"20", "3"}} :
             join ?
             std::vector<ResultRow>{{"5", "10"}, {"5", "10"}, {"7", "10"}, {"7", "10"}, {"3", "20"}} :
             groups ?
@@ -2559,7 +2645,7 @@ protected:
         }
     }
 
-    enum class ReadGraph { Group, HashLeft, HashRight, Broadcast, HashRegion, BroadcastRegion };
+    enum class ReadGraph { Group, HashLeft, HashRight, Broadcast, HashRegion, BroadcastRegion, SharedJoin, SharedGroups };
     enum class ExchangeCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
 
     struct ExchangeTrace : PublicationTrace {
@@ -2573,7 +2659,9 @@ protected:
             : trace_(std::move(trace)), scenario_(scenario), result_(plan.result_stage),
               results_(graph == ReadGraph::Broadcast ? 2 : 4) {
             const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
-            const auto name = graph == ReadGraph::Group ? "t" : graph == ReadGraph::HashLeft ? "orders" : "customers";
+            const bool shared = graph == ReadGraph::SharedJoin || graph == ReadGraph::SharedGroups;
+            const auto name = shared ? "events" : graph == ReadGraph::Group ? "t" :
+                graph == ReadGraph::HashLeft ? "orders" : "customers";
             const PlanStage *target = nullptr;
             for (const auto &stage : plan.stages) {
                 if (stage.id == result_) continue;
@@ -2647,11 +2735,15 @@ protected:
 
     void exchange_service_read(ExchangeCase scenario, ReadGraph graph = ReadGraph::Group) {
         using namespace std::chrono_literals;
-        const bool join = graph != ReadGraph::Group;
+        const bool branches = graph == ReadGraph::SharedGroups;
+        const bool shared = branches || graph == ReadGraph::SharedJoin;
+        const bool join = !shared && graph != ReadGraph::Group;
         const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
         const bool broadcast = graph == ReadGraph::Broadcast || graph == ReadGraph::BroadcastRegion;
         const size_t writers = (join && !broadcast ? 2 : 1) + (regroup ? 1 : 0);
-        const auto shape = regroup ? CursorShape::RegionTotals : join ? CursorShape::Join : CursorShape::Group;
+        const size_t upstream = writers + (branches ? 2 : 0);
+        const auto shape = branches ? CursorShape::SharedGroups : shared ? CursorShape::SharedJoin :
+            regroup ? CursorShape::RegionTotals : join ? CursorShape::Join : CursorShape::Group;
         const bool remote = scenario != ExchangeCase::Local && scenario != ExchangeCase::CancelMap;
         const bool retry = scenario == ExchangeCase::RepairMap;
         const bool cancel = scenario == ExchangeCase::CancelMap;
@@ -2666,6 +2758,11 @@ protected:
             return path;
         };
         const auto tables = [&]() -> TableCatalog {
+            if (shared) {
+                auto events = pinned_file(file("first", "(1,5),(2,4)"));
+                events.files.push_back(file("second", "(1,7),(NULL,5)"));
+                return {{"events", events}};
+            }
             if (join) {
                 auto inputs = pin_join(join_inputs());
                 if (regroup) inputs.at("customers").files.push_back(input("c3", "(2,10)"));
@@ -2679,7 +2776,9 @@ protected:
             table.files.push_back(file("second", "(1,2),(1,NULL),(NULL,7)"));
             return {{"t", table}};
         }();
-        auto query = regroup ? joined_group(tables, GroupBy::Region) : join ? joined(tables) : grouped(tables.at("t"));
+        auto query = branches ? test::grouped_union_query(tables.at("events")) :
+            shared ? test::shared_join_query_fixture(tables.at("events")) :
+            regroup ? joined_group(tables, GroupBy::Region) : join ? joined(tables) : grouped(tables.at("t"));
         if (regroup) std::reverse(query.relational->relations.begin(), query.relational->relations.end());
         auto trace = std::make_shared<ExchangeTrace>();
         auto reached = trace->reached.get_future();
@@ -2695,7 +2794,7 @@ protected:
             auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
             if (!job.lifecycle || !job.read_published || job.adaptive || !job.result_action_factory ||
                 !job.native_job || !job.native_job->fragment || job.native_job->fragment->writers.size() != writers ||
-                job.stages.size() != writers + 1 ||
+                job.native_job->stages.size() != writers + 1 || job.stages.size() != upstream + 1 ||
                 result_schema(job) != scalar_storage_schema(plan.native_blocks.back().output_schema))
                 throw std::logic_error("missing scoped Exchange Job");
             auto policy = std::make_shared<AdaptivePhysicalPlan>();
@@ -2710,7 +2809,7 @@ protected:
         };
         std::optional<test::FileBackedShuffleFixture> file_outputs;
         if (retry) {
-            if (join) file_outputs.emplace(false);
+            if (join || shared) file_outputs.emplace(false);
             else file_outputs.emplace();
         }
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
@@ -2775,10 +2874,13 @@ protected:
         ASSERT_EQ(maps.invalidated.size(), retry ? 1u : 0u);
         const auto &first = maps.completed.front()->statistics;
         if (!cancel || regroup) {
-            ASSERT_EQ(trace->untouched.size(), writers - 1);
+            ASSERT_EQ(trace->untouched.size(), upstream - 1);
             for (const auto &[stage, original] : trace->untouched) {
                 EXPECT_NE(stage, first.stage_id);
-                for (const auto &id : original->statistics.selected) EXPECT_EQ(id.attempt_id, 0u);
+                // A branch reading the lost block may have retried. Both
+                // branches must complete once before the final narrow read.
+                if (!branches || !retry)
+                    for (const auto &id : original->statistics.selected) EXPECT_EQ(id.attempt_id, 0u);
             }
         }
         if (retry) {
@@ -2796,8 +2898,10 @@ protected:
         const auto artifact = client.query_artifact(id);
         if (!cancel) {
             EXPECT_NE(outputs.front().stage_id, first.stage_id);
-            expect_execution_history(directory / "logs" / "query-history.log", outputs, retry ? 2 : 1,
-                maps.completed.size() + writers, trace->definition, trace->delivered->sha256, {}, writers,
+            const bool early_repair = branches && retry;
+            expect_execution_history(directory / "logs" / "query-history.log", outputs, retry && !early_repair ? 2 : 1,
+                maps.completed.size() + upstream, trace->definition, trace->delivered->sha256, {},
+                upstream + (early_repair ? 1 : 0),
                 broadcast ? (regroup ? 1 : maps.completed.size()) : 0, regroup ? 3 : 2);
         } else {
             EXPECT_FALSE(trace->selection || trace->delivered);
@@ -3936,6 +4040,45 @@ TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLate
     expect_writer_recovery(application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}), false);
 }
 
+TEST_F(NativeReadExecutionComparison, SharedJobPreservesAliasPairsAndOverlappingUnionGroups) {
+    const auto single = pinned_file(input("whole", "(1,5),(2,4),(1,7),(NULL,5)"));
+    auto split = pinned_file(input("first", "(1,5),(2,4)"));
+    split.files.push_back(input("second", "(1,7),(NULL,5)"));
+    for (const bool grouped : {false, true}) {
+        const auto query = grouped ? test::grouped_union_query(single) : test::shared_join_query_fixture(single);
+        const std::string rows = grouped ?
+            "SELECT * FROM (VALUES (1,1),(1,2),(2,1),(NULL,1),(NULL,1)) t(k,n)" :
+            "SELECT * FROM (VALUES (5,5),(5,7),(7,5),(7,7),(4,4)) t(a,b)";
+        const auto local = application->compile_fragment_job(query, {{"events", single}}, 4, [] {});
+        const auto job = application->compile_fragment_job(query, {{"events", split}}, 4, [] {});
+        EXPECT_EQ(result_schema(local), result_schema(job));
+        ASSERT_NO_FATAL_FAILURE(expect_execution(grouped ? "local-groups" : "local-aliases", local, {}, rows, {}));
+        ASSERT_NO_FATAL_FAILURE(expect_execution(grouped ? "groups" : "aliases", job, {ExchangeKind::Hash}, rows, {}));
+    }
+}
+
+TEST_F(NativeReadExecutionComparison, SharedJobRejectsMissingOrDuplicatedParentsBeforeRegistration) {
+    auto table = pinned_file(input("first", "(1,5)"));
+    table.files.push_back(input("second", "(1,7)"));
+    for (const auto &query : {test::shared_join_query_fixture(table), test::grouped_union_query(table)}) {
+        const auto plan = application->compile_fragment_job(query, {{"events", table}}, 4, [] {});
+        const auto snapshot = make_plan_snapshot_from_validation(plan, "shared-binding", plan.validation);
+        auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), root);
+        for (const bool duplicate : {false, true}) {
+            auto copy = std::make_shared<NativeJobCompilation>(*plan.native_job);
+            copy->make_result_observer = [](auto) -> std::unique_ptr<NativeResultActionObserver> {
+                ADD_FAILURE() << "invalid parent reached the observer";
+                return {};
+            };
+            auto &parents = copy->stages.back().parents;
+            ASSERT_EQ(parents.size(), 1u);
+            if (duplicate) parents.push_back(copy->stages.front().id);
+            else parents.clear();
+            EXPECT_THROW({ NativeJobExecution owner(copy, snapshot, outputs, AsyncLogFile{}); }, std::invalid_argument);
+        }
+    }
+}
+
 TEST_F(NativeReadExecutionComparison, GroupedJoinPreservesDuplicateContributionsAcrossExchanges) {
     auto tables = pin_join(join_inputs());
     tables.at("customers").files.push_back(input("c3", "(2,10)"));
@@ -4171,6 +4314,18 @@ TEST_F(NativeReadExecutionComparison, FragmentJobCancellationAfterSelectionAbort
 
 TEST_F(NativeReadExecutionComparison, FragmentJobDeliveryFailureWithholdsCursorAndAbortsAfterWorkerDrain) {
     fragment_service_read(PublicationCase::FailAfterDelivery);
+}
+
+TEST_F(NativeReadExecutionComparison, SharedAliasesRepairOneMapBeforePublishingRemotePairs) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::SharedJoin);
+}
+
+TEST_F(NativeReadExecutionComparison, SharedGroupsRepairOneMapBeforeRegisteringUnionResult) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::SharedGroups);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelSharedMapBeforeEitherGroupPublishes) {
+    exchange_service_read(ExchangeCase::CancelMap, ReadGraph::SharedGroups);
 }
 
 TEST_F(NativeReadExecutionComparison, ScopedGroupedJoinRepairsIntermediateWithoutRescanningEitherInput) {

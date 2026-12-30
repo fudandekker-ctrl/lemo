@@ -669,32 +669,7 @@ TEST_F(FragmentRead, SharedJoinRejectsReusingBucketsForAnotherField) {
     }
 }
 
-NativeQuery shared_union(const TableDefinition &table) {
-    auto query = test::scan_query_fixture("events", table);
-    auto &blocks = query.native_blocks;
-    blocks.front().materialized = true;
-    blocks.front().parent = 4;
-    const auto columns = blocks.front().output_schema;
-    for (const auto &predicate : {"<=", ">="}) {
-        NativeQueryBlock branch;
-        branch.inputs = {{0, 1, "s", columns}};
-        branch.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}};
-        branch.join_root = 1;
-        const auto k = bind_column(1, "s", columns, "k");
-        branch.filter = comparison_expression(predicate, k, integer_expression(2));
-        branch.projections = {{"k", k}, {"v", bind_column(1, "s", columns, "v")}};
-        branch.output_schema = columns;
-        blocks.push_back(std::move(branch));
-    }
-    NativeQueryBlock root;
-    root.kind = NativeQueryKind::UnionAll;
-    root.left = 2;
-    root.right = 3;
-    root.output_schema = columns;
-    blocks.push_back(std::move(root));
-    query.native_root = 4;
-    return query;
-}
+using test::shared_union;
 
 TEST_F(FragmentRead, OverlappingUnionReadersShareOneProducerPerPartition) {
     const TableDefinition table({input("a", "(1,5),(2,7),(NULL,1)"), input("b", "(2,7),(3,NULL)")}, schema);
@@ -974,25 +949,7 @@ TEST_F(FragmentRead, EqualSourceNamesDoNotCreateASharedDefinition) {
 
 // Same materialized definition, two blocking consumers. Both predicates
 // include v=5, so equal output rows must survive the final UNION ALL.
-NativeQuery grouped_union_query(const TableDefinition &table, bool different_keys = false) {
-    auto query = shared_union(table);
-    const auto &columns = query.native_blocks.front().output_schema;
-    const LogicalType count{LogicalTypeId::BigInt};
-    const LogicalSchema result{{1, "k", {}, true}, {2, "n", count, false}};
-    for (size_t index : {1u, 2u}) {
-        auto &branch = query.native_blocks[index];
-        const auto value = bind_column(1, "s", columns, "v");
-        const auto key = bind_column(1, "s", columns, different_keys && index == 2 ? "v" : "k");
-        branch.filter = comparison_expression(index == 1 ? "<=" : ">=", value, integer_expression(5));
-        branch.aggregation = true;
-        branch.groups = {key};
-        branch.aggregates = {{"count_star", count, {}}};
-        branch.projections = {{"k", key}, {"n", test::aggregate_reference(count, 1, false)}};
-        branch.output_schema = result;
-    }
-    query.native_blocks.back().output_schema = result;
-    return query;
-}
+using test::grouped_union_query;
 
 const std::string grouped_bag = "SELECT * FROM (VALUES (1,2),(2,2),(NULL,1),(1,2),(2,3),(NULL,1)) t(k,n)";
 

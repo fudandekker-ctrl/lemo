@@ -75,14 +75,15 @@ bool direct_column(const NativeQueryBlock &block, const Expression &value) {
     });
 }
 
-bool fixed_group(const NativeQueryBlock &block) {
+bool fixed_group(const NativeQueryBlock &block, bool shared_reader = false) {
     const LogicalType bigint{LogicalTypeId::BigInt};
     const LogicalType total{LogicalTypeId::Decimal, 38, 0};
     // Column references use the block-local input ordinal, not the global source port.
     const auto column = [&](const Expression &value) {
         return direct_column(block, value) && value->type == bigint;
     };
-    if (block.filter || block.groups.size() != 1 || !column(block.groups.front()) ||
+    if (block.filter && (!shared_reader || !fixed_filter(block.filter))) return false;
+    if (block.groups.size() != 1 || !column(block.groups.front()) ||
         block.aggregates.empty()) return false;
     for (const auto &aggregate : block.aggregates) {
         if (aggregate.distinct || aggregate.filter) return false;
@@ -105,11 +106,12 @@ bool fixed_group(const NativeQueryBlock &block) {
     return true;
 }
 
-bool fixed_join(const NativeQueryBlock &block) {
+bool fixed_join(const NativeQueryBlock &block, bool shared_reader = false) {
     if (block.inputs.size() != 2 || block.joins.size() != 3 || !block.join_root || block.filter) return false;
     for (const auto &input : block.inputs)
-        if (input.kind != NativeQueryInputKind::Existing || !input.source || input.sample || input.lateral) return false;
-    if (block.inputs[0].source == block.inputs[1].source) return false;
+        if (input.kind != NativeQueryInputKind::Existing || input.sample || input.lateral ||
+            (!shared_reader && !input.source)) return false;
+    if (!shared_reader && block.inputs[0].source == block.inputs[1].source) return false;
     const auto &join = block.joins.at(block.join_root - 1);
     const auto &equal = join.condition;
     if (join.kind != NativeJoinKind::Inner || !join.left || !join.right || !equal ||
@@ -117,6 +119,7 @@ bool fixed_join(const NativeQueryBlock &block) {
     const auto &a = equal->children[0], &b = equal->children[1];
     if (!direct_column(block, a) || !direct_column(block, b) || a->relation_id == b->relation_id ||
         a->type != LogicalType{LogicalTypeId::BigInt} || a->type != b->type) return false;
+    if (shared_reader && (a->column_id != b->column_id || block.aggregation)) return false;
     if (block.aggregation) return fixed_group(block);
     if (!block.groups.empty() || !block.aggregates.empty()) return false;
     for (size_t i = 0; i < block.projections.size(); ++i) {
@@ -125,6 +128,32 @@ bool fixed_join(const NativeQueryBlock &block) {
         if (!direct_column(block, value) || field.type != value->type || field.nullable != value->nullable) return false;
     }
     return true;
+}
+
+// Only explicit references to one materialized definition can share a writer.
+// A common table name or two coincidentally equal scan plans are insufficient.
+bool fixed_shared_read(const NativeQuery &query) {
+    const auto &blocks = query.native_blocks;
+    const auto &owner = blocks.front();
+    const auto &root = blocks.back();
+    if (owner.parent && owner.parent != query.native_root) return false;
+    const auto reference = [&](const NativeQueryInput &input) {
+        return input.kind == NativeQueryInputKind::Existing && !input.source && input.query == 1 &&
+            !input.sample && !input.lateral && input.schema == owner.output_schema;
+    };
+    if (blocks.size() == 2)
+        return supported_block(root, false) && !root.having && fixed_join(root, true) &&
+            std::all_of(root.inputs.begin(), root.inputs.end(), reference);
+    if (blocks.size() != 4 || root.kind != NativeQueryKind::UnionAll || root.recursive ||
+        root.is_cte_definition() || !root.order.empty() || root.has_slice || root.with_ties ||
+        !((root.left == 2 && root.right == 3) || (root.left == 3 && root.right == 2))) return false;
+    for (auto id : {root.left, root.right}) {
+        const auto &branch = blocks.at(id - 1);
+        if (!supported_block(branch, false) || branch.inputs.size() != 1 || !reference(branch.inputs.front()) ||
+            branch.joins.size() != 1 || branch.joins.front().condition || !branch.aggregation || branch.having ||
+            !fixed_group(branch, true)) return false;
+    }
+    return blocks[1].groups.front()->column_id == blocks[2].groups.front()->column_id;
 }
 
 void check_block(const NativeQueryBlock &block, bool owner = false) {
@@ -643,10 +672,11 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
 
 bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) {
     validate_native_query(query);
-    if (query.native_analysis_only || !query.relational || query.native_root != 1 ||
-        query.native_blocks.size() != 1) return false;
+    if (query.native_analysis_only || !query.relational || query.native_blocks.empty() ||
+        query.native_root != query.native_blocks.size()) return false;
     const auto &relations = query.relational->relations;
     const auto &block = query.native_blocks.front();
+    if (!block.materialized && query.native_blocks.size() != 1) return false;
     if (relations.size() == 2) {
         if (relations[0].table == relations[1].table || !supported_block(block, false) ||
             block.having || !fixed_join(block)) return false;
@@ -657,11 +687,12 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
     if (relations.size() != 1) return false;
     const auto &relation = relations.front();
     const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
-    if (!table.snapshot || !supported_block(block, false) || block.having || block.inputs.size() != 1 ||
+    if (!table.snapshot || !supported_block(block, block.materialized) || block.having || block.inputs.size() != 1 ||
         !relation.id || block.inputs.front().kind != NativeQueryInputKind::Existing ||
         block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
         block.joins.size() != 1 || block.joins.front().condition) return false;
-    if (block.aggregation) return fixed_group(block);
+    if (block.aggregation) return !block.materialized && fixed_group(block);
+    if (block.materialized && !fixed_shared_read(query)) return false;
     return block.aggregates.empty() && block.groups.empty() && (!block.filter || fixed_filter(block.filter)) &&
         std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
             return projection.expression && projection.expression->kind == ExpressionKind::Column;

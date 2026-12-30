@@ -458,9 +458,9 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
     require(job.action == NativeJobCompilation::Action::Result && !job.source_plan_selected &&
         job.definition == binding.definition && !job.definition.owner_before(binding.definition) &&
         !binding.definition.owner_before(job.definition) && job.properties && job.stages.size() == count &&
-        job.make_metrics_completion && job.make_result_observer && plan.stages.size() == count &&
+        job.make_metrics_completion && job.make_result_observer &&
         !plan.snapshots.empty() && plan.snapshots.size() <= 2, "fragment Job requires its original single Result binding");
-    // Each admitted stage has one bound output. Check the bijection before
+    // Each writer and the Result have one bound output. Check the bijection before
     // resolving parent IDs, which need not match EP IDs or vector positions.
     std::set<int32_t> ids, shuffles;
     std::set<uint32_t> executions;
@@ -498,17 +498,28 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
             origin->shuffle_id == source.shuffle_id && origin->broadcast == source.broadcast,
             "fragment Job changed its source identity");
     }
-    // The immutable proof and read application already checked every task
-    // against the same direct producer per port. Never flatten ancestors.
+    // Stop at the first Exchange on each path. Two ports may read the
+    // same output, but the compiled parent list must still be a set.
+    std::set<uint32_t> narrow;
     for (const auto &source : job.stages) {
         const auto &reader = stage_definition(snapshot, source.execution_stage).tasks.at(0);
         std::set<std::pair<uint32_t, uint32_t>> remaining;
         for (const auto &port : reader.input_ports) {
             if (port.kind == PartitionReadKind::Source) continue;
-            const auto &read = reader.inputs.at(port.inputs.at(0));
-            require(read.producer && read.shuffle &&
-                remaining.emplace(read.producer->stage_id, read.producer->port).second,
-                "fragment Job missing or repeated Exchange producer");
+            const auto *read = &reader.inputs.at(port.inputs.at(0));
+            if (port.kind == PartitionReadKind::Narrow) {
+                require(source.id == job.result_stage && read->producer && !read->shuffle &&
+                    !executions.count(read->producer->stage_id) && narrow.insert(read->producer->stage_id).second,
+                    "fragment Job changed a narrow branch");
+                const auto &branch = stage_definition(snapshot, read->producer->stage_id);
+                const auto &task = branch.tasks.at(0);
+                require(branch.exchanges.empty() && !branch.table_output && task.input_ports.size() == 1 &&
+                    task.input_ports.front().kind == PartitionReadKind::Shuffle,
+                    "fragment Job requires one Shuffle input per narrow branch");
+                read = &task.inputs.at(task.input_ports.front().inputs.at(0));
+            }
+            require(read->producer && read->shuffle, "fragment Job missing Exchange producer");
+            remaining.emplace(read->producer->stage_id, read->producer->port);
         }
         for (auto parent : source.parents) {
             const auto it = std::find_if(job.stages.begin(), job.stages.end(),
@@ -518,6 +529,7 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
         }
         require(remaining.empty(), "fragment Job missing a direct parent");
     }
+    require(plan.stages.size() == count + narrow.size(), "fragment Job has an unbound execution stage");
 }
 
 NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilation> compilation,

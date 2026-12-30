@@ -165,16 +165,31 @@ std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
                 require(*stage.shuffle_id >= 0, "fragment Shuffle identity exhausted");
             }
         }
-        const auto &task = reader.tasks.at(0);
-        for (const auto &port : task.input_ports) {
-            if (port.kind == PartitionReadKind::Source) continue;
+        const auto add_parent = [&](const PlanTask &task, const auto &port) {
             const auto &producer = task.inputs.at(port.inputs.at(0)).producer;
             const auto parent = std::find_if(job->stages.begin(), job->stages.end(), [&](const auto &source) {
                 return producer && source.execution_stage == producer->stage_id &&
                     source.output_port == producer->port && source.exchange == port.exchange;
             });
             require(parent != job->stages.end(), "fragment Job lost a direct Exchange parent");
-            stage.parents.push_back(parent->id);
+            if (std::find(stage.parents.begin(), stage.parents.end(), parent->id) == stage.parents.end())
+                stage.parents.push_back(parent->id);
+        };
+        const auto &task = reader.tasks.at(0);
+        for (const auto &port : task.input_ports) {
+            if (port.kind == PartitionReadKind::Source) continue;
+            if (port.kind != PartitionReadKind::Narrow) {
+                add_parent(task, port);
+                continue;
+            }
+            // A validated grouped UNION branch has exactly one Shuffle input.
+            const auto &producer = task.inputs.at(port.inputs.at(0)).producer;
+            const auto branch = std::find_if(query.stages.begin(), query.stages.end(), [&](const auto &candidate) {
+                return producer && candidate.id == producer->stage_id;
+            });
+            require(branch != query.stages.end(), "fragment Job lost a narrow parent");
+            const auto &group = branch->tasks.at(0);
+            add_parent(group, group.input_ports.at(0));
         }
         stage.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
             scheduler::FragmentOrigin{stage.execution_stage, stage.output_port, stage.shuffle_id, stage.broadcast}, site,

@@ -1599,7 +1599,10 @@ bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &
         !selectors.empty() || !options.partition_files.empty() ||
         options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
         options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
-    if (query.relational && query.relational->relations.size() == 2 &&
+    const bool shared_join = !query.native_blocks.empty() && query.native_blocks.front().materialized &&
+        query.native_blocks.back().kind == NativeQueryKind::Select;
+    if (shared_join && options.join_strategy == JoinStrategy::BroadcastRight) return false;
+    if ((shared_join || (query.relational && query.relational->relations.size() == 2)) &&
         options.optimizer.disabled(NativeOptimizerRule::JoinOrder)) return false;
     return supports_fragment_job(query, fixed);
 }
