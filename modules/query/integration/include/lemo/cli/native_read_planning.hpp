@@ -106,6 +106,10 @@ public:
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
     friend class ScopedQueryCompiler;
+    std::optional<CompiledQuery> try_compile_scoped_fragment(const NativeQuery &, const TableCatalog &,
+        uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
+    CompiledQuery compile_fragment_projection(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+        const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
     static physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanningOptions &, uint32_t);
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.

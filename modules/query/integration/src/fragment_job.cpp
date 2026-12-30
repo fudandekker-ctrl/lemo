@@ -115,6 +115,14 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
     check();
     require_fragment(can_compile_fragment_job(query, fixed, partitions, options, {}),
         "fragment Job requires a pinned projection with a deterministic filter");
+    return compile_fragment_projection(query, fixed, partitions, check, count_output_rows, options);
+}
+
+CompiledQuery NativeReadPlanningApplication::compile_fragment_projection(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
+        const NativePlanningOptions &options) const {
+    NativePlanningCancellationScope cancellation_scope(check);
+    const auto cancellation = cancellation_scope.cancellation();
     const auto &relation = query.relational->relations.front();
     auto compile = [&]() {
         // Only an explicitly requested SQL counter needs the existing
@@ -128,13 +136,14 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
             owner.invoke([&](execution::PlanningOwnerAccess &) {
                 auto scope = request.activate_captured();
                 duckdb::Connection connection(runtime_->database());
+                auto subscription = cancellation.subscribe(connection);
                 configure_native_query_dialect(connection, query);
                 rows = bind_native_output_rows_metric(connection, counter);
             });
         }
         std::shared_ptr<const ExecutionPlanValidation> validation;
         CompiledQuery compiled(compile_fragment_read(query, fixed, *runtime_, partitions, validation,
-            fragment_split_provider(options, partitions), std::move(rows)));
+            fragment_split_provider(options, partitions), std::move(rows), cancellation));
         compiled.validation = std::move(validation);
         check();
         require_fragment(compiled.stages.size() == 1 && compiled.snapshots.size() == 1,

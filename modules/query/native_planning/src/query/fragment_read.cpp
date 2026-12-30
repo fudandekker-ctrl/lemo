@@ -435,10 +435,12 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 
 ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
-        const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows) {
+        const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
+        const NativePlanningCancellation &cancellation) {
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     d::Connection connection(runtime.database());
+    auto subscription = cancellation.subscribe(connection);
     configure_native_query_dialect(connection, query);
     auto sources = native_query_detail::bind_sources(connection, query, fixed);
     const auto &block = query.native_blocks.front();
@@ -466,7 +468,9 @@ ExecutionPlan build_fragment_read(const NativeQuery &query, const TableCatalog &
     PlanStage result;
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
+    cancellation.check();
     auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    cancellation.check();
     if (output_rows) {
         require(sources.size() == 1 && query.native_blocks.size() == 1 &&
             !block.aggregation && !block.materialized, "output metric requires a row-local projection");
@@ -567,7 +571,7 @@ bool supports_fragment_projection(const NativeQuery &query, const TableCatalog &
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy,
-        physical::fixed_source_domain_partitions, {});
+        physical::fixed_source_domain_partitions, {}, {});
     validate_plan(plan);
     return plan;
 }
@@ -575,9 +579,10 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets,
         std::shared_ptr<const ExecutionPlanValidation> &validation, const physical::SourceDomainSplitProvider &split,
-        std::optional<TaskMetricsBinding> output_rows) {
+        std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation) {
     auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, JoinStrategy::Auto, split,
-        std::move(output_rows));
+        std::move(output_rows), cancellation);
+    cancellation.check();
     PlanValidationReuse reuse;
     validate_plan_reusing(plan, {}, validation, reuse);
     return plan;

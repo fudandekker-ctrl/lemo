@@ -364,7 +364,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan,
-         lemo::PlanningJobExecutor *jobs, bool table_write, const std::vector<std::string> &import_files, bool preserve_import_file) {
+         lemo::PlanningJobExecutor *jobs, bool table_write, const std::vector<std::string> &import_files,
+         bool preserve_import_file, Route route) {
 
                 const auto scope = [&] {
                     lemo::StartupTrace timing("master", "query.read_scope_create");
@@ -465,6 +466,17 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                                 "fixed read has no registered metadata table binding");
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
                         },check_cancelled, table_write ? nullptr : scope);
+                    const auto bind_result = [&](CompiledQuery job) {
+                        if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(job));
+                        return job;
+                    };
+                    // Decide while both paths can still borrow the same authorized
+                    // snapshot. Never retry a failed fragment via recipe planning.
+                    if (route == Route::IsolatedRead && read_query && scope && fixed_jobs) {
+                        auto fragment = spark_read_application->try_compile_scoped_fragment(
+                            plan, fixed, partitions, native_options, selectors, check_cancelled);
+                        if (fragment) return bind_result(std::move(*fragment));
+                    }
                     const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
                     std::optional<TableCatalog> fallback_sources;
                     if (!table_write && spark_read_application->has_shared_planning_owner())
@@ -528,8 +540,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             });
                     }
                     if (!table_write) bind_broadcast_scan_preparation(lowered, selectors, dynamic_pruning, native_options.optimizer);
-                    if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(lowered.query));
-                    return std::move(lowered.query);
+                    return bind_result(std::move(lowered.query));
                 }();
                 compiled.read_published = std::move(published);
                 if (!compiled.lifecycle) compiled.lifecycle = scope;
@@ -542,6 +553,13 @@ CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t 
     std::optional<MetadataIntegerEquality> delete_equality, const std::vector<std::string> &rewrite_files,
     bool master_scan, PlanningJobExecutor *jobs, bool table_write,
     const std::vector<std::string> &import_files, bool preserve_import_file) const {
-    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, jobs, table_write, import_files, preserve_import_file);
+    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan,
+        jobs, table_write, import_files, preserve_import_file, Route::Standard);
+}
+
+CompiledQuery ScopedQueryCompiler::compile_isolated_read(const NativeQuery &plan, uint32_t partitions,
+        const std::string &principal, const PlanningCheck &check, PlanningJobExecutor &jobs, bool master_scan) const {
+    return compile_(plan, partitions, principal, check, {}, {}, master_scan, &jobs, false, {}, false,
+        Route::IsolatedRead);
 }
 } // namespace lemo

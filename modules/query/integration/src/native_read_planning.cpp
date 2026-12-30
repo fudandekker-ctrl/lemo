@@ -1602,6 +1602,16 @@ bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &
     return supports_fragment_projection(query, fixed);
 }
 
+std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
+        const PartitionFileSelectors &selectors, const PlanningCheck &check) const {
+    return native_read_errors([&]() -> std::optional<CompiledQuery> {
+        check();
+        if (!can_compile_fragment_job(query, fixed, partitions, options, selectors)) return std::nullopt;
+        return compile_fragment_projection(query, fixed, partitions, check, false, options);
+    }, &check);
+}
+
 physical::SourceDomainSplitProvider NativeReadPlanningApplication::fragment_split_provider(
         const NativePlanningOptions &options, uint32_t partitions) {
     return [policy = read_split_policy(options, partitions)](physical::SourcePartitionDomain domain) {

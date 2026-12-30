@@ -14,6 +14,7 @@
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/async_log.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
@@ -413,6 +414,26 @@ TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOn
     EXPECT_EQ(tasks[1].inputs.front().uri, "file:///fixed/c.parquet");
 }
 
+TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeValidation) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    const auto query = projection(table);
+    const TableCatalog fixed{{"t", table}};
+    CancellationSource stop;
+    NativePlanningCancellationScope scope(CancellationContext{}.with(stop.token()));
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        stop.cancel();
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    EXPECT_THROW(compile_fragment_read(query, fixed, *runtime, 4, proof, split, {}, scope.cancellation()), Cancelled);
+    EXPECT_EQ(calls, 1u);
+    EXPECT_FALSE(proof);
+    const auto next = compile_fragment_read(query, fixed, *runtime, 4, proof, physical::fixed_source_domain_partitions);
+    EXPECT_TRUE(execution_plan_matches_validation(next, proof));
+}
+
 TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) {
     auto table = pinned_file("/fixed/a.parquet");
     table.files.emplace_back("/fixed/b.parquet");
@@ -561,7 +582,7 @@ public:
         reply->set_metadata(version.metadata_uri);
         reply->set_snapshot(version.snapshot_id);
         for (const auto &field : table_.schema) *reply->add_schema() = protobuf::to_wire(field);
-        reply->add_files(table_.files.at(0).string());
+        for (const auto &file : table_.files) reply->add_files(file.string());
         return grpc::Status::OK;
     }
     grpc::Status CancelReadAcquisition(grpc::ServerContext *, const wire::MetadataReadTransactionRequest *request,
@@ -592,6 +613,10 @@ public:
         events_.push_back("forget");
         changed_.notify_all();
         return status;
+    }
+    void expect_no_read() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        EXPECT_TRUE(events_.empty());
     }
     void expect_held() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1568,17 +1593,23 @@ protected:
         }
     }
 
-    static void observe_publication(CompiledQuery &compiled, const std::shared_ptr<PublicationTrace> &trace,
+    static void observe_materialization(CompiledQuery &compiled, const std::shared_ptr<PublicationTrace> &trace,
             PublicationCase scenario) {
         auto policy = std::make_shared<AdaptivePhysicalPlan>();
         if (compiled.adaptive) *policy = *compiled.adaptive;
-        if (policy->materialization_observer || compiled.read_published)
+        if (policy->materialization_observer)
             throw std::logic_error("publication comparison would replace a source callback");
         policy->materialization_observer = [trace, scenario, native_job = bool(compiled.native_job)](auto snapshot, auto) {
             if (native_job) trace->definition = snapshot->sha256();
             return std::make_unique<PublicationObserver>(trace, scenario);
         };
         compiled.adaptive = std::move(policy);
+    }
+
+    static void observe_publication(CompiledQuery &compiled, const std::shared_ptr<PublicationTrace> &trace,
+            PublicationCase scenario) {
+        observe_materialization(compiled, trace, scenario);
+        if (compiled.read_published) throw std::logic_error("unexpected read publication callback");
         compiled.read_published = [owner = std::make_shared<ServiceNotification>(trace), scenario] {
             ++owner->trace->notifications;
             if (scenario == PublicationCase::ThrowOnSuccess)
@@ -1924,25 +1955,46 @@ protected:
         if (remote) expect_released_lease(worker, next_receipt.selected->identity);
     }
 
-    // Isolated service resolver. The scope is owned here until the complete
-    // compilation can be handed to QueryService's lifecycle guard.
-    CompiledQuery scoped_fragment_job(MetadataReadManager &manager, const FixedQuerySources &sources,
-            const NativeQuery &plan, uint32_t partitions, const std::string &principal, const PlanningCheck &check,
-            const std::function<void(CompiledQuery &)> &observe = {}) const {
-        auto scope = manager.create();
-        try {
-            const auto fixed = sources(plan, principal, SourceAccess::Read, check, scope);
-            auto compiled = application->compile_fragment_job(plan, fixed, partitions, check);
-            if (!compiled.native_job || !compiled.native_job->fragment || !compiled.result_action_factory ||
-                compiled.lifecycle || compiled.adaptive || compiled.read_published || result_schema(compiled) != expected)
-                throw std::logic_error("unexpected scoped fragment Job");
-            if (observe) observe(compiled);
-            compiled.lifecycle = scope;
-            return compiled;
-        } catch (...) {
-            scope->finish(false);
-            throw;
-        }
+    static CompiledQuery unexpected_read(const NativeQuery &, uint32_t, const std::string &, const PlanningCheck &) {
+        throw std::logic_error("service bypassed the Job resolver");
+    }
+
+    struct ReadTrace {
+        std::atomic<size_t> authorizations{0}, observations{0};
+    };
+
+    static FixedQuerySources scoped_sources(FixedReadPeer &peer, ReadTrace &reads) {
+        return FixedQuerySources(FixedSourceResolver({}, {{"t", "local.default.t"}}, peer.endpoint, {}, true,
+            [](const std::string &) { return std::optional<std::string>{}; }),
+            [&reads](const std::string &principal) {
+                ++reads.authorizations;
+                if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
+            }, false, false);
+    }
+
+    ScopedQueryCompiler scoped_compiler(const std::shared_ptr<MetadataReadManager> &manager,
+            const FixedQuerySources &sources, ReadTrace &reads, const std::shared_ptr<PublicationTrace> &trace,
+            bool disable_pruning = false) const {
+        ScopedQueryCompilerOptions options{};
+        options.strategy = JoinStrategy::Auto;
+        options.source = {false, true, 128ULL << 20, 4ULL << 20};
+        if (disable_pruning) options.native_optimizer.rules[NativeOptimizerRule::UnusedColumns] = false;
+        options.observe = [&reads, trace](const NativeQuery &, const TableCatalog &, const std::string &) {
+            if (++reads.observations != 1) throw std::logic_error("duplicate read observation");
+            return [owner = std::make_shared<ServiceNotification>(trace)] { ++owner->trace->notifications; };
+        };
+        return ScopedQueryCompiler(manager, {{"t", "local.default.t"}},
+            [](const std::string &) { return std::optional<std::string>{}; }, runtime, application, sources, options);
+    }
+
+    void observe_scoped_job(CompiledQuery &job, const std::shared_ptr<PublicationTrace> &trace,
+            PublicationCase scenario, bool fragment) const {
+        if (!job.lifecycle || !job.native_job || bool(job.native_job->fragment) != fragment ||
+            !job.result_action_factory || !job.read_published ||
+            (fragment && (job.adaptive || result_schema(job) != expected)))
+            throw std::logic_error("unexpected scoped read Job");
+        trace->result_port = job.result_port;
+        observe_materialization(job, trace, scenario);
     }
 
     // Keep the real action, its immutable Job identity and its observer intact.
@@ -2010,11 +2062,14 @@ protected:
         auto reached = trace->reached.get_future();
         auto retired = trace->retired.get_future();
         trace->expected_tasks = 2;
-        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &,
-                const PlanningCheck &check) {
-            auto job = application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
-            trace->result_port = job.result_port;
-            observe_publication(job, trace, scenario);
+        FixedReadPeer peer(root / "journal", table);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace);
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check, PlanningJobExecutor &jobs) {
+            auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            observe_scoped_job(job, trace, scenario, true);
             job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(job.result_action_factory, trace, false);
             return job;
         };
@@ -2027,7 +2082,9 @@ protected:
         NetworkOptions options;
         options.aqe_enabled = false;
         const auto directory = root / "service";
-        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
+            unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
+        DeferredDrain drain(*manager, service);
         WorkerRegistration membership(service.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         ClusterClient client(service.endpoint(), 3000);
@@ -2078,11 +2135,21 @@ protected:
         expect_execution_history(directory / "logs" / "query-history.log", outputs,
             retry ? 2 : 1, retry ? 2 : 1, trace->definition, artifact.sha256());
         ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, filtered));
+        ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
         release_fragment_request(client, id);
         for (const auto &output : outputs) expect_released_lease(worker, output);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), 1u);
+        peer.expect_held();
+        const auto &execution = outputs.front().query_id;
+        EXPECT_FALSE(manager->query_drained(execution));
+        drain.drained.get()();
+        ASSERT_NO_FATAL_FAILURE(peer.expect_released(execution, &worker, true));
+        EXPECT_TRUE(manager->query_drained(execution));
     }
 
-    void fragment_service_read(PublicationCase scenario, QueryResultDelivery delivery = QueryResultDelivery::LocalFile) {
+    void fragment_service_read(PublicationCase scenario, QueryResultDelivery delivery = QueryResultDelivery::LocalFile,
+            bool disable_pruning = false) {
         using namespace std::chrono_literals;
         const bool cancelled = scenario == PublicationCase::CancelSelected;
         const bool fail = scenario == PublicationCase::FailAfterDelivery;
@@ -2096,19 +2163,16 @@ protected:
         const auto query = projection(table);
         const auto journal = root / "journal";
         FixedReadPeer peer(journal, table);
-        MetadataReadManager manager(peer.endpoint);
-        FixedQuerySources sources(FixedSourceResolver({}, {{"t", "local.default.t"}}, peer.endpoint, {}, true,
-            [](const std::string &) { return std::optional<std::string>{}; }),
-            [](const std::string &principal) {
-                if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
-            }, false, false);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
         auto trace = std::make_shared<PublicationTrace>();
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace, disable_pruning);
         auto reached = trace->reached.get_future();
         auto retired = trace->retired.get_future();
         auto next_trace = std::make_shared<PublicationTrace>();
         auto next_retired = next_trace->retired.get_future();
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
-                const PlanningCheck &check) {
+                const PlanningCheck &check, PlanningJobExecutor &jobs) {
             // Use the same test-owned file without a second metadata transaction.
             // Compare successful remote reads with an independent production
             // compilation. After failure exercise the fragment path again.
@@ -2121,12 +2185,11 @@ protected:
                 if (remote) observe_publication(next, next_trace, PublicationCase::RemoteRows);
                 return next;
             }
-            return scoped_fragment_job(manager, sources, plan, partitions, principal, check, [&](CompiledQuery &job) {
-                observe_publication(job, trace, scenario);
-                trace->result_port = job.result_port;
-                if (fail || (remote && success))
-                    job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(job.result_action_factory, trace, fail);
-            });
+            auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            observe_scoped_job(job, trace, scenario, !disable_pruning);
+            if (fail || (remote && success))
+                job.result_action_factory = std::make_shared<FragmentDeliveryProbe>(job.result_action_factory, trace, fail);
+            return job;
         };
         std::optional<test::FileBackedShuffleFixture> file_outputs;
         if (retry) file_outputs.emplace();
@@ -2137,8 +2200,9 @@ protected:
         NetworkOptions options;
         options.aqe_enabled = false;
         const auto directory = root / "service";
-        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000, resolve);
-        DeferredDrain drain(manager, service);
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
+            unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
+        DeferredDrain drain(*manager, service);
         WorkerRegistration membership(service.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         ClusterClient client(service.endpoint(), 3000);
@@ -2222,12 +2286,14 @@ protected:
         if (remote) ASSERT_NO_FATAL_FAILURE(expect_released_lease(worker, trace->selected));
         EXPECT_TRUE(published_file(directory, id).empty());
         expect_service_history(history, id, execution, status.state);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), 1u);
         peer.expect_held();
         EXPECT_FALSE(fs::is_empty(journal));
-        EXPECT_FALSE(manager.query_drained(execution));
+        EXPECT_FALSE(manager->query_drained(execution));
         drain.drained.get()();
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(execution, &worker, success));
-        EXPECT_TRUE(manager.query_drained(execution));
+        EXPECT_TRUE(manager->query_drained(execution));
         EXPECT_TRUE(fs::is_empty(journal));
         if (!success || remote) {
             const auto next = client.submit_plan(4, "followup", query, remote);
@@ -2250,38 +2316,37 @@ protected:
         }
     }
 
-    enum class BeforeDispatch { StaleSnapshot, StaleFragmentJob, CancelProduction, CancelFragment, CancelFragmentJob };
+    enum class BeforeDispatch {
+        StaleSnapshot, StaleFragmentJob, CancelProduction, CancelFragment, CancelFragmentJob, DeniedFragmentJob
+    };
 
     void expect_before_dispatch(BeforeDispatch scenario) {
         using namespace std::chrono_literals;
         TableDefinition table({input("pinned", "(1,3)")}, fields);
         table.snapshot = SourceSnapshot{"fixed-table", 7, "file:///fixed.metadata.json", 11};
         const auto query = projection(table);
-        const bool attached = scenario == BeforeDispatch::CancelFragmentJob || scenario == BeforeDispatch::StaleFragmentJob;
-        const bool cancel = scenario != BeforeDispatch::StaleSnapshot && scenario != BeforeDispatch::StaleFragmentJob;
-        if (!cancel) ++table.snapshot->snapshot_id; // Same table and revision, wrong snapshot in the reply.
+        const bool denied = scenario == BeforeDispatch::DeniedFragmentJob;
+        const bool attached = denied || scenario == BeforeDispatch::CancelFragmentJob ||
+            scenario == BeforeDispatch::StaleFragmentJob;
+        const bool stale = scenario == BeforeDispatch::StaleSnapshot || scenario == BeforeDispatch::StaleFragmentJob;
+        const bool cancel = !denied && !stale;
+        if (stale) ++table.snapshot->snapshot_id; // Same table and revision, wrong snapshot in the reply.
         const auto journal = root / "journal";
         FixedReadPeer peer(journal, table);
         auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
-        const std::map<std::string, std::string> catalog{{"t", "local.default.t"}};
-        const auto managed = [](const std::string &) { return std::optional<std::string>{}; };
-        FixedQuerySources sources(FixedSourceResolver({}, catalog, peer.endpoint, {}, true, managed),
-            [](const std::string &principal) {
-                if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
-            }, false, false);
-        ScopedQueryCompilerOptions options{};
-        options.strategy = JoinStrategy::Auto;
-        options.source = {false, true, 128ULL << 20, 4ULL << 20};
-        ScopedQueryCompiler compiler(manager, catalog, managed, runtime, application, sources, options);
+        ReadTrace reads;
+        auto trace = std::make_shared<PublicationTrace>();
+        const auto sources = scoped_sources(peer, reads);
+        const auto compiler = scoped_compiler(manager, sources, reads, trace);
         std::promise<void> ready;
         auto compiled = ready.get_future();
         std::atomic<bool> returned_after_cancel{false};
         const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
-                const PlanningCheck &check) -> CompiledQuery {
+                const PlanningCheck &check, PlanningJobExecutor &jobs) -> CompiledQuery {
             auto result = [&]() -> CompiledQuery {
-                if (attached) return scoped_fragment_job(*manager, sources, plan, partitions, principal, check);
+                if (attached) return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
                 if (scenario != BeforeDispatch::CancelFragment)
-                    return compiler(plan, partitions, principal, check, {}, {}, false);
+                    return compiler(plan, partitions, principal, check, {}, {}, false, &jobs);
                 // Test-only handoff. Keep the acquired scope outside the EP, as
                 // QueryService does for a compiled read. Do not synthesize a Job.
                 auto scope = manager->create();
@@ -2301,7 +2366,8 @@ protected:
             validate_plan(result);
             if (!result.lifecycle || result.stages.size() != 1 || result.stages.front().tasks.size() != 1 ||
                 !result.stages.front().exchanges.empty() ||
-                bool(result.native_job) != (scenario != BeforeDispatch::CancelFragment))
+                bool(result.native_job) != (scenario != BeforeDispatch::CancelFragment) ||
+                bool(result.native_job && result.native_job->fragment) != attached)
                 throw std::logic_error("unexpected pre-dispatch read");
             std::promise<void> cancelled;
             auto notification = cancelled.get_future();
@@ -2314,12 +2380,13 @@ protected:
         const auto directory = root / "service";
         NetworkOptions network;
         network.aqe_enabled = false;
-        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, network, 60000, resolve);
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, network, 60000,
+            unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
         manager->activate([](const auto &, const auto &, auto) {
             throw std::logic_error("pre-dispatch read acquired a Worker participant");
         }, service.endpoint().str());
         ClusterClient client(service.endpoint(), 3000);
-        const auto id = client.submit_plan(4, "reader", query, false);
+        const auto id = client.submit_plan(4, denied ? "denied" : "reader", query, false);
         if (cancel) {
             ASSERT_EQ(compiled.wait_for(10s), std::future_status::ready)
                 << "read did not reach cancellation gate: " << client.query_artifact(id).detail();
@@ -2331,15 +2398,22 @@ protected:
         EXPECT_EQ(status.id, id);
         ASSERT_EQ(status.state, cancel ? "cancelled" : "failed") << status.message;
         EXPECT_EQ(status.phase, "planning");
-        EXPECT_EQ(status.sqlstate, cancel ? "57014" : "0A000");
+        EXPECT_EQ(status.sqlstate, cancel ? "57014" : denied ? "42501" : "0A000");
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), cancel && scenario != BeforeDispatch::CancelFragment ? 1u : 0u);
+        EXPECT_EQ(trace->notifications, 0u);
         if (cancel) {
             EXPECT_TRUE(returned_after_cancel.load());
-        } else {
+        } else if (stale) {
             EXPECT_NE(status.message.find("fixed read differs from bound source snapshot"), std::string::npos)
                 << status.message;
         }
-        ASSERT_NO_FATAL_FAILURE(peer.expect_released());
-        EXPECT_TRUE(fs::is_empty(journal));
+        if (denied) {
+            peer.expect_no_read();
+        } else {
+            ASSERT_NO_FATAL_FAILURE(peer.expect_released());
+        }
+        EXPECT_TRUE(!fs::exists(journal) || fs::is_empty(journal));
         const auto artifact = client.query_artifact(id);
         EXPECT_EQ(artifact.state(), status.state);
         EXPECT_TRUE(artifact.key().empty());
@@ -2830,6 +2904,14 @@ TEST_F(NativeReadExecutionComparison, FragmentAdmissionRejectsChangedOriginPortA
 
 TEST_F(NativeReadExecutionComparison, NativeActionSuccessCommitsReadOnlyAfterWorkerDrain) {
     compare_action_completion(ActionOutcome::Success);
+}
+
+TEST_F(NativeReadExecutionComparison, DisabledColumnPruningReusesScopedReadForStandardJob) {
+    fragment_service_read(PublicationCase::CancelPublished, QueryResultDelivery::LocalFile, true);
+}
+
+TEST_F(NativeReadExecutionComparison, DeniedFragmentJobNeverAcquiresReadOrDispatches) {
+    expect_before_dispatch(BeforeDispatch::DeniedFragmentJob);
 }
 
 TEST_F(NativeReadExecutionComparison, FragmentJobPublishedFileRejectsCancellationAndCommitsAfterWorkerDrain) {

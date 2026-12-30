@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lemo/duckdb/planning_connection.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/plan/source_partitions.hpp"
 
@@ -17,6 +18,7 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 // expanding tasks. The Job retains the resulting proof, never the provider.
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
     NativePlanningRuntime &runtime, uint32_t shuffle_buckets, std::shared_ptr<const ExecutionPlanValidation> &validation,
-    const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows = {});
+    const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows = {},
+    const NativePlanningCancellation &cancellation = {});
 
 } // namespace lemo
