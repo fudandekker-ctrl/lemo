@@ -1088,7 +1088,9 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 
 [应用](../../modules/query/integration/src/fragment_job.cpp)先核对固定快照、所有任务的读口、路由键、覆盖和分支输出。[Job 编译](../../modules/query/integration/src/native_job_compilation.cpp)只在父集合中合并相同写端。[Master](../../modules/query/runtime/master/src/query/native_job.cpp)独立按执行 Stage 和输出端口核对原绑定、父集合和窄分支覆盖，拒绝漏登记、重复登记及多余 Stage。当前只穿过这一级无 SQL 指标的分组分支，遇到 Exchange 即停止。任务轮次、失效与选中输出由原 DAG 和输出跟踪器管理。
 
-[新增对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)含两例编译与五例执行。编译检查单任务、显式单桶、行组切分、第二处读取漏 map 及准入条件。执行检查本地和分布式结果行袋，含重复配对、NULL 分组和过滤条件交集，另检查父依赖被删或重复。服务用例删除一个已选非空块，要求只补缺失 map、保留健康选择，区分自连接结果重试和汇合前的分支恢复。取消用例检查无游标和读取释放。用例尚未执行。
+[新增对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)含两例编译与五例执行。编译检查单任务、显式单桶、行组切分、第二处读取漏 map 及准入条件。执行检查本地和分布式结果行袋，含重复配对、NULL 分组和过滤条件交集，另检查父依赖被删或重复。服务用例删除一个已选非空块，要求只补缺失 map、保留健康选择，区分自连接结果重试和汇合前的分支恢复。
+
+`6a5890af1` 按 [DAGScheduler::output_lost](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 的回调顺序区分写端丢块与下游撤销。若有分组任务已选中旧输出，用例要求最终同一任务的 Attempt 编号递增。是否已有旧输出取决于派发时序。取消用例检查无游标和读取释放。用例尚未执行。
 
 **上游依据与差异。** 核读 Spark 4.0.1 的 [DAGScheduler 直接父依赖](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L715-L737)、[复用依赖的补算用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L1798-L1822)和 [Exchange 复用用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReuseExchangeAndSubquerySuite.scala#L32-L85)，采用沿窄依赖查找首个 Shuffle 并按身份去重的语义。核读 DuckDB 2.0.0 的 [PhysicalCTE::BuildPipelines](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/set/physical_cte.cpp) 和 [CTE 连接用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/cte/materialized/test_cte_hash_join_exchange.test)，保留独立读者。复用依据限于显式定义和受检路由。未实现任意子树复用或通用窄依赖遍历。
 

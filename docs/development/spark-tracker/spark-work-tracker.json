@@ -33003,8 +33003,8 @@
         "note": "隔离读已编码投影、分组、双表 Join、Join 后分组与共享 CTE。复用 getSplit 和原执行 DAG，生产入口不变。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "00ff6d5ebe692492ee55afe791c80ee50b245dad",
-          "method": "静态核读共享物化定义、两处读取、窄依赖汇合与直接父集合。对照 Spark 4.0.1 和 DuckDB 2.0.0 源码及用例。未编译或运行测试。"
+          "revision": "6a5890af10e0a6f50eaf8d35c623b9dd6f677401",
+          "method": "静态核读共享物化定义、两处读取、窄依赖汇合与直接父集合，区分写端丢块和分支已选输出撤销。对照 Spark 4.0.1 和 DuckDB 2.0.0 源码及用例。未编译或运行测试。"
         },
         "delivery": "EXEC-07-61 已编码同键自连接与两个同键分组的 UNION ALL。两个读口保留各自覆盖，只登记一个共享父依赖。新增 2 例编译与 5 例执行。读对照共 33 例编译、95 例执行和 8 例归档待统一验证。"
       }
