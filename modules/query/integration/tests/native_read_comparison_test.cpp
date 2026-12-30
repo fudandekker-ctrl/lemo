@@ -1570,7 +1570,7 @@ protected:
     }
 
     void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
-            bool filtered = false, const std::string &cursor = "published-reader") {
+            bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false) {
         ASSERT_EQ(artifact.state(), "succeeded") << artifact.detail();
         ASSERT_FALSE(artifact.key().empty());
         EXPECT_GT(artifact.bytes(), 0u);
@@ -1583,7 +1583,7 @@ protected:
             EXPECT_EQ(descriptor.schema[i].name, expected[i].name);
             EXPECT_EQ(descriptor.schema[i].type.kind, LogicalTypeId::BigInt);
         }
-        std::multiset<ResultRow> rows;
+        std::vector<ResultRow> rows;
         protobuf::ResultBatchDecoder decoder;
         bool done = false;
         while (!done) {
@@ -1592,13 +1592,14 @@ protected:
             ASSERT_TRUE(reply.has_batch());
             const auto batch = decoder.consume(reply.batch(), descriptor.limits, descriptor.schema.size());
             ASSERT_TRUE(batch);
-            rows.insert(batch->rows.begin(), batch->rows.end());
+            rows.insert(rows.end(), batch->rows.begin(), batch->rows.end());
             done = batch->end;
         }
         client.close_result(id, cursor);
-        const std::multiset<ResultRow> wanted{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
+        const std::vector<ResultRow> wanted{{std::nullopt, "2", "2"}, {"1", "3", "3"}, {"1", "3", "3"}};
         if (filtered) EXPECT_TRUE(rows.empty());
-        else EXPECT_EQ(rows, wanted);
+        else if (ordered) EXPECT_EQ(rows, wanted);
+        else EXPECT_TRUE(std::is_permutation(rows.begin(), rows.end(), wanted.begin(), wanted.end()));
     }
 
     static void wait_registered(WorkerServer &worker) {
@@ -2550,23 +2551,103 @@ protected:
 class NativeFragmentArchive : public NativeReadExecutionComparison {
 protected:
     using Fault = test::FragmentArchiveJournal::Fault;
+    using Event = test::FragmentArchiveJournal::Event;
     enum class Scenario { Reopen, Pending, LostAck, Expired };
+    enum class Layout { Single, Pair, FilteredMiddle };
 
-    void archive_fragment(Scenario scenario) {
+    struct ArchivedOutput {
+        TaskIdentity task;
+        fs::path path, object;
+        wire::ArchivedResultRecord record;
+    };
+
+    static void expect_journal(const std::vector<Event> &events, const std::vector<ArchivedOutput> &files,
+            const std::string &id, bool committed) {
+        // Retains may overlap. Each file must be confirmed before the whole
+        // pending manifest, then archived in manifest order before commit.
+        ASSERT_EQ(events.size(), 3 * files.size() + 1 + size_t(committed));
+        const auto boundary = 2 * files.size();
+        std::map<std::string, std::vector<std::string>> uploads;
+        for (size_t i = 0; i < boundary; ++i) uploads[events[i].second].push_back(events[i].first);
+        EXPECT_EQ(uploads.size(), files.size());
+        EXPECT_EQ(events[boundary], Event("pending", id));
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto key = held_key(files[i].task);
+            EXPECT_EQ(uploads[key], (std::vector<std::string>{"intent", "confirmed"}));
+            EXPECT_EQ(events[boundary + 1 + i], Event("archived", key));
+        }
+        if (committed) EXPECT_EQ(events.back(), Event("committed", id));
+    }
+
+    static void expect_archive(const wire::StoredQueryResult &history, WorkerServer &worker,
+            const std::string &incarnation, const std::vector<ArchivedOutput> &files) {
+        ASSERT_FALSE(files.empty());
+        ASSERT_EQ(size_t(history.files_size()), files.size());
+        std::ostringstream marker;
+        marker << "LEMO_REMOTE_RESULT 1\n" << std::quoted(files.front().task.query_id) << ' ' << files.size() << '\n';
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto &output = files[i];
+            const auto &entry = history.files(static_cast<int>(i));
+            const auto &archive = output.record;
+            const auto key = held_key(output.task);
+            SCOPED_TRACE(key);
+            EXPECT_EQ(protobuf::from_wire(entry.identity()), output.task);
+            EXPECT_EQ(entry.output(), 0u);
+            EXPECT_EQ(protobuf::from_wire(entry.owner()).str(), worker.endpoint().str());
+            EXPECT_EQ(entry.incarnation(), incarnation);
+            EXPECT_EQ(entry.worker_id(), worker.worker_id());
+            EXPECT_EQ(entry.key(), key);
+            EXPECT_EQ(archive.key(), key);
+            EXPECT_EQ(archive.worker_id(), worker.worker_id());
+            EXPECT_EQ(archive.query_id(), output.task.query_id);
+            EXPECT_TRUE(archive.confirmed());
+            EXPECT_FALSE(archive.pending_publication());
+            EXPECT_EQ(archive.expires_at_ms(), history.expires_at_ms());
+            EXPECT_EQ(archive.uri(), "hdfs://warehouse/results/" + incarnation + "/" + key + ".parquet");
+            ASSERT_TRUE(fs::is_regular_file(output.object));
+            const auto fingerprint = fingerprint_local_file(output.object);
+            EXPECT_EQ(entry.bytes(), fingerprint.bytes);
+            EXPECT_EQ(entry.sha256(), fingerprint.sha256);
+            EXPECT_EQ(archive.bytes(), fingerprint.bytes);
+            EXPECT_EQ(archive.sha256(), fingerprint.sha256);
+            append_remote_output(marker, worker, output.task, fingerprint);
+        }
+        const auto manifest = fingerprint_bytes(marker.str());
+        EXPECT_EQ(history.bytes(), manifest.bytes);
+        EXPECT_EQ(history.sha256(), manifest.sha256);
+    }
+
+    void archive_fragment(Scenario scenario, Layout layout = Layout::Single) {
         using namespace std::chrono_literals;
         const bool pending = scenario == Scenario::Pending;
         const bool lost_ack = scenario == Scenario::LostAck;
         const bool expired = scenario == Scenario::Expired;
+        const bool multiple = layout != Layout::Single;
+        const bool gap = layout == Layout::FilteredMiddle;
         const auto *warehouse = std::getenv("LEMO_TEST_HDFS_ROOT");
         ASSERT_TRUE(warehouse && *warehouse);
-        const auto table = pinned_file(input("archived", "(NULL,2),(1,3),(1,3),(4,0)"));
+        auto table = pinned_file(input("first", multiple ? "(NULL,2)" : "(NULL,2),(1,3),(1,3),(4,0)"));
+        if (gap) table.files.push_back(input("middle", "(4,0),(5,NULL)"));
+        if (multiple) table.files.push_back(input("last", "(1,3),(1,3)"));
         const auto query = projection(table);
         const auto catalog = root / "catalog";
         test::FragmentArchiveJournal journals(catalog, pending ? Fault::BeforeCommit :
             lost_ack ? Fault::AfterCommit : Fault::None);
+        FixedReadPeer peer(root / "journal", table);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
         auto trace = std::make_shared<PublicationTrace>();
+        trace->expected_tasks = gap ? 3 : multiple ? 2 : 1;
         auto retired = trace->retired.get_future();
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace);
         std::atomic<unsigned> plans{0};
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check, PlanningJobExecutor &jobs) {
+            if (++plans != 1) throw std::logic_error("recovery attempted to recompile a fragment");
+            auto job = compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            observe_scoped_job(job, trace, PublicationCase::RemoteRows, true);
+            return job;
+        };
         const auto start_master = [&](Endpoint bind) {
             QueryConsumptionOptions consumption;
             consumption.sweep_ms = 100;
@@ -2574,12 +2655,9 @@ protected:
             NetworkOptions options;
             options.aqe_enabled = false;
             return std::make_unique<ClusterQueryService>(bind, "127.0.0.1", root / "master", options, 60000,
-                [&](const NativeQuery &plan, uint32_t partitions, const std::string &, const PlanningCheck &check) {
-                    if (++plans != 1) throw std::logic_error("recovery attempted to recompile a fragment");
-                    auto compiled = application->compile_fragment_job(plan, {{"t", table}}, partitions, check);
-                    observe_publication(compiled, trace, PublicationCase::RemoteRows);
-                    return compiled;
-                }, consumption);
+                unexpected_read, consumption, ClusterReadContextResolver{}, std::vector<ClusterCatalogSource>{},
+                ClusterWriteResolver{}, ClusterNativeDescribeResolver{}, ClusterSchemaResolver{},
+                ClusterWriteReceiptResolver{}, resolve);
         };
         const auto start_worker = [&](Endpoint bind) {
             auto worker = std::make_unique<WorkerServer>(bind, "127.0.0.1", root / "worker", journals.make(true));
@@ -2590,10 +2668,12 @@ protected:
         std::string id, token, incarnation, worker_id;
         Endpoint master_address, worker_address;
         wire::StoredQueryResult history;
-        wire::ArchivedResultRecord archive;
-        fs::path history_path, archive_path, object;
+        std::vector<ArchivedOutput> files;
+        fs::path history_path;
+        std::vector<Event> sequence;
         {
             auto master = start_master({"127.0.0.1", 0});
+            DeferredDrain drain(*manager, *master);
             auto worker = start_worker({"127.0.0.1", 0});
             master_address = master->endpoint();
             worker_address = worker->endpoint();
@@ -2611,53 +2691,39 @@ protected:
             ASSERT_TRUE(trace->selection);
             EXPECT_EQ(trace->notifications, pending || lost_ack ? 0u : 1u);
             EXPECT_TRUE(published_file(root / "master", id).empty());
-            const auto &selected = trace->selected;
-            const auto key = held_key(selected);
+            const auto &stats = trace->selection->statistics;
+            std::vector<TaskIdentity> outputs;
+            for (uint32_t task = 0; task < trace->expected_tasks; ++task)
+                outputs.push_back({stats.query_id, stats.stage_id, task, 0});
+            ASSERT_TRUE(std::is_permutation(outputs.begin(), outputs.end(), stats.selected.begin(), stats.selected.end()));
             history_path = catalog / "result-history" / (id + ".pb");
-            archive_path = catalog / "retained-results" / (key + ".pb");
             ASSERT_TRUE(history.ParseFromString(durable_metadata::read(history_path)));
-            ASSERT_TRUE(archive.ParseFromString(durable_metadata::read(archive_path)));
-            std::vector<std::string> sequence{"intent", "confirmed", "pending", "archived"};
-            if (!pending) sequence.push_back("committed");
-            ASSERT_EQ(journals.events(), sequence);
             EXPECT_EQ(history.committed(), !pending);
             EXPECT_EQ(history.query_id(), id);
             EXPECT_EQ(history.principal(), "reader");
             EXPECT_FALSE(history.sealed_empty());
-            ASSERT_EQ(history.files_size(), 1);
-            const auto &file = history.files(0);
-            EXPECT_EQ(protobuf::from_wire(file.identity()), selected);
-            EXPECT_EQ(file.output(), 0u);
-            EXPECT_EQ(protobuf::from_wire(file.owner()).str(), worker_address.str());
-            EXPECT_EQ(file.incarnation(), incarnation);
-            EXPECT_EQ(file.worker_id(), worker_id);
-            EXPECT_EQ(file.key(), key);
-            EXPECT_EQ(archive.key(), key);
-            EXPECT_EQ(archive.worker_id(), worker_id);
-            EXPECT_EQ(archive.query_id(), selected.query_id);
-            EXPECT_TRUE(archive.confirmed());
-            EXPECT_FALSE(archive.pending_publication());
             EXPECT_GT(history.expires_at_ms(), durable_metadata::now_ms());
-            EXPECT_EQ(archive.expires_at_ms(), history.expires_at_ms());
-            const auto relative = fs::path("results") / incarnation / (key + ".parquet");
-            EXPECT_EQ(archive.uri(), "hdfs://warehouse/" + relative.generic_string());
-            object = fs::path(warehouse) / relative;
-            const auto fingerprint = fingerprint_local_file(object);
-            std::ostringstream marker;
-            marker << "LEMO_REMOTE_RESULT 1\n" << std::quoted(selected.query_id) << " 1\n";
-            append_remote_output(marker, *worker, selected, fingerprint);
-            const auto manifest = fingerprint_bytes(marker.str());
-            EXPECT_EQ(history.bytes(), manifest.bytes);
-            EXPECT_EQ(history.sha256(), manifest.sha256);
-            EXPECT_EQ(file.bytes(), fingerprint.bytes);
-            EXPECT_EQ(file.sha256(), fingerprint.sha256);
-            EXPECT_EQ(archive.bytes(), fingerprint.bytes);
-            EXPECT_EQ(archive.sha256(), fingerprint.sha256);
+            for (const auto &task : outputs) {
+                const auto key = held_key(task);
+                const auto receipt = catalog / "retained-results" / (key + ".pb");
+                const auto object = fs::path(warehouse) / "results" / incarnation / (key + ".parquet");
+                if (gap && task.task_id == 1) {
+                    EXPECT_FALSE(fs::exists(receipt));
+                    EXPECT_FALSE(fs::exists(object));
+                    ASSERT_NO_FATAL_FAILURE(expect_released_lease(*worker, task));
+                    continue;
+                }
+                files.push_back({task, receipt, object, {}});
+                ASSERT_TRUE(files.back().record.ParseFromString(durable_metadata::read(receipt)));
+            }
+            sequence = journals.events();
+            ASSERT_NO_FATAL_FAILURE(expect_journal(sequence, files, id, !pending));
+            ASSERT_NO_FATAL_FAILURE(expect_archive(history, *worker, incarnation, files));
             token = protobuf::from_wire(history.result_descriptor()).token;
             ASSERT_FALSE(token.empty());
             ASSERT_FALSE(trace->definition.empty());
             ASSERT_NO_FATAL_FAILURE(expect_execution_history(root / "master" / "logs" / "query-history.log",
-                {selected}, 1, 1, trace->definition, history.sha256()));
+                outputs, 1, 1, trace->definition, history.sha256()));
             if (pending || lost_ack) {
                 EXPECT_EQ(status.phase, "publication");
                 EXPECT_EQ(status.sqlstate, "08007");
@@ -2669,25 +2735,54 @@ protected:
                 EXPECT_EQ(artifact.key(), token);
                 EXPECT_EQ(artifact.bytes(), history.bytes());
                 EXPECT_EQ(artifact.sha256(), history.sha256());
-                ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+                ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, false, "published-reader", multiple));
                 release_fragment_request(client, id);
                 EXPECT_NE(client.diagnostics().find("LEMO_DETACHED_RESULTS 1 1"), std::string::npos);
                 EXPECT_EQ(journals.events(), sequence);
-                EXPECT_TRUE(fs::is_regular_file(object));
+                for (const auto &file : files) EXPECT_TRUE(fs::is_regular_file(file.object));
             }
+            // Publication failures happen after the read has succeeded.
+            // Forward the actual Worker close only after checking the archive.
+            ASSERT_EQ(drain.drained.wait_for(5s), std::future_status::ready);
+            peer.expect_held();
+            EXPECT_FALSE(manager->query_drained(stats.query_id));
+            drain.drained.get()();
+            ASSERT_NO_FATAL_FAILURE(peer.expect_released(stats.query_id, worker.get(), true));
+            EXPECT_TRUE(manager->query_drained(stats.query_id));
         }
 
-        // Simulate a restart after the fixed deadline without sleeping for
-        // production retention. Neither service is running while seeding this case.
+        // Both services are stopped. Seed exactly the persisted states that
+        // distinguish a deadline from a handoff interrupted between files.
+        if (pending && multiple) {
+            ASSERT_EQ(files.size(), 2u);
+            const auto &last = files.back();
+            const auto confirmed = journals.confirmed(held_key(last.task));
+            ASSERT_EQ(confirmed.uri(), last.record.uri());
+            ASSERT_EQ(confirmed.sha256(), last.record.sha256());
+            ASSERT_TRUE(confirmed.confirmed() && confirmed.pending_publication());
+            ASSERT_EQ(confirmed.expires_at_ms(), 0u);
+            durable_metadata::write(last.path, confirmed.SerializeAsString());
+        }
         if (expired) {
             const auto past = durable_metadata::now_ms() - 1;
             history.set_expires_at_ms(past);
-            archive.set_expires_at_ms(past);
             durable_metadata::write(history_path, history.SerializeAsString());
-            durable_metadata::write(archive_path, archive.SerializeAsString());
+            for (auto &file : files) {
+                file.record.set_expires_at_ms(past);
+                durable_metadata::write(file.path, file.record.SerializeAsString());
+            }
         }
+        // Restoring a result must need neither the input files nor a new
+        // read transaction. These files belong solely to this fixture.
+        for (const auto &path : table.files) ASSERT_TRUE(fs::remove(path));
         auto master = start_master(master_address);
         ClusterClient client(master->endpoint(), 3000);
+        const auto observed = client.observe();
+        const auto restored_query = std::find_if(observed.queries().begin(), observed.queries().end(),
+            [&](const auto &entry) { return entry.id() == id; });
+        ASSERT_NE(restored_query, observed.queries().end());
+        EXPECT_TRUE(restored_query->execution_plan().empty());
+        EXPECT_EQ(restored_query->started_ms(), 0u);
         if (pending) {
             // With no registered owner yet the interrupted query cannot be
             // forgotten. Its Worker receipt alone does not authorize a cursor.
@@ -2713,17 +2808,31 @@ protected:
         }
         if (pending || expired) {
             const auto until = std::chrono::steady_clock::now() + 10s;
-            while (fs::exists(history_path) || fs::exists(archive_path) || fs::exists(object) ||
+            const auto retained = [](const ArchivedOutput &file) {
+                return fs::exists(file.path) || fs::exists(file.object);
+            };
+            while (fs::exists(history_path) || std::any_of(files.begin(), files.end(), retained) ||
                     client.diagnostics().find("LEMO_QUERIES 1 0") == std::string::npos) {
                 ASSERT_LT(std::chrono::steady_clock::now(), until) << "archive cleanup did not drain";
                 std::this_thread::sleep_for(20ms);
             }
             const auto events = journals.events();
-            ASSERT_GE(events.size(), 2u);
-            EXPECT_EQ(events[events.size() - 2], "erase-file");
-            EXPECT_EQ(events.back(), "erase-query");
-            EXPECT_EQ(std::find(events.begin(), events.end(), "discard") != events.end(), pending);
-            ASSERT_NO_FATAL_FAILURE(expect_released_lease(*worker, trace->selected));
+            ASSERT_GT(events.size(), sequence.size());
+            EXPECT_EQ(events.back(), Event("erase-query", id));
+            EXPECT_EQ(std::count(events.begin(), events.end(), Event("erase-query", id)), 1);
+            for (const auto &file : files) {
+                const auto key = held_key(file.task);
+                SCOPED_TRACE(key);
+                const auto erased = Event("erase-file", key);
+                EXPECT_EQ(std::count(events.begin(), events.end(), erased), 1);
+                const auto discard = std::find(events.begin(), events.end(), Event("discard", key));
+                // An upload-only receipt can already have been reaped before
+                // the Master reaches that key. A live archive needs a discard.
+                if (pending && file.task == files.front().task)
+                    EXPECT_LT(discard, std::find(events.begin(), events.end(), erased));
+                if (expired) EXPECT_EQ(discard, events.end());
+                ASSERT_NO_FATAL_FAILURE(expect_released_lease(*worker, file.task));
+            }
             try {
                 (void)client.open_result(id, "after-cleanup", {2, 4096});
                 FAIL() << "removed result admitted a reader";
@@ -2736,14 +2845,24 @@ protected:
             EXPECT_EQ(restored.key(), token);
             EXPECT_EQ(restored.bytes(), history.bytes());
             EXPECT_EQ(restored.sha256(), history.sha256());
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, restored, false, "recovered-reader"));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, restored, false, "recovered-reader", multiple));
             release_fragment_request(client, id);
             EXPECT_NE(client.diagnostics().find("LEMO_DETACHED_RESULTS 1 1"), std::string::npos);
             EXPECT_EQ(durable_metadata::read(history_path), history.SerializeAsString());
-            EXPECT_EQ(durable_metadata::read(archive_path), archive.SerializeAsString());
-            EXPECT_EQ(fingerprint_local_file(object).sha256, archive.sha256());
+            EXPECT_EQ(journals.events(), sequence);
+            for (const auto &file : files) {
+                SCOPED_TRACE(held_key(file.task));
+                EXPECT_EQ(durable_metadata::read(file.path), file.record.SerializeAsString());
+                const auto fingerprint = fingerprint_local_file(file.object);
+                EXPECT_EQ(fingerprint.bytes, file.record.bytes());
+                EXPECT_EQ(fingerprint.sha256, file.record.sha256());
+            }
         }
         EXPECT_EQ(plans.load(), 1u);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), 1u);
+        EXPECT_EQ(trace->completions, 1u);
+        EXPECT_EQ(trace->notifications, pending || lost_ack ? 0u : 1u);
     }
 };
 
@@ -2761,6 +2880,22 @@ TEST_F(NativeFragmentArchive, LostCommitReplyRecoversDurableSuccessWithoutReexec
 
 TEST_F(NativeFragmentArchive, ExpiredHistoryRetiresObjectAndBothRecords) {
     archive_fragment(Scenario::Expired);
+}
+
+TEST_F(NativeFragmentArchive, RestoresManifestOrderAcrossAnEmptyMiddleTask) {
+    archive_fragment(Scenario::Reopen, Layout::FilteredMiddle);
+}
+
+TEST_F(NativeFragmentArchive, PendingRestartRetiresOneArchivedFileAndOneConfirmedUpload) {
+    archive_fragment(Scenario::Pending, Layout::Pair);
+}
+
+TEST_F(NativeFragmentArchive, LostCommitReplyReopensBothOutputsWithoutSourceFiles) {
+    archive_fragment(Scenario::LostAck, Layout::Pair);
+}
+
+TEST_F(NativeFragmentArchive, ExpiryRemovesBothFilesBeforeQueryHistory) {
+    archive_fragment(Scenario::Expired, Layout::Pair);
 }
 
 TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobPreservesNullAndDuplicates) {

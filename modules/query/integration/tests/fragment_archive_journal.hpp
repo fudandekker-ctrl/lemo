@@ -2,6 +2,7 @@
 #include "lemo/common/durable_metadata.hpp"
 #include "lemo/protocol/result_journal.hpp"
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -13,6 +14,7 @@ namespace lemo::test {
 // the disposable service sessions. No Catalog RPCs or concurrent claimants.
 class FragmentArchiveJournal {
 public:
+    using Event = std::pair<std::string, std::string>; // transition, file key or query id
     enum class Fault { None, BeforeCommit, AfterCommit };
 
     FragmentArchiveJournal(std::filesystem::path directory, Fault fault)
@@ -55,20 +57,21 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (update.erase()) {
                 durable_metadata::erase(path);
-                events_.push_back(worker ? "erase-file" : "erase-query");
+                events_.emplace_back(worker ? "erase-file" : "erase-query", name.substr(2));
             } else if (worker) {
                 const auto &file = update.entry().archive();
                 if (name != "a-" + file.key()) throw std::logic_error("archive file key mismatch");
                 durable_metadata::write(path, file.SerializeAsString());
-                events_.push_back(file.pending_publication() ? (file.confirmed() ? "confirmed" : "intent") :
-                    (file.expires_at_ms() ? "archived" : "discard"));
+                if (file.pending_publication() && file.confirmed()) confirmed_[file.key()] = file;
+                events_.emplace_back(file.pending_publication() ? (file.confirmed() ? "confirmed" : "intent") :
+                    (file.expires_at_ms() ? "archived" : "discard"), file.key());
             } else {
                 const auto &query = update.entry().history();
                 if (name != "q-" + query.query_id()) throw std::logic_error("archive query key mismatch");
                 if (query.committed() && fault_ == Fault::BeforeCommit)
                     throw std::runtime_error("injected failure before archive commit");
                 durable_metadata::write(path, query.SerializeAsString());
-                events_.push_back(query.committed() ? "committed" : "pending");
+                events_.emplace_back(query.committed() ? "committed" : "pending", query.query_id());
                 if (query.committed() && fault_ == Fault::AfterCommit)
                     throw std::runtime_error("injected lost archive commit acknowledgement");
             }
@@ -76,7 +79,14 @@ public:
         return journal;
     }
 
-    std::vector<std::string> events() const {
+    // A cold restart may observe this exact upload receipt if publication
+    // stopped before this file's ArchiveResult reached durable storage.
+    wire::ArchivedResultRecord confirmed(const std::string &key) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return confirmed_.at(key);
+    }
+
+    std::vector<Event> events() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return events_;
     }
@@ -86,6 +96,7 @@ private:
     Fault fault_;
     wire::ResultJournalOwner owner_;
     mutable std::mutex mutex_;
-    std::vector<std::string> events_;
+    std::map<std::string, wire::ArchivedResultRecord> confirmed_;
+    std::vector<Event> events_;
 };
 } // namespace lemo::test
