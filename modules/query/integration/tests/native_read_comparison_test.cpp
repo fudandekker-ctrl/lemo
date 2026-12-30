@@ -2649,7 +2649,7 @@ protected:
     enum class ExchangeCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
 
     struct ExchangeTrace : PublicationTrace {
-        std::map<uint32_t, std::shared_ptr<const Materialization>> untouched;
+        std::map<uint32_t, std::shared_ptr<const Materialization>> other_stages;
     };
 
     class ExchangeObserver final : public AdaptiveMaterializationObserver {
@@ -2667,7 +2667,7 @@ protected:
                 if (stage.id == result_) continue;
                 const auto &sources = stage.native_fragment->sources;
                 if (regroup ? sources.size() == 2 : sources.at(0).identity == name) target = &stage;
-                else untouched_.emplace(stage.id, stage.tasks.size());
+                else other_stages_.emplace(stage.id, stage.tasks.size());
             }
             if (!target) throw std::logic_error("missing target writer");
             const auto &writer = *target;
@@ -2686,10 +2686,10 @@ protected:
                 trace_->selection = std::move(current);
                 return;
             }
-            const auto found = untouched_.find(stage);
-            if (found != untouched_.end()) {
-                if (selected.size() != found->second || !trace_->untouched.emplace(stage, std::move(current)).second)
-                    throw std::logic_error("unexpected upstream recomputation");
+            const auto found = other_stages_.find(stage);
+            if (found != other_stages_.end()) {
+                if (selected.size() != found->second || !trace_->other_stages.emplace(stage, std::move(current)).second)
+                    throw std::logic_error("unexpected non-target stage completion");
                 return;
             }
             if (stage != map_ || selected.size() != maps_) throw std::logic_error("unexpected map selection");
@@ -2729,7 +2729,7 @@ protected:
         uint32_t result_, map_, port_;
         size_t results_, maps_;
         std::optional<uint32_t> target_;
-        std::map<uint32_t, size_t> untouched_;
+        std::map<uint32_t, size_t> other_stages_;
         std::unique_ptr<LoseSelectedFile> loss_;
     };
 
@@ -2871,11 +2871,28 @@ protected:
         EXPECT_EQ(bool(trace->error), cancel);
         const auto &maps = *trace->recovery;
         ASSERT_EQ(maps.completed.size(), retry ? 2u : 1u);
-        ASSERT_EQ(maps.invalidated.size(), retry ? 1u : 0u);
         const auto &first = maps.completed.front()->statistics;
+        if (branches && retry) {
+            // output_lost reports the failed map first, then any outputs
+            // already selected in either branch before the shared loss.
+            ASSERT_FALSE(maps.invalidated.empty());
+            for (size_t i = 1; i < maps.invalidated.size(); ++i) {
+                const auto &retired = maps.invalidated[i];
+                const auto stage = trace->other_stages.find(retired.stage_id);
+                ASSERT_NE(stage, trace->other_stages.end());
+                const auto &winners = stage->second->statistics.selected;
+                const auto replacement = std::find_if(winners.begin(), winners.end(), [&](const auto &id) {
+                    return id.query_id == retired.query_id && id.task_id == retired.task_id;
+                });
+                ASSERT_NE(replacement, winners.end());
+                EXPECT_GT(replacement->attempt_id, retired.attempt_id);
+            }
+        } else {
+            ASSERT_EQ(maps.invalidated.size(), retry ? 1u : 0u);
+        }
         if (!cancel || regroup) {
-            ASSERT_EQ(trace->untouched.size(), upstream - 1);
-            for (const auto &[stage, original] : trace->untouched) {
+            ASSERT_EQ(trace->other_stages.size(), upstream - 1);
+            for (const auto &[stage, original] : trace->other_stages) {
                 EXPECT_NE(stage, first.stage_id);
                 // A branch reading the lost block may have retried. Both
                 // branches must complete once before the final narrow read.
