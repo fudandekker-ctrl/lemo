@@ -350,6 +350,8 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 
 `modules/query/runtime/master/src/query/result_retention.hpp` 是查询协调层的私有事件准入工具，持有短期请求窗口及续租期限；复用 `worker/client.hpp` 的异步结果租约调用与 transport 取消通知，不增加模块、线程或状态权威。结果选择仍归原 master，上传、未知写入和回收额度仍归 Worker ResultStore。
 
+[remote_result_handoff.hpp](../../modules/query/runtime/master/src/query/remote_result_handoff.hpp) 归 `lemo_master`，仅协调 Coordinator 和 QueryService 在[普通远程读交接](result-storage.md#result-publication-handoff)期间的清理。服务执行线程持有交接对象，Coordinator 通过私有接口临时借用。Worker 协议和公开交付值保持不变。
+
 Shuffle 批量获取仍由 `worker/shuffle_io.cpp` 的原 Executor 准入与计账；`transport/client.hpp` 只提供有界多 key 字节流和逐槽位事实，`transport/server.cpp` 仍拥有 artifact reader/文件工作池。摘要、输入安装及主备策略不下沉到 transport，DAG 的输出选择/失效权威不变，无新模块或线程。
 
 `protocol/task_replay.hpp` 仅描述原canonical元数据字节的分段所有权和精确比较，task.cpp/remote_task.cpp沿同一字段writer输出旧文本或分段凭据；不是计算行值serde。Worker沿私有缓存模板拥有注册/Query内的可选共享字节，TaskRuntime仍拥有接纳回执。见 [精确重放凭据](../design/worker.md#worker-精确重放凭据共享)。
@@ -654,7 +656,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_native_adaptive_planning` | native_adaptive_headers、stage_statistics | native EP sizing、读取域变换、选择与物理候选，无 Master 依赖 |
 | `lemo_query_compilation` | 应用、query_execution_contracts、原生规划契约头、plan、configuration | physical_compilation、duckdb_planning、SQL 配置、物理优化和运行时过滤 |
 | `lemo_native_read_environment` | integration 头搜索路径 | spark_read_application、rdd；不公开传播实现编译需求 |
-| `lemo_spark_read_application` | 应用、query_execution_contracts、原生规划及 RDD services 契约头、plan、RDD、SQL 配置、Spark 执行模型、规划堆 | 读会话、DuckDB 规划、AQE 观察与自适应结果装配、RDD 编译和普通结果阶段 |
+| `lemo_spark_read_application` | 应用、query_execution_contracts、原生规划及 RDD services 契约头、plan、RDD、SQL 配置、Spark 执行模型、规划堆，私有依赖 lemo_compilation_contracts | 读会话、DuckDB 规划、AQE 观察与自适应结果装配、RDD 编译、普通结果阶段及隔离片段 Job |
 | `lemo_planning_request_context` | 应用契约头、RDD、SQL 配置 | 规划请求作用域 |
 | `lemo_native_job_capture` | 应用契约头 | query_execution_contracts、调度模型、Spark 任务编译 |
 | `lemo_aqe_shuffle_read` | 应用契约头、query_execution_contracts、compilation_contracts、Spark 任务编译 | 通过已认证物化读取原 Shuffle 分区范围 |
@@ -1292,6 +1294,8 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 `rdd/shuffle_dependency` 的native Carrier参数与 `ShuffleRegistration` / `SparkContext::shuffle_registration` 仍归lemo_rdd标准库核心；不新增DuckDB头或服务依赖，完整ShuffleManager IO角色保留。合同及源码差异见[RDD注册owner](rdd-core.md#native-carrier-与窄-shuffle-注册能力)。
 
 `rdd/native_shuffle_host` 与native Context宿主均归lemo_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。
+
+[隔离片段 Job](../development/develop-execute.md#isolated-fragment-job) 的 [fragment_job.cpp](../../modules/query/integration/src/fragment_job.cpp) 归 `lemo_spark_read_application`，负责固定输入准入、签发进程内绑定、核对本地文件或远程分区回执。远程租约交接由 master 负责。上下文与指标捕获复用 `lemo_native_job_capture`。scheduler 只区分 RDD 来源与片段坐标，master 核对校验记录及输入输出映射。两者均不依赖读应用。
 
 Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。`cli/native_job_compilation.{hpp,cpp}` 的 actual RDD Job 附件捕获归 `lemo_native_job_capture`，RDD 图装配归 `lemo_native_rdd_graph`，普通观察者工厂由 `lemo_native_aqe_observer` 接入，source 工厂由 `lemo_native_source_aqe_observer` 提供；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
 

@@ -1,5 +1,6 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_native_query_analysis
+  modules/query/native_planning/src/query/fragment_read.cpp
   modules/query/native_planning/src/query/query.cpp
   modules/query/native_planning/src/query/query_sources.cpp
   modules/query/native_planning/src/query/query_partition_values.cpp

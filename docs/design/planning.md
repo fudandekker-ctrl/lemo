@@ -4,13 +4,45 @@
 
 ## 阅读顺序
 
-1. 本页：理解从 PG Query 到 Worker 的阶段和职责。
+1. 本页先区分 [`develop-execute` 设计目标](#duckdb-distributed-planning)与[当前生产链路](#2-总体链路与职责)。
 2. [数据描述与规划模型](data-description.md)：字段身份、计算域、分布要求与保证。
 3. [物理计划](physical-plan.md)：共同模型，再按算子、编译或自适应专题深入。
 4. [内核集成](../reference/planning-kernel.md)、[优化规则](../reference/optimizer-framework.md)、[统计](../reference/optimizer-statistics.md)及[扫描](../reference/scan-planning.md)：按实际实现问题查阅。
 
+<a id="duckdb-distributed-planning"></a>
+## develop-execute 的规划目标
+
+**每个 DuckDB 任务必须看到哪些输入，才能在本地得到正确结果？** 这是分布式规划器决定切分点的依据。 规划时需要理解关系语义。固定输入、输出和分区依赖后，调度器把整个片段当成一个计算单元，无需遍历其中的算子。
+
+```text
+前端绑定、权限、固定来源与方言
+  → master 组织 DuckDB 绑定与关系优化，得到 DuckDB LogicalPlan
+  → Lemo 推导分布要求、选择策略、构造局部计算片段和 Exchange
+  → 分布式 PP（Fragment DAG）→ 分区映射 → Job / Stage / Task
+  → Worker 绑定本次输入和输出 → DuckDB 本地 PP → 一条或多条 Pipeline
+```
+
+### 唯一的关系计算表示
+
+目标是让全局查询和局部片段共用 DuckDB 的逻辑算子、表达式、函数绑定和计算类型。一个逻辑聚合可以派生成多段原生计算。各段可以有不同的列和状态类型，仍使用同一种关系表示。前端的 NativeQuery、Catalog 的表描述和跨进程的版本化载荷继续承担各自的交接职责。
+
+- **绑定。** 前端保留方言、参数、权限、作用域和显式转换。master 从已授权的固定来源建立绑定，保留同表多次引用、字段来源和结果列身份。Worker 只绑定指定输入，不重新解析业务 SQL、按名称查找最新表头或改变会话语义。
+- **有限扩展。** 优先复用 DuckDB 原生定义。固定扫描来源、片段输入占位及输出映射等适配限制在交接处。新增扩展要说明原生表示缺少什么、如何维护列绑定和类型、哪些改写可跨越它、跨实例如何恢复及拒绝不兼容定义。分区数、Worker、Attempt 和已发布位置不进入关系语义。
+- **优化。** 通用关系改写优先交给 DuckDB。Lemo 决定数据移动、可分解计算的阶段及跨片段复用。分布式成本可能影响 Join 顺序，具体介入 DuckDB 优化的时点仍待验证。不能假定单机最优顺序也使网络代价最低。切分后允许局部重新优化，但必须保持端口约定、求值次数、错误语义和承诺的顺序。
+
+### 从关系要求到交换边界
+
+1. 从固定来源取得已证明的分区、排序和分片覆盖。按关系推导消费者需要的完整数据范围。例如普通过滤保持分区，投影丢弃分区键且无法证明等价映射时，下游不能再依赖该键。
+2. 对每项需求比较输入保证。多输入还要核对键的等价语义、路由方式和分区映射。已满足时保留本地计算，缺少证明时选择能保证正确性的交换方案。统计估计不能代替分布证明。大小未知且无法证明适合广播时，保留可行的非广播方案。
+3. 将选择落实为局部 DuckDB 计算和端口连接。若需拆分聚合或 TopN，显式构造两端的计算定义。逐项检查空输入、NULL、重复行、顺序、外连接补空和易变表达式等相关语义。共享子树不能因切分而擅自重复求值。
+4. 校验[片段图](physical-plan.md#fragment-dag)后再[展开任务](planning/compilation.md#fragment-task-mapping)。关闭广播、局部预聚合或分区复用时仍须有合法方案。绑定失败、字段错配或缺少必要输入必须报错。无法证明任何候选正确时明确拒绝，不把查询静默改成全量单机执行。
+
+### 与现有实现的关系
+
+当前 [QueryExecution](../../modules/query/execution/src/query_execution.cpp) 生成 Catalyst 优化计划和 SparkPlan，[读规划入口](../../modules/query/integration/src/native_read_planning.cpp) 再展开 RDD。历史版本 `fda4f4917` 的 `select_native_join_order_candidate` 曾在特定多分区查询上关闭 DuckDB JoinOrder 重建候选并比较成本。该路径已由 `c9e3e5bb3` 删除。这说明仅替换 LP 仍要解决全局选择问题。新设计不恢复旧入口，也不要求为每个本地算子维护对应的分布式类。待验证的关键假设见[路线图](../development/roadmap.md#fragment-design-validation)。
+
 <a id="1-决策与范围"></a>
-## 决策与范围
+## 当前生产规划的决策与范围
 
 默认入口采用 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：SELECT 与写入语句的输入查询共用 Catalyst LP、关系优化、Planner、物理准备和 RDD 编译。具体支持范围与剩余迁移见[迁移计划](../development/roadmap.md#spark-framework-migration)，不由默认入口推导完整 Spark 算子覆盖。
 

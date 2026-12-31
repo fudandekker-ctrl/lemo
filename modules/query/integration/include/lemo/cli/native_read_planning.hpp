@@ -26,12 +26,12 @@
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 namespace lemo {
 class NativeResultRecipe;
 namespace native_preparation_detail { class ResultReaderPool; }
 class NativeRDDPlanningServices;
-struct NativePlanningOptions;
 // Real host adapters for the bounded native entry, not test providers. Catalog
 // metadata outside the bound read domain fails explicitly, including namespace
 // and builtin/function lookup. No namespace or builtin registry is invented.
@@ -94,10 +94,23 @@ public:
         // Layout identity/types are fixed; nullable is widened to the actual physical output.
         const std::optional<StorageSchema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
         bool table_write = false, bool bypass_cache = false) const;
+    // Isolated eligibility check after ordinary read preparation. The caller
+    // owns authorization, request purpose and the read scope. No Job is run.
+    bool can_compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+        const NativePlanningOptions &, const PartitionFileSelectors &) const;
+    // Isolated entry for an already authorized, pinned projection, grouping or equi-join.
+    // Caller retains the read scope. No route selection or cache fallback.
+    CompiledQuery compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+        const PlanningCheck &, bool count_output_rows = false, const NativePlanningOptions &options = {}) const;
     CompiledQuery compile_ndv(const TableDefinition &, size_t ordinal, const PlanningCheck &) const;
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
     friend class ScopedQueryCompiler;
+    std::optional<CompiledQuery> try_compile_scoped_fragment(const NativeQuery &, const TableCatalog &,
+        uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
+    std::optional<CompiledQuery> compile_eligible_fragment(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+        const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
+    static physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanningOptions &, uint32_t);
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.
     NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,

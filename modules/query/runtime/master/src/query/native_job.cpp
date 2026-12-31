@@ -245,6 +245,8 @@ struct NativeJobExecution::StageIndex {
         return stage.broadcast || stage.id == job->result_stage;
     }
     bool add(const NativeCompiledStage &stage) {
+        require(std::holds_alternative<s::FragmentOrigin>(stage.provenance->origin) == bool(job->fragment),
+            "native Job source kind differs from its binding");
         if (!definitions.emplace(stage.id, &stage).second) return false;
         const auto kind = is_result(stage) ? Role::Result : Role::Map;
         auto it = groups.find(stage.execution_stage);
@@ -446,6 +448,90 @@ struct NativeJobExecution::Impl {
     }
 };
 
+// The immutable validation proof covers all task inputs, ranges, schema,
+// snapshot and expressions. Recheck the mapping to this Job before any
+// registration, factory invocation or Task submission.
+static void validate_fragment_job(const NativeJobCompilation &job, const ExecutionPlanSnapshot &snapshot) {
+    const auto &binding = *job.fragment;
+    const auto &plan = snapshot.plan();
+    const size_t count = binding.writers.size() + 1;
+    require(job.action == NativeJobCompilation::Action::Result && !job.source_plan_selected &&
+        job.definition == binding.definition && !job.definition.owner_before(binding.definition) &&
+        !binding.definition.owner_before(job.definition) && job.properties && job.stages.size() == count &&
+        job.make_metrics_completion && job.make_result_observer &&
+        !plan.snapshots.empty() && plan.snapshots.size() <= 2, "fragment Job requires its original single Result binding");
+    // Each writer and the Result have one bound output. Check the bijection before
+    // resolving parent IDs, which need not match EP IDs or vector positions.
+    std::set<int32_t> ids, shuffles;
+    std::set<uint32_t> executions;
+    for (const auto &source : job.stages) {
+        require(ids.insert(source.id).second && executions.insert(source.execution_stage).second,
+            "fragment Job repeated a stage");
+        const auto &stage = stage_definition(snapshot, source.execution_stage);
+        auto expected = binding.provenance;
+        if (source.id == job.result_stage) {
+            require(stage.id == plan.result_stage && source.output_port == plan.result_port,
+                "fragment Job changed source or target");
+            require(!source.broadcast && !source.exchange && !source.shuffle_id && stage.exchanges.empty(),
+                "fragment Job changed its Result");
+        } else {
+            const auto it = binding.writers.find({stage.id, source.output_port});
+            require(it != binding.writers.end() && stage.exchanges.size() == 1,
+                "fragment Job changed its writer set");
+            expected = it->second;
+            const auto &edge = stage.exchanges.front();
+            require(source.exchange == edge.id && source.output_port == edge.port,
+                "fragment Job changed its Exchange producer");
+            if (source.broadcast) {
+                require(!source.shuffle_id && source.parents.empty() && edge.kind == ExchangeKind::Broadcast &&
+                    edge.buckets == 1, "fragment Job changed its broadcast collection");
+            } else {
+                require(source.shuffle_id && *source.shuffle_id >= 0 && shuffles.insert(*source.shuffle_id).second &&
+                    edge.kind == ExchangeKind::Hash, "fragment Job changed its Hash producer");
+            }
+        }
+        require(expected && source.provenance == expected && !source.provenance.owner_before(expected) &&
+            !expected.owner_before(source.provenance) && stage.native_fragment && stage.native_variants.empty(),
+            "fragment Job changed source or target");
+        const auto *origin = std::get_if<s::FragmentOrigin>(&expected->origin);
+        require(origin && origin->execution_stage == stage.id && origin->output_port == source.output_port &&
+            origin->shuffle_id == source.shuffle_id && origin->broadcast == source.broadcast,
+            "fragment Job changed its source identity");
+    }
+    // Stop at the first Exchange on each path. Two ports may read the
+    // same output, but the compiled parent list must still be a set.
+    std::set<uint32_t> narrow;
+    for (const auto &source : job.stages) {
+        const auto &reader = stage_definition(snapshot, source.execution_stage).tasks.at(0);
+        std::set<std::pair<uint32_t, uint32_t>> remaining;
+        for (const auto &port : reader.input_ports) {
+            if (port.kind == PartitionReadKind::Source) continue;
+            const auto *read = &reader.inputs.at(port.inputs.at(0));
+            if (port.kind == PartitionReadKind::Narrow) {
+                require(source.id == job.result_stage && read->producer && !read->shuffle &&
+                    !executions.count(read->producer->stage_id) && narrow.insert(read->producer->stage_id).second,
+                    "fragment Job changed a narrow branch");
+                const auto &branch = stage_definition(snapshot, read->producer->stage_id);
+                const auto &task = branch.tasks.at(0);
+                require(branch.exchanges.empty() && !branch.table_output && task.input_ports.size() == 1 &&
+                    task.input_ports.front().kind == PartitionReadKind::Shuffle,
+                    "fragment Job requires one Shuffle input per narrow branch");
+                read = &task.inputs.at(task.input_ports.front().inputs.at(0));
+            }
+            require(read->producer && read->shuffle, "fragment Job missing Exchange producer");
+            remaining.emplace(read->producer->stage_id, read->producer->port);
+        }
+        for (auto parent : source.parents) {
+            const auto it = std::find_if(job.stages.begin(), job.stages.end(),
+                [parent](const auto &candidate) { return candidate.id == parent; });
+            require(it != job.stages.end() && remaining.erase({it->execution_stage, it->output_port}),
+                "fragment Job changed its direct parent set");
+        }
+        require(remaining.empty(), "fragment Job missing a direct parent");
+    }
+    require(plan.stages.size() == count + narrow.size(), "fragment Job has an unbound execution stage");
+}
+
 NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilation> compilation,
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot, std::shared_ptr<StageOutputTracker> outputs, AsyncLogFile log)
     : impl_(std::make_unique<Impl>()) {
@@ -460,6 +546,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         "native Job action differs from its terminal output contract");
     require(!table_write || !compilation->make_result_observer,
         "native table Job cannot publish a query-result receipt");
+    if (compilation->fragment) validate_fragment_job(*compilation, *snapshot);
     auto index = std::make_shared<StageIndex>(std::move(compilation), snapshot->plan());
     for (const auto &definition : index->job->stages) {
         require(definition.provenance && index->add(definition),
@@ -479,6 +566,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
     require(index->definitions.count(index->job->result_stage), "native Job missing final source Stage");
+    require(!index->job->fragment || impl_->prepare_metrics, "fragment Job has no metrics completion adapter");
     index->validate_metrics(*impl_->initial, impl_->prepare_metrics,
         "native metrics require an unambiguous source Task role and completion adapter");
     const auto &result = *index->definitions.at(index->job->result_stage);
@@ -509,8 +597,41 @@ NativeJobExecution::~NativeJobExecution() {
         if (impl_->result_observer) std::terminate();
     }
 }
+NativeJobExecution::PlanInstallation NativeJobExecution::prepare_fragment_read(
+        const AdaptivePlanState::PreparedRevision &prepared) const {
+    const auto &binding = impl_->index->job->fragment;
+    const auto &proof = prepared.proof();
+    const auto &revision = prepared.revision();
+    require(binding && binding->coalesce_result && prepared.fragment_source_count() == binding->writers.size() &&
+        !impl_->closed && !impl_->publication &&
+        !impl_->result_job && impl_->installed == impl_->initial && proof.base() == impl_->installed &&
+        proof.snapshot() && proof.snapshot() == revision.snapshot && proof.snapshot()->query() == impl_->initial->query(),
+        "fragment read revision is unauthorized or stale");
+    const auto result = *binding->coalesce_result;
+    require(!proof.graph_replacement() && !revision.native_job && revision.retired_stages.empty() &&
+        revision.rule == AdaptiveRule::Coalesce && revision.revised_stages.size() == 1 &&
+        revision.revised_stages.front() == result && proof.snapshot()->plan().result_stage == result &&
+        !impl_->domains.count(result), "fragment read revision changed the Job graph");
+    impl_->outputs->require_active();
+    for (const auto &entry : binding->writers) {
+        const auto writer = entry.first.first;
+        const auto *source = prepared.fragment_source(writer);
+        require(source && impl_->outputs->materialization_snapshot(writer).get() == source &&
+            impl_->domains.count(writer), "fragment read revision lost its selected writer");
+        impl_->domains.at(writer)->matches(*proof.snapshot());
+    }
+    PlanInstallation installation;
+    installation.owner_ = this;
+    installation.base_ = proof.base();
+    installation.next_ = proof.snapshot();
+    installation.base_index_ = impl_->index;
+    return installation;
+}
+
 NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const ValidatedAdaptivePlan &proof,
         std::shared_ptr<const NativeJobCompilation> replacement) const {
+    require(!impl_->closed && !impl_->index->job->fragment && (!replacement || !replacement->fragment),
+        "fragment Job does not accept plan replacement");
     require(!impl_->closed && !impl_->publication && proof.base() == impl_->installed && proof.snapshot() &&
         proof.snapshot()->query() == impl_->initial->query(), "native Job replacement lost its installed version");
     impl_->outputs->require_active();
@@ -619,6 +740,10 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
 void NativeJobExecution::install_plan(PlanInstallation prepared) {
     require(prepared.owner_==this && !impl_->closed && prepared.base_==impl_->installed &&
         prepared.base_index_ == impl_->index,"native Job installation receipt is stale or foreign");
+    if (const auto &fragment = impl_->index->job->fragment) {
+        require(fragment->coalesce_result && !impl_->publication && !impl_->result_job &&
+            !impl_->domains.count(*fragment->coalesce_result), "fragment Result already started");
+    }
     if (prepared.next_index_) {
         std::atomic_store(&impl_->index, std::move(prepared.next_index_));
         impl_->retired_stage_ids.swap(prepared.retired_stage_ids_);
@@ -852,6 +977,7 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
     try {
         require(impl_->index->job->action == NativeJobCompilation::Action::Result &&
             impl_->result_job && impl_->prepared && impl_->prepared_definition && receipt.sha256.size() == 64 &&
+            (!impl_->index->job->fragment || impl_->prepared_definition == impl_->installed) &&
             receipt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
             "native Job publication missing prepared receipt");
         round = impl_->completed_result_round("native Job publication missing completed source round");

@@ -17,12 +17,69 @@
 <a id="1-目标与范围"></a>
 ## 目标与范围
 
-长期分布式 PhysicalPlan 位于自有 Catalyst LogicalPlan 与 RDD/Stage/Task 之间，按固定 Spark 的物理树、Strategy、Distribution/Partitioning 和 EnsureRequirements 机制拥有物理策略、输入要求、输出保证与 Exchange 决策，服从 [Spark 框架设计](planning/spark-framework.md)。RDD 具体化分区和依赖，Stage/Task 展开固定工作，DuckDB 负责完整 Task 内的原生计划和执行。默认生产入口目前仍走旧 DuckDB 全局规划链；这不是最终结构，不能把当前可运行当作移植完成。
+本页先定义 `develop-execute` 的目标物理模型，再说明[现行 Spark 规划链的分层与职责](#2-计划分层与职责)。当前默认入口使用 Catalyst LP、SparkPlan 和 RDD，仍由 Worker 生成本地 DuckDB 物理计划。片段图尚未替换这条生产链。
 
 本文区分长期规划职责与现有 lowering/运行交接合同，不以节点接通数量或历史查询通过数定义设计完成。Distribution/Partitioning/ShuffleSpec 的固定来源、现有结构差距及永久接口见[移植对应](../reference/spark-porting.md#distribution)。实际支持见[能力矩阵](../development/capabilities.md)，源码位置见[模块参考](../reference/modules.md)。成本搜索、通用等价推理、跨查询缓存及未明确的运行时策略，只在相应设计形成后扩展，不预定细节。
 
+<a id="fragment-dag"></a>
+## 分布式 PP 由单机计算片段与 Exchange 组成
+
+**节点描述一段可由 DuckDB 独立完成的计算，边描述上游输出怎样成为下游输入。** 分布式 PP 要能回答每个片段读什么、写什么，哪些数据必须在同一任务内相遇，哪些分区可以独立运行。规划器需要理解 Join、聚合等关系语义，规划结果无需为每个 DuckDB 算子再建一个分布式节点。
+
+### 两层物理决策
+
+| 计算 | master 规划片段图 | Worker 内的 DuckDB |
+|---|---|---|
+| Join | 证明两侧已共置，或选择复制一侧、按键重分布等方案 | 对给定输入选择本地连接算法、构建和探测过程 |
+| 聚合 | 保证完整分组，选择完整聚合或可安全分解的局部与最终计算 | 构建、合并和最终化原生状态，管理内存与 spill |
+| 排序与限制 | 保证全局顺序、候选覆盖和最终消费次序 | 对本地输入执行排序、TopN 等计算 |
+
+分布式 PP 组合的是**单机计划的可执行描述**。片段的计算模板使用绑定后的 DuckDB 逻辑子计划表示，可包含多个输入。Worker 绑定实际输入后生成本地物理算子及执行状态，一个片段可以运行多条 Pipeline。跨进程只交接版本受检的计算定义和端口，不传送本地 `PhysicalOperator` 指针、连接或正在运行的 Pipeline。计算定义的编码与中间数据的传输分开，遵守[单机执行边界](README.md#single-engine-execution-boundary)。
+
+### 图中必须表达的信息
+
+| 对象 | 最小语义 | 校验问题 |
+|---|---|---|
+| Fragment | 稳定身份、局部计算模板、绑定环境、输入输出端口 | 给定全部输入，DuckDB 能否独立执行并产生承诺的输出？ |
+| 输入端口 | 固定来源的分片或上游端口引用、列槽映射、所需分布和顺序 | 每个任务是否恰好读到所需记录，包括空分区和重复引用？ |
+| 输出端口 | Schema、值或聚合状态身份、可证明的分区和顺序、消费用途 | 下游可依赖哪些属性？类型相同的列是否代表不同字段或状态？ |
+| Exchange | 生产与消费端口、路由键及比较语义、分区布局、复制或读取映射 | 每个消费者应读哪些生产分区和桶？多输入之间是否兼容？ |
+
+这些是描述要求，不预定 C++ 类或新协议。图必须无环，端口有唯一可追溯的定义。多个消费者可以引用同一输出，各自声明读取范围。固定源、最终结果和表写出分别接入自己的端口合同。图中保留验证和重规划所需的逻辑来源与策略依据，实际 Worker 位置、Attempt 和有效输出由运行时管理。
+
+### 沿一次查询确定切分点
+
+采用[订单按地区汇总取前十](README.md#一次查询的端到端阅读路径)的 SQL。假设内连接允许广播客户表，订单按任意文件分片读取，且没有按地区共置的证明。下图采用完整聚合，不依赖聚合状态跨节点传输。
+
+```text
+customers ──► A 读取客户键和地区
+                │ Broadcast
+                ▼
+orders ─────► B 过滤订单、连接客户、投影地区和金额
+                │ Hash(region)
+                ▼
+              C 按地区完整聚合，按金额降序、地区升序取局部前十
+                │ Gather
+                ▼
+              D 按同一顺序取全局前十 ──► 结果端口
+```
+
+- **A 到 B。** 每份订单分片只由一个逻辑任务处理，每个 B 任务看到完整的客户输入。连接保留客户键重复产生的行。关闭广播且没有共置证明时，可将两侧按兼容的客户键重分布，仍由 DuckDB 执行连接。
+- **B 到 C。** 即使连接已经按客户键分区，同一地区仍可能散在不同任务。按地区路由后，一个地区的全部金额归同一 C 任务。若已有这一保证且分区映射保持完整组，可在 B 内完成聚合，省去这条边。若改用预聚合，必须在两端固定兼容的状态定义，由 DuckDB 合并状态后再生成地区总额。
+- **C 到 D。** 每个地区只产生一个最终总额。若本地和全局排序使用相同的全序及 NULL 规则，局部前十之外的行至少落后于本分区十行，因而不会进入全局前十。先对订单取前十再聚合会丢失贡献。关闭候选裁剪时仍须执行正确的全局排序与限制。
+
+本地投影、过滤、Join 的构建与探测、聚合的阻塞点都不单独要求 Exchange。若所有输入可由同一任务完整处理且没有其他跨任务依赖，整条查询可用一个片段、零条中间交换边表达。反过来，同一 Worker 上的两个任务仍可能需要重新分区。判断依据是输入覆盖和消费关系。
+
+### 机制依据与适配边界
+
+DuckDB v2.0.0 的 `src/execution/physical_plan_generator.cpp` 在本地解析列绑定并生成物理计划，`src/execution/operator/join/physical_join.cpp` 的 `BuildJoinPipelines` 可为构建侧创建子 Pipeline。其 `test/sql/parallelism/intraquery/error_in_pipeline.test` 检查并行计算中的转换错误。片段必须把这类错误传给执行宿主，不能把局部失败视为成功的空输出。
+
+Spark 4.0.1 的 [EnsureRequirements](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L51-L101) 检查输入要求和多侧分区兼容性，[PlannerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala#L41-L72) 检查普通和 DISTINCT 聚合的物理分解。这里沿用分布满足判断和分解后的正确性要求，不照搬算子数量或 JVM 物理树。这些源码与测试说明设计依据。固定来源读查询的分支实现及[实测范围](../development/develop-execute.md#evidence)单独记录。
+
 <a id="2-计划分层与职责"></a>
 ## 计划分层与职责
+
+以下各节描述现行 [C++ Spark 框架](planning/spark-framework.md)及其编译接口。有关具体节点类、访问者和 RDD 的选型限于该体系。片段图仍遵循字段身份、物理属性、完整输入域、输出选择和故障恢复约束。
 
 ```text
 PG analyze/rewrite Query → adapter → 自有 Catalyst LogicalPlan
@@ -374,7 +431,7 @@ PhysicalPlan 不持有可变 Worker/Attempt、当前物理位置或选中输出�
 <a id="10-开源依据与保留差异"></a>
 ## 开源依据与保留差异
 
-长期唯一底稿是 Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e**，固定归档和逐文件证据归[移植清单](../reference/spark-porting.md)。下表保留既有端口图/原生桥接方案记录的源码对照与当前差异，不裁剪长期框架的移植范围；分布模块新增的实际核读范围、接口和待核对项见[分布对应](../reference/spark-porting.md#distribution)。其他条目不因本次核查变成新链路已实现或重新验证的证据。
+现行 C++ Spark 规划链的底稿是 Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e**，固定归档和逐文件证据归[移植清单](../reference/spark-porting.md)。下表保留既有端口图/原生桥接方案记录的源码对照与当前差异，不裁剪长期框架的移植范围；分布模块新增的实际核读范围、接口和待核对项见[分布对应](../reference/spark-porting.md#distribution)。其他条目不因本次核查变成新链路已实现或重新验证的证据。
 
 | 既有源码/测试对照 | 对应机制 | 当前差异及长期调整 |
 |---|---|---|

@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace lemo {
+namespace master_detail { class RemoteResultHandoff; }
 class AdaptiveMaterializationObserver;
 class DiskCacheGeneration;
 class TaskSchedulerImpl;
@@ -98,6 +99,7 @@ public:
     ShuffleMetadataPage shuffle_metadata(const ShuffleMetadataRequest &request) const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:
+    friend class master_detail::RemoteResultHandoff;
     std::filesystem::path run(const ExecutionPlan &plan,
         std::shared_ptr<const ExecutionPlanSnapshot> snapshot = {});
     DeliveredQueryResult execute_result_impl(const ExecutionPlan &plan, QueryResultDelivery delivery,

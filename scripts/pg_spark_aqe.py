@@ -1,5 +1,6 @@
 """Spark source AQE through actual PG Portals, registered Workers and SQL oracle."""
 from collections import Counter
+import hashlib
 import json
 import re
 import shlex
@@ -291,18 +292,19 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
     paths = []
     task_outputs = set()
     for entry in entries:
-        stage, task, attempt, output, _, incarnation, key, size, _ = shlex.split(entry)
+        stage, task, attempt, output, _, incarnation, key, size, digest = shlex.split(entry)
         if result_stage is None:
             result_stage = stage
         assert stage == result_stage and attempt == '0', entry
         assert (task, output) not in task_outputs, (entry, entries)
         task_outputs.add((task, output))
         assert re.fullmatch(r'[a-zA-Z0-9-]+', key) and re.fullmatch(r'[a-zA-Z0-9-]+', incarnation), entry
-        candidates = [root / worker / ('session-' + incarnation) / 'results' / (key + '.parquet')
-                      for worker in ('worker', 'native-worker')]
-        matching = [path for path in candidates if path.is_file() and path.stat().st_size == int(size)]
-        assert len(matching) == 1, candidates
-        paths.append(matching[0])
+        # The PG fixture publishes through WebHDFS. The Worker drops its
+        # private link once the remote object has been confirmed.
+        path = root / 'hdfs' / 'tables-query-results' / incarnation / (key + '.parquet')
+        assert path.is_file() and path.stat().st_size == int(size), path
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, path
+        paths.append(path)
     assert len(set(paths)) == len(paths), paths
 
     first_partition = [[None if value is None else str(value) for value in row]
@@ -339,13 +341,17 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
         time.sleep(.02)
     initial_executions = _worker_executions(endpoint)
 
-    # Corrupt the next retained partition in place. It remains present so
-    # cleanup must remove even the failed partition's lease artifact.
-    paths[1].write_bytes(b'')
+    # The committed journal outlives this consumer, even on a failed read.
+    # Corrupt the next object in place without changing its length.
+    with paths[1].open('r+b') as output:
+        first = output.read(1)
+        output.seek(0)
+        output.write(bytes([first[0] ^ 1]))
+    retained = [hashlib.sha256(path.read_bytes()).digest() for path in paths]
     client.socket.sendall(execute(0) + packet(b'H'))
     repeated, errors, _, kind = client.read_until(b's')
     assert not repeated and kind == b'E' and len(errors) == 1 and errors[0]['C'] == '08006', (repeated, errors, kind)
-    assert 'retained result fingerprint differs' in errors[0]['M'], errors
+    assert 'remote result fingerprint differs' in errors[0]['M'], errors
     client.socket.sendall(packet(b'S'))
     trailing, sync_errors, _, kind = client.read_until(b'Z')
     assert not trailing and not sync_errors and kind == b'Z', (trailing, sync_errors, kind)
@@ -353,13 +359,14 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
     deadline = time.monotonic() + 20
     while True:
         events = query_events(log)
-        released = [event for event in events if event['event'] == 'query_released']
-        if released and not any(path.exists() for path in paths):
+        if any(event['event'] == 'result_consumer_detached' for event in events):
             break
-        assert time.monotonic() < deadline, (events, [str(path) for path in paths if path.exists()])
+        assert time.monotonic() < deadline, events
         time.sleep(.02)
 
-    lifecycle = ['result_cursor_opened', 'result_fetch_failed', 'result_cursor_closed', 'query_released']
+    assert [hashlib.sha256(path.read_bytes()).digest() for path in paths] == retained
+    assert not any(event['event'] == 'query_released' for event in events), events
+    lifecycle = ['result_cursor_opened', 'result_fetch_failed', 'result_cursor_closed', 'result_consumer_detached']
     observed_lifecycle = [event['event'] for event in events if event['event'] in lifecycle]
     assert observed_lifecycle == lifecycle, (observed_lifecycle, events)
     assert not any(event['event'] == 'result_eof' for event in events), events
@@ -374,7 +381,7 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
     assert observed == {manifests[0].parent.name}, observed
     assert client.query('SELECT 1')[:2] == ([['1']], [])
     print(f'PASS PG Result read loss: {len(rows)} rows before failure, SQLSTATE 08006, '
-          f'no replay or task retries, cursor closed and {len(paths)} Result holds removed', flush=True)
+          f'no replay or task retries, cursor closed and {len(paths)} journal objects retained', flush=True)
 
 
 def _sync_after_result(client):

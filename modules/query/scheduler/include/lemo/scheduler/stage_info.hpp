@@ -18,6 +18,7 @@
 // Source: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e, core/src/main/scala/org/apache/spark/scheduler/StageInfo.scala
 #pragma once
 #include "lemo/scheduler/task_location.hpp"
+#include "lemo/scheduler/native_stage_input.hpp"
 #include "lemo/rdd/rdd_info.hpp"
 #include <unordered_map>
 namespace lemo::executor { class TaskMetrics; }
@@ -33,11 +34,12 @@ public:
         std::vector<storage::RDDInfo::Ptr> rdd_infos,std::vector<int32_t> parent_ids,std::string details,
         std::shared_ptr<executor::TaskMetrics> task_metrics,LocalityPreferences task_locality_preferences,
         std::optional<int32_t> shuffle_dep_id,int32_t resource_profile_id,
-        bool shuffle_push_enabled=false,int32_t shuffle_merger_count=0);
+        bool shuffle_push_enabled=false,int32_t shuffle_merger_count=0, std::optional<FragmentOrigin> fragment = {});
     const int32_t stage_id;
     const std::string name;
     const int32_t num_tasks;
     const std::vector<storage::RDDInfo::Ptr> rdd_infos;
+    const std::optional<FragmentOrigin> fragment;
     const std::vector<int32_t> parent_ids;
     const std::string details;
     const std::shared_ptr<executor::TaskMetrics> task_metrics;

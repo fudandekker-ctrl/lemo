@@ -5,6 +5,8 @@
 #include <functional>
 #include <optional>
 #include <memory>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace lemo::scheduler {
@@ -45,6 +47,27 @@ struct NativeCompiledStage {
     std::vector<int32_t> parents;
     bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
 };
+// Only the read application can issue this attachment, while it still
+// owns the fixed input and the newly validated plan. The provenance shared
+// object itself is the per-compilation identity, never an EP or RDD id.
+class FragmentJobBinding final {
+public:
+    using Writers = std::map<std::pair<uint32_t, uint32_t>, // EP stage and output port
+        std::shared_ptr<const scheduler::NativeStageProvenance>>;
+private:
+    friend class NativeReadPlanningApplication;
+    FragmentJobBinding(std::shared_ptr<const ExecutionPlanValidation> proof,
+            std::shared_ptr<const scheduler::NativeStageProvenance> origin,
+            Writers producers, std::optional<uint32_t> coalesce)
+        : definition(std::move(proof)), provenance(std::move(origin)), writers(std::move(producers)),
+          coalesce_result(coalesce) {}
+public:
+    const std::shared_ptr<const ExecutionPlanValidation> definition;
+    const std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
+    const Writers writers;
+    // EP stage authorized for a single native read revision before its first attempt.
+    const std::optional<uint32_t> coalesce_result;
+};
 struct NativeJobCompilation {
     enum class Action { Result, TableWrite, ExchangePreparation };
     Action action = Action::Result;
@@ -58,6 +81,7 @@ struct NativeJobCompilation {
     std::vector<NativeCompiledStage> stages;
     std::shared_ptr<const ExecutionPlanValidation> definition;
     std::shared_ptr<const LocalProperties> properties;
+    std::shared_ptr<const FragmentJobBinding> fragment;
     // Each execution gets its own listener; no completion cells enter artifacts.
     std::function<std::shared_ptr<scheduler::JobListener>()> make_listener;
     std::function<void(const std::shared_ptr<const scheduler::ActiveJob> &)> registered;

@@ -2,6 +2,67 @@
 
 本文维护必要准备、校验、原生区域及列槽交接、RDD/Stage/Task 展开；共同模型见[物理计划](../physical-plan.md)，算子完整域归[算子合同](operators.md)，运行时读取修订归[自适应修订](adaptive.md)。可选策略关闭不省略必要准备或正确性检查。固定依赖身份与阅读基线见[内核参考](../../reference/planning-kernel.md#111-依赖身份和阅读方式)。
 
+<a id="fragment-task-mapping"></a>
+## develop-execute 的片段与任务映射
+
+[分布式 PP](../physical-plan.md#fragment-dag)固定计算模板和连接方式，任务展开负责为每次执行填入分区范围。下面是目标交接规则。现有 [RDD 编译入口](../../../modules/query/integration/src/native_rdd_lowering.cpp)和[执行区域选择](../../../modules/query/lowering/physical/src/physical_regions.cpp)仍承担生产展开。
+
+<a id="execution-dag"></a>
+### 执行 DAG 与 Job
+
+**分布式 PP 已经是一张片段依赖图。** 对本分支的固定读查询，规划器把选定的片段和端口展开成 Stage、Task 及具体读取范围，直接用 `ExecutionPlan`（EP）承载这张执行 DAG。Job 表示对图上指定输出的一次执行请求。调度器从目标反向找出需要的 Stage，沿数据流方向推进就绪任务。
+
+```text
+A ── Hash(k) ──┬──→ B.left
+               └──→ B.right
+
+S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
+```
+
+上例是复用同一份物化输出的等值自连接。片段 A 的两个 map 各写四个桶。片段 B 对应的 `S1` 只等待一个父 Stage，但处理桶 i 的任务要通过左右两个读口分别读取两个 map 的第 i 桶。只保存 Stage 邻接关系会丢失读取次数、端口和范围。结果 Job 请求 `S1` 的结果端口，按输出位置通知调用方。
+
+[分支编译器](../../../modules/query/native_planning/src/query/fragment_read.cpp)可直接填充 EP，不必再复制一份通用 DAG 计划或逐算子谱系。[DAGScheduler](../../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检快照的任务输入提取父 Stage，并维护本次执行的就绪状态和轮次。EP 已固定结果 Stage 和端口，普通结果 Job 绑定这个目标。已有准备动作使用受检的 Exchange 目标集合。不能把任意内部端口当成结果发布。
+
+[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定投影按[现行分片策略展开扫描任务](../../development/develop-execute.md#fragment-split-admission)，可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。[隔离服务的普通读回调](../../development/develop-execute.md#scoped-fragment-read)在授权和固定来源之后显式选择路径，两条路径共用最终读取交接。生产读入口保持原有路径。
+
+[固定分组 Job](../../development/develop-execute.md#fragment-group-job)在隔离读中复用同一份受检 EP。扫描任务覆盖完整输入时直接执行本地分组。多个扫描任务按单键写 Hash Exchange，Result 端每个任务读取完整桶并由 DuckDB 聚合。Job 从结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。扫描任务保留分片顺序，共享读口按升序任务 ID 定位 map 范围。默认保持单桶读取。显式开启[单表分组最终读取合并](../../development/develop-execute.md#fragment-adaptive-group)时，Master 可在 Result 首次派发前将相邻桶合入一个任务，沿用已选写端和原始分片。Job 依据安装后的任务顺序登记结果，补算沿用已安装的区间。
+
+[双表 Join 片段 Job](../../development/develop-execute.md#fragment-join-job)沿用各自的扫描分片。两侧都只有一个任务时，默认在一个 DuckDB 实例中执行完整连接。双侧 Hash 按来源绑定两个直接写端，各结果任务读取两侧同号完整桶。显式右侧广播沿用内部收集 Job，左侧任务探测完整构建域。当前仅接入隔离读与直接编译，限固定快照的双表单键等值内连接及其[单键分组](../../development/develop-execute.md#fragment-join-group)。
+
+分组键与两侧 Hash 分布共置且允许复用时，连接和完整分组可在同一片段内执行。换键、关闭多桶 Hash 分区复用或广播后分组使用下游 Hash Exchange。此时 Join 写端依赖两个扫描写端或一个广播收集端，分组结果只依赖 Join 写端。Job 按受检 EP 逐层核对直接父集合和原始来源，补算沿用原 DAG 与选中输出。
+
+[共享 CTE 片段 Job](../../development/develop-execute.md#fragment-shared-job)保留每个消费者的独立读口。显式物化定义上的同键自连接可以两次读取同一个 Hash 输出。两个同键分组再 UNION ALL 时，结果任务按同号分区读取各分支。Job 在这一层窄依赖上回溯到共享写端，只登记一次父依赖。分组任务、窄依赖物化、重试和失效保留在受检执行 DAG 中。当前分组分支限无指标的固定布局。
+
+[连接的协同读取合并](../../development/develop-execute.md#fragment-adaptive-join)沿用隔离读的显式开关。仅最终 Hash Join 的同组双读口可以一起合并相邻桶。共享自连接只核对一次写端，两个读口分别计量和读取。双表连接分别核对两个写端各自的完整 map 域与选中输出。两种布局都保持父集合、计算及 Hash 模数，首次派发后沿用已安装区间。广播、连接后分组和同号分支汇合保持固定布局。
+
+[固定来源的六项取舍](../../development/develop-execute.md#fragment-convergence)只适用于显式隔离读。分区切片和读取租约由原入口固定，片段 Job 从受检 EP 提取直接父集合。合并读取后，回执按结果位置绑定逻辑任务，任务号可以不连续。跨尝试的 Result 指标按逻辑任务去重，发布仍须持有本次实际选中输出。若更新未启动任务的过程中断，调度器停止派发，关闭动作报告原错误。已验证范围见[统一验证与架构结论](../../development/develop-execute.md#execution-acceptance)。
+
+| 对象 | 从计划得到什么 | 运行时负责什么 |
+|---|---|---|
+| Job | 引用受检定义和本次动作的目标，绑定请求上下文、输出位置及完成通知 | 记录此次动作的完成与失败，按发布回执通知调用方。依赖推进和重算归 DAG 调度器 |
+| Stage | 依赖已明确、可按共同模板及分区规则展开的一组任务 | 管理就绪条件、轮次和失效后的推进 |
+| Task | 模板引用、逻辑分区、每个端口的输入范围和输出规格 | 调度选择 Worker，按有效上游输出解析实际读取位置 |
+| Attempt | 同一逻辑任务的一次执行身份 | Worker 执行并发布候选，master 验收并选择完整输出 |
+
+### 分区切分与合并
+
+- **固定输入。** 按[扫描分片策略](../../reference/scan-planning.md)为任务分配输入。一个分区可以包含多个小文件，同一大文件的多个行组范围也可以分到不同分区。按校验后的分区展开扫描任务，保留每次文件引用和半开行区间。同一表的两次引用保持独立的输入身份。窄依赖只有在每次生产分区引用均归同一个最终任务、求值次数和顺序保持时才允许合入片段。跨任务共享要有明确的生产和读取关系，不能靠复制子树消除依赖。
+- **交换输入。** 例如四个生产任务各写六个 Hash 桶。若三个消费者分别负责桶 `{0,1}`、`{2,3}`、`{4,5}`，第一个必须从四个生产任务的选中输出各读桶 0 和 1。空桶也要有覆盖证据。不能只读前两个生产任务，也不能把六个桶当成六个 Worker。双侧 Join 必须对齐两侧的键语义和读取映射。
+- **复制与汇集。** Broadcast 让每个指定消费者取得完整一侧，须先证明复制不会重复产生应唯一输出的行。Gather 汇集全部指定分区，不天然保证全局有序。合并读取范围只改变数据归属，求和、去重、状态合并和排序仍由片段中的 DuckDB 计划完成。
+- **输出。** [Worker](../../../modules/cluster/worker/src/fragment_execution.cpp)按固定端口绑定输入，执行原生计算并交接批次。中间分区和物化归 [Shuffle](../execution/shuffle.md)，结果端口与表写端口各走原交付合同。Task 边界本身不要求增加落盘或通用编解码。
+
+### 失败、重算与修订
+
+片段图描述计算依赖，运行状态沿用 [master 的现有权威](../master.md)。执行报错或取消后，不完整输出不能参与选择。通信超时只说明结果未知。重试保持固定来源、计算定义和逻辑分区，换用新的 Attempt。消费者不能自行改读未选中的副本。
+
+共享输出要分别记录生产端口、读取次数和直接消费 Stage。一个 Stage 内的两个读口各自证明完整覆盖，仅计一个直接消费 Stage。两个独立 Stage 共用同一 Hash 输出时，各自保存完整的读取映射，不能把两支的覆盖拼起来当成一次完整读取。
+
+按[调度器的失效范围](../../reference/spark-scheduler.md#native-fetch-recovery)，普通单输出、单消费 Stage 且无版本化扫描依赖时，可以保留已完整选中的下游结果。跨 Stage 共享时，即使只有一个输出端口，也须停用传递下游的旧轮次，撤销这些下游的候选和选中结果。生产端仅补算缺失任务，独立旁支保留，汇合任务重新绑定各支有效结果。
+
+[AQE](adaptive.md)只能依据当前有效物化结果修订尚未执行的部分。合并桶、改变读取或调整策略时，重新校验输入覆盖、完整组、顺序、列映射和可复用边界，安装生效后才能派发。图不保存第二套输出选择状态，也不引入 master 重启续跑。
+
+是否可以直接从片段图生成 Stage/Task，取决于能否无损表达以上依赖、复用、修订和恢复信息。允许保留必要的分区映射及执行描述（EP），无需按本地算子复制关系树。当前没有删除 RDD 或更改执行协议的决定。
+
 ## 编译流程与接口
 
 <a id="5-构建校验与-lowering-顺序"></a>
@@ -435,7 +496,7 @@ Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收
 
 纯计算的共享引用可以按明确规划重复展开或共享；副作用、非确定性与重试须遵守原语义。Stage 规划不申请资源，不选择 Worker，不因下游运行失败修改 RDD 定义。
 
-同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage；不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，共享生产不等于合并消费次数，分支汇合必须保留袋语义。已完成的独立分支可继续使用其有效输出；多输出共享生产者失效时，所有传递下游候选及旧 TaskSet 轮次一并撤销，防止重试前后求值混用。修复只补缺失生产任务，并沿原图重新绑定选中 Attempt，不按消费者数量重复修复共享生产者。
+同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage。不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，分支汇合必须保留袋语义。多输出或单输出跨 Stage 共享时，按[调度器的失效范围](../../reference/spark-scheduler.md#native-fetch-recovery)撤销传递下游旧轮次及候选，防止重试前后求值混用。修复只补缺失生产任务，并沿原图重新绑定选中 Attempt。
 
 基础 RDD/Stage 定义固定分区计算与依赖，AQE 按[master 契约](../master.md#adaptive-plan-evolution)对未执行域形成显式修订；不能由某项运行时策略反向定义基础模型，也不能在基础调度中隐式改变计算。
 

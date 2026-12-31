@@ -3,6 +3,8 @@
 #include "lemo/common/task_metrics_state.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/main/database.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -14,6 +16,7 @@
 #include <duckdb/execution/operator/aggregate/ungrouped_aggregate_state.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <set>
 namespace lemo {
@@ -186,10 +189,27 @@ NativeMetricsAggregation::Buffer NativeMetricsAggregation::import_state(const d:
     auto result = create_buffer(); result->impl_->closed = state.snapshot(); return result;
 }
 NativeMetricsAggregation::Row NativeMetricsAggregation::read_state_file(const std::string &path) const {
-    d::Connection connection(*impl_->database);
+    // File permissions are database-wide. Never grant the shared planning
+    // instance access to a Task's private, verified metric receipt.
+    const auto file = std::filesystem::absolute(path).lexically_normal();
+    require(std::filesystem::is_regular_file(std::filesystem::symlink_status(file)),
+        "metric state must be a local regular file");
+    d::DBConfig config;
+    config.SetOptionByName("enable_external_access", d::Value::BOOLEAN(false));
+    config.SetOptionByName("autoload_known_extensions", d::Value::BOOLEAN(false));
+    config.SetOptionByName("autoinstall_known_extensions", d::Value::BOOLEAN(false));
+    config.SetOptionByName("enable_external_file_cache", d::Value::BOOLEAN(false));
+    config.SetOptionByName("threads", d::Value::BIGINT(1));
+    d::DuckDB reader(nullptr, &config);
+    auto &settings = d::DBConfig::GetConfig(*reader.instance);
+    settings.AddAllowedPath(file.string());
+    d::Connection connection(reader);
     const auto &fragment = impl_->programs.merge;
-    NativeFileInput input; input.port = fragment.sources.at(0).port; input.locations = {path};
+    NativeFileInput input; input.port = fragment.sources.at(0).port; input.locations = {file.string()};
     auto root = restore_native_task(connection, fragment, {input});
+    // Restoration installs the frozen session dialect. Lock only after
+    // that installation, keeping the file restriction active throughout.
+    settings.SetOptionByName("lock_configuration", d::Value::BOOLEAN(true));
     require(root->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && root->children.size() == 1,
         "metric state reader lost its native source");
     auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root->children[0])));

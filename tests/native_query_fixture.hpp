@@ -293,6 +293,27 @@ inline NativeQuery join_query_fixture(const TableCatalog &tables, const std::str
     block.joins.push_back({0,1,2,kind,join_key_fixture(query_column(query,1,"k"),query_column(query,2,"k"),null_safe)});block.join_root=3;
     return query;
 }
+inline NativeQuery shared_join_query_fixture(const TableDefinition &table, bool different_keys = false) {
+    auto query = scan_query_fixture("events", table);
+    auto &definition = query.native_blocks.front();
+    definition.materialized = true;
+    definition.parent = 2;
+    definition.filter = comparison_expression(">", query_column(query, 1, "v"), integer_expression(0));
+    const auto &columns = definition.output_schema;
+    const auto left = bind_column(1, "l", columns, "k");
+    const auto right = bind_column(2, "r", columns, different_keys ? "v" : "k");
+    NativeQueryBlock join;
+    join.inputs = {{0, 1, "l", columns}, {0, 1, "r", columns}};
+    join.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+        {0, 1, 2, NativeJoinKind::Inner, join_key_fixture(left, right)}};
+    join.join_root = 3;
+    join.projections = {{"a", bind_column(1, "l", columns, "v")}, {"b", bind_column(2, "r", columns, "v")}};
+    join.output_schema = {{1, "a", {}, true}, {2, "b", {}, true}};
+    query.native_blocks.push_back(std::move(join));
+    query.native_root = 2;
+    return query;
+}
+
 // The two filter branches deliberately reference the same two-port Union.
 inline NativeQuery diamond_query_fixture(const TableDefinition &source) {
     auto query=scan_query_fixture("diamond_left",source);auto &blocks=query.native_blocks;
@@ -315,6 +336,54 @@ inline Expression aggregate_reference(const LogicalType &type, uint32_t slot, bo
     BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__lemo_native_aggregate";value.integer=slot;
     return std::make_shared<const BoundExpression>(value);
 }
+
+inline NativeQuery shared_union(const TableDefinition &table) {
+    auto query = scan_query_fixture("events", table);
+    auto &blocks = query.native_blocks;
+    blocks.front().materialized = true;
+    blocks.front().parent = 4;
+    const auto columns = blocks.front().output_schema;
+    for (const auto &predicate : {"<=", ">="}) {
+        NativeQueryBlock branch;
+        branch.inputs = {{0, 1, "s", columns}};
+        branch.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}};
+        branch.join_root = 1;
+        const auto k = bind_column(1, "s", columns, "k");
+        branch.filter = comparison_expression(predicate, k, integer_expression(2));
+        branch.projections = {{"k", k}, {"v", bind_column(1, "s", columns, "v")}};
+        branch.output_schema = columns;
+        blocks.push_back(std::move(branch));
+    }
+    NativeQueryBlock root;
+    root.kind = NativeQueryKind::UnionAll;
+    root.left = 2;
+    root.right = 3;
+    root.output_schema = columns;
+    blocks.push_back(std::move(root));
+    query.native_root = 4;
+    return query;
+}
+
+inline NativeQuery grouped_union_query(const TableDefinition &table, bool different_keys = false) {
+    auto query = shared_union(table);
+    const auto &columns = query.native_blocks.front().output_schema;
+    const LogicalType count{LogicalTypeId::BigInt};
+    const LogicalSchema result{{1, "k", {}, true}, {2, "n", count, false}};
+    for (size_t index : {1u, 2u}) {
+        auto &branch = query.native_blocks[index];
+        const auto value = bind_column(1, "s", columns, "v");
+        const auto key = bind_column(1, "s", columns, different_keys && index == 2 ? "v" : "k");
+        branch.filter = comparison_expression(index == 1 ? "<=" : ">=", value, integer_expression(5));
+        branch.aggregation = true;
+        branch.groups = {key};
+        branch.aggregates = {{"count_star", count, {}}};
+        branch.projections = {{"k", key}, {"n", aggregate_reference(count, 1, false)}};
+        branch.output_schema = result;
+    }
+    query.native_blocks.back().output_schema = result;
+    return query;
+}
+
 // Existing Window functions over actual same-block child scopes. Shapes:
 // 0 left Join, 1 grouped/HAVING, 2 aggregate-slot key, 3 aliased group key,
 // 4 global aggregate, 5 VALUES. All use one canonical ROW_NUMBER spec.

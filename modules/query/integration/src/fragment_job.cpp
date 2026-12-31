@@ -1,0 +1,406 @@
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/cli/planning_request_context.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/query/native_job.hpp"
+#include "lemo/plan/comparison.hpp"
+#include "lemo/query/query_result.hpp"
+#include "lemo/rdd/thread_context.hpp"
+#include "lemo/spark_task/metrics.hpp"
+#include <duckdb/main/connection.hpp>
+#include <algorithm>
+#include <stdexcept>
+
+namespace lemo {
+namespace {
+void require_fragment(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(message);
+}
+
+const PlanStage &fragment_stage(const ExecutionPlan &plan, uint32_t id) {
+    const auto it = std::find_if(plan.stages.begin(), plan.stages.end(),
+        [id](const auto &stage) { return stage.id == id; });
+    require_fragment(it != plan.stages.end(), "fragment Job lost a stage");
+    return *it;
+}
+
+// A fragment port has the same producer in every task. The plan proof
+// already covers bucket ownership, source ranges and routing.
+const PlanStage *check_input(const ExecutionPlan &plan, const PlanStage &reader, uint32_t port,
+        PartitionReadKind kind, uint32_t buckets) {
+    const PlanStage *writer = nullptr;
+    for (const auto &task : reader.tasks) {
+        const auto slot = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+            [port](const auto &input) { return input.port == port; });
+        require_fragment(slot != task.input_ports.end() && slot->kind == kind && !slot->inputs.empty(),
+            "fragment Job changed the input port");
+        if (kind == PartitionReadKind::Source) continue;
+        const auto &input = task.inputs.at(slot->inputs.front());
+        require_fragment(slot->inputs.size() == 1 && input.producer && input.shuffle,
+            "fragment Job requires one shared read per Exchange port");
+        if (!writer) {
+            writer = &fragment_stage(plan, input.producer->stage_id);
+            require_fragment(writer->exchanges.size() == 1 && !writer->tasks.empty() &&
+                writer->native_fragment && writer->native_variants.empty() && !writer->table_output &&
+                writer->native_fragment->metrics.empty(), "fragment Job requires a fixed writer");
+            const auto &edge = writer->exchanges.front();
+            if (kind == PartitionReadKind::Broadcast) {
+                require_fragment(edge.kind == ExchangeKind::Broadcast && edge.buckets == 1,
+                    "fragment Job requires one complete broadcast");
+            } else {
+                const auto &keys = reader.native_fragment->partitioning.keys;
+                require_fragment(edge.kind == ExchangeKind::Hash && edge.buckets == buckets &&
+                    edge.key_fields.size() == 1 && std::find(keys.begin(), keys.end(),
+                        NativeHashKey{port, edge.key_fields.front()}) != keys.end(),
+                    "fragment Job changed the Hash key");
+            }
+        }
+        const auto &edge = writer->exchanges.front();
+        require_fragment(input.producer->stage_id == writer->id && input.producer->port == edge.port &&
+            slot->exchange == edge.id && !input.shuffle->map_begin && input.shuffle->map_end == writer->tasks.size() &&
+            (kind != PartitionReadKind::Shuffle || input.producer->partition == task.id) &&
+            input.shuffle->bucket_end == input.producer->partition + 1,
+            "fragment Job requires one complete bucket per Exchange port");
+    }
+    return writer;
+}
+
+// A grouped UNION has two independent EP branches feeding the matching
+// result bucket. Neither narrow output introduces a Job Shuffle boundary.
+const PlanStage &group_branch(const ExecutionPlan &plan, const PlanStage &result,
+        const NativeTaskSource &source, uint32_t buckets) {
+    const PlanStage *branch = nullptr;
+    for (const auto &task : result.tasks) {
+        const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+            [&](const auto &slot) { return slot.port == source.port; });
+        require_fragment(port != task.input_ports.end() && port->kind == PartitionReadKind::Narrow &&
+            !port->exchange && port->inputs.size() == 1, "fragment Job requires a narrow group output");
+        const auto &input = task.inputs.at(port->inputs.front());
+        require_fragment(input.producer && !input.shuffle && input.producer->task_id == task.id &&
+            !input.producer->partition && !input.producer->port, "fragment Job changed the group bucket");
+        if (!branch) branch = &fragment_stage(plan, input.producer->stage_id);
+        require_fragment(input.producer->stage_id == branch->id, "fragment Job changed the group branch");
+    }
+    require_fragment(branch && branch->native_fragment && !branch->table_output && branch->native_variants.empty() &&
+        branch->exchanges.empty() && branch->native_fragment->metrics.empty() && branch->tasks.size() == buckets &&
+        branch->native_fragment->partitioning.scope == NativePartitionScope::HashAggregate &&
+        branch->native_fragment->partitioning.keys.size() == 1 && branch->native_fragment->sources.size() == 1 &&
+        stage_output_schema(*branch, 0) == source.schema, "fragment Job changed an independent grouping");
+    return *branch;
+}
+
+// Check both reads before deduplicating the Job parent. Equal keys alone
+// cannot establish sharing, and a valid first reader cannot vouch for another.
+const PlanStage &shared_writer(const ExecutionPlan &plan, const PlanStage &result, bool join, uint32_t buckets) {
+    const auto &fragment = *result.native_fragment;
+    require_fragment(result.tasks.size() == buckets && fragment.sources.size() == 2 &&
+        fragment.sources.front().port != fragment.sources.back().port &&
+        plan.stages.size() == (join ? 2u : 4u) &&
+        (join ? fragment.partitioning.scope == NativePartitionScope::HashJoin &&
+            fragment.partitioning.keys.size() == 2 : fragment.partitioning.scope == NativePartitionScope::UnionLocal),
+        "fragment Job changed its shared readers");
+    const PlanStage *writer = nullptr;
+    const PlanStage *first_branch = nullptr;
+    for (const auto &source : fragment.sources) {
+        const auto &reader = join ? result : group_branch(plan, result, source, buckets);
+        if (!join) {
+            require_fragment(first_branch != &reader, "fragment Job repeated a group branch");
+            first_branch = &reader;
+        }
+        const auto &ref = join ? source : reader.native_fragment->sources.front();
+        const auto *parent = check_input(plan, reader, ref.port, PartitionReadKind::Shuffle, buckets);
+        require_fragment(parent && (!writer || writer == parent) &&
+            stage_output_schema(*parent, parent->exchanges.front().port) == ref.schema,
+            "fragment Job changed the shared Hash producer");
+        writer = parent;
+    }
+    return *writer;
+}
+
+// Return the actual writers in producer-first order. A grouped Join can
+// consume the original inputs itself or read a re-keyed intermediate.
+std::vector<const PlanStage *> validate_read_shape(const NativeQuery &query, const ExecutionPlan &plan,
+        uint32_t buckets, JoinStrategy strategy) {
+    using Scope = NativePartitionScope;
+    const auto &relations = query.relational->relations;
+    const auto &block = query.native_blocks.back();
+    const bool shared = query.native_blocks.front().materialized;
+    const auto &result = fragment_stage(plan, plan.result_stage);
+    const bool join = relations.size() == 2;
+    const bool broadcast = strategy == JoinStrategy::BroadcastRight;
+    const bool hash = !broadcast && plan.stages.size() > 1;
+    require_fragment(plan.snapshots.size() == relations.size() && result.exchanges.empty() && !result.table_output &&
+        result.native_fragment && result.native_variants.empty() && !result.tasks.empty() &&
+        result.tasks.size() == plan.partition_count &&
+        stage_output_schema(result, plan.result_port) == scalar_storage_schema(block.output_schema),
+        "fragment Job changed the fixed result contract");
+    for (const auto &task : result.tasks) {
+        require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == plan.result_port &&
+            task.output_ports.front().layout == OutputLayout::Single &&
+            task.input_ports.size() == result.native_fragment->sources.size(), "fragment Job changed the result ports");
+    }
+
+    const PlanStage *intermediate = nullptr;
+    if (join && block.aggregation && result.native_fragment->sources.size() == 1) {
+        const auto &group = *result.native_fragment;
+        const auto &source = group.sources.front();
+        require_fragment(group.partitioning.scope == Scope::HashAggregate && group.partitioning.keys.size() == 1 &&
+            result.tasks.size() == buckets, "fragment Job changed the final grouping");
+        intermediate = check_input(plan, result, source.port, PartitionReadKind::Shuffle, buckets);
+        require_fragment(intermediate && stage_output_schema(*intermediate, intermediate->exchanges.front().port)
+            == source.schema, "fragment Job changed the intermediate schema");
+    }
+    const auto *cte = shared && hash ?
+        &shared_writer(plan, result, block.kind == NativeQueryKind::Select, buckets) : nullptr;
+    const auto &reader = cte ? *cte : intermediate ? *intermediate : result;
+    const auto &sources = reader.native_fragment->sources;
+    const auto &contract = reader.native_fragment->partitioning;
+    require_fragment(sources.size() == relations.size(), "fragment Job changed the number of inputs");
+    if (shared) {
+        require_fragment(!broadcast && (hash || (strategy == JoinStrategy::Auto && result.tasks.size() == 1)),
+            "fragment Job requires a complete local CTE or shared Hash");
+    } else if (broadcast) {
+        const auto &root = block.joins.at(block.join_root - 1);
+        const auto port = [&](uint32_t node) { return block.inputs.at(block.joins.at(node - 1).source - 1).source; };
+        require_fragment(join && bool(intermediate) == block.aggregation && contract.scope == Scope::MapPipeline &&
+            contract.probe_port == port(root.left) && contract.build_ports.size() == 1 &&
+            contract.build_ports.front() == port(root.right), "fragment Job changed the broadcast roles");
+    } else {
+        const bool fused = join && block.aggregation && !intermediate;
+        const auto scope = fused ? Scope::HashJoinAggregate : join ? Scope::HashJoin :
+            block.aggregation ? Scope::HashAggregate : Scope::RowLocal;
+        // A complete local Join may group on any key without a partitioning proof.
+        require_fragment(contract.scope == scope || (fused && !hash && contract.scope == Scope::Single),
+            "fragment Job changed the computation scope");
+        if (hash) {
+            require_fragment((join || block.aggregation) && reader.tasks.size() == buckets &&
+                contract.keys.size() == relations.size(), "fragment Job changed the Hash domain");
+        } else {
+            require_fragment(strategy != JoinStrategy::Shuffle && ((!join && !block.aggregation) ||
+                reader.tasks.size() == 1), "fragment Job requires a complete local input");
+        }
+    }
+
+    std::vector<const PlanStage *> writers;
+    for (const auto &relation : relations) {
+        const auto matches = [&](const NativeTaskSource &source) {
+            return source.port == relation.id && source.identity == relation.table;
+        };
+        require_fragment(relation.definition.snapshot &&
+            std::any_of(plan.snapshots.begin(), plan.snapshots.end(), [&](const auto &snapshot) {
+                return plan_comparison_detail::Comparison::same(snapshot, *relation.definition.snapshot);
+            }) && std::any_of(sources.begin(), sources.end(), matches),
+            "fragment Job changed a pinned source");
+        const bool build = broadcast && relation.id == contract.build_ports.front();
+        const auto kind = hash ? PartitionReadKind::Shuffle :
+            build ? PartitionReadKind::Broadcast : PartitionReadKind::Source;
+        const auto *writer = cte ? cte : check_input(plan, reader, relation.id, kind, buckets);
+        if (!writer) continue;
+        require_fragment(writer->native_fragment->partitioning.scope == Scope::RowLocal &&
+            writer->native_fragment->sources.size() == 1 && matches(writer->native_fragment->sources.front()),
+            "fragment Job requires a fixed scan writer");
+        for (const auto &scan : writer->tasks) {
+            require_fragment(scan.input_ports.size() == 1 && scan.input_ports.front().port == relation.id &&
+                scan.input_ports.front().kind == PartitionReadKind::Source &&
+                scan.input_ports.front().inputs.size() == scan.inputs.size(), "fragment writer changed scan port");
+        }
+        writers.push_back(writer);
+    }
+    if (hash && strategy == JoinStrategy::Auto)
+        require_fragment(std::any_of(writers.begin(), writers.end(), [](const auto *w) { return w->tasks.size() > 1; }),
+            "fragment Job added a redundant scan exchange");
+    if (intermediate) writers.push_back(intermediate);
+    if (!cte) require_fragment(plan.stages.size() == writers.size() + 1, "fragment Job has unexpected writers");
+    return writers;
+}
+
+// The Coordinator publishes before returning. This terminal observation has
+// no authority over scheduling, file ownership or the set of winning attempts.
+struct Completion {
+    std::optional<NativeResultActionPublication> publication;
+    std::exception_ptr error;
+    bool finished = false;
+};
+class FragmentObserver final : public NativeResultActionObserver {
+public:
+    explicit FragmentObserver(std::shared_ptr<Completion> state) : state_(std::move(state)) {}
+    void finished(std::optional<NativeResultActionPublication> receipt, std::exception_ptr error) override {
+        if (state_->finished) throw std::logic_error("duplicate fragment action completion");
+        state_->finished = true;
+        state_->publication = std::move(receipt);
+        state_->error = error;
+    }
+private:
+    std::shared_ptr<Completion> state_;
+};
+
+class FragmentAction final : public ResultAction {
+public:
+    explicit FragmentAction(std::shared_ptr<const NativeJobCompilation> job) : job_(std::move(job)) {}
+    DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
+            QueryResultDelivery delivery) override {
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
+        require_fragment(remote || delivery == QueryResultDelivery::LocalFile, "unknown fragment result delivery");
+        require_fragment(job_ && job_->fragment && definition.native_job == job_ && !definition.native_job.owner_before(job_) &&
+            !job_.owner_before(definition.native_job) && definition.plan &&
+            definition.plan->query() == coordinator.query_id() &&
+            execution_plan_matches_validation(definition.plan->plan(), job_->definition),
+            "fragment action received a foreign compilation");
+        // Observation never authorizes replanning. The original fragment
+        // binding alone may permit coalescing the final read.
+        const auto &adaptive = definition.adaptive;
+        require_fragment(!definition.result_action_factory && !definition.preparation &&
+            !definition.adaptive_controller && definition.cache_generations.empty() && !job_->make_result_observer &&
+            (!adaptive || (adaptive->materialization_observer && adaptive->regions.empty() && !adaptive->encode &&
+                !adaptive->select_equi_join && !adaptive->shuffle_read_policy)),
+            "unexpected fragment execution attachment");
+
+        const auto snapshot = definition.plan;
+        const auto coalesce = job_->fragment->coalesce_result;
+        auto completion = std::make_shared<Completion>();
+        auto execution = std::make_shared<NativeJobCompilation>(*job_);
+        job_.reset();
+        execution->make_result_observer = [completion, snapshot](auto actual) {
+            require_fragment(actual == snapshot, "fragment action snapshot changed");
+            return std::make_unique<FragmentObserver>(completion);
+        };
+        definition.native_job = std::move(execution);
+        auto delivered = coordinator.execute_result(std::move(definition), delivery);
+        if (completion->error) std::rethrow_exception(completion->error);
+        const auto &receipt = completion->publication;
+        if (!completion->finished || !receipt || !receipt->definition || !receipt->stage_round ||
+            receipt->remote != remote || delivered.sealed_empty || receipt->publication.bytes != delivered.bytes ||
+            receipt->publication.sha256 != delivered.sha256)
+            throw std::logic_error("fragment action did not observe its published result");
+        // Only the observer created above for this execution receives the
+        // installed snapshot from NativeJobExecution::published.
+        const auto &final = receipt->definition;
+        const auto &stage = fragment_stage(final->plan(), final->plan().result_stage);
+        if (final != snapshot && (!coalesce || *coalesce != stage.id || final->query() != snapshot->query() ||
+                final->plan().result_port != snapshot->plan().result_port || stage.shuffle_reads.size() != 1 ||
+                stage.shuffle_reads.front().revision != 1 ||
+                stage.tasks.size() >= fragment_stage(snapshot->plan(), *coalesce).tasks.size()))
+            throw std::logic_error("fragment action received an unexpected result revision");
+        if (remote) {
+            // Coordinator omits empty outputs unless every task was empty.
+            // The protected QueryService handoff checks exact winning attempts,
+            // owners and digests. Check membership and order in the result DAG.
+            if (!delivered.artifact.empty() || delivered.remote_files.empty())
+                throw std::logic_error("expected remote fragment outputs");
+            auto task = stage.tasks.begin();
+            for (const auto &file : delivered.remote_files) {
+                while (task != stage.tasks.end() && task->id != file.identity.task_id) ++task;
+                if (task == stage.tasks.end() || file.identity.query_id != snapshot->query() ||
+                    file.identity.stage_id != stage.id || file.output != 0)
+                    throw std::logic_error("remote fragment output does not match its task");
+                ++task;
+            }
+        } else if (delivered.artifact.empty() || !delivered.remote_files.empty()) {
+            throw std::logic_error("expected a local fragment output");
+        }
+        return delivered;
+    }
+private:
+    std::shared_ptr<const NativeJobCompilation> job_;
+};
+
+class FragmentActionFactory final : public ResultActionFactory {
+public:
+    explicit FragmentActionFactory(std::shared_ptr<const NativeJobCompilation> job) : job_(std::move(job)) {}
+    std::unique_ptr<ResultAction> create() const override {
+        return std::make_unique<FragmentAction>(job_);
+    }
+private:
+    const std::shared_ptr<const NativeJobCompilation> job_;
+};
+} // namespace
+
+CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
+        uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
+        const NativePlanningOptions &options) const {
+    check();
+    require_fragment(can_compile_fragment_job(query, fixed, partitions, options, {}),
+        "fragment Job requires an eligible pinned projection, grouping or equi-join");
+    auto job = compile_eligible_fragment(query, fixed, partitions, check, count_output_rows, options);
+    require_fragment(job.has_value(), "optimized empty result has no fragment source");
+    return std::move(*job);
+}
+
+std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fragment(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
+        const NativePlanningOptions &options) const {
+    NativePlanningCancellationScope cancellation_scope(check);
+    const auto cancellation = cancellation_scope.cancellation();
+    const bool shared = query.native_blocks.front().materialized;
+    const bool join = query.relational->relations.size() == 2 ||
+        (shared && query.native_blocks.back().kind == NativeQueryKind::Select);
+    const auto strategy = join ? options.join_strategy : JoinStrategy::Auto;
+    require_fragment(!count_output_rows || (query.relational->relations.size() == 1 &&
+        !shared && !query.native_blocks.front().aggregation),
+        "output metric requires a row-local projection");
+    auto compile = [&]() -> std::optional<CompiledQuery> {
+        // Only an explicitly requested SQL counter needs the existing
+        // aggregate expression binder. No planning graph escapes this frame.
+        execution::metric::SQLMetric::Ptr counter;
+        std::optional<TaskMetricsBinding> rows;
+        if (count_output_rows) {
+            counter = execution::metric::SQLMetrics::create_metric(*context_, "number of output rows");
+            const auto request = PlanningRequestContext::capture(context_, sql::internal::SQLConf::create_native_safe());
+            execution::PlanningHeapHost owner;
+            owner.invoke([&](execution::PlanningOwnerAccess &) {
+                auto scope = request.activate_captured();
+                duckdb::Connection connection(runtime_->database());
+                auto subscription = cancellation.subscribe(connection);
+                configure_native_query_dialect(connection, query);
+                rows = bind_native_output_rows_metric(connection, counter);
+            });
+        }
+        std::shared_ptr<const ExecutionPlanValidation> validation;
+        auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, validation,
+            fragment_split_provider(options, partitions), std::move(rows), cancellation, strategy,
+            options.reuse_hash_partitioning);
+        if (!plan) return std::nullopt;
+        CompiledQuery compiled(std::move(*plan));
+        compiled.validation = std::move(validation);
+        check();
+        const auto writers = validate_read_shape(query, compiled, partitions, strategy);
+        const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
+        require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == counter->id() :
+            markers.empty(), "fragment Job lost its metric binding");
+        auto job = capture_fragment_job_metadata(compiled, context_, writers);
+        std::shared_ptr<const scheduler::NativeStageProvenance> result_origin;
+        FragmentJobBinding::Writers origins;
+        for (const auto &source : job->stages) {
+            if (source.id == job->result_stage) result_origin = source.provenance;
+            else require_fragment(origins.emplace(std::make_pair(source.execution_stage, source.output_port),
+                source.provenance).second, "fragment Job repeated a writer");
+        }
+        std::optional<uint32_t> coalesce;
+        const auto &result = fragment_stage(compiled, compiled.result_stage);
+        if (options.coalesce_fragment_result && options.adaptive_coalesce && result.tasks.size() > 1 &&
+            result.shuffle_reads.size() == 1) {
+            // validate_read_shape proved the full map domain on each port.
+            // Shared aliases are two reads of the same selected Hash output.
+            const auto &read = result.shuffle_reads.front();
+            const auto scope = result.native_fragment->partitioning.scope;
+            const bool group = !join && !shared && scope == NativePartitionScope::HashAggregate &&
+                writers.size() == 1 && read.inputs.size() == 1;
+            const bool hash_join = join && scope == NativePartitionScope::HashJoin &&
+                writers.size() == (shared ? 1u : 2u) && read.inputs.size() == 2;
+            if ((group || hash_join) && !read.revision && read.tasks.size() == result.tasks.size())
+                coalesce = result.id;
+        }
+        job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
+            std::move(result_origin), std::move(origins), coalesce));
+        compiled.native_job = std::move(job);
+        compiled.result_action_factory = std::make_shared<FragmentActionFactory>(compiled.native_job);
+        check();
+        return compiled;
+    };
+    if (util::ThreadContext::is_bound()) return compile();
+    auto root = util::ThreadContext::bind_root();
+    return compile();
+}
+} // namespace lemo

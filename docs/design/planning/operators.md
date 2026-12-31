@@ -2,6 +2,8 @@
 
 本文维护算子族的输入要求、输出保证、完整计算域与组合证明；共同模型见[物理计划](../physical-plan.md)，必要准备与展开见[编译合同](compilation.md)。当前优化选择接口归[优化器参考](../../reference/optimizer-framework.md)，SQL 值语义归[语义参考](../../reference/sql-semantics.md)。固定依赖身份与阅读基线见[内核参考](../../reference/planning-kernel.md#111-依赖身份和阅读方式)。
 
+[片段图](../physical-plan.md#fragment-dag)沿用各算子族的语义要求和反例。下文的具体类目录约束现行算子树，片段图可以用局部计算与端口连接共同表达同一策略。
+
 ## 共同模型与节点目录
 
 <a id="36-完整物理节点目录与共同合同"></a>

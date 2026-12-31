@@ -1,6 +1,6 @@
 # 数据描述与规划分层
 
-本文维护规划的共同数据模型与不变量；阶段、决策权及优化流程见[规划总览](planning.md)，系统角色见[总体设计](README.md)。逻辑层主要理解表式关系，物理层由 SparkPlan 表达选定实现和关系的物理属性，分区执行层主要理解 RDD 及其转换依赖。这里划分的是数据视角和决策权，不限制各层只能访问某一种类型，也不要求复制 Schema、表达式或另建规划器。
+本文维护规划的共同数据模型与不变量；阶段、决策权及优化流程见[规划总览](planning.md)，系统角色见[总体设计](README.md)。[片段图设计](physical-plan.md#fragment-dag)沿用下文的字段身份、完整计算域和分区依赖约束。下文的具体类与 Dataset/RDD 分层描述现行 Spark 体系。逻辑层主要理解表式关系，物理层由 SparkPlan 表达选定实现和关系的物理属性，分区执行层主要理解 RDD 及其转换依赖。这里划分的是数据视角和决策权，不限制各层只能访问某一种类型，也不要求复制 Schema、表达式或另建规划器。
 
 ## 各层的数据视角
 
@@ -189,7 +189,7 @@ Dataset、RDD 与 Stage 不固定一一对应。文件、Split、RDD 分区、Ex
 <a id="91-分布式计算模型已确认决策"></a>
 ### 分布式计算模型：已确认决策
 
-计算模型的分层契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。计划分层与物理节点合同见[数据分层](data-description.md)和[物理计划设计](physical-plan.md)，源码归属见[模块参考](../reference/modules.md)。
+现行 Spark 规划链将 Dataset 与 RDD 分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。计划分层与物理节点合同见[数据分层](data-description.md)和[物理计划设计](physical-plan.md)，源码归属见[模块参考](../reference/modules.md)。
 
 ```text
 固定来源与已绑定计划

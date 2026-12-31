@@ -193,8 +193,8 @@ public:
     std::optional<std::vector<int32_t>> find_missing_partitions() const override { return missing; }
 };
 s::NativeStageProvenance provenance(const std::shared_ptr<Input> &input, const std::shared_ptr<Context> &context) {
-    s::NativeStageProvenance p{input->id(), {"native result", "compiled actual RDD"},
-        {lemo::storage::RDDInfo::from_rdd(*input)}, 7, input->output_deterministic_level(),
+    s::NativeStageProvenance p{s::RddOrigin{input->id(), {lemo::storage::RDDInfo::from_rdd(*input)}},
+        {"native result", "compiled actual RDD"}, 7, input->output_deterministic_level(),
         [context] {
             auto metrics = std::make_shared<lemo::executor::TaskMetrics>();
             metrics->register_with_context(*context);
@@ -207,7 +207,7 @@ void native_nodes() {
     auto actual = std::make_shared<Input>(context, 4);
     std::weak_ptr<Input> weak_rdd = actual;
     auto p = provenance(actual, context);
-    auto external_info = std::const_pointer_cast<lemo::storage::RDDInfo>(p.rdd_infos.front());
+    auto external_info = std::const_pointer_cast<lemo::storage::RDDInfo>(std::get<s::RddOrigin>(p.origin).rdd_infos.front());
     auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}});
     auto input = std::make_shared<s::NativeStageInput>(p, domain);
     auto result = std::make_shared<s::ResultStage>(40, input, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 8);
@@ -219,7 +219,7 @@ void native_nodes() {
         "native Task identity and optional anchor remain separate from dense execution partition");
     external_info->name = "mutated external metadata";
     result->latest_info()->rdd_infos.front()->name = "mutated observation";
-    check(input->provenance().rdd_infos.front()->name == "input", "native provenance deeply freezes mutable RDDInfo");
+    check(std::get<s::RddOrigin>(input->provenance().origin).rdd_infos.front()->name == "input", "native provenance deeply freezes mutable RDDInfo");
     rejects([&] { result->rdd(); }, "no runtime RDD");
     rejects([&] { result->func(); }, "no RDD function");
     rejects([&] { result->make_new_stage_attempt(1); }, "observes master");
@@ -303,6 +303,156 @@ TEST(StageCore, Attempts) {
 
 TEST(StageCore, NativeNodes) {
     native_nodes();
+}
+
+TEST(StageCore, FragmentObservesFreshMetricsWithoutRddMetadata) {
+    auto context = std::make_shared<Context>();
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
+    s::NativeStageProvenance source{s::FragmentOrigin{41, 3}, {"projection", "fixed read"}, 7,
+        r::DeterministicLevel::DETERMINATE, [context] {
+            auto metrics = std::make_shared<lemo::executor::TaskMetrics>();
+            metrics->register_with_context(*context);
+            return metrics;
+        }};
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    s::ResultStage stage(4, input, {0}, {}, 8);
+    stage.observe_native_attempt(1, 1);
+    const auto first = stage.latest_info();
+    ASSERT_TRUE(first->fragment);
+    EXPECT_EQ(first->fragment->execution_stage, 41u);
+    EXPECT_EQ(first->fragment->output_port, 3u);
+    EXPECT_TRUE(first->rdd_infos.empty());
+    EXPECT_EQ(first->resource_profile_id, 7);
+    ASSERT_TRUE(first->task_metrics);
+    stage.observe_native_attempt(2, 1);
+    const auto second = stage.latest_info();
+    EXPECT_NE(first->task_metrics, second->task_metrics);
+    EXPECT_EQ(stage.native_round(), 2u);
+    EXPECT_TRUE(second->fragment);
+    EXPECT_TRUE(second->rdd_infos.empty());
+    const auto registrations = context->cleanup->registered.size();
+    domain->invalid = true;
+    rejects([&] { stage.observe_native_attempt(3, 1); }, "snapshot mismatch");
+    EXPECT_EQ(context->cleanup->registered.size(), registrations);
+    EXPECT_EQ(stage.latest_info(), second);
+}
+
+TEST(StageCore, FragmentKeepsAllResultPartitionsAcrossPartialRetries) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    rejects([&] { s::ResultStage partial(4, input, {0}, {}, 8); }, "full task domain");
+    s::ResultStage stage(4, input, {0, 1}, {}, 8);
+    stage.observe_native_attempt(1, 2);
+    const auto first = stage.latest_info();
+    EXPECT_EQ(first->num_tasks, 2);
+    stage.observe_native_attempt(2, 1);
+    EXPECT_EQ(stage.latest_info()->num_tasks, 1);
+    EXPECT_NE(first->task_metrics, stage.latest_info()->task_metrics);
+    EXPECT_EQ(stage.num_tasks, 2);
+    EXPECT_EQ(stage.num_partitions, 2);
+    EXPECT_EQ(stage.partitions, (std::vector<int32_t>{0, 1}));
+}
+
+TEST(StageCore, FragmentWriterOwnsShuffleAndResultOnlyInheritsParent) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3, 11};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    auto view = std::make_shared<Availability>();
+    rejects([&] { s::ShuffleMapStage wrong(4, input, {}, 8, 12, view); }, "Shuffle identity mismatch");
+    rejects([&] { s::ResultStage wrong(4, input, {0, 1}, {}, 8); }, "Shuffle identity mismatch");
+    auto writer = std::make_shared<s::ShuffleMapStage>(4, input, std::vector<s::Stage::Ptr>{}, 8, 11, view);
+    writer->observe_native_attempt(1, 2);
+    const auto first = writer->latest_info();
+    EXPECT_EQ(first->shuffle_dep_id, 11);
+    ASSERT_TRUE(first->fragment);
+    EXPECT_EQ(first->fragment->shuffle_id, 11);
+    source.origin = s::FragmentOrigin{72, 0};
+    auto reader = std::make_shared<s::NativeStageInput>(source, domain);
+    s::ResultStage result(9, reader, {0, 1}, {writer}, 8);
+    result.observe_native_attempt(1, 2);
+    EXPECT_EQ(result.latest_info()->parent_ids, (std::vector<int32_t>{4}));
+    EXPECT_FALSE(result.latest_info()->shuffle_dep_id);
+    EXPECT_NE(first->task_metrics, result.latest_info()->task_metrics);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {writer, writer}, 8); }, "distinct fragment parents");
+    writer->observe_native_attempt(2, 1);
+    EXPECT_NE(first->task_metrics, writer->latest_info()->task_metrics);
+    EXPECT_EQ(writer->latest_info()->num_tasks, 1);
+    EXPECT_EQ(writer->latest_info()->shuffle_dep_id, 11);
+}
+
+TEST(StageCore, FragmentJoinAcceptsTwoMapsOrOneInternalCollection) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    auto input = [&](s::FragmentOrigin origin) {
+        source.origin = origin;
+        return std::make_shared<s::NativeStageInput>(source, domain);
+    };
+    const std::vector<s::Stage::Ptr> none;
+    auto map = [&](int32_t id, int32_t shuffle) {
+        return std::make_shared<s::ShuffleMapStage>(id, input({uint32_t(id + 40), 0, shuffle}),
+            none, 8, shuffle, std::make_shared<Availability>());
+    };
+    const auto reader = input({70, 0});
+    auto left = map(1, 11), right = map(2, 12);
+    s::ResultStage hash(9, reader, {0, 1}, {left, right}, 8);
+    EXPECT_EQ(hash.latest_info()->parent_ids, (std::vector<int32_t>{1, 2}));
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {left, map(2, 11)}, 8); }, "distinct Shuffle");
+    auto collect = std::make_shared<s::ResultStage>(3, input({43, 0, {}, true}), std::vector<int32_t>{0, 1}, none, 8);
+    s::ResultStage probe(9, reader, {0, 1}, {collect}, 8);
+    EXPECT_EQ(probe.latest_info()->parent_ids, (std::vector<int32_t>{3}));
+    EXPECT_FALSE(collect->latest_info()->shuffle_dep_id);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {left, collect}, 8); }, "single broadcast");
+    auto final = std::make_shared<s::ResultStage>(4, input({44, 0}), std::vector<int32_t>{0, 1}, none, 8);
+    rejects([&] { s::ResultStage wrong(9, reader, {0, 1}, {final}, 8); }, "single broadcast");
+    rejects([&] { s::ShuffleMapStage wrong(4, input({44, 0, 11, true}), {}, 8, 11,
+        std::make_shared<Availability>()); }, "Shuffle identity mismatch");
+}
+
+TEST(StageCore, RegroupWriterKeepsOnlyItsDirectParentsAndOwnShuffle) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}, {7, {}}});
+    const auto input = [&](s::FragmentOrigin origin) {
+        source.origin = origin;
+        return std::make_shared<s::NativeStageInput>(source, domain);
+    };
+    using Parents = std::vector<s::Stage::Ptr>;
+    const auto map = [&](int32_t id, int32_t shuffle, Parents parents) {
+        return std::make_shared<s::ShuffleMapStage>(id, input({uint32_t(40 + id), 0, shuffle}),
+            std::move(parents), 8, shuffle, std::make_shared<Availability>());
+    };
+    auto left = map(1, 11, {}), right = map(2, 12, {});
+    auto join = map(3, 13, {left, right});
+    EXPECT_EQ(join->latest_info()->parent_ids, (std::vector<int32_t>{1, 2}));
+    EXPECT_EQ(join->latest_info()->shuffle_dep_id, 13);
+    s::ResultStage group(9, input({70, 0}), {0, 1}, {join}, 8);
+    EXPECT_EQ(group.latest_info()->parent_ids, (std::vector<int32_t>{3}));
+    auto build = std::make_shared<s::ResultStage>(4, input({44, 0, {}, true}), std::vector<int32_t>{0, 1}, Parents{}, 8);
+    auto probe = map(5, 14, {build});
+    EXPECT_EQ(probe->latest_info()->parent_ids, (std::vector<int32_t>{4}));
+    rejects([&] { map(3, 11, {left, right}); }, "distinct Shuffle");
+    rejects([&] { map(3, 13, {left}); }, "Join writer parents");
+    rejects([&] { s::ResultStage wrong(9, input({70, 0}), {0, 1}, {left, join}, 8); }, "Join writer parents");
+    rejects([&] { s::ResultStage wrong(4, input({44, 0, {}, true}), {0, 1}, {left}, 8); }, "non-root broadcast");
+}
+
+TEST(StageCore, FragmentRefusesShuffleAndUnstableProvenance) {
+    auto context = std::make_shared<Context>();
+    auto source = provenance(std::make_shared<Input>(context, 1), context);
+    source.origin = s::FragmentOrigin{41, 3};
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, {}}});
+    auto input = std::make_shared<s::NativeStageInput>(source, domain);
+    rejects([&] { s::ShuffleMapStage map(4, input, {}, 8, 11, std::make_shared<Availability>()); },
+        "Shuffle identity mismatch");
+    source.determinism = r::DeterministicLevel::INDETERMINATE;
+    rejects([&] { s::NativeStageInput invalid(source, domain); }, "deterministic input");
+    EXPECT_TRUE(context->cleanup->registered.empty());
 }
 
 TEST(StageCore, NativeShuffleGuardsEachReadAndAcceptsUnorderedUniqueIndices) {

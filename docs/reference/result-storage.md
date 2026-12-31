@@ -7,6 +7,10 @@
 
 [QueryService](../../modules/query/runtime/master/src/query/query_service.cpp) 根据提交接口和部署配置选择交付方式。cluster 模式下所有用户读查询共用分区保留路径，内部维护和表写入不参与。
 
+普通远程读的执行线程持有一次 [RemoteResultHandoff](../../modules/query/runtime/master/src/query/remote_result_handoff.hpp)。Coordinator 在进入发布锁前复制最终有序文件描述和清单指纹，发布决定生效时才启用异常清理。动作返回后核对执行身份、交付形式、指纹及每个文件的 Attempt、输出序号、Worker、实例、键和摘要。服务在登记锁内将原清单移交查询记录，随后才能发起归档。已发布结果不再触发缓存回退。零任务封存结果不产生文件释放请求。
+
+发布后至接管前的异常在锁外按原实例和键调用 `ReleaseResult`，沿用一个生命周期 RPC 超时预算，整批共享。读者仍在排空、回复未知或预算耗尽时记录 `remote_result_release_unconfirmed`，保留原错误。剩余清理由 Worker 的租约和后台回收接续。临时交接没有持久日志，不能保证 master 进程退出前完成主动释放。独立调用 Coordinator 的消费者仍自行管理交付值。[隔离片段 Job](../development/develop-execute.md#fragment-remote-delivery) 要求远程交付前已有服务交接对象，独立调用在派发前拒绝。
+
 | 提交入口 | 交付方式 | 消费与重启 |
 |---|---|---|
 | [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。接入 Catalog 的 S3/HDFS 结果完成归档后可跨重启重新打开。 |
@@ -39,6 +43,8 @@ HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查�
 Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知和实际续租期限唤醒。每查询默认最多 4 个请求，同一 endpoint/incarnation 最多 1 个；`--query-result-retain-concurrency 1` 保留串行准入的保守路径，上限为 4。按 Worker 轮转，沿用原 RPC 池/额度，不增加线程或全局调度权威。完成顺序不改变选中分区及输出顺序。
 
 每次保留派发前先登记确定性结果身份；任一失败停止接纳、取消并排空其余客户端请求，原失败仍归属准确的生产 Task，查询取消优先。客户端退出不证明服务端 PUT/CREATE 已停止，未知上传、独立结果文件、保留字节及删除责任仍归原 Worker ResultStore；失败清理继续 ReleaseResult/CloseQuery，后台 reaper 不变。并发窗口不改变单次 RPC 期限。
+
+发布前若保留失败触发 DAG 补算，Coordinator 保留已尝试的结果清单，包括没有收到答复的请求。重新选择后，按 Worker 地址、实例和结果键核对，只对退出选择的键单独请求释放。对仍选中的输出再次调用 RetainResult，由 Worker 检查清单、长度、摘要和租约状态。健康分区可以续租，已经进入回收的结果不能重新启用。对整个查询提前释放会连带撤销健康分区，尤其远端文件要等后台删除，下一轮可能因此误判另一个分区丢失。未发布即终止时，仍按原查询清理尝试过的保留请求。
 
 原生 SDK 的 `rust/src/hdfs/proxy.rs` 对连接重试和 NameNode 切换都会重发调用，而 `connection.rs` 为每次重发分配新 call ID。创建第一次请求可能在远端迟到；即使后续重试拿到成功句柄，也不能据此证明旧 CREATE 已停止。因此适配仅对方法 `create` 禁止这两层自动重发，读取等保留原机制；首发结果不确定继续持有责任。准备入口核对原始固定 Git 源码，只修改私有 Cargo 缓存，明确重编 Release 的 hdfs-native 包，并检查 Cargo 的非 fresh 编译证据后记录收据，不能用旧包冒充修补后的制品。
 
@@ -84,6 +90,8 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 去关联的整数 SUM 可以经已有 Broadcast 准备动作传递 HUGEINT。准备动作在提交前将临时结果改成实际 Broadcast Exchange 并重新验证。消费方沿现有原生列适配校验文件类型与槽位，公开投影使用既有 NUMERIC 表示。
 
 ## 验证入口与限制
+
+`native_fragment_archive` 的[单文件](../development/develop-execute.md#fragment-archive)及[多任务片段 Job 对照](../development/develop-execute.md#multi-task-archive)通过测试日志和模拟 WebHDFS 区分待提交、已提交但应答丢失、消费分离及启动时已到期。进程内重建 Master 和 Worker，未接入真实 Catalog 或生产读路由。八例待统一运行。
 
 `metadata_runtime` 的 [result_journal_paging_contract](../../modules/catalog/metastore/tests/metadata_runtime_test.cpp) 构造最长合法名称，检查原整份目录跨过传输上限时的分页、重读和换代。该用例不加载数万条真实记录。[模拟 HDFS 换盘用例](../../scripts/test_pg_iceberg.py)以单条分页验证应用端恢复和错误处理。
 

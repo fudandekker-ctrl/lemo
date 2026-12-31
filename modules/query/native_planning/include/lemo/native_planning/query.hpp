@@ -49,5 +49,7 @@ struct NativePlanningOptions {
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     PartitionFileSelectors partition_files;
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
+    // Explicit opt-in for the isolated fragment Job only.
+    bool coalesce_fragment_result = false;
 };
 } // namespace lemo

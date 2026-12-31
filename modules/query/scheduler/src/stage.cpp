@@ -41,15 +41,23 @@ int32_t job_partitions(const Stage::Ptr &stage) {
     throw std::invalid_argument("ActiveJob final stage is neither result nor shuffle map");
 }
 NativeStageProvenance freeze_provenance(NativeStageProvenance value) {
-    if (value.profile_id < 0 || value.rdd_id < 0 || value.rdd_infos.empty() || !value.make_registered_metrics)
+    if (value.profile_id < 0 || !value.make_registered_metrics)
         throw std::invalid_argument("Native Stage requires actual provenance and metrics registration");
-    for (auto &info : value.rdd_infos) {
+    if (std::holds_alternative<FragmentOrigin>(value.origin)) {
+        if (value.determinism != rdd::DeterministicLevel::DETERMINATE)
+            throw std::invalid_argument("Native fragment requires deterministic input");
+        return value;
+    }
+    auto &source = std::get<RddOrigin>(value.origin);
+    if (source.rdd_id < 0 || source.rdd_infos.empty())
+        throw std::invalid_argument("Native Stage requires RDD provenance");
+    for (auto &info : source.rdd_infos) {
         if (!info || !info->storage_level || info->num_partitions < 0)
             throw std::invalid_argument("Native Stage has invalid RDD provenance");
         info = std::make_shared<const storage::RDDInfo>(*info);
     }
-    if (value.rdd_infos.front()->id != value.rdd_id ||
-        value.rdd_infos.front()->output_deterministic_level != value.determinism)
+    if (source.rdd_infos.front()->id != source.rdd_id ||
+        source.rdd_infos.front()->output_deterministic_level != value.determinism)
         throw std::invalid_argument("Native Stage root provenance mismatch");
     return value;
 }
@@ -107,6 +115,35 @@ Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t 
     : input_(input), id(id), num_tasks(tasks), parents(std::move(parents)), first_job_id(first_job_id),
       call_site(native(input).provenance().call_site), resource_profile_id(native(input).provenance().profile_id),
       num_partitions(native(input).num_partitions()), name(call_site.short_form), details(call_site.long_form) {
+    if (const auto *fragment = std::get_if<FragmentOrigin>(&input->provenance().origin)) {
+        if (num_tasks != num_partitions)
+            throw std::invalid_argument("Native fragment requires the full task domain");
+        if (fragment->shuffle_id != shuffle_id || (fragment->broadcast && (shuffle_id || !this->parents.empty())))
+            throw std::invalid_argument("Native fragment Shuffle identity mismatch or non-root broadcast");
+        if (this->parents.size() > 2) throw std::invalid_argument("Too many native fragment parents");
+        std::unordered_set<int32_t> stages{id}, shuffles;
+        if (shuffle_id) shuffles.insert(*shuffle_id);
+        std::unordered_set<uint32_t> executions{fragment->execution_stage};
+        for (const auto &parent : this->parents) {
+            const auto *origin = parent && parent->native_input() ?
+                std::get_if<FragmentOrigin>(&parent->native_input()->provenance().origin) : nullptr;
+            if (!origin || !stages.insert(parent->id).second || !executions.insert(origin->execution_stage).second)
+                throw std::invalid_argument("Native fragment needs distinct fragment parents");
+            if (const auto map = std::dynamic_pointer_cast<ShuffleMapStage>(parent)) {
+                // An intermediate Hash writer consumes both scan maps or
+                // one broadcast collection. Only the Result reads it alone.
+                if ((shuffle_id && this->parents.size() != 2) ||
+                    ((shuffle_id || this->parents.size() == 2) && !map->parents.empty()))
+                    throw std::invalid_argument("Native fragment changed the Join writer parents");
+                if (origin->broadcast || origin->shuffle_id != map->shuffle_id() ||
+                    !shuffles.insert(map->shuffle_id()).second)
+                    throw std::invalid_argument("Native fragment requires distinct Shuffle writers");
+            } else if (this->parents.size() != 1 || !origin->broadcast ||
+                       !std::dynamic_pointer_cast<ResultStage>(parent)) {
+                throw std::invalid_argument("Native fragment requires a single broadcast collection parent");
+            }
+        }
+    }
     latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);
 }
 const std::shared_ptr<rdd::RDDNode> &Stage::rdd() const {

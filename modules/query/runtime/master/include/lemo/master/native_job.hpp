@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/query/compiled_query.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/async_log.hpp"
@@ -45,6 +46,7 @@ public:
     // revisions retain it. Listener/action ownership always stays with this Job.
     PlanInstallation prepare_plan(const ValidatedAdaptivePlan &,
         std::shared_ptr<const NativeJobCompilation> = {}) const;
+    PlanInstallation prepare_fragment_read(const AdaptivePlanState::PreparedRevision &) const;
     void install_plan(PlanInstallation);
     void stage_completed(uint32_t stage, uint64_t round);
     // The coordinator collects the current snapshots in execution Stage ID

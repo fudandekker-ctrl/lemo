@@ -206,6 +206,51 @@ TEST_F(WorkerInputBudget, LocalBorrowReusesVerifiedLogicalBytesWithinBudget) {
     }
 }
 
+TEST_F(WorkerInputBudget, CancellingOneBorrowKeepsTheSharedOutputUntilTheLastHandleCloses) {
+    using namespace lemo;
+    std::vector<std::string> drained;
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "shared");
+    server.set_artifact_drained_handler([&](const std::string &key) { drained.push_back(key); });
+    const auto file = directory / "shared-map";
+    const std::string payload = "one selected map";
+    { std::ofstream out(file); out << payload; }
+    const auto digest = fingerprint_bytes(payload).sha256;
+    server.publish_segments({{"map", file, 0, payload.size(), {}, digest, {}, {}}});
+    auto store = std::make_shared<worker_detail::ShuffleInputStore>(2 * payload.size(), "two-readers");
+    auto adapter = worker_detail::shuffle_input_file_system(store);
+    const ShuffleReadRequest request{0, {server.endpoint(), "map", payload.size(), {}, {},
+        InputOrigin::ExchangeOutput, {}}, {}, digest};
+    // Each consumer has its own cancellation context and a lease on the
+    // same selected bytes. Drop the routes, leaving just the open handles.
+    auto open = [&](const CancellationContext &check) {
+        auto block = borrow_local_shuffle_input(server, request, check, store);
+        if (!block) throw std::runtime_error("missing local shared output");
+        block->check_cancelled = check;
+        worker_detail::ShuffleTaskInputs inputs(store);
+        inputs.add(0, block);
+        return adapter->OpenFile(inputs.location(0), duckdb::FileFlags::FILE_FLAGS_READ);
+    };
+    CancellationSource stop;
+    auto first = open(CancellationContext{}.with(stop.token()));
+    auto second = open({});
+    ASSERT_EQ(store->used(), 2 * payload.size());
+    EXPECT_FALSE(server.erase_artifacts("map"));
+    EXPECT_FALSE(borrow_local_shuffle_input(server, request, {}, store));
+    stop.cancel();
+    std::string actual(payload.size(), '?');
+    EXPECT_THROW(first->Read(actual.data(), actual.size(), 0), Cancelled);
+    first.reset();
+    EXPECT_TRUE(drained.empty());
+    EXPECT_EQ(store->used(), payload.size());
+    EXPECT_FALSE(server.erase_artifacts("map"));
+    second->Read(actual.data(), actual.size(), 0);
+    EXPECT_EQ(actual, payload);
+    second.reset();
+    EXPECT_EQ(store->used(), 0u);
+    EXPECT_EQ(drained, (std::vector<std::string>{"map"}));
+    EXPECT_TRUE(server.erase_artifacts("map"));
+}
+
 TEST_F(WorkerInputBudget, RemoteAdmissionReclaimsLocalSnapshotsBeforeStaging) {
     using namespace lemo;
     constexpr uint64_t kib = 1024;

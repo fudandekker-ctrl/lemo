@@ -68,6 +68,7 @@ struct ScopedQueryCompilerOptions {
     Observe observe = {};
     std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
         const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
+    bool coalesce_fragment_result = false;
 };
 class ScopedQueryCompiler final {
 public:
@@ -80,10 +81,15 @@ public:
         const std::vector<std::string> &rewrite_files, bool master_scan,
         PlanningJobExecutor *jobs = nullptr, bool table_write = false,
         const std::vector<std::string> &import_files = {}, bool preserve_import_file = false) const;
+    // Explicit entry for the isolated ordinary-read Job resolver. Other
+    // callers, including the standard master, keep using operator().
+    CompiledQuery compile_isolated_read(const NativeQuery &, uint32_t partitions, const std::string &principal,
+        const PlanningCheck &, PlanningJobExecutor &, bool master_scan) const;
 private:
+    enum class Route { Standard, IsolatedRead };
     using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
         const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
-        bool, PlanningJobExecutor *, bool, const std::vector<std::string> &, bool)>;
+        bool, PlanningJobExecutor *, bool, const std::vector<std::string> &, bool, Route)>;
     Compile compile_;
 };
 } // namespace lemo

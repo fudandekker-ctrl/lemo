@@ -981,6 +981,24 @@ macro(lemo_register_query_tests_part_013)
   add_test(NAME native_read_planning COMMAND lemo_it_scenario_test native_read_planning -1 -- $<TARGET_FILE:native_read_planning_test>)
   lemo_label_googletest(native_read_planning)
   set_tests_properties(native_read_planning PROPERTIES TIMEOUT 90)
+
+  add_executable(native_read_comparison_test modules/query/integration/tests/native_read_comparison_test.cpp)
+  target_link_libraries(native_read_comparison_test PRIVATE lemo_native_read_environment lemo_spark_read_application
+    lemo_native_result_stage lemo_native_rdd_lowering lemo_spark_task lemo_catalyst_ingress
+    lemo_spark_read_session lemo_planning_request_context
+    lemo_native_query_analysis lemo_master lemo_query_compilation lemo_test_expression_builders lemo_table
+    lemo_query_preparation lemo_query_read_adapter lemo_cluster_client lemo_transport
+    lemo_task_wire lemo_worker lemo_executor lemo_query_result_wire lemo_scheduler_core)
+  add_test(NAME native_read_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadComparison.*)
+  add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*)
+  add_test(NAME native_fragment_archive COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/hdfs_fixture.py"
+    $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*)
+  lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison native_fragment_archive)
+  set_tests_properties(native_read_comparison native_read_execution_comparison native_fragment_archive PROPERTIES TIMEOUT 90)
+  # Keep live archives at the service default across restart. Only the
+  # expired-history case seeds past deadlines, with both roles stopped.
+  set_property(TEST native_fragment_archive APPEND PROPERTY ENVIRONMENT "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS=28800000")
+
   add_test(NAME native_optimizer_rules COMMAND lemo_it_scenario_test native_optimizer_rules -1 -- $<TARGET_FILE:native_read_planning_test> --optimizer-rules)
   lemo_label_googletest(native_optimizer_rules)
   set_tests_properties(native_optimizer_rules PROPERTIES TIMEOUT 90)
@@ -2434,6 +2452,16 @@ macro(lemo_register_query_tests_part_098)
   add_test(NAME result_cursor COMMAND lemo_it_scenario_test result_cursor -1 -- $<TARGET_FILE:result_cursor_test>)
   lemo_label_googletest(result_cursor)
   set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)
+
+  add_executable(fragment_read_test modules/query/runtime/master/tests/fragment_read_test.cpp)
+  target_link_libraries(fragment_read_test PRIVATE lemo_task_wire lemo_master lemo_worker lemo_native_adaptive_planning
+    lemo_native_query_analysis lemo_test_expression_builders)
+  add_test(NAME fragment_read COMMAND fragment_read_test)
+  # The recovery case removes one selected build block before the first probe.
+  set_tests_properties(fragment_read PROPERTIES TIMEOUT 90
+    ENVIRONMENT "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0;LEMO_WORKER_SHUFFLE_STORAGE_MODE=direct")
+
+  lemo_use_googletest(fragment_read_test fragment_read)
 
   add_executable(typed_execution_test modules/query/runtime/master/tests/typed_execution_test.cpp)
   target_link_libraries(typed_execution_test PRIVATE lemo_physical_compilation)

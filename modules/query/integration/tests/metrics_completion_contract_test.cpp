@@ -142,6 +142,26 @@ TEST(MetricsCompletionContract, DiscardedPreparationAndResultVersusMapRetryUseDi
     }
 }
 
+TEST(MetricsCompletionContract, ResultReplayChecksCommittedDigestBeforeLogicalOutputDeduplication) {
+    auto input = completion_input();
+    e::MetricsCompletion gate({}, input.counters);
+    auto initial = gate.prepare(input.spec, input.result, true);
+    ASSERT_TRUE(initial);
+    ASSERT_TRUE(initial());
+    EXPECT_TRUE(gate.prepare(input.spec, input.result, true)());
+    auto conflict = input.result;
+    std::reverse(conflict.metrics.begin(), conflict.metrics.end());
+    EXPECT_THROW(gate.prepare(input.spec, conflict, true), std::logic_error);
+
+    // A new attempt for this already committed logical output may have
+    // a different receipt. It cannot apply the output a second time.
+    ++input.spec.identity.attempt_id;
+    conflict.identity = input.spec.identity;
+    EXPECT_TRUE(gate.prepare(input.spec, conflict, true)());
+    EXPECT_EQ(input.counters[0]->value(), 10);
+    EXPECT_EQ(input.counters[1]->value(), 11);
+}
+
 TEST(MetricsCompletionContract, PreparedCommitRetainsCanonicalOwnersAfterGateDestruction) {
     auto input=completion_input();
     std::weak_ptr<e::metric::SQLMetric> first=input.counters[0], second=input.counters[1];

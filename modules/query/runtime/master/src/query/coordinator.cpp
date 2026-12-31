@@ -19,6 +19,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "result_retention.hpp"
+#include "remote_result_handoff.hpp"
 #include "task_result_port.hpp"
 #include "broadcast_description.hpp"
 #include "lemo/worker/client.hpp"
@@ -138,6 +139,7 @@ struct NetworkCoordinator::Impl {
     bool remote_result = false, remote_result_published = false, sealed_empty_result = false;
     FileFingerprint remote_result_receipt{}, local_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
+    std::weak_ptr<master_detail::RemoteResultHandoff> remote_handoff;
     std::vector<ResultManifest> table_outputs;
 
     std::shared_ptr<DuckDBExecutor> final_executor;
@@ -832,6 +834,7 @@ struct NetworkCoordinator::Impl {
         };
         // The decision owner is fixed once for this execution, never toggled
         // between source and native selection as individual Stages advance.
+        const auto *fragment = native_job_compilation ? native_job_compilation->fragment.get() : nullptr;
         const bool source_controls_replanning = materialization_observer && materialization_observer->source_controls_replanning();
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_state;
@@ -859,7 +862,13 @@ struct NetworkCoordinator::Impl {
             if (!compilation) compilation=prepared.revision().native_job;
             else check(!prepared.revision().native_job || compilation==prepared.revision().native_job,
                 "adaptive candidate has conflicting native compilation witnesses");
-            if (native_job) job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
+            if (fragment) {
+                check(native_job && !compilation, "fragment read cannot replace the original Job");
+                job_installation.emplace(native_job->prepare_fragment_read(prepared));
+                check_cancelled();
+            } else if (native_job) {
+                job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
+            }
             try {
                 adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                     const auto &decision = installation.revision();
@@ -898,6 +907,15 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         dag_callbacks.prepare = [&](uint32_t id) {
+            if (fragment) {
+                check_cancelled();
+                // A retry may be Waiting again. It must reuse the installed
+                // intervals even when a new map generation would size differently.
+                if (fragment->coalesce_result != id || !options.aqe_rules.coalesce ||
+                    task_scheduler->last_stage_round(id)) return;
+                check(!source_controls_replanning && !shuffle_policy && !adaptive_controller &&
+                    (!physical_plan || physical_plan->regions.empty()), "foreign fragment read policy");
+            }
             // A cache fill has already admitted the exact result partition domain.
             // Keep it fixed while the ordinary DAG handles selected-output recovery.
             if (!options.aqe_enabled || cache_fill) return;
@@ -1058,7 +1076,9 @@ struct NetworkCoordinator::Impl {
                 adaptive_state.emplace(active_plan);
             }
             std::optional<AdaptiveShuffleStatistics> observed_statistics;
-            if (materialization_observer) {
+            // Fragment observers see completion and loss only. The selected
+            // materialization already owns all bucket sizes for this read.
+            if (materialization_observer && !fragment) {
                 check(!secondary, "query-stage statistics require a single selected source");
                 const auto current = outputs->materialization_snapshot(materialized->statistics.stage_id);
                 check(current && current.get() == materialized, "adaptive selected source changed");
@@ -1122,8 +1142,20 @@ struct NetworkCoordinator::Impl {
                 });
             };
             check_cancelled();
-            auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
-                physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);
+            AdaptivePlanState::CurrentMaterialization selected;
+            if (fragment)
+                selected = [&](uint32_t producer) { return outputs->materialization_snapshot(producer); };
+            const auto pin = [&](const Materialization *writer) {
+                if (!writer) return std::shared_ptr<const Materialization>{};
+                auto current = selected(writer->statistics.stage_id);
+                check(current.get() == writer, "fragment selected writer changed");
+                return current;
+            };
+            auto prepared = fragment ?
+                adaptive_state->prepare_fragment_coalesce(id, pin(materialized), pin(secondary),
+                    adaptive_rules, &choice, admit_adaptive_candidate) :
+                adaptive_state->prepare_revision(plan(), id, *materialized, secondary, adaptive_rules, &choice,
+                    physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {
                 log_decision(choice.outcome,tasks_before,0);
@@ -1134,7 +1166,7 @@ struct NetworkCoordinator::Impl {
             const auto revised_stages = prepared->revision().revised_stages.size();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
-            install_adaptive_candidate(std::move(*prepared), {});
+            install_adaptive_candidate(std::move(*prepared), selected);
 
             if (rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
                 LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");
@@ -1234,7 +1266,6 @@ struct NetworkCoordinator::Impl {
             const auto missing = find_stage(plan().result_stage).tasks.empty() ? std::optional<TaskIdentity>{} :
                 prepare_result_files(results, plan().result_port, result_files);
             if (!missing) break;
-            if (remote_result) discard_remote_results();
             dag.output_lost(*missing, *task_scheduler, dag_callbacks, remote_result ?
                 "final result retention unavailable; DAGScheduler resubmission" :
                 "final Worker output unavailable; DAGScheduler resubmission");
@@ -1428,15 +1459,6 @@ struct NetworkCoordinator::Impl {
         return directory;
     }
 
-    void discard_remote_results() {
-        std::set<std::pair<std::string,std::string>> released;
-        for(const auto &file:remote_result_files) {
-            if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
-            try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
-            catch (...) { /* Unknown releases retain Worker quota until expiry. */ }
-        }
-        remote_result_files.clear();
-    }
     std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
         struct Input {const Selected *selected;size_t output;};
         std::vector<Input> inputs;std::vector<RemoteResultFile> ordered;std::vector<std::string> owners;
@@ -1460,12 +1482,19 @@ struct NetworkCoordinator::Impl {
         }
         if(ordered.empty() && empty_result)append(*empty_result->selected,empty_result->output);
         check(!ordered.empty(),"empty remote result selection");
+        // Reissue RetainResult for every selection, including surviving
+        // attempts. A ledger entry alone proves neither success nor liveness.
+        const auto registered = master_detail::reconcile_result_holds(remote_result_files, ordered,
+            [&](const RemoteResultFile &file) {
+                NetworkClient(file.owner, std::max(3000, options.rpc_timeout_ms))
+                    .release_result(file.incarnation, file.key);
+            });
         remote_result_files.reserve(ordered.size());
         constexpr uint32_t lease_ms=3600000;
         master_detail::ResultRetentionBatch batch(std::move(owners),options.result_retention_concurrency,
             std::chrono::milliseconds(lease_ms/3));
         const auto failure=batch.run(CancellationContext([this] {check_cancelled();}).with(result_cancellation.token()),
-            [&](size_t i) {remote_result_files.push_back(ordered[i]);},
+            [&](size_t i) { if (!registered[i]) remote_result_files.push_back(ordered[i]); },
             [&](size_t i,bool renew,const CancellationContext &stop,std::function<void()> completed) {
                 const auto &file=ordered[i];
                 if(renew)return NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
@@ -1556,7 +1585,6 @@ struct NetworkCoordinator::Impl {
     }
     std::optional<TaskIdentity> prepare_result_files(std::vector<Selected> &selected, uint32_t port,
         std::vector<fs::path> &local_files) {
-        check(remote_result_files.empty(), "remote result preparation was not retired");
         local_files.clear();
         if(remote_result)return prepare_remote_results(selected,port);
         for (auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
@@ -1590,9 +1618,15 @@ struct NetworkCoordinator::Impl {
         const auto schema = stage_output_schema(stage, result_port);
         validate_table_storage_schema(schema);
         auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
+        auto handoff = remote_handoff.lock();
+        if (handoff && remote_result) handoff->prepare(query, receipt, {});
         std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
-        if (remote_result) { remote_result_receipt = std::move(receipt); remote_result_published = true; }
+        if (remote_result) {
+            remote_result_receipt = std::move(receipt);
+            remote_result_published = true;
+            if (handoff) handoff->publish();
+        }
         else local_result_receipt = std::move(receipt);
         sealed_empty_result = true; terminal = true;
         return {};
@@ -1608,11 +1642,14 @@ struct NetworkCoordinator::Impl {
         }
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
         auto receipt=fingerprint_bytes(text);
+        auto handoff = remote_handoff.lock();
+        if (handoff) handoff->prepare(query, receipt, remote_result_files);
         {
             std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
             check_cancelled();
             remote_result_receipt=std::move(receipt);
             remote_result_published=true;terminal=true;
+            if (handoff) handoff->publish();
         }
         // Explicit diagnostics cannot decide publication or prevent handoff.
         const auto *result_sink=lemo::get_environment("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY");
@@ -1678,6 +1715,12 @@ void NetworkCoordinator::attach_observed_materialization(ObservedMaterialization
     if (impl_->used) throw std::logic_error("materialization observation must be attached before execution");
     impl_->observed_materialization = std::move(callback);
 }
+void master_detail::RemoteResultHandoff::attach(NetworkCoordinator &execution) {
+    auto &impl = *execution.impl_;
+    check(!published() && !impl.used && !impl.preparation_job && impl.remote_handoff.expired(),
+        "invalid remote result handoff attachment");
+    impl.remote_handoff = shared_from_this();
+}
 void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
     if(!lifecycle)return;
     lifecycle->bind(impl_->query);
@@ -1732,6 +1775,11 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     check(delivery == QueryResultDelivery::LocalFile || delivery == QueryResultDelivery::RemotePartitions,
         "unknown query result delivery");
     check(!impl_->table_mode, "query delivery cannot publish a table handoff");
+    // A fragment action can still reject its receipt after publication.
+    // Require the service cleanup owner before any remote holds can be taken.
+    if (delivery == QueryResultDelivery::RemotePartitions && impl_->native_job_compilation &&
+        impl_->native_job_compilation->fragment && impl_->remote_handoff.expired())
+        throw std::invalid_argument("remote fragment Job requires a QueryService handoff");
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
     auto artifact = run(plan,std::move(snapshot));
     if (impl_->remote_result) check(impl_->remote_result_published && (impl_->sealed_empty_result || !impl_->remote_result_files.empty()), "remote execution did not publish its files");

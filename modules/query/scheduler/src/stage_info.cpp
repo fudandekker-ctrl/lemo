@@ -26,9 +26,9 @@ StageInfo::StageInfo(int32_t stage_id,int32_t attempt_id,std::string name,int32_
     std::vector<storage::RDDInfo::Ptr> rdd_infos,std::vector<int32_t> parent_ids,std::string details,
     std::shared_ptr<executor::TaskMetrics> task_metrics,LocalityPreferences task_locality_preferences,
     std::optional<int32_t> shuffle_dep_id,int32_t resource_profile_id,bool shuffle_push_enabled,
-    int32_t shuffle_merger_count)
+    int32_t shuffle_merger_count, std::optional<FragmentOrigin> fragment)
     : stage_id(stage_id),name(std::move(name)),num_tasks(num_tasks),rdd_infos(std::move(rdd_infos)),
-      parent_ids(std::move(parent_ids)),details(std::move(details)),task_metrics(std::move(task_metrics)),
+      fragment(fragment),parent_ids(std::move(parent_ids)),details(std::move(details)),task_metrics(std::move(task_metrics)),
       task_locality_preferences(std::move(task_locality_preferences)),shuffle_dep_id(shuffle_dep_id),
       resource_profile_id(resource_profile_id),is_shuffle_push_enabled(shuffle_push_enabled),
       shuffle_merger_count(shuffle_merger_count),attempt_id_(attempt_id) {}
@@ -55,10 +55,16 @@ StageInfo::Ptr StageInfo::from_stage_impl(const Stage &stage, int32_t attempt, s
     std::shared_ptr<executor::TaskMetrics> metrics, LocalityPreferences preferences, int32_t profile,
     const std::shared_ptr<const rdd::ShuffleDependencyNode> &dependency, std::optional<int32_t> native_shuffle_id) {
     std::vector<storage::RDDInfo::Ptr> infos;
+    std::optional<FragmentOrigin> fragment;
     if (const auto *input = stage.native_input()) {
         if (profile != input->provenance().profile_id || (tasks && (*tasks < 0 || *tasks > stage.num_tasks)))
             throw std::invalid_argument("Native StageInfo metadata differs from bound Stage");
-        for (const auto &info : input->provenance().rdd_infos) infos.push_back(std::make_shared<storage::RDDInfo>(*info));
+        const auto &origin = input->provenance().origin;
+        if (const auto *rdd = std::get_if<RddOrigin>(&origin)) {
+            for (const auto &info : rdd->rdd_infos) infos.push_back(std::make_shared<storage::RDDInfo>(*info));
+        } else {
+            fragment = std::get<FragmentOrigin>(origin);
+        }
     } else {
         std::vector<storage::RDDInfo::Ptr> ancestors;
         for (const auto &ancestor : stage.rdd()->get_narrow_ancestors()) ancestors.push_back(storage::RDDInfo::from_rdd(*ancestor));
@@ -72,6 +78,6 @@ StageInfo::Ptr StageInfo::from_stage_impl(const Stage &stage, int32_t attempt, s
         parent_ids.push_back(parent->id);
     }
     return std::make_shared<StageInfo>(stage.id, attempt, stage.name, tasks ? *tasks : stage.num_tasks,
-        std::move(infos), std::move(parent_ids), stage.details, std::move(metrics), std::move(preferences), shuffle_id, profile, false, 0);
+        std::move(infos), std::move(parent_ids), stage.details, std::move(metrics), std::move(preferences), shuffle_id, profile, false, 0, fragment);
 }
 }

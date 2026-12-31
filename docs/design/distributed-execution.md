@@ -5,6 +5,8 @@
 <a id="阅读导航"></a>
 ## 端到端执行交接
 
+`develop-execute` 的[片段与任务映射](planning/compilation.md#fragment-task-mapping)以固定端口和分区范围交接计算。Exchange 描述上下游如何连接，Shuffle 实现中间数据传输与物化。以下关于接纳、输出选择、恢复和释放的职责在该设计中保持不变。
+
 | 交接 | 所有者与完成条件 | 详细合同 |
 |---|---|---|
 | 计划进入执行 | 规划交付固定任务和读取/输出要求；运行层不重新选择业务计算 | [编译与展开](planning/compilation.md) |

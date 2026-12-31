@@ -5109,6 +5109,27 @@
           "handoff": "先集中写代码、自检和独立静态审查，再通过正式入口统一编译测试。完成到可验收交付或带证据的具体阻塞。提交/推送另行授权。",
           "owner": "docs/README.md#task-delegation"
         }
+      },
+      {
+        "id": "EPIC-DUCKDB-EXECUTION",
+        "title": "DuckDB 片段执行方案验证",
+        "component": "基础执行",
+        "branch": "develop-execute",
+        "scope_pending": false,
+        "goal": "在 develop-execute 上验证统一 DuckDB LP 和片段图能否表达固定来源读查询，保留必要的分区与恢复信息。",
+        "done": "按限定查询给出片段、交换、恢复与读取修订的证据或明确反例，逐项决定哪些表示可收敛。由统筹确认适用范围和未决项，不自动切换入口或合并 main。",
+        "documents": [
+          "docs/development/develop-execute.md#scope",
+          "docs/design/physical-plan.md#fragment-dag"
+        ],
+        "delegation": {
+          "creation": "按 EXEC 编号核对设计依据、前置证据和目标分支。",
+          "principles": "计算留在 DuckDB。只在完整输入域、交换和执行依赖处增加分布式描述。",
+          "execution": "登记范围仅含文档和任务拆分。实现、运行及发布依实际委托。",
+          "recording": "更新原编号的证据、范围和下一步，记录提交、实际入口与报告。",
+          "handoff": "按 develop-execute 的交付和限定证据验收，不从 develop-spark 或 main 推断进展。",
+          "owner": "docs/README.md#task-delegation"
+        }
       }
     ],
     "components": [
@@ -32742,6 +32763,250 @@
           "libpq generator提前关闭只验证当前result清理，不声明剩余结果drain；HTTP下载替身证明Handler释放lease，真实reader/延期清理由既有RetentionContracts另行覆盖。",
           "参数表不穷举所有值组合；未逐个注入serve非法请求、preview所有拒绝和OS失败。Hudi桥退出不作为FD数量/完整进程回收证明。"
         ]
+      },
+      {
+        "id": "EXEC-00",
+        "type": "Task",
+        "title": "明确计算与编排的边界",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 设计",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "区分设计目标与当前生产路径，限定黑盒边界。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/planning.md#duckdb-distributed-planning",
+        "documents": [
+          "docs/development/develop-execute.md#exec-00",
+          "docs/design/planning.md#duckdb-distributed-planning"
+        ],
+        "depends_on": [],
+        "next": "复核订单示例的切分理由及未决项。",
+        "acceptance": "能解释 LP、两层 PP、端口和运行状态分别由谁负责。仅验收文档。",
+        "note": "文档检查 12 项通过。未验收产品行为。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
+          "method": "设计与现有源码静态对照，未运行新架构。"
+        },
+        "delivery": "2dfb0d00b 已进入本地 develop-execute，仅设计。",
+        "existing_validation": [
+          {
+            "report": "runs/test-runner/20261229T030351Z-d61d20c5/report.html",
+            "result": "passed",
+            "scope": "documentation，12 项通过，仅设计基线。"
+          }
+        ]
+      },
+      {
+        "id": "EXEC-01",
+        "type": "Task",
+        "title": "找出首个可复用的接入点",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "沿固定来源的过滤投影追踪从绑定到 Worker 恢复的必需信息。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/planning/compilation.md#fragment-task-mapping",
+        "documents": [
+          "docs/development/develop-execute.md#exec-01",
+          "docs/design/planning/compilation.md#fragment-task-mapping"
+        ],
+        "depends_on": [],
+        "next": "结合 EXEC-02 验收固定来源的接入点及环境错配拒绝依据。",
+        "acceptance": "提交事实与消费者对照表、最小接入函数、错配拒绝依据及需补的测试。",
+        "note": "限定静态核对。已定位固定来源、环境、键和输入域的生产与校验位置。多文件没有共置证明。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "2dfb0d00bbd4f5f6d275742f1a2d6f020e19f93e",
+          "method": "设计与现有源码静态对照，未运行新架构。"
+        },
+        "delivery": "bb85e8e9b 已进入本地 develop-execute。仅静态接入分析。"
+      },
+      {
+        "id": "EXEC-02",
+        "type": "Task",
+        "title": "验证单片段跨实例执行",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "验证同一关系表示从 master 到另一实例的零交换执行。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/planning.md#duckdb-distributed-planning",
+        "documents": [
+          "docs/development/develop-execute.md#exec-02",
+          "docs/design/planning.md#duckdb-distributed-planning"
+        ],
+        "depends_on": [
+          "EXEC-01"
+        ],
+        "next": "独立核对生产 SQL 入口的绑定与固定读取，不自动切换。",
+        "acceptance": "核对列序、类型、重复行、空输入与 NULL，确认无中间交换且环境错配被拒绝。",
+        "note": "跨实例投影、空输入、过期签名和冻结方言冲突用例通过。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "fragment_read 跨实例和 native_read_comparison 固定来源对照通过。"
+      },
+      {
+        "id": "EXEC-03",
+        "type": "Task",
+        "title": "对照共置与分散的分组输入",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "用相同数据验证分布证明如何决定 Hash 交换。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/physical-plan.md#fragment-dag",
+        "documents": [
+          "docs/development/develop-execute.md#exec-03",
+          "docs/design/physical-plan.md#fragment-dag"
+        ],
+        "depends_on": [
+          "EXEC-02"
+        ],
+        "next": "核对什么现有上游证明足以省略多任务交换。",
+        "acceptance": "核对结果行袋、交换数量、实际桶覆盖和空输入，不以样本代替证明。",
+        "note": "完整输入、分散和碰巧共置的文件、空表分组及缺失 map 拒绝通过。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "fragment_read 分组、空输入、缺失 map 拒绝与分组 Job 对照通过。"
+      },
+      {
+        "id": "EXEC-04",
+        "type": "Task",
+        "title": "核对双输入与连续交换",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "验证等值内连接的输入配对和换键后的分组。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/physical-plan.md#沿一次查询确定切分点",
+        "documents": [
+          "docs/development/develop-execute.md#exec-04",
+          "docs/design/physical-plan.md#沿一次查询确定切分点"
+        ],
+        "depends_on": [
+          "EXEC-03"
+        ],
+        "next": "核对更多投影改写后的组键证明，区分未证明和确定需要重分布。",
+        "acceptance": "重复键、NULL、等桶数不同路由下，行数、分组总额及端口映射均符合设计。",
+        "note": "单层及派生表 Join 后按地区汇总都由优化后的 LP 决定切分。双侧 Hash 按客户分组可复用，右侧广播仍须重分布。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "同键、换键、双侧 Hash、右侧广播和错误路由对照通过。"
+      },
+      {
+        "id": "EXEC-05",
+        "type": "Task",
+        "title": "核对共享输出和恢复",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "验证共享生产者的选择、失效、重算与资源释放。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/distributed-execution.md#端到端执行交接",
+        "documents": [
+          "docs/development/develop-execute.md#exec-05",
+          "docs/design/distributed-execution.md#端到端执行交接"
+        ],
+        "depends_on": [
+          "EXEC-03"
+        ],
+        "next": "按已覆盖的分支数和故障点验收，不外推到任意多消费者或跨机恢复。",
+        "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
+        "note": "两支按同一字段分组时，共享一次 Hash 写出，独立消费后按同号分区汇合。跨 Stage 失效按原调度规则撤销传递下游，保留无关旁支。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "共享读口、跨 Stage 失效与释放、迟到回执、取消和重派对照通过。"
+      },
+      {
+        "id": "EXEC-06",
+        "type": "Task",
+        "title": "验证未执行部分的读取修订",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "AQE",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "限定在已有物化输出的分区读取调整。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/design/planning/compilation.md#fragment-task-mapping",
+        "documents": [
+          "docs/development/develop-execute.md#exec-06",
+          "docs/design/planning/compilation.md#fragment-task-mapping"
+        ],
+        "depends_on": [
+          "EXEC-04",
+          "EXEC-05"
+        ],
+        "next": "验收首次派发前修订的证据，保留已派发任务的原布局和原调度责任。",
+        "acceptance": "桶覆盖完整、两侧对齐、旧轮次隔离，错误映射未激活。",
+        "note": "已有清单驱动的双侧区间合并证据。在线用例比较 AQE 开关、共享自连接和同号分区汇合，核对已尝试 Stage 的替换限制、合并读取补算及旧快照隔离。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "在线修订、关闭合并、派发后拒绝替换、丢块补算和旧快照对照通过。"
+      },
+      {
+        "id": "EXEC-07",
+        "type": "Task",
+        "title": "决定可收敛的计划表示",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "判断哪些 RDD 与 EP 信息必须保留，界定全局优化介入点。",
+        "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
+        "source": "docs/development/roadmap.md#fragment-design-validation",
+        "documents": [
+          "docs/development/develop-execute.md#exec-07",
+          "docs/development/roadmap.md#fragment-design-validation"
+        ],
+        "depends_on": [
+          "EXEC-06"
+        ],
+        "next": "确认固定来源读的架构取舍和未覆盖范围，单独决定是否开展最小 PG 试点。",
+        "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
+        "note": "已复核六项取舍。隔离读共用受检执行 DAG，保留生产来源记录、getSplit 和 PG 原入口。指标回执隔离读取，补算时对仍选中的结果重新核验租约。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
+        },
+        "delivery": "31 个入口共 473 项通过。其中编译对照 37 例、执行对照 121 例、归档 8 例。两个 PG E2E 走原入口。"
       }
     ],
     "legacy_entries": [
@@ -32789,7 +33054,7 @@
     "rules": [
       "结构只有 Epic → Issue 两层；Component 和工作线是字段。",
       "Issue 类型为 Bug / Feature / Task；没有子任务或额外能力切片层。",
-      "待验收须有进入 develop-spark 的依据；已完成须有明确限定验收结论。",
+      "待验收须有进入目标分支的依据。Spark 迁移看 develop-spark，EXEC 系列看 develop-execute，模块 UT 看 main。已完成须有明确限定验收结论。",
       "修复已发布仍需复验；已完成不自动扩大到最新分支或整个Epic。",
       "Epic范围待确认时显式提示；不按子项完成比例自动关闭。",
       "每个具体算子为算子完善Epic下同层Feature；分支覆盖是卡片描述，不增加第三层。Bug/Task同层关联算子，抽象基础仅参考。",
