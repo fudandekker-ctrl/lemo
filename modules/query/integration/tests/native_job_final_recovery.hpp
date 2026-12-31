@@ -33,7 +33,7 @@ public:
                 source->statistics.selected.end(),"final-result loss did not select an accepted Attempt");
             size_t owners=0;fs::path actual;
             for(const auto &worker:loss_->workers) {
-                const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(identity)/
+                const auto path=worker.first/"tmp"/("session-"+worker.second)/"tasks"/remote_task_key(identity)/
                     "output"/output_file_name(file.port,file.partition);
                 if(fs::is_regular_file(path)) {actual=path;++owners;}
             }

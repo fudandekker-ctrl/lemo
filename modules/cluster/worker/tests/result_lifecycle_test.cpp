@@ -353,25 +353,41 @@ TEST_F(ResultLifecycle, QueryLeaseOperationsIsolateAdjacentQueryNames) {
 }
 TEST_F(ResultLifecycle, PublicationCancellationIsScopedToThePublishingQuery) {
     bool cancel = false;
+    std::set<std::string> objects;
+    std::vector<std::string> deleted;
     reset({[](const auto &key) { return "s3://bucket/" + key; },
-        [&](const auto &, const auto &, const auto &, const auto &stop, bool &dispatched) {
+        [&](const auto &, const auto &uri, const auto &, const auto &stop, bool &dispatched) {
             dispatched = true;
+            EXPECT_TRUE(objects.insert(uri).second);
             std::lock_guard<std::mutex> lock(state);
             store->cancel_publications_locked(lemo::worker_detail::QueryLookup("query1"));
             EXPECT_FALSE(stop.load());
             if (cancel) store->cancel_publications_locked(lemo::worker_detail::QueryLookup("query"));
             EXPECT_EQ(stop.load(), cancel);
         },
-        [](const auto &, const auto &, bool) { return true; }});
+        [&](const auto &uri, const auto &, bool confirmed) {
+            EXPECT_TRUE(confirmed);
+            deleted.push_back(uri);
+            return objects.erase(uri) == 1;
+        }});
     const auto published = hold();
+    const auto retained = "s3://bucket/" + published;
     ++manifest.identity.task_id;
+    const auto cancelled = "s3://bucket/" + lemo::remote_task_key(manifest.identity) + "-result-0-held";
     cancel = true;
     EXPECT_THROW(hold(), std::runtime_error);
     reap();
     EXPECT_NO_THROW(store->renew(published, 60000));
-    EXPECT_EQ(transport.exposed, std::set<std::string>{published});
+    EXPECT_TRUE(transport.exposed.empty());
+    EXPECT_EQ(objects, std::set<std::string>{retained});
+    EXPECT_EQ(deleted, std::vector<std::string>{cancelled});
+    transport.drained = false;
     EXPECT_FALSE(store->release_query("query"));
+    EXPECT_EQ(objects, std::set<std::string>{retained});
+    transport.drained = true;
     reap();
+    EXPECT_TRUE(objects.empty());
+    EXPECT_EQ(deleted, (std::vector<std::string>{cancelled, retained}));
     EXPECT_TRUE(fs::is_empty(root / "results"));
 }
 TEST_F(ResultLifecycle, PublicationFailureLeavesNoSuccessfulLeaseAndCanRetry) {
