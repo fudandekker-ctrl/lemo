@@ -2,13 +2,44 @@
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/query/query_result.hpp"
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace lemo {
 class NetworkCoordinator;
 namespace master_detail {
+// A failed batch may have installed any attempted hold, even on a lost
+// reply. Keep surviving keys in the cleanup ledger until the next batch
+// revalidates them. Releasing one would make it ineligible for renewal.
+inline std::vector<bool> reconcile_result_holds(std::vector<RemoteResultFile> &attempts,
+        const std::vector<RemoteResultFile> &selected,
+        const std::function<void(const RemoteResultFile &)> &release) {
+    std::vector<bool> registered(selected.size());
+    if (attempts.empty()) return registered;
+    const auto identity = [](const RemoteResultFile &file) {
+        return std::make_tuple(file.owner.str(), file.incarnation, file.key);
+    };
+    std::map<std::tuple<std::string, std::string, std::string>, size_t> positions;
+    for (size_t i = 0; i < selected.size(); ++i) positions.emplace(identity(selected[i]), i);
+    std::vector<RemoteResultFile> remaining;
+    remaining.reserve(selected.size());
+    for (const auto &file : attempts) {
+        const auto found = positions.find(identity(file));
+        if (found == positions.end()) {
+            try { release(file); }
+            catch (...) { /* The Worker retains unconfirmed releases until expiry. */ }
+        } else {
+            registered[found->second] = true;
+            remaining.push_back(file);
+        }
+    }
+    attempts.swap(remaining);
+    return registered;
+}
+
 // One synchronous QueryService read. Only the execution thread touches
 // this object. The Coordinator borrows it during publication, never during
 // cancellation or teardown by the registry.

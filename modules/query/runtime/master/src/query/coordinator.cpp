@@ -1266,7 +1266,6 @@ struct NetworkCoordinator::Impl {
             const auto missing = find_stage(plan().result_stage).tasks.empty() ? std::optional<TaskIdentity>{} :
                 prepare_result_files(results, plan().result_port, result_files);
             if (!missing) break;
-            if (remote_result) discard_remote_results();
             dag.output_lost(*missing, *task_scheduler, dag_callbacks, remote_result ?
                 "final result retention unavailable; DAGScheduler resubmission" :
                 "final Worker output unavailable; DAGScheduler resubmission");
@@ -1460,15 +1459,6 @@ struct NetworkCoordinator::Impl {
         return directory;
     }
 
-    void discard_remote_results() {
-        std::set<std::pair<std::string,std::string>> released;
-        for(const auto &file:remote_result_files) {
-            if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
-            try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
-            catch (...) { /* Unknown releases retain Worker quota until expiry. */ }
-        }
-        remote_result_files.clear();
-    }
     std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
         struct Input {const Selected *selected;size_t output;};
         std::vector<Input> inputs;std::vector<RemoteResultFile> ordered;std::vector<std::string> owners;
@@ -1492,12 +1482,19 @@ struct NetworkCoordinator::Impl {
         }
         if(ordered.empty() && empty_result)append(*empty_result->selected,empty_result->output);
         check(!ordered.empty(),"empty remote result selection");
+        // Reissue RetainResult for every selection, including surviving
+        // attempts. A ledger entry alone proves neither success nor liveness.
+        const auto registered = master_detail::reconcile_result_holds(remote_result_files, ordered,
+            [&](const RemoteResultFile &file) {
+                NetworkClient(file.owner, std::max(3000, options.rpc_timeout_ms))
+                    .release_result(file.incarnation, file.key);
+            });
         remote_result_files.reserve(ordered.size());
         constexpr uint32_t lease_ms=3600000;
         master_detail::ResultRetentionBatch batch(std::move(owners),options.result_retention_concurrency,
             std::chrono::milliseconds(lease_ms/3));
         const auto failure=batch.run(CancellationContext([this] {check_cancelled();}).with(result_cancellation.token()),
-            [&](size_t i) {remote_result_files.push_back(ordered[i]);},
+            [&](size_t i) { if (!registered[i]) remote_result_files.push_back(ordered[i]); },
             [&](size_t i,bool renew,const CancellationContext &stop,std::function<void()> completed) {
                 const auto &file=ordered[i];
                 if(renew)return NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms))
@@ -1588,7 +1585,6 @@ struct NetworkCoordinator::Impl {
     }
     std::optional<TaskIdentity> prepare_result_files(std::vector<Selected> &selected, uint32_t port,
         std::vector<fs::path> &local_files) {
-        check(remote_result_files.empty(), "remote result preparation was not retired");
         local_files.clear();
         if(remote_result)return prepare_remote_results(selected,port);
         for (auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {

@@ -20,6 +20,32 @@ lemo::DeliveredQueryResult remote_delivery() {
     return result;
 }
 
+TEST(ResultRetentionContracts, ReselectionPreservesSiblingHoldsAndRetiresOnlySupersededKeys) {
+    auto attempts = remote_delivery().remote_files;
+    auto selected = attempts;
+    std::reverse(selected.begin(), selected.end());
+    selected[1].incarnation = "replacement";
+    selected[2].key = "key-a-retry"; // Same owner as the surviving key-c.
+    std::vector<std::string> releases;
+    auto registered = lemo::master_detail::reconcile_result_holds(attempts, selected,
+        [&](const auto &file) {
+            releases.push_back(file.incarnation + "/" + file.key);
+            if (file.key == "key-a") throw lemo::NetworkError("release reply lost");
+        });
+    EXPECT_EQ(releases, (std::vector<std::string>{"first/key-a", "second/key-b"}));
+    EXPECT_EQ(registered, (std::vector<bool>{true, false, false}));
+    ASSERT_EQ(attempts.size(), 1u);
+    EXPECT_EQ(attempts.front().key, "key-c");
+
+    // Another interruption before key-a-retry launches must leave both
+    // the surviving hold and the new unknown reply available for cleanup.
+    attempts.push_back(selected[1]);
+    registered = lemo::master_detail::reconcile_result_holds(attempts, selected,
+        [](const auto &) { ADD_FAILURE() << "released a selected hold"; });
+    EXPECT_EQ(registered, (std::vector<bool>{true, true, false}));
+    EXPECT_EQ(attempts.size(), 2u);
+}
+
 TEST(ResultRetentionContracts, UnpublishedHoldsRemainWithCoordinatorOnCancellation) {
     const auto result = remote_delivery();
     Handoff handoff([](const auto &) { ADD_FAILURE() << "duplicate pre-publication cleanup"; return true; },
