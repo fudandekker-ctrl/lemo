@@ -32817,7 +32817,7 @@
           "docs/design/planning/compilation.md#fragment-task-mapping"
         ],
         "depends_on": [],
-        "next": "按 EXEC-02 从固定 NativeQuery 验证跨实例执行。",
+        "next": "结合 EXEC-02 验收固定来源的接入点及环境错配拒绝依据。",
         "acceptance": "提交事实与消费者对照表、最小接入函数、错配拒绝依据及需补的测试。",
         "note": "限定静态核对。已定位固定来源、环境、键和输入域的生产与校验位置。多文件没有共置证明。",
         "current_baseline": {
@@ -32852,10 +32852,10 @@
         "note": "跨实例投影、空输入、过期签名和冻结方言冲突用例通过。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "ad729166a 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
+        "delivery": "fragment_read 跨实例和 native_read_comparison 固定来源对照通过。"
       },
       {
         "id": "EXEC-03",
@@ -32882,10 +32882,10 @@
         "note": "完整输入、分散和碰巧共置的文件、空表分组及缺失 map 拒绝通过。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ee68f8f1451ab3a74507850a008f222ce7a3aea9",
-          "method": "本地 fragment_read 集成测试和静态对照。未切换生产入口。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "1eab8c585 已在 develop-execute 分支。限定证据见 20261229T054748Z-b8c284db，待验收。"
+        "delivery": "fragment_read 分组、空输入、缺失 map 拒绝与分组 Job 对照通过。"
       },
       {
         "id": "EXEC-04",
@@ -32912,10 +32912,10 @@
         "note": "单层及派生表 Join 后按地区汇总都由优化后的 LP 决定切分。双侧 Hash 按客户分组可复用，右侧广播仍须重分布。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "36b3bec81ed84c99af37d86da956ed68603d5109",
-          "method": "核对优化后 LP 与端口合同，本地 fragment_read 通过 21 例，停止在分支入口。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "3b4f4eca4、36b3bec81 已在 develop-execute。20261229T055922Z-2a4b5165 覆盖单层、显式两层、同键、广播、完整输入和拒绝路径。"
+        "delivery": "同键、换键、双侧 Hash、右侧广播和错误路由对照通过。"
       },
       {
         "id": "EXEC-05",
@@ -32926,7 +32926,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "验证共享生产者的选择、失效、重算与资源释放。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/distributed-execution.md#端到端执行交接",
@@ -32937,15 +32937,15 @@
         "depends_on": [
           "EXEC-03"
         ],
-        "next": "统一验证 fragment_read、dag_recovery_contract、worker_input_budget 与模块边界、文档检查。重点核对重派输入、失效集合、取消与读者排空。",
+        "next": "按已覆盖的分支数和故障点验收，不外推到任意多消费者或跨机恢复。",
         "acceptance": "失效输出不能重用，已验收结果不重复贡献，读者和临时资源按所有者释放。",
-        "note": "两支按同一字段分组时，共享一次 Hash 写出，独立消费后按同号分区汇合。跨 Stage 失效按原调度规则撤销传递下游，保留无关旁支。新用例待运行。",
+        "note": "两支按同一字段分组时，共享一次 Hash 写出，独立消费后按同号分区汇合。跨 Stage 失效按原调度规则撤销传递下游，保留无关旁支。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "2a8f21f94303648fbbba93e2c30186012e4c6830",
-          "method": "静态审阅分支编译器、调度失效范围和新增用例。未编译或执行测试。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "98084442b 的双读口证据见 20261229T061654Z-ee0fcc9d。fa2482e8f 及此前的四个恢复用例、ff4d45285 至 2a8f21f94 的六个跨 Stage 用例未运行。"
+        "delivery": "共享读口、跨 Stage 失效与释放、迟到回执、取消和重派对照通过。"
       },
       {
         "id": "EXEC-06",
@@ -32956,7 +32956,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "限定在已有物化输出的分区读取调整。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/design/planning/compilation.md#fragment-task-mapping",
@@ -32968,15 +32968,15 @@
           "EXEC-04",
           "EXEC-05"
         ],
-        "next": "统一验证 fragment_read、dag_event_contract、dag_recovery_contract、worker_input_budget、module_boundaries 和 documentation。对照实际派发、元数据区间和结果行袋。",
+        "next": "验收首次派发前修订的证据，保留已派发任务的原布局和原调度责任。",
         "acceptance": "桶覆盖完整、两侧对齐、旧轮次隔离，错误映射未激活。",
         "note": "已有清单驱动的双侧区间合并证据。在线用例比较 AQE 开关、共享自连接和同号分区汇合，核对已尝试 Stage 的替换限制、合并读取补算及旧快照隔离。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "98539fc7afe78e47600b7fdd338e1116ed834b67",
-          "method": "静态核对分支 EP 到 Coordinator、DAG 和 Worker 的调用链。新增及更新用例未运行。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "a1927c0a0 的首批证据见 20261229T054748Z-b8c284db。6eb36d836、0a8b5ea97、02ea2f8d4、98539fc7a 只提交用例，在线结果待验。"
+        "delivery": "在线修订、关闭合并、派发后拒绝替换、丢块补算和旧快照对照通过。"
       },
       {
         "id": "EXEC-07",
@@ -32987,7 +32987,7 @@
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "判断哪些 RDD 与 EP 信息必须保留，界定全局优化介入点。",
         "scope_note": "固定来源只读查询。排除默认切换、旧链删除和公共协议变更。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
@@ -32998,15 +32998,15 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "统一编译并复验 EXEC-00 至 07，重点核对分组和双读口合并、丢块补算、稀疏交付、重试计数与安装中断。按实测报告复核六项取舍。",
+        "next": "确认固定来源读的架构取舍和未覆盖范围，单独决定是否开展最小 PG 试点。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
-        "note": "EXEC-07-66 至 68 已补写远程计数、稀疏交付与中断用例，完成六项能力的静态取舍。隔离读共用受检执行 DAG，保留生产来源记录与 PG 原入口。",
+        "note": "已复核六项取舍。隔离读共用受检执行 DAG，保留生产来源记录、getSplit 和 PG 原入口。指标回执隔离读取，补算时对仍选中的结果重新核验租约。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "5ab6ffb8658edfefd6a9b4bf338f37ecfbaf7afc",
-          "method": "静态核读指标提交、结果回执、修订安装和失败终止，对照 Spark 4.0.1 调度与 AQE 源码及用例。未编译或运行测试。"
+          "revision": "21ddae7afdf35baececd9006e457fb4fe6f20105",
+          "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
-        "delivery": "新增 9 例执行对照。累计 37 例编译、120 例执行和 8 例归档，均按源码计数，待统一验证。"
+        "delivery": "31 个入口共 473 项通过。其中编译对照 37 例、执行对照 121 例、归档 8 例。两个 PG E2E 走原入口。"
       }
     ],
     "legacy_entries": [

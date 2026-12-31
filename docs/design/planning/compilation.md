@@ -25,17 +25,17 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定投影按[现行分片策略展开扫描任务](../../development/develop-execute.md#fragment-split-admission)，可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。[隔离服务的普通读回调](../../development/develop-execute.md#scoped-fragment-read)在授权和固定来源之后显式选择路径，两条路径共用最终读取交接。生产读入口保持原有路径。
 
-[固定分组 Job](../../development/develop-execute.md#fragment-group-job)在隔离读中复用同一份受检 EP。扫描任务覆盖完整输入时直接执行本地分组。多个扫描任务按单键写 Hash Exchange，Result 端每个任务读取完整桶并由 DuckDB 聚合。Job 从结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。扫描任务保留分片顺序，共享读口按升序任务 ID 定位 map 范围。默认保持单桶读取。显式开启[单表分组最终读取合并](../../development/develop-execute.md#fragment-adaptive-group)时，Master 可在 Result 首次派发前将相邻桶合入一个任务，沿用已选写端和原始分片。Job 依据安装后的任务顺序登记结果，补算沿用已安装的区间。实现待统一验证。
+[固定分组 Job](../../development/develop-execute.md#fragment-group-job)在隔离读中复用同一份受检 EP。扫描任务覆盖完整输入时直接执行本地分组。多个扫描任务按单键写 Hash Exchange，Result 端每个任务读取完整桶并由 DuckDB 聚合。Job 从结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。扫描任务保留分片顺序，共享读口按升序任务 ID 定位 map 范围。默认保持单桶读取。显式开启[单表分组最终读取合并](../../development/develop-execute.md#fragment-adaptive-group)时，Master 可在 Result 首次派发前将相邻桶合入一个任务，沿用已选写端和原始分片。Job 依据安装后的任务顺序登记结果，补算沿用已安装的区间。
 
 [双表 Join 片段 Job](../../development/develop-execute.md#fragment-join-job)沿用各自的扫描分片。两侧都只有一个任务时，默认在一个 DuckDB 实例中执行完整连接。双侧 Hash 按来源绑定两个直接写端，各结果任务读取两侧同号完整桶。显式右侧广播沿用内部收集 Job，左侧任务探测完整构建域。当前仅接入隔离读与直接编译，限固定快照的双表单键等值内连接及其[单键分组](../../development/develop-execute.md#fragment-join-group)。
 
-分组键与两侧 Hash 分布共置且允许复用时，连接和完整分组可在同一片段内执行。换键、关闭多桶 Hash 分区复用或广播后分组使用下游 Hash Exchange。此时 Join 写端依赖两个扫描写端或一个广播收集端，分组结果只依赖 Join 写端。Job 按受检 EP 逐层核对直接父集合和原始来源，补算沿用原 DAG 与选中输出。实现待统一验证。
+分组键与两侧 Hash 分布共置且允许复用时，连接和完整分组可在同一片段内执行。换键、关闭多桶 Hash 分区复用或广播后分组使用下游 Hash Exchange。此时 Join 写端依赖两个扫描写端或一个广播收集端，分组结果只依赖 Join 写端。Job 按受检 EP 逐层核对直接父集合和原始来源，补算沿用原 DAG 与选中输出。
 
-[共享 CTE 片段 Job](../../development/develop-execute.md#fragment-shared-job)保留每个消费者的独立读口。显式物化定义上的同键自连接可以两次读取同一个 Hash 输出。两个同键分组再 UNION ALL 时，结果任务按同号分区读取各分支。Job 在这一层窄依赖上回溯到共享写端，只登记一次父依赖。分组任务、窄依赖物化、重试和失效保留在受检执行 DAG 中。当前分组分支限无指标的固定布局，待统一验证。
+[共享 CTE 片段 Job](../../development/develop-execute.md#fragment-shared-job)保留每个消费者的独立读口。显式物化定义上的同键自连接可以两次读取同一个 Hash 输出。两个同键分组再 UNION ALL 时，结果任务按同号分区读取各分支。Job 在这一层窄依赖上回溯到共享写端，只登记一次父依赖。分组任务、窄依赖物化、重试和失效保留在受检执行 DAG 中。当前分组分支限无指标的固定布局。
 
-[连接的协同读取合并](../../development/develop-execute.md#fragment-adaptive-join)沿用隔离读的显式开关。仅最终 Hash Join 的同组双读口可以一起合并相邻桶。共享自连接只核对一次写端，两个读口分别计量和读取。双表连接分别核对两个写端各自的完整 map 域与选中输出。两种布局都保持父集合、计算及 Hash 模数，首次派发后沿用已安装区间。广播、连接后分组和同号分支汇合保持固定布局。实现待统一验证。
+[连接的协同读取合并](../../development/develop-execute.md#fragment-adaptive-join)沿用隔离读的显式开关。仅最终 Hash Join 的同组双读口可以一起合并相邻桶。共享自连接只核对一次写端，两个读口分别计量和读取。双表连接分别核对两个写端各自的完整 map 域与选中输出。两种布局都保持父集合、计算及 Hash 模数，首次派发后沿用已安装区间。广播、连接后分组和同号分支汇合保持固定布局。
 
-[固定来源的六项取舍](../../development/develop-execute.md#fragment-convergence)只适用于显式隔离读。分区切片和读取租约由原入口固定，片段 Job 从受检 EP 提取直接父集合。合并读取后，回执按结果位置绑定逻辑任务，任务号可以不连续。跨尝试的 Result 指标按逻辑任务去重，发布仍须持有本次实际选中输出。若更新未启动任务的过程中断，调度器停止派发，关闭动作报告原错误。相关对照用例待统一验证。
+[固定来源的六项取舍](../../development/develop-execute.md#fragment-convergence)只适用于显式隔离读。分区切片和读取租约由原入口固定，片段 Job 从受检 EP 提取直接父集合。合并读取后，回执按结果位置绑定逻辑任务，任务号可以不连续。跨尝试的 Result 指标按逻辑任务去重，发布仍须持有本次实际选中输出。若更新未启动任务的过程中断，调度器停止派发，关闭动作报告原错误。已验证范围见[统一验证与架构结论](../../development/develop-execute.md#execution-acceptance)。
 
 | 对象 | 从计划得到什么 | 运行时负责什么 |
 |---|---|---|
