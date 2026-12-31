@@ -39,6 +39,8 @@ public:
     }
     grpc::Status Execute(grpc::ServerContext *, const wire::DuckDBSql *request, wire::DuckDBRead *reply) override {
         EXPECT_EQ(request->sql(), "SELECT k FROM orders");
+        EXPECT_FALSE(request->has_query_partitions());
+        EXPECT_FALSE(request->has_explain_sql());
         ++counts_.submissions;
         counts_.submitter = id_;
         if (counts_.lose_submission) return {grpc::StatusCode::UNAVAILABLE, "lost submission response"};

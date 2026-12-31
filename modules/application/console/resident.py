@@ -202,14 +202,64 @@ class PgConnection:
         return rows
 
 
-def result_csv(master, query_id, columns, expected_rows, pending_close):
+def result_batches(invoke, identity, descriptor, expected_rows=None):
+    """Validate and reassemble the same bounded wire batches for preview and CSV."""
+    m = messages()
+    from values_pb2 import TYPEKIND_BOOLEAN
+    limits = descriptor.limits
+    sequence = count = total = 0
+    row_buffer = bytearray()
+    while True:
+        reply = invoke('FetchBatch', m.FetchBatchRequest(**identity, sequence=sequence), timeout=65)
+        if reply.HasField('error'):
+            raise ValueError(reply.error.message)
+        batch = reply.batch
+        if (not reply.HasField('batch') or reply.sequence != sequence or batch.sequence != sequence or
+                batch.columns != len(descriptor.schema) or len(batch.rows) > limits.rows or
+                batch.ByteSize() + 32 > limits.bytes):
+            raise ValueError('结果批次不匹配')
+        sequence += 1
+        rows = batch.rows
+        if batch.row_size:
+            if (batch.end or rows or not batch.row_fragment or batch.row_offset != len(row_buffer) or
+                    batch.row_size > 64 * 1024 * 1024 or total not in (0, batch.row_size) or
+                    len(row_buffer) + len(batch.row_fragment) > batch.row_size):
+                raise ValueError('结果行分片不匹配')
+            total = batch.row_size
+            row_buffer.extend(batch.row_fragment)
+            if len(row_buffer) < total:
+                continue
+            rows = [m.ResultRow.FromString(bytes(row_buffer))]
+            row_buffer.clear()
+            total = 0
+        elif total or batch.row_offset or batch.row_fragment or (not rows and not batch.end):
+            raise ValueError('结果行不完整')
+        block = []
+        for row in rows:
+            if len(row.cells) != len(descriptor.schema) or (expected_rows is not None and count >= expected_rows):
+                raise ValueError('结果大小不匹配')
+            values = []
+            for field, cell in zip(descriptor.schema, row.cells):
+                value = cell.value if cell.HasField('value') else None
+                if value is not None and field.type.kind == TYPEKIND_BOOLEAN:
+                    value = {b'true': b't', b'false': b'f'}[value]
+                values.append(value)
+            block.append(values)
+            count += 1
+        yield block
+        if batch.end:
+            if expected_rows is not None and count != expected_rows:
+                raise ValueError('结果行数不匹配')
+            return
+
+
+def result_csv(source, query_id, columns, expected_rows, pending_close):
     """Reopen a completed query by its confirmed ID. Never resubmit SQL."""
     import uuid
     import threading
     import grpc
     from grpc_transport import channel, call
     m = messages()
-    from values_pb2 import TYPEKIND_BOOLEAN
     identity = dict(request_id=query_id, cursor_id='web-' + uuid.uuid4().hex)
     limits = m.ResultLimits(rows=1024, bytes=1024 * 1024)
 
@@ -217,13 +267,21 @@ def result_csv(master, query_id, columns, expected_rows, pending_close):
         return b','.join(b'\\N' if v is None else b'"' + v.replace(b'"', b'""') + b'"'
                          for v in values) + b'\r\n'
 
-    with channel(master) as connection:
+    # Only legacy PG jobs receive a Master address. DuckDB uses the original
+    # pool identity for the entire download, including renewals and retries.
+    legacy = isinstance(source, str)
+    with channel(source) if legacy else source as connection:
+        def invoke(method, request, timeout=5):
+            if legacy:
+                return call(connection, 'Cluster', method, request, timeout)
+            return connection.resume(method, request, timeout)
+
         def close_pending():
             if not pending_close:
                 return
             for attempt in range(3):
                 try:
-                    reply = call(connection, 'Cluster', 'CloseResult', m.CloseResultRequest(**pending_close), timeout=3)
+                    reply = invoke('CloseResult', m.CloseResultRequest(**pending_close), timeout=3)
                     if reply.state != 'closed':
                         raise ValueError('未确认关闭结果游标')
                     pending_close.clear()
@@ -239,68 +297,34 @@ def result_csv(master, query_id, columns, expected_rows, pending_close):
         stopped = threading.Event()
         def renew():
             # A stalled browser or remote read can outlast the consumer lease.
-            while not stopped.wait(1):
-                try:
-                    call(connection, 'Cluster', 'QueryStatus', m.QueryId(request_id=query_id), timeout=1)
-                except Exception:
-                    pass  # FetchBatch remains authoritative about availability.
+            from contextlib import nullcontext
+            # Use a separate replica selection on this thread. WaitQuery renews
+            # the Master lease and returns immediately for a completed query.
+            with nullcontext() if legacy else connection.new_reader() as reader:
+                while not stopped.wait(1):
+                    try:
+                        if legacy:
+                            invoke('QueryStatus', m.QueryId(request_id=query_id), timeout=1)
+                        else:
+                            reader.resume('WaitQuery', m.WaitQueryRequest(request_id=query_id, wait_ms=1), timeout=1)
+                    except Exception:
+                        pass  # FetchBatch remains authoritative about availability.
         renewal = threading.Thread(target=renew, daemon=True)
         try:
             pending_close.update(identity)
-            descriptor = call(connection, 'Cluster', 'OpenResult', m.OpenResultRequest(**identity, limits=limits))
+            descriptor = invoke('OpenResult', m.OpenResultRequest(**identity, limits=limits))
             if not descriptor.token or descriptor.limits != limits or len(descriptor.schema) != len(columns):
                 raise ValueError('结果描述已改变')
+            if not legacy and Catalog.schema(descriptor.schema) != columns:
+                raise ValueError('结果字段已改变')
             renewal.start()
             header = line(c['name'].encode() for c in columns)
-            sequence = count = total = 0
-            row_buffer = bytearray()
-            while True:
-                reply = call(connection, 'Cluster', 'FetchBatch',
-                             m.FetchBatchRequest(**identity, sequence=sequence), timeout=65)
-                if reply.HasField('error'):
-                    raise ValueError(reply.error.message)
-                batch = reply.batch
-                if (not reply.HasField('batch') or reply.sequence != sequence or batch.sequence != sequence or
-                        batch.columns != len(columns) or len(batch.rows) > limits.rows or
-                        batch.ByteSize() + 32 > limits.bytes):
-                    raise ValueError('结果批次不匹配')
-                sequence += 1
-                rows = batch.rows
-                if batch.row_size:
-                    if (batch.end or rows or not batch.row_fragment or batch.row_offset != len(row_buffer) or
-                            batch.row_size > 64 * 1024 * 1024 or total not in (0, batch.row_size) or
-                            len(row_buffer) + len(batch.row_fragment) > batch.row_size):
-                        raise ValueError('结果行分片不匹配')
-                    total = batch.row_size
-                    row_buffer.extend(batch.row_fragment)
-                    if len(row_buffer) < total:
-                        continue
-                    rows = [m.ResultRow.FromString(bytes(row_buffer))]
-                    row_buffer.clear()
-                    total = 0
-                elif total or batch.row_offset or batch.row_fragment or (not rows and not batch.end):
-                    raise ValueError('结果行不完整')
-                block = bytearray()
-                for row in rows:
-                    if len(row.cells) != len(columns) or count >= expected_rows:
-                        raise ValueError('结果大小不匹配')
-                    values = []
-                    for field, cell in zip(descriptor.schema, row.cells):
-                        value = cell.value if cell.HasField('value') else None
-                        if value is not None and field.type.kind == TYPEKIND_BOOLEAN:
-                            value = {b'true': b't', b'false': b'f'}[value]
-                        values.append(value)
-                    block.extend(line(values))
-                    count += 1
+            for block in result_batches(invoke, identity, descriptor, expected_rows):
                 if header is not None:
                     yield header
                     header = None
                 if block:
-                    yield block
-                if batch.end:
-                    if count != expected_rows:
-                        raise ValueError('结果行数不匹配')
-                    break
+                    yield b''.join(line(values) for values in block)
         finally:
             stopped.set()
             if renewal.ident is not None:

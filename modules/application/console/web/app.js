@@ -51,11 +51,11 @@ function setTab(tab) {
 function lineNumbers() {$('line-numbers').textContent=Array.from({length:$('sql').value.split('\n').length},(_,i)=>i+1).join('\n');}
 function identifier(name) {return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name)?name:'"'+name.replaceAll('"','""')+'"';}
 function sample(kind='sum') {
-  const pg=false;
+  if(state?.frontend==='duckdb'&&!selectedSource)return 'SELECT 40 + 2 AS answer;';
   if(selectedSource&&currentBinding&&!currentBinding.queryable)return '-- 当前表尚未映射到 frontend，请先由管理员配置映射';
   const table=state?.tables.find(t=>t.name==='orders') || state?.tables[0];
   const m=currentBinding?.mapping;
-  const source=selectedSource ? (m?identifier(m.pg_schema)+'.'+identifier(m.pg_relation):'"'+selectedSource.split('.').slice(0,2).join('.')+'".'+identifier(selectedSource.split('.').at(-1))) : pg?'p01.catalog_orders':identifier(table?.name || 'orders');
+  const source=selectedSource ? (m?identifier(m.pg_schema)+'.'+identifier(m.pg_relation):'"'+selectedSource.split('.').slice(0,2).join('.')+'".'+identifier(selectedSource.split('.').at(-1))) : identifier(table?.name || 'orders');
   const types={int64:'BIGINT',int32:'INTEGER',text:'VARCHAR',boolean:'BOOLEAN',date:'DATE',decimal:'DECIMAL'};
   const columns=selectedSource ? (m?.fields.map(f=>({...f,type:types[f.type]})) || []) : table?.columns || [{name:'id'},{name:'amount'}];
   const key=columns.find(c=>c.name==='id') || columns.find(c=>c.name==='user_id') || columns.find(c=>c.name==='key') || columns[0];
@@ -75,8 +75,9 @@ function sample(kind='sum') {
   if(selectedSource&&!amount)return sample('scan');
   return `SELECT ${aggregate} AS total\nFROM ${source}${filter};`;
 }
+function frontendName(frontend) {return frontend==='duckdb'?'DuckDB Frontend':frontend==='pg'?'PG（实验性）':'外部前端';}
 function updateSourceHint() {
-  $('frontend').value='pg';$('frontend').disabled=true;
+  $('frontend').value=state?.frontend || 'pg';$('frontend').disabled=true;
   $('source-hint').textContent=selectedSource?`当前表：${selectedSource} · SQL 由常驻 frontend 编译执行，快照由服务端在执行时固定`:'连接常驻 frontend · 使用已部署的 SQL 表映射';
   $('strategy').disabled=true;$('strategy').value='shuffle';
 }
@@ -106,7 +107,7 @@ async function resolveSource(source=selectedSource) {
 }
 async function chooseSource(source,replaceSQL=true) {
   selectedSource=source;currentBinding=null;resolveVersion++;
-  $('frontend').value='pg';
+  $('frontend').value=state?.frontend || 'pg';
   $('refresh-source').disabled=!source;updateSourceHint();renderCurrentSource();
   if(source){await resolveSource(source);if(!currentBinding?.queryable)notify('表信息已读取；此表尚未映射到 frontend，不能自动生成可执行 SQL。');}
   if(replaceSQL){$('sql').value=sample();dirty=true;lineNumbers();}
@@ -126,7 +127,7 @@ function renderSchema() {
   directoryTables($('catalog').value);
   if(selectedSource&&state.catalogs.some(t=>t.name===selectedSource))$('catalog-table').value=selectedSource;
   else if(state.catalogs.length)chooseSource($('catalog-table').value,!dirty).catch(e=>notify(e.message));
-  else {selectedSource='';currentBinding=null;renderCurrentSource();}
+  else {selectedSource='';currentBinding=null;renderCurrentSource();if(first&&!dirty&&state.frontend==='duckdb'){$('sql').value=sample();lineNumbers();}}
   $('session-label').textContent='常驻服务 · '+state.catalogs.length+' TABLES';
   $('workspace-path').textContent=state.workspace;
   updateSourceHint();
@@ -156,13 +157,14 @@ function renderHistory() {
   const filter=$('history-filter').value;
   const jobs=state.queries.filter(q=>filter==='all' || (filter==='running'?busy(q.status):q.status===filter));
   $('history-count').textContent=state.queries.length;
-  $('history-table').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>SQL</th><th>状态</th><th>入口 / 操作</th><th>提交时间</th><th>耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr class="history-row" data-query="${q.id}" tabindex="0"><td>${h(q.sql.replace(/\s+/g,' '))}</td><td>${badge(q.status)}</td><td>PG /  ${q.mode==='explain'?'计划':'执行'}</td><td>${clock(q.created_at)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-state"><div class="empty-symbol">◷</div><h3>还没有匹配的查询</h3><p>提交的 SQL 与计划预览都会保存在当前会话中。</p></div>';
+  $('history-table').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>SQL</th><th>状态</th><th>入口 / 操作</th><th>提交时间</th><th>耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr class="history-row" data-query="${q.id}" tabindex="0"><td>${h(q.sql.replace(/\s+/g,' '))}</td><td>${badge(q.status)}</td><td>${frontendName(q.frontend)} / ${q.mode==='explain'?'计划':'执行'}</td><td>${clock(q.created_at)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-state"><div class="empty-symbol">◷</div><h3>还没有匹配的查询</h3><p>提交的 SQL 与计划预览都会保存在当前会话中。</p></div>';
 }
 function queryEmpty(title,description,spinner=false) {return `<div class="empty-state">${spinner?'<div class="spinner"></div>':'<div class="empty-symbol">⌁</div>'}<h3>${h(title)}</h3><p>${h(description)}</p></div>`;}
 function renderResult(q) {
   if(q.result) {
     const r=q.result;
-    return `<div class="result-toolbar"><span>${h(r.row_count)} 行 · ${r.columns.length} 列${r.truncated?' · 已预览 '+r.rows.length+' 行':''}</span><a href="/api/queries/${q.id}/result" download>↓ 下载完整 CSV</a></div><div class="table-wrap"><table><thead><tr><th>#</th>${r.columns.map(c=>`<th>${h(c.name)}<small>${h(c.type)}</small></th>`).join('')}</tr></thead><tbody>${r.rows.map((row,i)=>`<tr><td>${i+1}</td>${row.map(v=>`<td class="${v===null?'null':''}" title="${h(v===null?'NULL':v)}">${h(v===null?'NULL':typeof v==='boolean'?String(v):v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${r.rows.length?'':String(r.row_count)==='0'?'<div class="loading-note">查询成功，结果为空。</div>':'<div class="loading-note">首行超过预览大小限制，请下载完整 CSV。</div>'}<div class="result-toolbar"><span>整数与 NUMERIC 精确展示 · 未指定排序时行序未定义${q.expires_at?' · 结果保留至 '+h(clock(q.expires_at)):''}</span><span>${r.truncated?'结果已截断':'已展示全部结果'}</span></div>`;
+    const download=`<a href="/api/queries/${q.id}/result" download>↓ 下载完整 CSV</a>`;
+    return `<div class="result-toolbar"><span>${h(r.row_count)} 行 · ${r.columns.length} 列${r.truncated?' · 已预览 '+r.rows.length+' 行':''}</span>${download}</div><div class="table-wrap"><table><thead><tr><th>#</th>${r.columns.map(c=>`<th>${h(c.name)}<small>${h(c.type)}</small></th>`).join('')}</tr></thead><tbody>${r.rows.map((row,i)=>`<tr><td>${i+1}</td>${row.map(v=>`<td class="${v===null?'null':''}" title="${h(v===null?'NULL':v)}">${h(v===null?'NULL':typeof v==='boolean'?String(v):v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${r.rows.length?'':String(r.row_count)==='0'?'<div class="loading-note">查询成功，结果为空。</div>':'<div class="loading-note">首行超过预览大小限制，请下载完整 CSV。</div>'}<div class="result-toolbar"><span>整数与 NUMERIC 精确展示 · 未指定排序时行序未定义${q.expires_at?' · 结果保留至 '+h(clock(q.expires_at)):''}</span><span>${r.truncated?'结果已截断':'已展示全部结果'}</span></div>`;
   }
   if(q.status==='failed'||q.status==='interrupted')return `<div class="error-panel"><h3>${h(labels[q.status])}</h3><pre>${h(q.error)}</pre><p class="muted">没有发布成功结果。任务日志保留完整执行信息。</p></div>`;
   if(q.mode==='execute'&&q.status==='succeeded'&&!q.result)return `<div class="error-panel"><h3>查询已完成，结果预览不可用</h3><pre>${h(q.preview_error || '无法读取预览')}</pre><a class="button secondary" href="/api/queries/${q.id}/result" download>下载完整 CSV</a></div>`;
@@ -198,7 +200,7 @@ function renderDetail() {
   $('query-binding').hidden=!q?.binding;
   $('query-binding').innerHTML=q?.binding?bindingCard(q.binding,'本次查询 · 已固定快照'):'';
   if(!q){$('detail').innerHTML=queryEmpty('让查询跑起来','提交 SQL 后，在这里查看真实结果与执行过程。');return;}
-  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'PG SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.query_partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
+  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${frontendName(q.frontend)} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.query_partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
   $('detail').innerHTML=({result:renderResult,plan:renderPlan,logs:renderLogs,statistics:renderStatistics}[activeTab])(q);
 }
 async function loadQuery(id, restore=false) {
@@ -220,7 +222,7 @@ async function submit(mode) {
   try{
     const source=selectedSource;
     const binding=null;
-    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,source,frontend:'pg',query_partitions:Number($('query_partitions').value),strategy:$('strategy').value})});
+    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,source,frontend:state.frontend,query_partitions:Number($('query_partitions').value),strategy:$('strategy').value})});
     selected=q.id;detail={...q,attempts:[],stages:[]};lastDetail='';setTab(mode==='explain'?'plan':'result');setView('workbench');renderDetail();await poll();
   }catch(error){notify(error.message);}finally{submitting=false;$('explain').disabled=false;$('execute').disabled=false;}
 }
@@ -312,6 +314,7 @@ function instanceConfiguration(instance) {
   const config=state.configuration || {};
   const list=items=>items?.length ? items.join('、') : null;
   if(instance.role==='frontend'){
+    if(instance.protocol==='DuckDB')return [['Master',config.master?.endpoint],['受管映射',config.duckdb?.namespace?.join(' = ')]];
     // The current snapshot configures one PG endpoint. Match its observed address
     // before attaching settings when a snapshot contains additional instances.
     const pg=config.postgresql;
@@ -351,7 +354,7 @@ function renderConfiguration() {
   const budget=field=>workers.length && workers.every(worker=>Number.isFinite(worker[field]))?
     workers.reduce((total,worker)=>total+worker[field],0):null;
   const summaries=[
-    ['PG 端口',state.configuration?.postgresql?.settings?.port],
+    state.configuration?.duckdb?['DuckDB 前端数',state.configuration.duckdb.endpoints.length]:['PG 端口',state.configuration?.postgresql?.settings?.port],
     ['Worker 总槽位',budget('slots')],
     ['Worker 线程预算',budget('thread_budget')],
     ['Worker DuckDB 内存预算',bytes(budget('memory_budget'))],
@@ -372,7 +375,7 @@ function renderConfiguration() {
     configDetails('console','Web 控制台',[
       ['配置文件',consoleConfig.config_file],['监听端口',consoleConfig.port],
       ['Master',consoleConfig.master],['元信息地址',consoleConfig.metadata],
-      ['PG 实例目录',consoleConfig.frontend_directory],['工作目录',consoleConfig.workspace_directory],
+      consoleConfig.duckdb_endpoints?['DuckDB 前端',consoleConfig.duckdb_endpoints]:['PG 实例目录',consoleConfig.frontend_directory],['工作目录',consoleConfig.workspace_directory],
       ['结果保留秒数',consoleConfig.result_retention_seconds],['清理间隔秒数',consoleConfig.cleanup_interval_seconds]
     ]):'');
   if(markup===configurationMarkup)return;

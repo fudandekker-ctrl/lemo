@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import signal
 import subprocess
@@ -28,6 +29,17 @@ def launch_spec(role, config, release=RELEASE):
         optional.add('master_managed_namespaces')
     if role == 'metadata':
         optional.add('environment')
+    if role == 'console':
+        optional.update(('console_frontend_directory', 'console_duckdb_endpoints', 'console_duckdb_namespace'))
+        fields -= optional
+        if 'console_duckdb_endpoints' in config:
+            if 'console_frontend_directory' in config or not config['console_duckdb_endpoints']:
+                raise ValueError('expected only DuckDB frontend endpoints')
+        elif not config.get('console_frontend_directory') or 'console_duckdb_namespace' in config:
+            raise ValueError('missing console frontend')
+    if role == 'duckdb-frontend':
+        optional.update(('frontend_duckdb_sources', 'frontend_duckdb_managed_schema', 'query_partitions'))
+        fields -= optional
     if not isinstance(config, dict) or not fields <= config.keys() or config.keys() - fields - optional:
         raise ValueError(f'invalid {role} fields (expected {", ".join(sorted(fields))})')
     env = {}
@@ -44,6 +56,28 @@ def launch_spec(role, config, release=RELEASE):
             raise ValueError('managed namespaces require a metastore endpoint and a mapping')
         for schema, target in namespaces.items():
             args += ['--master-managed-namespace', schema + '=' + target]
+    elif role == 'duckdb-frontend':
+        if any(not isinstance(config[key], str) or not config[key] or '\0' in config[key] for key in fields):
+            raise ValueError('invalid DuckDB frontend setting')
+        args = [binary, 'frontend', 'serve', config['frontend_duckdb_listen_endpoint'],
+                config['frontend_duckdb_state_directory'],
+                '--frontend-duckdb-master-endpoint', config['frontend_duckdb_master_endpoint'],
+                '--frontend-duckdb-role', config['frontend_duckdb_role']]
+        sources = config.get('frontend_duckdb_sources', [])
+        if not isinstance(sources, list) or any(not isinstance(s, str) or not s or '\0' in s for s in sources):
+            raise ValueError('invalid DuckDB frontend sources')
+        if 'frontend_duckdb_managed_schema' in config:
+            schema = config['frontend_duckdb_managed_schema']
+            if sources or not isinstance(schema, str) or not re.fullmatch('[a-z0-9_]{1,63}', schema):
+                raise ValueError('expected one managed schema without individual sources')
+            args += ['--frontend-duckdb-managed-schema', schema]
+        for source in sources:
+            args += ['--frontend-duckdb-source', source]
+        if 'query_partitions' in config:
+            partitions = config['query_partitions']
+            if type(partitions) is not int or not 1 <= partitions <= 4096:
+                raise ValueError('query_partitions must be in 1..4096')
+            args += ['--query_partitions', str(partitions)]
     elif role == 'worker':
         args = [binary, 'worker', config['worker_master_endpoint'], config['worker_listen_endpoint'], config['worker_state_directory'],
                 '--worker-advertise-host', config['worker_advertise_host']]
@@ -63,10 +97,16 @@ def launch_spec(role, config, release=RELEASE):
             env[key] = str(value)
     else:
         args = [sys.executable, str(release / 'modules/application/console/server.py'), '--console-master-endpoint', config['console_master_endpoint'],
-                '--console-frontend-directory', config['console_frontend_directory'], '--console-port', str(config['console_port']),
+                '--console-port', str(config['console_port']),
                 '--console-workspace-directory', config['console_workspace_directory'],
                 '--console-result-retention-ms', str(config['console_result_retention_ms']),
                 '--console-cleanup-interval-ms', str(config['console_cleanup_interval_ms'])]
+        if 'console_duckdb_endpoints' in config:
+            args += ['--console-duckdb-endpoints', config['console_duckdb_endpoints']]
+            if 'console_duckdb_namespace' in config:
+                args += ['--console-duckdb-namespace', config['console_duckdb_namespace']]
+        else:
+            args += ['--console-frontend-directory', config['console_frontend_directory']]
         if config['console_deployment_info_file'] is not None:
             args += ['--console-deployment-info-file', config['console_deployment_info_file']]
         if config['console_metadata_endpoint']:
@@ -169,7 +209,7 @@ def supervise_common(instance, release=RELEASE):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('master', 'worker', 'metadata', 'console', 'common'))
+    parser.add_argument('role', choices=(*ROLE_FIELDS, 'common'))
     parser.add_argument('--instance-dir', type=Path, default=Path.cwd())
     parser.add_argument('--initialize-catalog', action='store_true',
                         help='Initialize an empty metadata instance and exit without listening')

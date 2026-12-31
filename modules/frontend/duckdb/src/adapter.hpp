@@ -10,5 +10,5 @@ struct PreparedRead {
     bool explain = false;
 };
 using ResolveSource = std::function<SourceBinding(const std::string &)>;
-PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve);
+PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve, const std::string &managed_schema = {});
 } // namespace lemo::duckdb_frontend

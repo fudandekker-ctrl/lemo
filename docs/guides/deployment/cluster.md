@@ -38,11 +38,11 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 
 ## 部署模式
 
-默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，适合分开管理和多机部署。单机使用 standalone 时，Catalog 与 Master 共用一个进程，启动器还管理一个 Worker、一个 PostgreSQL 实例和可选 Web。两者共用表、权限和远端结果的存储合同。
+默认 common 模式分别启动 `lemo-metadata` 与 `lemo master`，适合分开管理和多机部署。单机使用 standalone 时，Catalog 与 Master 共用一个进程，新建实例默认启动一个 Worker 和一个 DuckDB Frontend。两者共用表、权限和远端结果的存储合同。
 
 ### 单机启动
 
-使用非 root 用户，在本机选一个尚不存在的短路径。先按[远端结果存储](#远端结果存储)配置 HDFS 或 S3。每次启动都需要原来的仓库和访问环境。
+使用非 root 用户，在本机选一个尚不存在的路径。若启用 PG，需为 Unix socket 留出足够的路径长度。先按[远端结果存储](#远端结果存储)配置 HDFS 或 S3。每次启动都需要原来的仓库和访问环境。
 
 ```bash
 python3 scripts/prepare_dev.py --standalone-host
@@ -52,21 +52,38 @@ build/standalone-host/lemo standalone init runs/solo
 build/standalone-host/lemo standalone start runs/solo
 ```
 
-出现 `standalone=127.0.0.1:19090` 表示各角色已就绪。在另一终端用当前系统用户连接 `postgres` 数据库，同一用户使用本机 Unix socket 可以免输密码。
+出现 `standalone=127.0.0.1:19090 duckdb-frontend=127.0.0.1:19094` 表示实例就绪。在另一终端运行以下命令，客户端从实例目录取得地址，不需要配置前端环境变量。
+
+```bash
+build/standalone-host/lemo standalone sql runs/solo -e 'SELECT 42 AS answer'
+```
+
+预期返回 `42`。也可用 `-f FILE` 读取一条 SQL。按[内表导入指南](../tables/internal.md#批量-parquet-初始化)向 `local.default` 导入 `orders` 后，可执行下面的查询。两种写法读取同一张表，无需 PG 绑定。
+
+```bash
+build/standalone-host/lemo standalone sql runs/solo -e 'SELECT COUNT(*) FROM orders'
+build/standalone-host/lemo standalone sql runs/solo -e 'SELECT COUNT(*) FROM business.orders'
+```
+
+默认入口允许本机客户端以实例角色读取整个 `business` 映射。只在可信本机使用。SQL 范围见[能力矩阵](../../development/capabilities.md#duckdb-frontend)。使用普通 `lemo frontend` 客户端时，按[连接指南](frontend.md#duckdb-frontend)显式配置启动输出中的前端地址。
+
+需要实验性 PG 兼容服务时，在初始化时加 `--with-pg`。指定 PG 端口或密码文件也会启用 PG。旧版 PG 实例按原布局启动，不自动改写目录或创建 DuckDB 前端。此时可用当前系统用户连接 `postgres` 数据库。
 
 ```bash
 psql -h "$PWD/runs/solo/pg/tmp/socket" -p 55432 -d postgres -c 'SELECT 1'
 ```
 
-通过 TCP 连接使用 `127.0.0.1:55432` 和 `pg/conf/pg-password` 中的初始密码。Web 默认关闭，开启时启动器使用的 `python3` 需满足[控制台依赖](console.md)，访问 `http://127.0.0.1:18765/`。控制台与启动器共享当前系统用户身份。各端口和密码文件的配置见[命令参考](../../reference/configuration.md#standalone-单机启动)。
+通过 TCP 连接使用 `127.0.0.1:55432` 和 `pg/conf/pg-password` 中的初始密码。Web 默认关闭，开启时启动器使用的 `python3` 需满足[控制台依赖](console.md)，访问 `http://127.0.0.1:18765/`。新实例的 Web 通过 DuckDB Frontend 查询。单独指定 `--web-port` 不初始化 PG。各端口和密码文件的配置见[命令参考](../../reference/configuration.md#standalone-单机启动)。
 
 | 实例下的目录 | 配置和职责 |
 |---|---|
+| `conf/standalone.json` | 新实例启用的前端和 Web 角色列表，启动时逐一检查配置 |
+| `duckdb-frontend/` | `conf/duckdb-frontend.conf` 保存回环地址和受管 schema，`tmp/endpoint` 由前端在启动时发布 |
 | `catalog/` | `conf/metadata.conf` 指定固定的 Catalog 端点。仅此角色持有顶层 `data/` |
 | `master/` | `conf/master.conf` 指定监听端点、前端角色和 `business=local.default` 映射。自动合并默认在宿主内运行 |
 | `worker/` | `conf/worker.conf` 默认 1 个槽、2 个执行线程、256 MiB 引擎内存预算。可停机调整 |
-| `pg/` | `conf/frontend.json` 和 `conf/pg-password`。`tmp/data/` 为可重建的 PGDATA |
-| `web/` | 启用时创建。`conf/console.conf` 指向同一前端，`tmp/` 保存会话 |
+| `pg/` | 启用时创建。`conf/frontend.json` 和 `conf/pg-password`。`tmp/data/` 为可重建的 PGDATA |
+| `web/` | 启用时创建。`conf/console.conf` 指向 PG 兼容前端，`tmp/` 保存会话 |
 
 `logs/` 和 `tmp/` 按需创建，遵循[各角色清理规则](script.md#cluster-的本地目录与清理)。按 Ctrl+C 或向前台启动器发送 SIGTERM 统一停机。已启用的角色退出时启动器结束本次运行，按逆序停止其余角色。强杀启动器无法执行清理，重启前确认旧进程已停稳。禁止运行中删除目录、锁或单独重启 PG。
 

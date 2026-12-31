@@ -1,10 +1,10 @@
 # Keep client-to-frontend SQL out of the internal Master/Worker service descriptor.
 set(duckdb_schema_dir "${CMAKE_SOURCE_DIR}/modules/frontend/duckdb/protocol")
 set(duckdb_wire "${transport_generated}/duckdb_frontend")
-add_custom_command(OUTPUT "${duckdb_wire}.pb.cc" "${duckdb_wire}.pb.h"
+add_custom_command(OUTPUT "${duckdb_wire}_pb2.py" "${duckdb_wire}.pb.cc" "${duckdb_wire}.pb.h"
     "${duckdb_wire}.grpc.pb.cc" "${duckdb_wire}.grpc.pb.h"
   COMMAND $<TARGET_FILE:protobuf::protoc> --proto_path=${duckdb_schema_dir} --proto_path=${protocol_schema_dir}
-    --cpp_out=${transport_generated} --grpc_out=${transport_generated}
+    --python_out=${transport_generated} --cpp_out=${transport_generated} --grpc_out=${transport_generated}
     --plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin> "${duckdb_schema_dir}/duckdb_frontend.proto"
   DEPENDS "${duckdb_schema_dir}/duckdb_frontend.proto" "${protocol_schema_dir}/transport.proto"
     "${protocol_schema_dir}/values.proto" protobuf::protoc grpc_cpp_plugin VERBATIM)

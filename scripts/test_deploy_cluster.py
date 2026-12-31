@@ -54,8 +54,185 @@ class DeploymentContracts(unittest.TestCase):
                     self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
                     verify.assert_called_once_with(ROOT, directory)
 
-    def config(self):
+    def duckdb_config(self):
         return deploy.load_config(ROOT / 'examples/deployment/cluster.json')
+
+    def config(self):
+        # Previous version-2 deployments must keep the original PG/Web layout.
+        config = self.duckdb_config()
+        del config['duckdb_frontend']
+        return dict(config, pg_port=55589, console_port=18765)
+
+    def test_duckdb_pool_plan_and_rejection_before_remote_access(self):
+        config = self.duckdb_config()
+        pool = config['duckdb_frontend']
+        replica = pool['replicas'][0]
+        self.assertIsNone(config['pg_port'])
+        self.assertIsNone(config['console_port'])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, 'ssh') as ssh:
+            path = Path(tmp) / 'cluster.json'
+            path.write_text(json.dumps(config))
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), patch.object(sys, 'argv', ['deploy_cluster.py', 'plan', '--config', str(path)]):
+                deploy.main()
+            self.assertEqual(json.loads(stdout.getvalue())['duckdb_frontend_endpoints'],
+                             ['192.0.2.10:19094', '192.0.2.11:19094'])
+            for change in ({'replicas': []}, {'replicas': [replica, replica]}, {'replicas': [replica] * 17},
+                           {'replicas': [dict(replica, host='unconfigured')]},
+                           {'replicas': [dict(replica, cpus='')]},
+                           {'replicas': [dict(replica, container_memory_bytes=True)]},
+                           {'port': config['master_port']}, {'port': 65536}, {'managed_schema': 'private'}):
+                path.write_text(json.dumps(dict(config, duckdb_frontend=dict(pool, **change))))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    deploy.load_config(path)
+            for invalid in (dict(self.config(), pg_port=None, console_port=None),
+                            dict(config, catalog_endpoint='192.0.2.11:19094')):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    deploy.load_config(path)
+            for pg in (None, 55432):
+                path.write_text(json.dumps(dict(config, pg_port=pg, console_port=18765)))
+                loaded = deploy.load_config(path)
+                settings = deploy.role_configuration(loaded, loaded['nodes'][0], 'console', 'meta:1')
+                args, _ = launch_spec('console', settings)
+                self.assertNotIn('--console-frontend-directory', args)
+                self.assertEqual(args[args.index('--console-duckdb-endpoints') + 1],
+                                 '192.0.2.10:19094,192.0.2.11:19094')
+                self.assertIn(pool['managed_schema'] + '=' + config['managed_namespaces'][pool['managed_schema']], args)
+            ssh.assert_not_called()
+
+    def test_duckdb_replica_placement_budget_and_configuration_drift(self):
+        config = self.duckdb_config()
+        config['catalog_endpoint'] = 'catalog:19092'
+        for node in config['nodes']:
+            with self.subTest(host=node['host']), tempfile.TemporaryDirectory() as tmp:
+                config['root'] = tmp
+                root = Path(tmp)
+                (root / 'deployment.json').write_text(json.dumps(config))
+                release = root / 'releases/a'
+                launcher = 'modules/application/runtime/start_role.py'
+                (release / launcher).parent.mkdir(parents=True)
+                (release / launcher).write_text('fixture')
+                (release / 'manifest.json').write_text(json.dumps({
+                    'machine': platform.machine(), 'files': {launcher: deploy.digest(release / launcher)}}))
+                with patch.object(deploy.os, 'chown'), patch.object(deploy, 'wait_master'), \
+                     patch.object(deploy, 'wait_frontend') as ready, \
+                     patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+                     patch.object(deploy, 'command') as run:
+                    deploy.node_action(config, node, 'initialize', 'a')
+                    run.assert_not_called()
+                    deploy.node_action(config, node, 'check-start', 'a')
+                    deploy.node_action(config, node, 'start', 'a')
+                    commands = [call.args[0] for call in run.call_args_list]
+                    expected = ['master', 'worker'] if node['host'] == config['control'] else ['worker']
+                    target = root / 'state/instances/duckdb-frontend'
+                    self.assertFalse((root / 'state/instances/frontend').exists())
+                    if node == config['nodes'][2]:
+                        ready.assert_not_called()
+                        self.assertFalse(target.exists())
+                        self.assertEqual([cmd[-1] for cmd in commands], expected)
+                        continue
+                    self.assertEqual([cmd[-1] for cmd in commands], expected + ['duckdb-frontend'])
+                    ready.assert_called_once_with(config, node, release)
+                    budget = next(r for r in config['duckdb_frontend']['replicas'] if r['host'] == node['host'])
+                    cmd = commands[-1]
+                    self.assertIn(f'type=bind,src={target},dst=/state/instances/duckdb-frontend', cmd)
+                    self.assertEqual(cmd[cmd.index('--cpuset-cpus') + 1], budget['cpus'])
+                    self.assertEqual(cmd[cmd.index('--memory') + 1], str(budget['container_memory_bytes']))
+                    path = target / 'conf/duckdb-frontend.conf'
+                    settings = json.loads(path.read_text())
+                    args, env = launch_spec('duckdb-frontend', settings, Path('/release'))
+                    self.assertEqual(env, {})
+                    self.assertIn(node['host'] + ':19094', args)
+                    self.assertIn('192.0.2.10:33190', args)
+                    self.assertEqual(args[-2:], ['--frontend-duckdb-managed-schema', 'business'])
+                    run.reset_mock()
+                    path.write_text(json.dumps(dict(settings, frontend_duckdb_role='wrong')))
+                    with self.assertRaisesRegex(ValueError, 'differs from deployment'):
+                        deploy.node_action(config, node, 'check-start', 'a')
+                    run.assert_not_called()
+
+    def test_duckdb_web_configuration_is_pinned_to_the_deployed_pool(self):
+        config = dict(self.duckdb_config(), console_port=18765)
+        node = config['nodes'][0]
+        metadata = deploy.catalog_endpoint(config, True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy.os, 'chown'):
+            state = Path(tmp) / 'state'
+            deploy.initialize_instances(config, node, Path('/release'), state, ['console'], metadata, 'a', {'files': {}})
+            deploy.check_instances(state, ['console'], 'a', config, node)
+            path = state / 'instances/console/conf/console.conf'
+            settings = json.loads(path.read_text())
+            self.assertNotIn('console_frontend_directory', settings)
+            settings['console_duckdb_endpoints'] = 'another:1234'
+            path.write_text(json.dumps(settings))
+            with self.assertRaisesRegex(ValueError, 'console configuration differs'):
+                deploy.check_instances(state, ['console'], 'a', config, node)
+
+    def test_frontend_wait_requires_own_live_container_and_exact_banner(self):
+        config = self.duckdb_config()
+        node, release = config['nodes'][1], Path('/release')
+        running = {'State': {'Running': True}}
+        with patch.object(deploy, 'owned_container', return_value=running) as owned, \
+             patch.object(deploy.time, 'sleep'), patch.object(deploy, 'output') as logs:
+            logs.side_effect = ['duckdb-frontend=192.0.2.11:190940', 'duckdb-frontend=192.0.2.11:19094']
+            deploy.wait_frontend(config, node, release)
+            self.assertEqual(logs.call_count, 2)
+            self.assertEqual(logs.call_args.args[0][-1], 'lemo-example-sf10-v1-duckdb-frontend')
+            owned.assert_called_with(config, 'duckdb-frontend', release)
+            owned.return_value = {'State': {'Running': False}}
+            with self.assertRaisesRegex(ValueError, 'exited before listening'):
+                deploy.wait_frontend(config, node, release)
+            owned.return_value = running
+            logs.side_effect = ['']
+            with patch.object(deploy.time, 'monotonic', side_effect=[0, 31]), \
+                 self.assertRaisesRegex(ValueError, 'did not listen'):
+                deploy.wait_frontend(config, node, release)
+
+    def test_duckdb_deployment_exports_client_pool_without_pg(self):
+        config = self.duckdb_config()
+        stdout = io.StringIO()
+        with tempfile.NamedTemporaryFile() as bundle, redirect_stdout(stdout), \
+             patch.object(deploy, 'load_config', return_value=config), \
+             patch.object(deploy, 'stage'), patch.object(deploy, 'remote'), \
+             patch.object(sys, 'argv', ['deploy_cluster.py', 'deploy', '--config', 'unused', '--bundle', bundle.name]):
+            deploy.main()
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            'Completed: deploy', 'export LEMO_FRONTEND_DUCKDB_ENDPOINTS=192.0.2.10:19094,192.0.2.11:19094'])
+
+    def test_duckdb_only_binds_namespace_and_verifies_every_replica(self):
+        config = self.duckdb_config()
+        config['catalog_endpoint'] = 'catalog:19092'
+        control = config['nodes'][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config['root'] = tmp
+            (root / 'deployment.json').write_text(json.dumps(config))
+            release = root / 'releases/a'
+            release.mkdir(parents=True)
+            (release / 'manifest.json').write_text(json.dumps({'machine': platform.machine(), 'files': {}}))
+            queries = []
+            def respond(argv, **kwargs):
+                if 'metadata-namespace' in argv:
+                    return ''
+                if 'metadata-catalog' in argv:
+                    return 'local internal'
+                if 'cluster-members' in argv:
+                    return 'members\n' + 'a b c addr alive\n' * 3
+                self.assertEqual(argv[-3:], ['frontend', '-e', 'SELECT 40 + 2 AS answer'])
+                queries.extend(a for a in argv if a.startswith('LEMO_FRONTEND_DUCKDB_ENDPOINTS='))
+                return '42' if len(queries) == 1 else 'wrong'
+
+            with patch.object(deploy, 'owned_container', return_value={'State': {'Running': True}}), \
+                 patch.object(deploy, 'pg_sql') as pg, patch.object(deploy, 'command') as launch, \
+                 patch.object(deploy, 'output', side_effect=respond) as output:
+                deploy.node_action(config, control, 'bind', 'a')
+                self.assertIn('create', output.call_args.args[0])
+                with self.assertRaisesRegex(ValueError, '192.0.2.11:19094'):
+                    deploy.node_action(config, control, 'verify', 'a')
+                self.assertEqual(queries, ['LEMO_FRONTEND_DUCKDB_ENDPOINTS=192.0.2.10:19094',
+                                           'LEMO_FRONTEND_DUCKDB_ENDPOINTS=192.0.2.11:19094'])
+                pg.assert_not_called()
+                launch.assert_not_called()
 
     def test_console_status_replaces_interrupted_publication_and_cleans_failed_write(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(deploy.os, 'chown'):

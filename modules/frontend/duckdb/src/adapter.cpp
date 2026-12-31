@@ -90,11 +90,22 @@ d::DuckDB &binding_database() {
 }
 
 void install_source(d::Connection &connection, d::BaseTableRef &ref, const ResolveSource &resolve,
-                    NativeQuery &query, NativeQueryBlock &block) {
+                    const std::string &managed_schema, NativeQuery &query, NativeQueryBlock &block) {
     const auto &path = ref.GetQualifiedName();
     require(!ref.at_clause && !ref.sample && ref.column_name_alias.empty() &&
-            path.Catalog().empty() && path.Schema().empty(), "expected one registered source name");
-    const auto name = ref.Table().GetIdentifierName();
+            path.Catalog().empty(), "expected one registered source name");
+    auto name = ref.Table().GetIdentifierName();
+    if (managed_schema.empty()) {
+        require(path.Schema().empty(), "expected one registered source name");
+    } else {
+        // Only the configured namespace may supply the managed source prefix.
+        require(path.Schema().empty() || path.Schema().GetIdentifierName() == managed_schema,
+                "schema is not authorized");
+        require(!name.empty() && name.size() < 64 &&
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos,
+                "invalid managed table name");
+        name = "managed:" + managed_schema + ":" + name;
+    }
     auto source = resolve(name);
     validate_source_binding(source);
     require(source.source_name == name && source.snapshot.has_value(), "expected matching fixed Catalog source");
@@ -109,7 +120,7 @@ void install_source(d::Connection &connection, d::BaseTableRef &ref, const Resol
     }
     auto created = connection.Query(ddl + ")");
     if (created->HasError()) created->ThrowError();
-    ref.SetTable(d::Identifier("__lemo_input"));
+    ref.SetQualifiedName({}, {}, d::Identifier("__lemo_input"));
     TableDefinition table({}, source.source_schema);
     table.snapshot = source.snapshot;
     query.relational->relations.push_back({1, name, alias, std::move(table)});
@@ -320,7 +331,7 @@ private:
 };
 } // namespace
 
-PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve) {
+PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve, const std::string &managed_schema) {
     require(!sql.empty() && sql.size() <= 512 * 1024 && sql.find('\0') == std::string::npos, "invalid SQL size or NUL");
     auto parser = d::Parser::GetBuiltinParser();
     parser.ParseQuery(sql);
@@ -350,7 +361,7 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve) 
     query.relational.emplace();
     auto &block = query.native_blocks.emplace_back();
     d::Connection connection(binding_database());
-    if (has_table) install_source(connection, from->Cast<d::BaseTableRef>(), resolve, query, block);
+    if (has_table) install_source(connection, from->Cast<d::BaseTableRef>(), resolve, managed_schema, query, block);
     connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*connection.context);
         planner.CreatePlan(std::move(statement));

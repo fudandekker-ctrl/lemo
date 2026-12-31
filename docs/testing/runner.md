@@ -728,7 +728,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 `deployment_standalone` 为具名专项，不进入默认 `--suite all`；执行时须同时传入 `--tests deployment_standalone --standalone-host`，未启用该模式时在选择阶段拒绝。使用 prepare_dev.py --standalone-host 或对具名测试使用 run_tests.py --standalone-host。入口选择与元信息服务相同的 C++ 编译器，原生依赖仍经过正常来源、工具链和文件校验；默认使用独立 build/standalone-host，不借用 common 构建对象。--metadata-compiler 可显式指定。编译标准保持计算库 C++17、元信息适配 C++23；runtime.cmake 复用当前图的基础目标，只编译一套实现。不会将独立服务构建的 metadata_foundations 加入宿主。
 
-具名用例 `deployment_standalone` 使用独立模拟 WebHDFS，检查新实例创建、Web 端口冲突后的回收、单实例拒绝、PG 查询与目录布局。正常停机后，独立 Catalog 读取同一份数据。清空临时目录再次启动时检查 Catalog 缺失拒绝、完整数据恢复、表身份、快照和 PG 绑定。另在默认不启用 Web 的实例中中断 Worker，检查 PG 与控制端一同退出。该入口不覆盖多机或 HA。默认 SQL 测试和安装仍采用 common。
+具名用例 `deployment_standalone` 使用独立模拟 WebHDFS，检查单机默认 DuckDB 查询、PG 绑定前的受管表读取与 Web 查询、无 PG 的 Web 启动、前端和 Web 端口冲突后的回收、单实例拒绝、PG 查询与目录布局。正常停机后，独立 Catalog 读取同一份数据。清空临时目录再次启动时检查 Catalog 缺失拒绝、完整数据恢复、表身份、快照、DuckDB 查询和 PG 绑定。旧 PG 目录仍可启动。另在默认不启用 PG 和 Web 的实例中中断 Worker，检查 DuckDB Frontend 与控制端一同退出。该入口不覆盖多机或 HA。默认 SQL 测试和安装仍采用 common。
 
 ## Nightly 测试与显式归档
 

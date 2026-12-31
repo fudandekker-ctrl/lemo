@@ -92,7 +92,8 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 |---|---|
 | `--frontend-duckdb-master-endpoint HOST:PORT` | 服务必填，连接持有查询的 Master |
 | `--frontend-duckdb-role ROLE` | 服务必填，须列入 Master 的角色白名单，1 至 256 字节 |
-| `--frontend-duckdb-source NAME` | 可重复，精确匹配已注册的来源名称。缺省仅允许无来源查询 |
+| `--frontend-duckdb-source NAME` | 可重复，精确匹配已注册的来源名称。与受管 schema 互斥，均不设置时只允许无来源查询 |
+| `--frontend-duckdb-managed-schema NAME` | 显式允许读取指定 Master 映射下的所有受管表。表名可省略 schema，不接受其他 schema 或 Catalog 限定。名称使用 1 到 63 个小写字母、数字或下划线 |
 | `--query_partitions N` | 每次提交使用的查询分区数，1 至 4096，默认 2 |
 | `LEMO_FRONTEND_DUCKDB_ENDPOINTS` | 客户端必填，1 至 16 个不同的前端 HOST:PORT，逗号分隔，不加空格。重复地址合并 |
 
@@ -101,6 +102,7 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 ```text
 lemo standalone init ROOT [选项]
 lemo standalone start ROOT
+lemo standalone sql ROOT -e SQL | -f FILE
 lemo master HOST:PORT ROOT [选项]
 lemo worker MASTER HOST:PORT ROOT [选项]
 lemo frontend [duckdb] serve HOST:PORT ROOT [选项]
@@ -122,9 +124,13 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--master-port` | 19090 | Master 端口 |
 | `--catalog-port` | 19092 | Catalog 端口 |
 | `--worker-port` | 19091 | Worker 端口 |
-| `--pg-port` | 55432 | PostgreSQL 端口 |
-| `--web-port` | 关闭 | 指定端口时一同管理 Web 控制台 |
-| `--password-file` | 随机生成 | 首次初始化使用的 PG 单行密码文件 |
+| `--duckdb-port` | 19094 | 默认 DuckDB Frontend 端口 |
+| `--with-pg` | 关闭 | 额外启用实验性 PG 服务 |
+| `--pg-port` | 启用后为 55432 | 指定时启用 PG 并设置端口 |
+| `--web-port` | 关闭 | 指定端口时启动使用 DuckDB Frontend 的 Web 控制台 |
+| `--password-file` | 随机生成 | 指定时启用 PG 并读取初始单行密码 |
+
+新实例的 `conf/standalone.json` 记录 DuckDB 前端和选用的兼容角色。旧 PG 实例按原目录启动。默认 `business` 映射指向 `local.default`。查询命令从运行实例的 `duckdb-frontend/conf/duckdb-frontend.conf` 读取前端地址，覆盖本次客户端的 `LEMO_FRONTEND_DUCKDB_ENDPOINTS`。实例未就绪或未配置 DuckDB 时拒绝查询。
 
 服务固定监听 `127.0.0.1`，端口必须互异且在 1 到 65535 之间。共享的仓库设置从进程环境读取。Worker 资源在 `worker/conf/worker.conf` 中配置，详见[Worker 资源](#worker-资源)。
 
@@ -410,7 +416,9 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `--frontend-dir` | `console_frontend_directory` | 未设置 | 已部署 frontend 目录 |
+| 无 | `console_duckdb_endpoints` | 未设置 | `--console-duckdb-endpoints`，逗号分隔的 1–16 个前端地址，与 PG 目录互斥 |
+| 无 | `console_duckdb_namespace` | 未设置 | `--console-duckdb-namespace`，用于浏览受管表的 `schema=catalog.namespace` 映射，需配置前端及元信息地址 |
+| `--frontend-dir` | `console_frontend_directory` | 未设置 | 实验性 PG 目录 |
 | `--master` | `console_master_endpoint` | 默认从 frontend 读取。未指定 frontend 目录或传入部署信息文件时必填 | 观测的 Master，需与 frontend 一致 |
 | `--catalog` | `console_metadata_endpoint` | 未设置 | Metadata RPC 地址；不是 Master 的旧 Catalog 接口 |
 | `--deployment-info` | `console_deployment_info_file` | 未设置 | 部署状态文件。指定后延迟加载前端，跳过逐个 Worker 的 PID 探测 |
@@ -422,16 +430,17 @@ PG、CLI 与 Master 共用[查询分区数定义](../../modules/foundation/commo
 
 ## 实例文件与部署描述
 
-四份 `.conf` 均为 JSON；下表右侧是部署器生成的规范字段，左侧为已退役拼写；启动器只接受右侧字段。文件路径和角色本身也是作用域的一部分，查询状态/启动快照不能作为可写配置。
+各角色 `.conf` 均为 JSON；下表右侧是部署器生成的规范字段，左侧为已退役拼写；启动器只接受右侧字段。文件路径和角色本身也是作用域的一部分，查询状态/启动快照不能作为可写配置。
 
 | 文件 | 旧字段 → 当前字段 |
 |---|---|
 | master.conf | `listen → master_listen_endpoint`；`advertise_host → master_advertise_host`；`state_directory → master_state_directory`；`frontend_roles → master_frontend_roles`；`metadata → master_metadata_endpoint`；`managed_namespaces → master_managed_namespaces` |
 | worker.conf | `master → worker_master_endpoint`；`listen → worker_listen_endpoint`；`advertise_host → worker_advertise_host`；`state_directory → worker_state_directory`；`slots → worker_slots`；`threads → worker_engine_threads`；`memory_bytes → worker_engine_memory_bytes` |
+| duckdb-frontend.conf | `listen → frontend_duckdb_listen_endpoint`，`state_directory → frontend_duckdb_state_directory`，`master → frontend_duckdb_master_endpoint`，`role → frontend_duckdb_role`。可选 `sources → frontend_duckdb_sources`（数组），`managed_schema → frontend_duckdb_managed_schema`，`partitions → query_partitions` |
 | metadata.conf | `listen → metadata_listen_endpoint`；`state_directory → metadata_state_directory` |
 | console.conf | `master → console_master_endpoint`；`metadata → console_metadata_endpoint`；`frontend_directory → console_frontend_directory`；`port → console_port`；`workspace_directory → console_workspace_directory`；`deployment_info → console_deployment_info_file`；`result_retention_seconds → console_result_retention_ms`；`cleanup_interval_seconds → console_cleanup_interval_ms` |
 
-Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS、仓库与结果字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
+Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中仅可使用规范 CLI/环境名称。Metadata 的 `environment` 允许仓库 URI、Iceberg REST 地址与令牌文件路径、HDFS/S3 存储设置和 `AWS_REGION`。DuckDB Frontend 与 Console 没有这两种覆盖入口。部署描述中的 `storage_environment` 只允许[部署器列出的 HDFS、仓库与结果字段](../guides/deployment/script.md#每次部署的信息放在哪里)。
 
 `start_role.py ROLE --instance-dir ROOT` 省略实例目录时使用当前目录。单角色读取 `conf/<role>.conf`，向 `tmp/<role>.startup.json` 发布启动快照，只包含角色字段，不含 `options` 和 `environment`。`common` 从父目录下的 `master/conf/master.conf` 和 `metadata/conf/metadata.conf` 分别读取配置，两者的元信息端点必须一致。
 
@@ -439,7 +448,7 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 `master_shared_tables`／`shared_tables` 配置字段及直接文件 CLI 已删除，旧输入明确拒绝；表初始化使用标准 metastore 创建/导入，状态见[元信息设计](../design/metadata.md#部署模式与同一实现)。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 
-整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`managed_namespaces`、`storage_environment`（部署描述 version 2，旧 `tables` 文件注册已移除），以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
+整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`duckdb_frontend` 的副本列表和受管 schema、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`managed_namespaces`、`storage_environment`（部署描述 version 2，旧 `tables` 文件注册已移除），以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
 
 ## 提交、维护与部署工具
 

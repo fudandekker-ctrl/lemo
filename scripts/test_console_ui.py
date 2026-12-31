@@ -60,6 +60,12 @@ assert.equal(updatedInstance,before,'unchanged render replaced the accordion');
 c.state.configuration.master.frontend_roles=['operator'];
 vm.runInContext('renderConfiguration()',c);
 assert.equal(updatedInstance.open,true,'refresh lost the expanded instance');
+c.state.configuration.duckdb={endpoints:['fe-a','fe-b'],namespace:['business','local.default']};
+c.state.services=peers('frontend',['fe-a','fe-b'],'DuckDB');
+vm.runInContext('renderRoles();renderConfiguration()',c);
+assert.match(elements['role-processes'].innerHTML,/DuckDB.*fe-a.*fe-b/s);
+assert.match(elements['configuration-overview'].innerHTML,/DuckDB 前端数.*2/s);
+assert.match(elements['role-configuration'].innerHTML,/business = local.default/);
 '''
         result=subprocess.run([shutil.which('node') or 'node','-e',program,
                                str(ROOT/'modules/application/console/web/app.js')],capture_output=True,text=True,timeout=15)
@@ -76,6 +82,7 @@ const render=source.slice(source.indexOf('function renderResult('),source.indexO
 vm.runInContext(prelude+'\n'+identifier+'\n'+render+String.raw`
 const result={row_count:'1',columns:[{name:'x',type:'TEXT'}],rows:[],truncated:true};
 assert.match(renderResult({id:'query',result}),/首行超过预览/);
+assert.ok(renderResult({id:'query',frontend:'duckdb',result}).includes('href="/api/queries/query/result" download'));
 result.row_count='0';result.truncated=false;
 assert.match(renderResult({id:'query',result}),/结果为空/);
 assert.equal(h(String.fromCharCode(60,62,38,34,39)),'&lt;&gt;&amp;&quot;&#39;');
@@ -123,12 +130,14 @@ function snapshot(queries){return {session:'same',queries,catalogs:[]};}
     if(path==='/api/state')return stale;
     if(options?.method==='POST'){
       const body=JSON.parse(options.body);
-      assert.strictEqual(body.query_partitions,2);
+      assert.strictEqual(body.frontend,'duckdb');
+      assert.strictEqual(body.query_partitions,7);
       assert(!('partitions' in body));
       return {id:'new',status:'running'};
     }
     assert.strictEqual(path,'/api/queries/new');return {id:'new',status:'running'};
   });
+  c.state.frontend='duckdb';c.$('query_partitions').value='7';
   const pending=c.poll();await c.submit('execute');
   assert.strictEqual(c.selected,'new');reply(snapshot([]));await pending;
   assert.strictEqual(c.selected,'new','stale polling cleared the just-submitted query');

@@ -6,46 +6,50 @@ Web 是已部署 lemo 服务的客户端，支持查看状态和配置、浏览�
 
 ## 连接已有服务
 
-使用[独立集群部署脚本](script.md)时，默认随控制节点启动 Web 控制台，按部署命令打印的 SSH 转发方式访问。管理首页展示服务和 Worker 的运行状态。集群和执行视图可先于 PG 初始化打开，SQL 在 PG 就绪后开放，表浏览在配置 Catalog 时可用。
+[单机实例](cluster.md#单机启动)初始化时添加 `--web-port 18765` 即可。使用[集群部署脚本](script.md)时，设置 `console_port` 并按打印的 SSH 转发方式访问。两者都通过已配置的 DuckDB Frontend 查询，无需启动 PG。没有 DuckDB 地址池的旧部署保留 PG 入口。Web 可先于前端启动，在前端就绪前可查看集群与执行状态。
 
-手动启动时，先按[常驻 frontend](frontend.md) 和[独立元信息服务](../tables/internal.md#启动和使用)部署集群。下例沿用前端指南的 `runs/frontend` 和元信息端口 `19093`。从仓库根目录运行，使用[已准备好 gRPC 依赖的 Python 环境](#进程身份与角色分组)，并先为 libpq 配置好 PG 认证。表浏览要求 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，地址应与 Master 的 `--master-metadata-endpoint` 一致。旧 SQLite `catalog-serve` 不提供该接口。
+手动启动前，先部署 [DuckDB Frontend](frontend.md) 和[独立元信息服务](../tables/internal.md#启动和使用)。下例假设两台副本使用相同的 Master、角色、分区数和受管 schema。使用[已准备好 gRPC 依赖的 Python 环境](#进程身份与角色分组)运行。
 
 ```sh
 LEMO_RPC_PYTHON_MODULE_DIRECTORY="$PWD/build/test-runner/generated" python3 modules/application/console/server.py \
-  --console-frontend-directory "$PWD/runs/frontend" \
-  --console-metadata-endpoint 127.0.0.1:19093 --console-port 18765
+  --console-duckdb-endpoints 192.0.2.10:19094,192.0.2.11:19094 \
+  --console-master-endpoint 192.0.2.10:33190 --console-metadata-endpoint 192.0.2.10:19092 \
+  --console-duckdb-namespace business=local.default --console-port 18765
 ```
 
-`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `conf/frontend.json`。Web 使用其中的安装路径加载原生 libpq，通过部署的 Unix socket、端口和用户连接 PG。请在能访问该 socket 和安装目录的主机上启动控制台。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，前端初始化使用的单行密码文件不能直接作为 libpq 口令文件。凭据不传给浏览器。脚本部署的控制台从自身 `conf/deployment.json` 重建丢失的临时部署状态，详见[实例配置与启动入口](script.md#实例配置与启动入口)。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--console-duckdb-namespace` 供界面生成 SQL 表名，必须与 Master 的受管映射和前端的 schema 配置一致。未提供时仍可输入 SQL。表浏览使用 Master 所连接的 `lemo-metadata`，业务查询的来源和快照由前端与 Master 确认。Web 逐台探测 Ready，只选择支持查询参数和结果保留且 Master 实例身份相符的副本，在线副本配置不一致时暂停提交。每次查询随机选择起点，已确认的查询可在同池继续读取，提交结果未知时不重发 SQL，详见[前端服务协议](../../reference/protocols/frontend-master.md#duckdb-client)。
 
-master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
+实验性 PG 兼容模式使用 `--console-frontend-directory`，与 DuckDB 地址池互斥。`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `conf/frontend.json`。Web 使用其中的安装路径加载原生 libpq，通过部署的 Unix socket、端口和用户连接 PG。请在能访问该 socket 和安装目录的主机上启动控制台。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，前端初始化使用的单行密码文件不能直接作为 libpq 口令文件。凭据不传给浏览器。脚本部署的控制台从自身 `conf/deployment.json` 重建丢失的临时部署状态，详见[实例配置与启动入口](script.md#实例配置与启动入口)。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
-只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。在这种模式下，若未提供前端目录，SQL 功能不会启用。传入 `--console-deployment-info-file` 时必须显式给出 Master 地址，即使也指定了前端目录。此时控制台可先启动，再由后台探测前端。
+PG 模式的 Master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
+
+只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。在这种模式下，若未提供前端地址池或 PG 目录，SQL 功能不会启用。传入 `--console-deployment-info-file` 时必须显式给出 Master 地址，即使也指定了前端目录。此时控制台可先启动，再由后台探测前端。
 
 ## 控制台入口
 
-- **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。手动启动且未传部署信息文件时，控制台探测在线 Worker 的 PID 并核对 incarnation。传入部署信息文件时，Worker 状态来自 Master 成员清单，跳过逐节点探测，PID 显示未知。未采集的 RSS 和 CPU 显示未知。
+- **集群**：展示 DuckDB 前端副本或 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。手动启动且未传部署信息文件时，控制台探测在线 Worker 的 PID 并核对 incarnation。传入部署信息文件时，Worker 状态来自 Master 成员清单，跳过逐节点探测，PID 显示未知。未采集的 RSS 和 CPU 显示未知。
 - **表**：通过 catalog 枚举 Catalog → Namespace → Table，合计超过 1000 张表时本次枚举报错。选表后读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。控制台按表头中的 metadata URI 查询布局，并核对表 ID、revision 和 snapshot。读取失败或身份不匹配时保留表头并报告布局错误；具体读写准入见[内部表指南](../tables/internal.md#实现范围)，页面展示范围可覆盖更多分区规格。
-- **SQL** 通过常驻 PG 前端执行单条业务 SELECT。`POST /api/queries` 接受 `application/json` 对象，请求体最多 128 KiB。其中 `sql` 必须是非空白字符串，按 UTF-8 计最多 64 KiB，不能包含 NUL。先调用 `pg_catalog.lemo_compile` 检查来源、权限及查询形状。“查看计划”到此结束，执行时再由 PG Portal 提交。连接默认只读，单条语句超时 120 秒。PG 返回的 SQLSTATE 和错误信息会保留。
-  - `mode` 默认为 `execute`，仅查看计划用 `explain`。请求和响应使用 `query_partitions`，默认 2，取值为 1–4096 的整数。旧字段 `partitions` 会被拒绝。两种模式都会设置 [PG 查询分区数](../../reference/configuration.md#pg-会话参数)。
-  - SQL 使用已部署的 Foreign Table 名称。控制台按 Master 公布的来源、Catalog 地址及表名关联 PG 映射，支持不同 SQL 别名。仅名称相似不足以建立关联。浏览表不会创建读取引用或修改映射和 Catalog。
+- **SQL** 通过常驻前端执行单条 SELECT。`POST /api/queries` 接受 `application/json` 对象，请求体最多 128 KiB。其中 `sql` 必须是非空白字符串，按 UTF-8 计最多 64 KiB，不能包含 NUL。`mode` 默认为 `execute`，仅查看计划用 `explain`。DuckDB 模式的计划预览使用 `explain_sql`，不创建查询。
+  - PG 模式先调用 `pg_catalog.lemo_compile` 检查来源、权限及查询形状。“查看计划”到此结束，执行时再由 PG Portal 提交。连接默认只读，单条语句超时 120 秒。PG 返回的 SQLSTATE 和错误信息会保留。
+  - 请求和响应使用 `query_partitions`，Web 默认 2，取值为 1–4096 的整数。旧字段 `partitions` 会被拒绝。预览与执行都将本次分区数传给 DuckDB Frontend。PG 兼容模式设置 [PG 查询分区数](../../reference/configuration.md#pg-会话参数)。
+  - PG 模式的 SQL 使用已部署的 Foreign Table 名称。控制台按 Master 公布的来源、Catalog 地址及表名关联 PG 映射，支持不同 SQL 别名。仅名称相似不足以建立关联。浏览表不会创建读取引用或修改映射和 Catalog。
 - **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
 Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
 
 - **监控**：Compaction 区分待检查的表和已派发的执行，显示等待派发、运行中、后台槽位占用及额度。Master 定时从 TM 采样去重后的待检查表数，刷新页面不扫描 manifest。每笔在途重写可以打开执行详情，查看自动或手动来源、目标表、输入文件数及操作 ID。独立选表进程的 PID 和状态在集群页与 Master 同组展示。
 
-- **配置**：顶部展示 PG 端口和已登记 Worker 的槽位、线程、内存预算合计。下方按集群页的角色分组列出实例，点开实例查看自身配置。PG 展示原生服务参数与认证文件路径、认证文件中的规则，以及监听、连接数、缓冲区、超时、结果批次和表绑定，Master 提供启动配置和来源映射，元信息服务提供目录配置。Worker 的槽位、线程和 DuckDB 内存预算取自成员快照，CPU 集、容器内存上限和状态目录取自该实例的部署记录。正式部署还显示角色配置文件路径及 Web 实例配置。同主机角色展示启动读取的主要字段，远端 Worker 的资源预算取自成员快照。在线、失联等运行状态在集群页查看。
+- **配置**：顶部展示 DuckDB 前端数量或 PG 端口，以及已登记 Worker 的槽位、线程、内存预算合计。下方按集群页的角色分组列出实例，点开实例查看自身配置。PG 展示原生服务参数与认证文件路径、认证文件中的规则，以及监听、连接数、缓冲区、超时、结果批次和表绑定，Master 提供启动配置和来源映射，元信息服务提供目录配置。Worker 的槽位、线程和 DuckDB 内存预算取自成员快照，CPU 集、容器内存上限和状态目录取自该实例的部署记录。正式部署还显示角色配置文件路径及 Web 实例配置。同主机角色展示启动读取的主要字段，远端 Worker 的资源预算取自成员快照。在线、失联等运行状态在集群页查看。
 
 目录表选择在表/SQL 页面中，查询历史留在 SQL 页面。
 
-查询结果经 PG 逐行接收，Web 在内存中保留前 100 行以内的预览（行数据 JSON 合计最多 1 MiB）。下载时用已确认的 Query ID 重新打开 Master 游标，按批生成 CSV，不重新执行 SQL。每个结果同时只允许一个下载，竞争请求返回 409。下载期间定期续租，分段写入超时为 30 秒。传输中途失败会中断 HTTP 分块响应。关闭未确认时重试原游标 ID，下一次下载前先确认旧游标关闭。整数与 NUMERIC 保持文本精度。CSV 中 NULL 用未加引号的 `\N` 表示，所有非 NULL 字段均加双引号，空串与字面 `\N` 因而可区分；可按 PostgreSQL COPY CSV 的 `HEADER`、`NULL '\N'` 约定导入。没有 ORDER BY 不承诺行序。服务端不加载 DuckDB 读取查询结果。
+Web 在内存中保留前 100 行以内的预览（行数据 JSON 合计最多 1 MiB）。完整结果由 Master 管理。DuckDB 模式下载时通过原地址池的可用副本，用已确认的查询编号重新打开游标，按批生成 CSV，不重新执行 SQL。下载中切换副本时沿用原游标和批次序号。PG 兼容模式按原查询编号直接向 Master 取数。每个结果同时只允许一个下载，竞争请求返回 409。下载期间定期续租，分段写入超时为 30 秒。传输中途失败会中断 HTTP 分块响应。关闭未确认时重试原游标 ID，下一次下载前先确认旧游标关闭。整数与 NUMERIC 保持文本精度。CSV 中 NULL 用未加引号的 `\N` 表示，所有非 NULL 字段均加双引号，空串与字面 `\N` 因而可区分；可按 PostgreSQL COPY CSV 的 `HEADER`、`NULL '\N'` 约定导入。没有 ORDER BY 不承诺行序。服务端不加载 DuckDB 读取查询结果。
 
 ## 生命周期和观测边界
 
-Web 为每次接纳的 SQL 请求分配本地 `id`。执行结束时，控制台从同一 PG 连接读取只读参数 `lemo.session_last_query_id`，把已确认的 Master 查询 ID 记入 `execution_id`，据此匹配执行观测。查 [Master 日志](../../reference/runtime-observability.md)时用这个值匹配 `request_id`，查 Worker 任务时从执行事件中取内部 `query_id`。仅查看计划不会提交查询。若未取得查询 ID，控制台不会按 PID 或时间猜测。观测关联和 PG 连接清理完成后才公布终态，观测失败不改变 SQL 结果。
+Web 为每次接纳的 SQL 请求分配本地 `id`。DuckDB 模式在提交响应中获得查询编号。PG 模式在执行结束时从同一 PG 连接读取只读参数 `lemo.session_last_query_id`，把已确认的 Master 查询 ID 记入 `execution_id`，据此匹配执行观测。查 [Master 日志](../../reference/runtime-observability.md)时用这个值匹配 `request_id`，查 Worker 任务时从执行事件中取内部 `query_id`。仅查看计划不会提交查询。若未取得查询 ID，控制台不会按 PID 或时间猜测。观测关联和 PG 连接清理完成后才公布终态，观测失败不改变 SQL 结果。
 
-Web 退出时只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务。SQL 记录保存在工作区下独立的 `resident-*` 目录。
+Web 退出时只取消自己的在途查询、关闭自己的连接和 HTTP 服务。SQL 记录保存在工作区下独立的 `resident-*` 目录。
 
 Master 在本次启动周期内保留最近 16 个已释放查询的内存观测快照。每次观测还会返回最多 16 个未释放查询，优先展示排队或运行中的文件重写任务，同一优先级按创建时间从新到旧排列。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。观测历史淘汰不影响已有预览，下载需要 Master 结果仍可读取。执行详情取决于 Master 是否仍有对应观测记录。
 
@@ -56,12 +60,12 @@ Master 在本次启动周期内保留最近 16 个已释放查询的内存观测
 可按需加 `--list` 预览选择。
 
 ```sh
-python3 scripts/run_tests.py --tests console_resident module_boundaries
+python3 scripts/run_tests.py --tests duckdb_frontend_sql console_resident console_ui module_boundaries
 ```
 
 统一 runner 负责依赖来源预检、构建及测试环境，不直接运行独立测试脚本绕过它。
 
-测试脚本显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化由 `metadata_seed_fixture` 完成，业务 SQL 使用常驻 PG/master。重复脚本入口 `test_console.py` / `test_console_catalog.py` 已删除，仅保留 `test_console_resident.py`。
+`duckdb_frontend_sql` 使用真实 Web 与两台独立前端检查分区数、计划预览、副本下线后的重复下载、CSV 转义和过期拒绝。`console_resident` 显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化由 `metadata_seed_fixture` 完成，业务 SQL 使用常驻 PG/master。重复脚本入口 `test_console.py` / `test_console_catalog.py` 已删除，仅保留 `test_console_resident.py`。
 
 底层 fixture 的 `--preview` 是显式保留独立示例集群的调试能力，不是普通 runner 验收步骤；需要使用时应先确认 runner 是否提供对应入口，不能据此绕过统一预检。Web 本身不管理集群服务。验证为同机真实独立进程，不代表物理多机或生产容量验证。
 
@@ -70,11 +74,11 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 `Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。探测 Worker PID 时，返回的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 lemo_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
 
 
-协议层按协议列出服务实例，当前探测 PostgreSQL。元信息列出 Catalog 实例，计算节点分列 Master 和 Worker。当前控制台连接一个 PG 部署和一个 Master，角色分组保留实例列表。协议负载均衡及 Master 高可用属于后续设计。
+协议层按协议列出服务实例，DuckDB 副本分别展示在线状态，未探测的 PID 显示未知。元信息列出 Catalog 实例，计算节点分列 Master 和 Worker。前端切换不覆盖 Master 故障。
 
 通过 runner 选择 `console_resident` 时，可用 `--list` 预览注册与所需环境。浏览器观测、查询语义及跨进程交接各按实际报告说明。
 
-控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `LEMO_RPC_PYTHON_MODULE_DIRECTORY` 指向该制品的 CMake `generated` 目录（包含同一构建的 `transport_pb2.py` 和 `values_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
+控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `LEMO_RPC_PYTHON_MODULE_DIRECTORY` 指向该制品的 CMake `generated` 目录（包含同一构建的 `duckdb_frontend_pb2.py`、`transport_pb2.py` 和 `values_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
 
 ## 查询线程句柄
 
@@ -102,6 +106,6 @@ SQL结束路径只保存原有状态元信息、登记到期时间并唤醒后�
 <a id="console-result-retention-budget"></a>
 ## 当前阶段的容量边界
 
-最多同时接纳 8 条未完成请求，排队、编译和运行中的请求合并计数。最多 2 条并发处理。120 秒的 `statement_timeout` 从 PG 处理语句时生效，不限制在 Web 队列中的等待时间。控制台未对历史条数、CSV 总字节数或单份结果大小设置硬上限。
+最多同时接纳 8 条未完成请求，排队、编译和运行中的请求合并计数。最多 2 条并发处理。DuckDB 模式在出队后开始计时，在等待和批次之间检查 120 秒期限。PG 模式的 `statement_timeout` 为 120 秒，从 PG 处理语句时生效，不限制在 Web 队列中的等待时间。控制台未对历史条数、CSV 总字节数或单份结果大小设置硬上限。
 
-PG 通过仅超级用户可设的 `lemo.console_result_retention_ms` 请求 Master 保留读完的结果，使用控制台保留时长，向上取整至毫秒，最多 7 天。使用原部署 PG 管理用户。普通结果占用 Master 查询登记和 Worker 保留额度，释放或租约过期后清理。重启可恢复范围仅限[已归档的 HDFS 结果](../../reference/result-storage.md#期限与恢复交接)。HDFS 的绝对期限可能早于控制台记录到期，预览仍可见时也可能已无法下载。
+DuckDB 模式读完末批后通过前端转交 `CloseResult.retain_ms`，成功后跳过普通释放。下载期间通过同池 `WaitQuery` 续租，关闭下载游标不重新设置保留期。PG 兼容模式使用原部署 PG 管理用户，通过仅超级用户可设的 `lemo.console_result_retention_ms` 请求保留。两者使用控制台保留时长，向上取整至毫秒，最多 7 天。普通结果占用 Master 查询登记和 Worker 保留额度，释放或租约过期后清理。重启可恢复范围仅限[已归档的 HDFS 结果](../../reference/result-storage.md#期限与恢复交接)。HDFS 的绝对期限可能早于控制台记录到期，预览仍可见时也可能已无法下载。

@@ -9,9 +9,9 @@
 
 [DuckDBFrontend](../../../modules/frontend/duckdb/protocol/duckdb_frontend.proto) 仅由前端监听。SQL 只从客户端发送到前端。服务通过已有 Cluster 方法与 Master 通信，不开放直接提交任意计划的接口。
 
-- 新调用从地址列表中随机选起点，环形探测可用副本。`Ready` 比较角色、分区数与读取来源集合的摘要和 Master 的运行实例身份。摘要用于一致性检查，不承担认证。参考 gRPC 1.76.0 的 `round_robin.cc` 中 Picker 随机起点与 `client_lb_end2end_test.cc` 的轮转用例，单语句 CLI 在应用层选择地址，按方法限制重试。
-- `Execute` 接收一条最多 512 KiB 的 SQL。普通读返回查询编号和绑定字段，EXPLAIN 返回规划文本。每次调用只提交一次。未收到提交结果时报告状态未知，不自动重发。未取得编号的提交由 Master 消费租约兜底。
-- 查询建立后，前端按原查询编号转发下表的 WaitQuery、OpenResult、FetchBatch、CloseResult、CancelQuery、ReleaseQuery。网络中断或繁忙时客户端在有界时间内尝试同池的下一地址。保持游标、限制和批次序号，批次重组状态留在客户端。关闭不请求额外保留。释放回复丢失后仍可能收到查询已不存在的错误。
+- 新调用从地址列表中随机选起点，环形探测可用副本。`Ready` 比较角色、分区数与读取范围（精确来源集合或受管 schema）的摘要和 Master 的运行实例身份。摘要用于一致性检查，不承担认证。Web 仅使用声明 `supports_web_queries` 的副本，避免旧服务忽略分区参数或拒绝结果保留。参考 gRPC 1.76.0 的 `round_robin.cc` 中 Picker 随机起点与 `client_lb_end2end_test.cc` 的轮转用例，单语句 CLI 在应用层选择地址，按方法限制重试。
+- `Execute` 接收一条最多 512 KiB 的 SQL。`sql` 沿用原字段号，普通读返回查询编号和绑定字段，EXPLAIN 返回规划文本。与 `sql` 互斥的 `explain_sql` 仅规划，不提交任务，旧服务读取不到可执行语句。`query_partitions` 可选，未传时使用服务端配置，显式值限 1–4096，作用于本次规划或提交。每次执行最多提交一次。未收到提交结果时报告状态未知，不自动重发。未取得编号的提交由 Master 消费租约兜底。
+- 查询建立后，前端按原查询编号转发下表的 WaitQuery、OpenResult、FetchBatch、CloseResult、CancelQuery、ReleaseQuery。网络中断或繁忙时客户端在有界时间内尝试同池的下一地址。保持游标、限制和批次序号，批次重组状态留在客户端。CLI 关闭后释放，Web 预览读完后用下述 `retain_ms` 保留结果。释放回复丢失后仍可能收到查询已不存在的错误。
 - 不迁移客户端进程状态，不覆盖 Master 或 Catalog 故障。SQL 和权限错误直接返回。传输沿用内部明文 gRPC，只适用于同一受信任角色的网络边界。
 
 ## 计划提交与固定来源
@@ -509,7 +509,7 @@ QueryId 的字段 2、QueryArtifact 的字段 8 和 9 已保留，客户端不�
 
 每个查询同时只有一个消费游标。游标仍打开时，相同 ID 和限制的 Open 重放同一 descriptor。不同 ID 或限制的 Open 被拒绝。关闭后在有效期内可用新的游标 ID 重开，从序号 0 读取。Master 和 Worker 分别为每个结果记录最多 4096 个关闭过的游标 ID，避免迟到的请求重开旧游标。Fetch 只接受下一序号或最近一次序号，最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
 
-控制台 PG 会话在收到 EOF 后以正数 retain_ms 关闭游标（上限 7 天），确认成功后跳过普通 ReleaseQuery。Master 对非归档结果保留到该期限与正常消费租约中较晚的时刻，显式释放仍生效。HDFS 归档始终受原绝对期限限制。其他会话默认不设置 retain_ms。
+控制台经 DuckDB Frontend 或 PG 会话收到 EOF 后以正数 `retain_ms` 关闭游标（上限 7 天），确认成功后跳过普通 ReleaseQuery。Master 对非归档结果保留到该期限与正常消费租约中较晚的时刻，显式释放仍生效。HDFS 归档始终受原绝对期限限制。其他会话默认不设置 retain_ms。
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
 

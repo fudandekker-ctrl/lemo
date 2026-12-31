@@ -133,6 +133,8 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"frontend", "--relation", "--frontend-pg-binding-relation"},
     {"frontend", "--source", "--frontend-pg-binding-source"},
     {"console", "--frontend-dir", "--console-frontend-directory"},
+    {"console", "--console-duckdb-endpoints", "--console-duckdb-endpoints"},
+    {"console", "--console-duckdb-namespace", "--console-duckdb-namespace"},
     {"console", "--master", "--console-master-endpoint"},
     {"console", "--catalog", "--console-metadata-endpoint"},
     {"console", "--deployment-info", "--console-deployment-info-file"},

@@ -73,6 +73,8 @@
     },
     "console": {
       "--frontend-dir": "--console-frontend-directory",
+      "--console-duckdb-endpoints": "--console-duckdb-endpoints",
+      "--console-duckdb-namespace": "--console-duckdb-namespace",
       "--master": "--console-master-endpoint",
       "--catalog": "--console-metadata-endpoint",
       "--deployment-info": "--console-deployment-info-file",
@@ -197,10 +199,21 @@
       "listen": "metadata_listen_endpoint",
       "state_directory": "metadata_state_directory"
     },
+    "duckdb-frontend": {
+      "listen": "frontend_duckdb_listen_endpoint",
+      "state_directory": "frontend_duckdb_state_directory",
+      "master": "frontend_duckdb_master_endpoint",
+      "role": "frontend_duckdb_role",
+      "sources": "frontend_duckdb_sources",
+      "managed_schema": "frontend_duckdb_managed_schema",
+      "partitions": "query_partitions"
+    },
     "console": {
       "master": "console_master_endpoint",
       "metadata": "console_metadata_endpoint",
       "frontend_directory": "console_frontend_directory",
+      "duckdb_endpoints": "console_duckdb_endpoints",
+      "duckdb_namespace": "console_duckdb_namespace",
       "port": "console_port",
       "workspace_directory": "console_workspace_directory",
       "deployment_info": "console_deployment_info_file",

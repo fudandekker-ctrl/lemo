@@ -35,7 +35,10 @@ def message_class(descriptor):
 
 
 def method_descriptor(service, method):
-    return _messages().DESCRIPTOR.services_by_name[service].methods_by_name[method]
+    messages = _messages()
+    if service == 'DuckDBFrontend':
+        messages = importlib.import_module('duckdb_frontend_pb2')
+    return messages.DESCRIPTOR.services_by_name[service].methods_by_name[method]
 
 
 def call(connection, service, method, request=None, timeout=5):

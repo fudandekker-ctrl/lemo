@@ -21,6 +21,7 @@ public:
     Service(NetworkServer &server, const ServiceOptions &options)
         : server_(server), options_(options), master_(options.master, 5000) {
         std::string config = std::to_string(options.partitions) + "." + options.role;
+        if (!options.managed_schema.empty()) config += std::string(2, '\0') + options.managed_schema;
         for (const auto &name : options.sources) config += '\0' + name;
         pool_ = fingerprint_bytes(config).sha256;
     }
@@ -29,19 +30,23 @@ public:
         return server_.dispatch(context, [this, reply] {
             // Detect misconfigured replicas without acquiring a session or starting a query.
             reply->set_pool(pool_ + "." + RpcClient(options_.master, 600).health());
+            reply->set_supports_web_queries(true);
         });
     }
 
     Reactor *Execute(Context *context, const wire::DuckDBSql *request, wire::DuckDBRead *reply) override {
         return server_.dispatch(context, [this, context, request, reply] {
-            auto read = prepare_read(request->sql(), [&](const std::string &name) {
-                if (!options_.sources.count(name))
+            const auto partitions = request->has_query_partitions() ? request->query_partitions() : options_.partitions;
+            if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
+            const auto &sql = request->has_explain_sql() ? request->explain_sql() : request->sql();
+            auto read = prepare_read(sql, [&](const std::string &name) {
+                if (options_.managed_schema.empty() && !options_.sources.count(name))
                     throw std::invalid_argument("DuckDB frontend source is not authorized: " + name);
                 return master_.read_context(options_.role, {name}).at(0);
-            });
+            }, options_.managed_schema);
             if (context->IsCancelled()) throw NetworkError("cancelled before submission");
-            if (read.explain) {
-                reply->set_explanation(master_.explain_plan(options_.role, options_.partitions,
+            if (request->has_explain_sql() || read.explain) {
+                reply->set_explanation(master_.explain_plan(options_.role, partitions,
                                                             encode_native_query(read.query)));
                 return;
             }
@@ -50,7 +55,7 @@ public:
             if (reply->ByteSizeLong() > 512 * 1024) throw std::invalid_argument("result schema too large");
             // Once dispatched there is no safe second Submit. A lost reply is
             // handled by the original Master's consumer lease.
-            reply->set_query_id(master_.submit_plan(options_.partitions, options_.role, read.query, true));
+            reply->set_query_id(master_.submit_plan(partitions, options_.role, read.query, true));
         });
     }
 
@@ -64,7 +69,7 @@ public:
         return forward(c, r, out, &wire::Cluster::Stub::FetchBatch);
     }
     Reactor *CloseResult(Context *c, const wire::CloseResultRequest *r, wire::Ack *out) override {
-        if (r->retain_ms()) return server_.dispatch(c, [] { throw std::invalid_argument("retention not supported"); });
+        // Master validates the deadline and EOF and owns the retained result.
         return forward(c, r, out, &wire::Cluster::Stub::CloseResult, RpcClass::Lifecycle);
     }
     Reactor *CancelQuery(Context *c, const wire::QueryId *r, wire::Ack *out) override {

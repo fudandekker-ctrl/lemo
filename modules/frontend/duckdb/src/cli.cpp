@@ -25,7 +25,7 @@ using RpcClass = transport_detail::RpcClass;
 constexpr auto usage =
     "usage: lemo frontend [duckdb] -e SQL | -f FILE (LEMO_FRONTEND_DUCKDB_ENDPOINTS=HOST:PORT[,HOST:PORT...])\n"
     "       lemo frontend [duckdb] serve HOST:PORT ROOT --frontend-duckdb-master-endpoint HOST:PORT --frontend-duckdb-role ROLE "
-    "[--frontend-duckdb-source NAME ...] [--query_partitions N]\n"
+    "[--frontend-duckdb-source NAME ... | --frontend-duckdb-managed-schema NAME] [--query_partitions N]\n"
     "       lemo frontend spark-sql -e SQL | -f FILE (experimental)\n"
     "       lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS] (experimental)";
 volatile std::sig_atomic_t stopped = 0;
@@ -50,9 +50,13 @@ duckdb_frontend::ServiceOptions options(int argc, char **argv) {
         if (key == "--frontend-duckdb-master-endpoint") result.master = Endpoint::parse(value);
         else if (key == "--frontend-duckdb-role") result.role = value;
         else if (key == "--frontend-duckdb-source") result.sources.insert(value);
+        else if (key == "--frontend-duckdb-managed-schema") result.managed_schema = value;
         else if (key == "--query_partitions") result.partitions = wire_text::integer(value, LEMO_QUERY_PARTITIONS_MAX);
         else throw std::invalid_argument(usage);
     }
+    if (!result.managed_schema.empty() && (!result.sources.empty() || result.managed_schema.size() >= 64 ||
+        result.managed_schema.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos))
+        throw std::invalid_argument("expected one managed schema without individual sources");
     if (result.root.empty() || !result.master.port || result.role.empty() || result.role.size() > 256 ||
         !valid_query_partitions(result.partitions)) throw std::invalid_argument(usage);
     return result;

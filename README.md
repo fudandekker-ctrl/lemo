@@ -9,7 +9,7 @@ export LEMO_FRONTEND_DUCKDB_ENDPOINTS=127.0.0.1:19094,127.0.0.1:19095
 ./build/test-runner/lemo frontend -e 'SELECT COUNT(*) FROM orders'
 ```
 
-PG 和 Spark SQL 是实验性兼容入口。已有 standalone、Web 控制台和脚本部署仍沿用 PG，独立 DuckDB 前端的启动方式见[首次部署](docs/guides/getting-started.md)。
+新建[单机实例](docs/guides/deployment/cluster.md#单机启动)默认启动 DuckDB Frontend，可直接用 `build/standalone-host/lemo standalone sql runs/solo -e 'SELECT 42'` 查询。PG 和 Spark SQL 是实验性兼容入口。[分布式部署模板](docs/guides/deployment/script.md#连接-duckdb-frontend)默认启用双副本 DuckDB Frontend。Web 控制台仍需额外启用 PG。独立前端的启动方式见[首次部署](docs/guides/getting-started.md)。
 
 ## 架构与当前范围
 

@@ -4,8 +4,19 @@ import "values.proto";
 import "transport.proto";
 
 // Only DuckDB frontend listeners serve these methods. Master accepts NativeQuery only.
-message DuckDBSql { string sql = 1; }
-message DuckDBReady { string pool = 1; }
+message DuckDBSql {
+  oneof statement {
+    string sql = 1;
+    // Older listeners see no SQL and reject the request instead of executing it.
+    string explain_sql = 3;
+  }
+  optional uint32 query_partitions = 2;
+}
+message DuckDBReady {
+  string pool = 1;
+  // Web requires both per-request options and EOF retention.
+  bool supports_web_queries = 2;
+}
 message DuckDBRead {
   oneof result { string query_id = 1; string explanation = 2; }
   repeated ColumnField schema = 3;

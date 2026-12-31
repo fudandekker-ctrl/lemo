@@ -3,10 +3,10 @@
 <a id="duckdb-frontend"></a>
 ## DuckDB Frontend
 
-默认客户端连接一个或多个无状态前端副本。每个服务进程只信任部署配置的角色与读取来源集合，客户端不能指定 principal。所有副本应使用同一配置、同一 Master 和同一版本。服务仅适用于受信任网络，一个池内的客户端共享角色和结果访问边界。多用户认证与隔离仍需独立设计。
+默认客户端连接一个或多个无状态前端副本。每个服务进程只信任部署配置的角色与读取范围，客户端不能指定 principal。所有副本应使用同一配置、同一 Master 和同一版本。服务仅适用于受信任网络，一个池内的客户端共享角色和结果访问边界。多用户认证与隔离仍需独立设计。
 
 1. 使用固定 DuckDB 2.0.0 的 `Parser::GetBuiltinParser` 和 `ParseQuery` 取得单条语句，在绑定前检查允许的关系、函数和表达式。关闭外部访问和扩展自动安装、加载。
-2. 先按受信来源名授权，再以 `ReadContext` 取得独立 Catalog 的字段和快照。请求独占 DuckDB 连接，建立只含字段的空临时表，原表引用指向该占位表。无来源字面量跳过来源请求。不能把本地表或文件路径当成业务来源。
+2. 先按精确来源名单或显式配置的受管 schema 授权。受管模式使用 DuckDB `BaseTableRef` 的 `QualifiedName` 检查限定符，把表名转换为既有 `managed:<schema>:<table>` 身份，由 Master 解析 namespace。两种模式都以 `ReadContext` 取得独立 Catalog 的字段和快照。请求独占 DuckDB 连接，建立只含字段的空临时表，原表引用指向该占位表。无来源字面量跳过来源请求。不能把本地表或文件路径当成业务来源。
 3. `Planner::CreatePlan` 调用原生 Binder。按表索引、列位置和固定字段 ID 将未优化的绑定树转为自有 NativeQuery，保留别名、类型、排序、NULL 位置与聚合身份。沿用未标记的原生会话语义。拒绝无法表达的算子和类型。业务 SQL 不交给前端执行器。
 4. Master 复核角色、来源和快照，沿现有生产链规划和执行。客户端保存查询编号、游标和下一批序号，Master 持有查询与游标状态。副本失效时通过其他副本继续消费，同一提交不能因断线而重复执行。详见[前端接口](../reference/protocols/frontend-master.md#duckdb-client)。
 
@@ -209,7 +209,7 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 <a id="web-result-preview"></a>
 **WEB-RESULT-PREVIEW · 评估 Web 按需预览（application/console、frontend、query，静态风险，L3）**
 
-[控制台](../../modules/application/console/server.py) 只保留最多 100 行、1 MiB 的预览，但通过 PG 读完全部行并计数。[CSV 下载](../../modules/application/console/resident.py) 按同一查询 ID 从头再读，未重跑 SQL。大结果即使只看预览也要等待全部消费。当前 PG 在末批转换完成后才交接保留租约，提前停止读取可能遗漏后续转换错误或释放下载所需的结果。
+[控制台](../../modules/application/console/server.py) 只保留最多 100 行、1 MiB 的预览，但在 DuckDB 和 PG 入口都读完全部行并计数。两个入口的[CSV 下载](../../modules/application/console/resident.py) 按同一查询 ID 从头再读，未重跑 SQL。大结果即使只看预览也要等待全部消费。DuckDB 和 PG 都在消费完末批后才交接保留租约，提前停止读取可能遗漏后续转换错误或释放下载所需的结果。
 
 由控制台与结果生命周期维护者先明确精确总行数来源、预览成功与后续行错误的关系、游标关闭和租约交接条件。以形成可验收的按需预览方案或明确保留全量消费的理由为完成条件。核验空结果、超预览预算、尾部转换失败、重复下载、断连与过期，按[现有下载用例](../../scripts/test_console_resident.py)对照预览读取量和完整 CSV。
 

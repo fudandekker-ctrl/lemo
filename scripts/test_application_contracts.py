@@ -175,6 +175,48 @@ class ApplicationParameters(unittest.TestCase):
 
 
 class StandaloneLifecycle(unittest.TestCase):
+    def test_default_frontend_requires_no_pg_and_rejects_unsafe_configuration(self):
+        import standalone
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / ('instance-' + 'x' * 100)
+            launch = (base / 'lemo', base / 'deps', base / 'lemo-metadata')
+            with patch.object(standalone.subprocess, 'run') as run:
+                for port in ('0', '19090', '19091', '19092', '65536'):
+                    with self.subTest(port=port), self.assertRaisesRegex(ValueError, 'distinct fixed ports'):
+                        standalone.main(*launch, ['init', str(root), '--duckdb-port', port])
+                run.assert_not_called()
+                standalone.main(*launch, ['init', str(root)])
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][:2], [launch[2], 'init'])
+            role = 'duckdb-frontend'
+            self.assertEqual(standalone.instance_roles(root), [role])
+            self.assertFalse((root / 'pg').exists())
+            settings = start_role.read_config(root / role, role)
+            args, env = launch_spec(role, settings, Path('/release'))
+            self.assertEqual(args, ['/release/bin/lemo', 'frontend', 'serve', '127.0.0.1:19094',
+                str(root / role / 'tmp'), '--frontend-duckdb-master-endpoint', '127.0.0.1:19090',
+                '--frontend-duckdb-role', settings['frontend_duckdb_role'],
+                '--frontend-duckdb-managed-schema', 'business'])
+            self.assertEqual(env, {})
+            for overrides in ({'query_partitions': True}, {'query_partitions': 0},
+                              {'frontend_duckdb_sources': ['unexpected']}, {'environment': {}},
+                              {'frontend_duckdb_managed_schema': 'other:namespace'}):
+                with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                    launch_spec(role, dict(settings, **overrides))
+            path = root / role / 'conf' / (role + '.conf')
+            for key, value in [('listen_endpoint', '0.0.0.0:19094'), ('listen_endpoint', '127.0.0.1:19090'),
+                               ('master_endpoint', 'elsewhere:123'), ('managed_schema', 'private'),
+                               ('role', 'unauthorized'), ('state_directory', '/different')]:
+                path.write_text(json.dumps({**settings, 'frontend_duckdb_' + key: value}))
+                with self.subTest(key=key), patch.object(standalone.subprocess, 'Popen') as process:
+                    with self.assertRaises(ValueError):
+                        standalone.Instance(root, launch[0]).run()
+                    process.assert_not_called()
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'missing or unsafe role configuration'):
+                standalone.Instance(root, launch[0]).run()
+
     def test_failed_pg_init_never_publishes_catalog_and_retry_is_isolated(self):
         import standalone
         # Leave space for the socket suffix even on macOS with a long TMPDIR.
@@ -182,7 +224,7 @@ class StandaloneLifecycle(unittest.TestCase):
             base = Path(directory).resolve()
             root = base / 'instance'
             launch = (base / 'lemo', base / 'deps', base / 'lemo-metadata')
-            args = ['init', str(root)]
+            args = ['init', str(root), '--with-pg']
             def simulate(cmd, **options):
                 if cmd[0] == launch[2]:
                     self.assertEqual(cmd[1], 'init')
@@ -206,7 +248,8 @@ class StandaloneLifecycle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'already exists'):
                     standalone.main(*launch, args)
                 self.assertEqual(run.call_count, 2)
-            self.assertEqual({d.name for d in root.iterdir()}, {'pg', 'worker', 'master', 'catalog'})
+            self.assertEqual({d.name for d in root.iterdir()},
+                             {'conf', 'duckdb-frontend', 'pg', 'worker', 'master', 'catalog'})
             pg = json.loads((root / 'pg/conf/frontend.json').read_text())
             self.assertEqual(pg['socket'], str(root / 'pg/tmp/socket'))
             worker = start_role.read_config(root / 'worker', 'worker')
@@ -295,6 +338,73 @@ class ApplicationGrpc(unittest.TestCase):
         subject.grpc.insecure_channel.assert_called_once_with('peer:1', options=subject.OPTIONS)
         with self.assertRaises(AttributeError):
             subject.__getattr__('not_a_proxy')
+
+
+class WebDuckDBContracts(unittest.TestCase):
+    class Unavailable(Exception):
+        def code(self):
+            return 'unavailable'
+
+        def details(self):
+            return 'lost response'
+
+    @contextmanager
+    def client(self, action):
+        from contextlib import nullcontext
+        codes = Mock(UNAVAILABLE='unavailable')
+        grpc = Record(RpcError=self.Unavailable, StatusCode=codes)
+        transport = Record(channel=nullcontext, call=action)
+        modules = {'grpc': grpc, 'grpc_transport': transport, 'duckdb_frontend_pb2': Record(DuckDBSql=Record)}
+        with patch.dict(sys.modules, modules), server.duckdb_client.Replicas(('a', 'b', 'c'), 'pool') as client:
+            client.index = 0
+            yield client
+
+    def test_unknown_submission_never_replays_sql(self):
+        calls = []
+        def rpc(peer, service, method, request=None, timeout=None):
+            calls.append((peer, method))
+            if method == 'Ready':
+                return Record(pool='pool', supports_web_queries=True)
+            raise self.Unavailable()
+
+        with self.client(rpc) as client, self.assertRaisesRegex(RuntimeError, '提交状态未知'):
+            client.execute('SELECT 42', threading.Event(), query_partitions=2, explain=False)
+        self.assertEqual(calls, [('a', 'Ready'), ('a', 'Execute')])
+
+    def test_explain_uses_only_the_plan_field_and_skips_legacy_servers(self):
+        def rpc(peer, service, method, request=None, timeout=None):
+            if method == 'Ready':
+                return Record(pool='pool', supports_web_queries=peer != 'a')
+            self.assertEqual((peer, method), ('b', 'Execute'))
+            self.assertEqual(vars(request), dict(explain_sql='SELECT 1', query_partitions=4096))
+            return 'plan'
+
+        with self.client(rpc) as client:
+            self.assertEqual(client.execute('SELECT 1', threading.Event(), query_partitions=4096, explain=True), 'plan')
+
+    def test_resume_reuses_batch_and_skips_mismatched_pool(self):
+        request = Record(request_id='query', cursor_id='cursor', sequence=12)
+        received = []
+        def rpc(peer, service, method, message=None, timeout=None):
+            if method == 'Ready':
+                return Record(pool='wrong' if peer == 'b' else 'pool', supports_web_queries=True)
+            received.append((peer, method, message.request_id, message.cursor_id, message.sequence))
+            if peer == 'a':
+                raise self.Unavailable()
+            return 'ok'
+
+        with self.client(rpc) as client:
+            self.assertEqual(client.resume('FetchBatch', request, timeout=65), 'ok')
+        self.assertEqual(received, [(peer, 'FetchBatch', 'query', 'cursor', 12) for peer in ('a', 'c')])
+
+    def test_console_rejects_ambiguous_frontends_and_bad_endpoints(self):
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            normalize_arguments('console', ['--console-duckdb-endpoints=a:1', '--console-duckdb-endpoints=b:2'])
+        for value in ('', 'a:0', 'a:65536', 'a:1,', 'http://a:1', ','.join(f'a:{n}' for n in range(1, 18))):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                server.duckdb_client.endpoints(value)
+        with self.assertRaisesRegex(ValueError, 'only DuckDB'):
+            launch_spec('console', dict(console_duckdb_endpoints='a:1', console_frontend_directory='/pg'))
 
 
 class ApplicationResident(unittest.TestCase):

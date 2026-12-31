@@ -26,6 +26,31 @@ TEST(DuckDBFrontend, FixedFieldIdentityAndOrderSurviveWire) {
     ASSERT_TRUE(block.filter);
     EXPECT_EQ(block.filter->name, ">");
 }
+TEST(DuckDBFrontend, ManagedSchemaUsesMasterIdentityAndPreservesSqlAlias) {
+    auto resolve = [](const std::string &name) {
+        EXPECT_EQ(name, "managed:business:orders");
+        auto source = orders("orders");
+        source.source_name = name;
+        return source;
+    };
+    const std::pair<const char *, const char *> cases[] = {
+        {"SELECT orders.k FROM orders", "orders"}, {"SELECT orders.k FROM business.orders", "orders"},
+        {"SELECT o.k FROM business.orders AS o", "o"}};
+    for (const auto &[sql, alias] : cases) {
+        SCOPED_TRACE(sql);
+        auto read = prepare_read(sql, resolve, "business");
+        const auto &block = read.query.native_blocks.front();
+        EXPECT_EQ(block.inputs.front().alias, alias);
+        EXPECT_EQ(block.projections.front().expression->column_id, 11U);
+        EXPECT_EQ(read.query.relational->relations.front().definition.snapshot->snapshot_id, 31);
+    }
+    for (auto sql : {"SELECT * FROM private.orders", "SELECT * FROM local.business.orders",
+                     "SELECT * FROM \"managed:private:orders\"", "SELECT * FROM \"private.orders\""}) {
+        SCOPED_TRACE(sql);
+        EXPECT_THROW(prepare_read(sql, {}, "business"), std::invalid_argument);
+    }
+    EXPECT_THROW(prepare_read("SELECT * FROM business.orders", {}), std::invalid_argument);
+}
 TEST(DuckDBFrontend, ExplainUsesRealBoundAggregateSignature) {
     auto read = prepare_read("EXPLAIN SELECT k, count(*) AS n, sum(v) AS total FROM orders GROUP BY k", orders);
     EXPECT_TRUE(read.explain);

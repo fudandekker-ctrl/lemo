@@ -22,9 +22,10 @@ from urllib.parse import urlsplit
 
 DEFAULT_CONSOLE_PORT = 18765
 DEFAULT_CATALOG_PORT = 19092
+DUCKDB = 'duckdb-frontend'
 METADATA_BINARY = 'bin/lemo-metadata'
 CONSOLE_FILES = (
-    'modules/application/console/server.py', 'modules/application/console/resident.py', 'modules/application/console/diagnostics.py',
+    'modules/application/console/duckdb_client.py', 'modules/application/console/server.py', 'modules/application/console/resident.py', 'modules/application/console/diagnostics.py',
     'modules/application/console/retention.py', 'modules/application/console/plan_description.py', 'modules/application/console/web/index.html', 'modules/application/console/web/app.js',
     'modules/application/console/web/style.css', 'modules/application/runtime/grpc_transport.py',
 )
@@ -60,6 +61,44 @@ def catalog_endpoint(config, bundled):
     return config.get('catalog_endpoint') or (f'{config["control"]}:{port}' if port is not None and bundled else None)
 
 
+def frontend_endpoints(config):
+    pool = config.get('duckdb_frontend')
+    return [f'{replica["host"]}:{pool["port"]}' for replica in pool['replicas']] if pool else []
+
+
+def frontend_replica(config, node):
+    return next((r for r in config.get('duckdb_frontend', {}).get('replicas', [])
+                 if r['host'] == node['host']), None)
+
+
+def validate_frontends(config, ports):
+    # Existing deployments without an explicit pool never open another listener.
+    if 'duckdb_frontend' not in config:
+        check(config['pg_port'] is not None, 'configure a DuckDB frontend pool or a PG port')
+        return
+    pool = config['duckdb_frontend']
+    check(isinstance(pool, dict) and set(pool) == {'port', 'managed_schema', 'replicas'},
+          'duckdb_frontend requires port, managed_schema and replicas')
+    ports.append(pool['port'])
+    replicas = pool['replicas']
+    check(isinstance(replicas, list) and 1 <= len(replicas) <= 16, 'expected 1..16 DuckDB frontend replicas')
+    hosts = {node['host'] for node in config['nodes']}
+    for replica in replicas:
+        check(isinstance(replica, dict) and set(replica) == {'host', 'cpus', 'container_memory_bytes'},
+              'invalid DuckDB frontend replica fields')
+        host = replica['host']
+        check(isinstance(host, str) and host in hosts and host != '0.0.0.0',
+              'DuckDB frontend replicas require distinct configured node hosts')
+        hosts.remove(host)
+        check(isinstance(replica['cpus'], str) and re.fullmatch(r'[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*', replica['cpus'])
+              and type(replica['container_memory_bytes']) is int and replica['container_memory_bytes'] > 0,
+              'invalid DuckDB frontend replica budget')
+    check(isinstance(pool['managed_schema'], str) and pool['managed_schema'] in config['managed_namespaces'],
+          'DuckDB frontend requires a mapped managed_schema')
+    check(config.get('catalog_endpoint') not in frontend_endpoints(config),
+          'DuckDB frontend conflicts with external Catalog')
+
+
 def load_config(path):
     config = json.loads(Path(path).read_text())
     check(config.get('version') == 2, 'config version must be 2; initialize tables through metastore')
@@ -81,15 +120,16 @@ def load_config(path):
         for key in ('threads', 'slots', 'memory_bytes', 'container_memory_bytes'):
             check(type(node[key]) is int and node[key] > 0, 'invalid node ' + key)
         check(node['slots'] <= 64 and node['container_memory_bytes'] > node['memory_bytes'], 'invalid worker budget')
-    ports = [config[k] for k in ('master_port', 'worker_port', 'pg_port')]
+    ports = [config[k] for k in ('master_port', 'worker_port')]
     console_port = config.get('console_port', DEFAULT_CONSOLE_PORT)
+    if config['pg_port'] is not None:
+        ports.append(config['pg_port'])
     if console_port is not None:
         ports.append(console_port)
     metadata_port = catalog_port(config)
     if metadata_port is not None:
         ports.append(metadata_port)
     check(config.get('catalog_endpoint') or metadata_port is not None, 'catalog_port is required for managed Catalog')
-    check(all(type(p) is int and 1 <= p <= 65535 for p in ports) and len(set(ports)) == len(ports), 'distinct valid ports required')
     pg_networks = config.get('pg_client_networks', ['samenet'])
     check(isinstance(pg_networks, list) and all(isinstance(network, str) for network in pg_networks),
           'pg_client_networks must be a list of CIDRs')
@@ -108,6 +148,8 @@ def load_config(path):
         check(isinstance(schema, str) and len(schema) < 64 and re.fullmatch(r'[a-z_][a-z0-9_]*', schema), 'invalid PG schema')
         check(isinstance(target, str) and re.fullmatch(r'[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*', target), 'invalid Catalog namespace')
     check(len(set(namespaces.values())) == len(namespaces), 'Catalog namespace already mapped')
+    validate_frontends(config, ports)
+    check(all(type(p) is int and 1 <= p <= 65535 for p in ports) and len(set(ports)) == len(ports), 'distinct valid ports required')
     storage = config.get('storage_environment', {})
     allowed_storage = {'LEMO_METADATA_WAREHOUSE_URI', 'LEMO_STORAGE_HDFS_AUTHORITY',
                        'LEMO_STORAGE_HDFS_USER', 'LEMO_STORAGE_HDFS_WEB_ENDPOINT',
@@ -285,7 +327,7 @@ def pack(args):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / name, destination)
         (root / 'generated').mkdir()
-        for name in ('transport_pb2.py', 'values_pb2.py'):
+        for name in ('transport_pb2.py', 'values_pb2.py', 'duckdb_frontend_pb2.py'):
             shutil.copy2(build / 'generated' / name, root / 'generated' / name)
         shutil.copy2(source / 'patches/postgresql/0001-portal-engine.patch', root / 'patches/postgresql/0001-portal-engine.patch')
         shutil.copy2(source / 'scripts/deploy_cluster.py', root / 'deploy_cluster.py')
@@ -444,7 +486,7 @@ def list_catalogs(config, endpoint, role, wait=False):
             time.sleep(.25)
 
 
-INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console'}
+INSTANCE_ROLES = {'control': 'master', 'catalog': 'metadata', 'worker': 'worker', 'console': 'console', DUCKDB: DUCKDB}
 
 
 def initialize_namespaces(config, endpoint, run):
@@ -466,6 +508,13 @@ def initialize_namespaces(config, endpoint, run):
 
 def role_configuration(config, node, role, metadata_endpoint):
     master = f'{config["control"]}:{config["master_port"]}'
+    if role == DUCKDB:
+        pool = config['duckdb_frontend']
+        check(frontend_replica(config, node), 'node has no DuckDB frontend replica')
+        return dict(frontend_duckdb_listen_endpoint=f'{node["host"]}:{pool["port"]}',
+                    frontend_duckdb_state_directory='/state/instances/duckdb-frontend/tmp',
+                    frontend_duckdb_master_endpoint=master, frontend_duckdb_role=config['pg_user'],
+                    frontend_duckdb_managed_schema=pool['managed_schema'])
     storage = dict(config.get('storage_environment', {}))
     if (role in ('master', 'worker') and storage.get('LEMO_METADATA_WAREHOUSE_URI') and
             storage.get('LEMO_STORAGE_HDFS_READ_BACKEND') == 'webhdfs' and not storage.get('LEMO_STORAGE_HDFS_RPC_ENDPOINT')):
@@ -485,17 +534,29 @@ def role_configuration(config, node, role, metadata_endpoint):
         storage.pop('LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND', None)
         return dict(metadata_listen_endpoint=metadata_endpoint, metadata_state_directory='/state/instances/metadata', environment=storage)
     work = '/state/instances/console/tmp'
+    endpoints = frontend_endpoints(config)
+    if endpoints:
+        schema = config['duckdb_frontend']['managed_schema']
+        frontend = dict(console_duckdb_endpoints=','.join(endpoints),
+                        console_duckdb_namespace=schema + '=' + config['managed_namespaces'][schema])
+    else:
+        frontend = dict(console_frontend_directory=frontend_path(config))
     return dict(console_master_endpoint=master, console_metadata_endpoint=metadata_endpoint,
-                console_frontend_directory=frontend_path(config), console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
+                **frontend, console_port=config.get('console_port', DEFAULT_CONSOLE_PORT),
                 console_workspace_directory=work,
                 console_deployment_info_file=work+'/console-deployment.json',
                 console_result_retention_ms=3600000, console_cleanup_interval_ms=300000)
 
 
-def runtime_mounts(release_path, state, uid):
+def runtime_mounts(release_path, state, uid, role=None):
+    target = '/state'
+    if role == DUCKDB:
+        # The SQL listener has no use for PG credentials or other roles' state.
+        state = state / 'instances' / DUCKDB
+        target += '/instances/' + DUCKDB
     return ['--user', f'{uid}:{uid}', '-e', 'LD_LIBRARY_PATH=/release/lib:/release/pg/install/lib',
             '--mount', f'type=bind,src={release_path},dst=/release,readonly',
-            '--mount', f'type=bind,src={state},dst=/state']
+            '--mount', f'type=bind,src={state},dst={target}']
 
 
 def initialize_frontend(config, node, release_path, state):
@@ -538,7 +599,23 @@ def wait_master(config):
             time.sleep(.25)
 
 
-def check_instances(state, roles, release):
+def wait_frontend(config, node, release_path):
+    # start only creates fresh containers. Match this process's own banner,
+    # never an old endpoint file or a different service occupying the port.
+    name = container_name(config, DUCKDB)
+    endpoint = f'{node["host"]}:{config["duckdb_frontend"]["port"]}'
+    deadline = time.monotonic() + 30
+    while True:
+        details = owned_container(config, DUCKDB, release_path)
+        check(details['State']['Running'], f'{name} exited before listening at {endpoint}')
+        lines = output(['docker', 'logs', '--tail', '100', name], timeout=5).splitlines()
+        if 'duckdb-frontend=' + endpoint in lines:
+            return
+        check(time.monotonic() < deadline, 'DuckDB frontend did not listen at ' + endpoint)
+        time.sleep(.25)
+
+
+def check_instances(state, roles, release, config, node):
     def required(path):
         check(not path.is_symlink() and path.is_file() and path.stat().st_size,
               'missing or unsafe instance file: ' + str(path))
@@ -551,7 +628,7 @@ def check_instances(state, roles, release):
     instances = state / 'instances'
     check(not instances.is_symlink(), 'unsafe instances directory')
     names = [INSTANCE_ROLES[role] for role in roles]
-    if 'control' in roles:
+    if 'control' in roles and config['pg_port'] is not None:
         names.append('frontend')
     for name in names:
         instance = instances / name
@@ -561,7 +638,10 @@ def check_instances(state, roles, release):
         filename = 'frontend.json' if name == 'frontend' else name + '.conf'
         settings = json.loads(required(conf / filename).read_text())
         check(isinstance(settings, dict) and settings, 'invalid instance configuration: ' + str(conf / filename))
-        if name == 'frontend':
+        if name == DUCKDB:
+            check(settings == role_configuration(config, node, DUCKDB, None),
+                  'DuckDB frontend configuration differs from deployment')
+        elif name == 'frontend':
             password = required(conf / 'pg-password')
             check(password.stat().st_mode & 0o777 == 0o600 and password.read_bytes().strip(),
                   'missing or unsafe frontend password (expected 0600)')
@@ -571,6 +651,9 @@ def check_instances(state, roles, release):
             required(data / 'catalog.db')
             required(data / 'warehouse.txt')
         elif name == 'console':
+            if frontend_endpoints(config):
+                check(settings == role_configuration(config, node, 'console', catalog_endpoint(config, True)),
+                      'DuckDB console configuration differs from deployment')
             seed = json.loads(required(conf / 'deployment.json').read_text())
             check(seed['release'] == release, 'console configuration belongs to another release')
 
@@ -579,7 +662,7 @@ def initialize_instances(config, node, release_path, state, roles, metadata_endp
     # Publish only a complete node. A retry never rewrites an existing PG
     # password or initializes a replacement Catalog on top of old state.
     if state.exists() or state.is_symlink():
-        check_instances(state, roles, release)
+        check_instances(state, roles, release, config, node)
         return
     with tempfile.TemporaryDirectory(prefix='.initializing-', dir=state.parent) as name:
         staging = Path(name)
@@ -607,14 +690,17 @@ def initialize_instances(config, node, release_path, state, roles, metadata_endp
                          *runtime_mounts(release_path, staging, config['uid']), node['image'],
                          'python3', '/release/modules/application/runtime/start_role.py', 'metadata',
                          '--instance-dir', '/state/instances/metadata', '--initialize-catalog'])
-            initialize_frontend(config, node, release_path, staging)
+            if config['pg_port'] is not None:
+                initialize_frontend(config, node, release_path, staging)
         (staging / '.initialized-release').write_text(release + '\n')
-        check_instances(staging, roles, release)
+        check_instances(staging, roles, release, config, node)
         staging.rename(state)
 
 
 def node_action(config, node, action, release, progress=None):
     root = Path(config['root']); control = node['host'] == config['control']
+    replica = frontend_replica(config, node)
+    pg = config['pg_port'] is not None
     console_port = config.get('console_port', DEFAULT_CONSOLE_PORT) if control else None
     marker = root / 'deployment.json'
     if action == 'preflight':
@@ -622,7 +708,11 @@ def node_action(config, node, action, release, progress=None):
         output(['docker', 'image', 'inspect', node['image']])
         check(not root.exists() or (marker.is_file() and json.loads(marker.read_text()) == config), 'root is not owned by this exact configuration')
         import socket
-        ports = [config['worker_port']] + ([config['master_port'], config['pg_port']] if control else [])
+        ports = [config['worker_port']] + ([config['master_port']] if control else [])
+        if control and pg:
+            ports.append(config['pg_port'])
+        if replica:
+            ports.append(config['duckdb_frontend']['port'])
         if control and catalog_port(config) is not None:
             ports.append(catalog_port(config))
         for port in ports:
@@ -651,6 +741,8 @@ def node_action(config, node, action, release, progress=None):
     check(platform.machine() == manifest['machine'], 'artifact machine mismatch')
     roles = ((['console'] if console_port is not None else []) + (['catalog'] if managed_catalog else []) +
              (['control', 'worker'] if control else ['worker']))
+    if replica:
+        roles.append(DUCKDB)
     if action == 'runtime':
         mounts = ['--mount', 'type=bind,src=' + str(release_path) + ',dst=/release,readonly']
         code = """import subprocess,sys,pwd,platform
@@ -671,6 +763,14 @@ shared=subprocess.run(['/release/pg/install/bin/pg_config','--sharedir'],capture
 assert (Path(shared)/'postgres.bki').is_file(), 'PG sharedir relocation failed'
 subprocess.run(['/release/pg/install/bin/initdb','--version'],check=True)
 """
+        if replica:
+            code += """
+sys.path.insert(0, '/release/modules/application/runtime')
+from start_role import ROLE_FIELDS
+assert 'duckdb-frontend' in ROLE_FIELDS, 'release lacks DuckDB frontend launcher'
+help_text = subprocess.check_output(['/release/bin/lemo', 'frontend', '--help'], text=True)
+assert '--frontend-duckdb-managed-schema' in help_text, 'release lacks managed DuckDB frontend'
+"""
         if managed_catalog:
             code += """
 import os
@@ -683,6 +783,7 @@ assert 'not found' not in metadata.stdout+metadata.stderr, metadata.stdout+metad
 try:
  sys.path[:0]=['/release/scripts', '/release/modules/application/console', '/release/generated']
  from server import options
+ import duckdb_frontend_pb2
  from grpc_transport import _messages
  _messages()
 except Exception as error:
@@ -701,18 +802,19 @@ except Exception as error:
         initialize_instances(config, node, release_path, state, roles, metadata_endpoint, release, manifest)
         return
     if action in ('check-start', 'start'):
-        check_instances(state, roles, release)
+        check_instances(state, roles, release, config, node)
     if action == 'check-start':
         return
     if action == 'start':
         for role in roles:
             instance_role = INSTANCE_ROLES[role]
+            budget = replica if role == DUCKDB else node if role == 'worker' else None
             runtime = ['docker', 'run', '-d', '--name', container_name(config, role),
                        '--log-opt', 'max-size=20m', '--log-opt', 'max-file=2',
                        '--label', 'lemo.deployment=' + identity(config), '--network', 'host',
-                       '--cpuset-cpus', node['cpus'] if role == 'worker' else config['control_cpus'],
-                       '--memory', str(node['container_memory_bytes'] if role == 'worker' else config['control_memory_bytes']),
-                       *runtime_mounts(release_path, state, config['uid']),
+                       '--cpuset-cpus', budget['cpus'] if budget else config['control_cpus'],
+                       '--memory', str(budget['container_memory_bytes'] if budget else config['control_memory_bytes']),
+                       *runtime_mounts(release_path, state, config['uid'], role),
                        '--workdir', '/state/instances/' + instance_role]
             if role == 'console':
                 write_console_status(config, release, manifest, 'start', node['host'])
@@ -721,11 +823,14 @@ except Exception as error:
                 command(runtime)
                 if role == 'catalog':
                     list_catalogs(config, metadata_endpoint, 'catalog', wait=True)
+                if role == DUCKDB:
+                    wait_frontend(config, node, release_path)
                 if role == 'control':
                     wait_master(config)
-                    command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
-                                   'start', frontend_path(config)))
-            except (ValueError, OSError, subprocess.CalledProcessError):
+                    if pg:
+                        command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
+                                       'start', frontend_path(config)))
+            except (ValueError, OSError, subprocess.SubprocessError):
                 if role != 'console' and console_port is not None:
                     write_console_status(config, release, manifest, 'start', node['host'], failed=True, check_name=role)
                 raise
@@ -734,7 +839,9 @@ except Exception as error:
                 print_console_access(node, console_port)
         return
     for role in roles:
-        owned_container(config, role, release_path)
+        details = owned_container(config, role, release_path)
+        if action == 'verify' and role == DUCKDB:
+            check(details['State']['Running'], 'DuckDB frontend container is not running on ' + node['host'])
         if action == 'status':
             command(['docker', 'inspect', '--format', '{{.Name}} {{.State.Status}} {{.State.ExitCode}}', container_name(config, role)])
             if role == 'console':
@@ -742,11 +849,13 @@ except Exception as error:
     if action == 'status':
         return
     if action == 'bind':
-        if control:
+        if control and pg:
             command(docker(config, 'control', 'python3', '/release/modules/frontend/postgres/runtime/pg_frontend.py',
                            'bootstrap', frontend_path(config)))
+        if control:
             initialize_namespaces(config, metadata_endpoint,
                                   lambda *args: output(docker(config, 'control', '/release/bin/lemo', *args)))
+        if control and pg:
             for schema, target in config['managed_namespaces'].items():
                 pg_sql(config, 'CREATE SCHEMA IF NOT EXISTS "' + schema + '"')
                 catalog, namespace = target.split('.')
@@ -784,19 +893,31 @@ except Exception as error:
     check(len(rows) == len(config['nodes']) and all(row[4] == 'alive' for row in rows), 'workers not all alive: ' + raw)
     if console_port is not None:
         write_console_status(config, release, manifest, 'verify', node['host'], check_name='frontend')
-    listen = pg_sql(config, 'SHOW listen_addresses')
-    tcp_host = ('127.0.0.1' if listen == '127.0.0.1' else config['control']) if listen else None
-    if tcp_host:
-        check(pg_sql(config, 'SELECT 1', tcp_host) == '1', 'PostgreSQL TCP smoke failed')
-        print(f'PostgreSQL TCP: {tcp_host}:{config["pg_port"]}')
-    check(pg_sql(config, 'SELECT 1') == '1', 'frontend smoke failed')
+    if pg:
+        listen = pg_sql(config, 'SHOW listen_addresses')
+        tcp_host = ('127.0.0.1' if listen == '127.0.0.1' else config['control']) if listen else None
+        if tcp_host:
+            check(pg_sql(config, 'SELECT 1', tcp_host) == '1', 'PostgreSQL TCP smoke failed')
+            print(f'PostgreSQL TCP: {tcp_host}:{config["pg_port"]}')
+        check(pg_sql(config, 'SELECT 1') == '1', 'frontend smoke failed')
     if console_port is not None:
         write_console_status(config, release, manifest, 'verify', node['host'], check_name='query')
-    rows = output(docker(config, 'control', '/release/bin/lemo', 'frontend', 'spark-sql', '-e',
-                         'SELECT count(*) FROM range(3)', environment={
-                             'LEMO_SPARK_SQL_MASTER': config['control'] + ':' + str(config['master_port']),
-                             'LEMO_SPARK_SQL_ROLE': config['pg_user']}))
-    check(rows == '3', 'distributed query smoke failed: ' + rows)
+    endpoints = frontend_endpoints(config)
+    if endpoints:
+        # A pooled probe could hide an unhealthy replica through client failover.
+        for endpoint in endpoints:
+            rows = output(docker(config, 'control', '/release/bin/lemo', 'frontend', '-e',
+                                 'SELECT 40 + 2 AS answer',
+                                 environment={'LEMO_FRONTEND_DUCKDB_ENDPOINTS': endpoint}), timeout=60)
+            check(rows == '42', 'DuckDB frontend smoke failed at ' + endpoint + ': ' + rows)
+            print('DuckDB frontend verified at ' + endpoint)
+    else:
+        # Preserve the original verification for existing PG-only deployments.
+        rows = output(docker(config, 'control', '/release/bin/lemo', 'frontend', 'spark-sql', '-e',
+                             'SELECT count(*) FROM range(3)', environment={
+                                 'LEMO_SPARK_SQL_MASTER': config['control'] + ':' + str(config['master_port']),
+                                 'LEMO_SPARK_SQL_ROLE': config['pg_user']}))
+        check(rows == '3', 'distributed query smoke failed: ' + rows)
     print('frontend and distributed smoke OK')
 
 
@@ -890,10 +1011,19 @@ def main():
         start = 'start managed Catalog, control and workers' if catalog_port(config) is not None else 'start control and workers with external Catalog'
         if console_port is not None:
             start = 'start console, then ' + start.removeprefix('start ')
+        endpoints = frontend_endpoints(config)
+        if endpoints:
+            start += ' and DuckDB frontend replicas'
+        pg = config['pg_port'] is not None
+        order = ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes',
+                 'initialize instance configuration and Catalog if managed', start,
+                 'initialize namespaces' + (' and bind PG tables' if pg else ''),
+                 'verify Catalog and membership' + (', PG' if pg else '') +
+                 (', query each DuckDB frontend' if endpoints else ', Spark SQL smoke')]
         print(json.dumps({'configuration_sha256': identity(config), 'configuration': config, 'console_port': console_port,
-                          'catalog_endpoint': catalog_endpoint(config, True),
-                          'order': ['preflight all nodes', 'stage immutable bundle', 'runtime loader check all nodes', 'initialize instance configuration and managed Catalog; rebuild PG at start', start, 'bootstrap PG and bind tables',
-                                    'verify Catalog, membership and PG/distributed smoke']}, indent=2)); return
+                          'catalog_endpoint': catalog_endpoint(config, True), 'duckdb_frontend_endpoints': endpoints,
+                          'order': order}, indent=2))
+        return
     release = digest(args.bundle) if hasattr(args, 'bundle') else ''
     actions = (['preflight', 'stage', 'runtime', 'initialize', 'start', 'bind', 'verify'] if args.command == 'deploy' else
                ['runtime', 'start'] if args.command == 'start' else [args.command])
@@ -916,7 +1046,7 @@ def main():
                     remote(config, node, action, release)
                     if action == 'start' and node == nodes[0]:
                         control_started = True
-        except (ValueError, OSError, subprocess.CalledProcessError):
+        except (ValueError, OSError, subprocess.SubprocessError):
             if track and (action == 'verify' or control_started):
                 try:
                     remote(config, nodes[0], 'progress', release, dict(phase=action, host=node['host'], failed=True))
@@ -926,7 +1056,9 @@ def main():
         if track:
             remote(config, nodes[0], 'progress', release, dict(phase='verified' if action == 'verify' else 'started', host=None))
     print('Completed: ' + args.command)
-    if args.command == 'deploy':
+    if args.command in ('deploy', 'start', 'status', 'verify') and frontend_endpoints(config):
+        print('export LEMO_FRONTEND_DUCKDB_ENDPOINTS=' + ','.join(frontend_endpoints(config)))
+    if args.command == 'deploy' and config['pg_port'] is not None:
         print(f'PostgreSQL: {config["control"]}:{config["pg_port"]} (database postgres, user {config["pg_user"]})')
     if console_port is not None and args.command in ('deploy', 'start'):
         print_console_access(nodes[0], console_port)
@@ -935,6 +1067,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         print('deployment error: ' + str(error), file=sys.stderr)
         sys.exit(1)

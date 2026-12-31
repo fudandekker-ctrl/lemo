@@ -26,7 +26,7 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
     import shutil
     import socket
     from contextlib import ExitStack
-    from urllib.request import urlopen
+    from urllib.request import Request, urlopen
 
     binary, metadata, data_python, pg_module = map(Path, e2e_command)
     assert pg_module.is_file() and pg_module.parent == binary.parent
@@ -40,7 +40,7 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
     children = []
     with ExitStack() as stack:
         ports = {}
-        for name in ('master', 'catalog', 'worker', 'pg', 'web'):
+        for name in ('master', 'catalog', 'worker', 'duckdb', 'pg', 'web'):
             sock = stack.enter_context(socket.socket())
             sock.bind(('127.0.0.1', 0))
             ports[name] = str(sock.getsockname()[1])
@@ -69,6 +69,17 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
             '-h', pg / 'tmp/socket', '-p', ports['pg'], '-U', user, '-d', 'postgres', '-c', text],
             text=True, timeout=30).strip()
 
+    def duckdb(path, text):
+        # Instance selection takes precedence over the calling terminal's pool.
+        return command('standalone', 'sql', path, '-e', text,
+                       env=dict(os.environ, LEMO_FRONTEND_DUCKDB_ENDPOINTS='127.0.0.1:1'))
+
+    def web(path='state', **data):
+        payload = json.dumps(data).encode() if data else None
+        request = Request('http://' + endpoint('web') + '/api/' + path, payload, {'Content-Type': 'application/json'})
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+
     def stop_roles():
         for process in reversed(children):
             if process.poll() is None:
@@ -81,16 +92,19 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
         with urlopen('http://' + endpoint('web') + '/', timeout=5) as response:
             assert b'id="resources-view"' in response.read()
         assert sql('SELECT 1') == '1'
-        assert {p.name for p in instance.iterdir()} == {'catalog', 'master', 'worker', 'pg', 'web'}
+        assert duckdb(instance, 'SELECT 42') == '42'
+        assert {p.name for p in instance.iterdir()} == {'conf', 'catalog', 'master', 'worker', 'duckdb-frontend', 'pg', 'web'}
         for directory in instance.iterdir():
+            if directory.name == 'conf':
+                continue
             names = {p.name for p in directory.iterdir()}
             assert {'conf', 'tmp'} <= names <= {'conf', 'tmp', 'logs', 'data'}, (directory, names)
             assert ('data' in names) == (directory.name == 'catalog')
 
     try:
-        port_options = [arg for role in ('master', 'catalog', 'worker', 'pg')
+        port_options = [arg for role in ('master', 'catalog', 'worker', 'duckdb')
                         for arg in ('--' + role + '-port', ports[role])]
-        init = ['init', instance, *port_options, '--web-port', ports['web']]
+        init = ['init', instance, *port_options, '--web-port', ports['web'], '--pg-port', ports['pg']]
         command('standalone', *init)
         config = json.loads((pg/'conf/frontend.json').read_text())
         secret = (pg/'conf/pg-password').read_bytes()
@@ -116,9 +130,23 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
             'local.default.sample', 'standalone-seed', [hdfs.stage(source)], [('k', 'BIGINT', True)], root, partitions=1)
         head = describe_table_head(binary, catalog, 'local.default.sample')
         assert read(master) == '3\t2\t2'
+        query = 'SELECT count(*),count(k),sum(k) FROM business.sample'
+        # The new table is already visible, before any PG binding exists.
+        assert duckdb(instance, query) == '3\t2\t2'
+        assert duckdb(instance, 'SELECT k FROM sample WHERE k IS NOT NULL') == '1\n1'
+        wait_for(lambda: any(t['sql_schema'] == 'business' and t['sql_relation'] == 'sample'
+                             for t in web()['catalogs']))
+        binding = web('catalog/resolve', table='local.default.sample')
+        assert binding['queryable'] and binding['mapping']['pg_schema'] == 'business'
+        job = web('queries', sql=query)
+        assert job['frontend'] == 'duckdb'
+        wait_for(lambda: web('queries/' + job['id'])['status'] in ('succeeded', 'failed'))
+        result = web('queries/' + job['id'])
+        assert result['status'] == 'succeeded' and result['result']['rows'] == [['3', '2', '2']], result
+        assert 'not authorized' in reject('sql', instance, '-e', 'SELECT * FROM private.sample')
+        assert 'invalid managed table' in reject('sql', instance, '-e', 'SELECT * FROM "managed:business:sample"')
         command('frontend', 'pg', 'bind', pg, '--frontend-pg-binding-schema', 'business',
                 '--frontend-pg-binding-relation', 'sample', '--frontend-pg-binding-source', 'managed:business:sample')
-        query = 'SELECT count(*),count(k),sum(k) FROM business.sample'
         assert sql(query) == '3|2|2'
         schema = root / 'duplicate-schema.txt'
         schema.write_text('1 1 "k" 0 0 0 1\n')
@@ -134,6 +162,7 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
         assert len(hosts) == 1 and not any(parent in hosts and 'lemo-metadata' in cmd for _, parent, cmd in processes)
         stop_roles()
         assert not (pg / 'tmp/data').exists()
+        assert 'not running' in reject('sql', instance, '-e', 'SELECT 42')
         # An independent Catalog can open the identical role directory.
         catalog = start(metadata, root, children, 'metadata', '127.0.0.1:0', instance / 'catalog')
         master = start(binary, root, children, 'coordinator', 'master', '127.0.0.1:0', root / 'common-master',
@@ -155,17 +184,62 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
         boot()
         assert describe_table_head(binary, endpoint('catalog'), 'local.default.sample') == head
         assert read(endpoint('master')) == '3\t2\t2'
+        assert duckdb(instance, query) == '3\t2\t2'
         assert sql(query) == '3|2|2'
         assert (pg/'conf/pg-password').read_bytes() == secret
         stop_roles()
 
-        # Default deployment has no console. A dead Worker must close the PG
-        # listener and the embedded control host, not leave a half-live stack.
+        # A pre-DuckDB layout must still start without creating a new role.
+        web_config = instance / 'web/conf/console.conf'
+        original = json.loads(web_config.read_text())
+        legacy = {key: value for key, value in original.items() if not key.startswith('console_duckdb_')}
+        web_config.write_text(json.dumps(dict(legacy, console_frontend_directory=str(pg))))
+        for directory in ('conf', 'duckdb-frontend'):
+            (instance / directory).rename(root / directory)
+        assert start(binary, root, children, 'standalone', 'standalone', 'start', instance) == endpoint('master')
+        assert sql(query) == '3|2|2'
+        assert 'legacy instance' in reject('sql', instance, '-e', 'SELECT 1')
+        assert not (instance / 'duckdb-frontend').exists()
+        copied_module = pg / 'tmp/modules/lemo_pg.so'
+        removed_bytes = copied_module.stat().st_size
+        stop_roles()
+        assert not (pg / 'tmp/data').exists() and not copied_module.exists()
+        for directory in ('conf', 'duckdb-frontend'):
+            (root / directory).rename(instance / directory)
+
+        web_config.write_text(json.dumps(original))
+        # Web alone must not initialize PG or require its socket and credentials.
+        web_only = root / 'web-only'
+        command('standalone', 'init', web_only, *port_options, '--web-port', ports['web'])
+        assert not (web_only / 'pg').exists()
+        assert start(binary, root, children, 'standalone', 'standalone', 'start', web_only) == endpoint('master')
+        wait_for(lambda: web()['frontend_ready'])
+        assert web()['frontend'] == 'duckdb' and not web()['pg_available']
+        stop_roles()
+
+        # Default deployment has no PG or console. A dead Worker must close
+        # the DuckDB listener and the embedded control host.
         minimal = root / 'min'
         monkeypatch.setenv('LEMO_METADATA_WAREHOUSE_URI', 'hdfs://warehouse/minimal')
         command('standalone', 'init', minimal, *port_options)
+        with socket.socket() as busy:
+            busy.bind(('127.0.0.1', int(ports['duckdb'])))
+            busy.listen()
+            assert 'duckdb-frontend exited' in reject('start', minimal)
         assert start(binary, root, children, 'standalone', 'standalone', 'start', minimal) == endpoint('master')
-        assert not (minimal / 'web').exists()
+        assert not (minimal / 'web').exists() and not (minimal / 'pg').exists()
+        statement = root / 'standalone.sql'
+        statement.write_text('SELECT 40 + 2 AS answer')
+        assert command('standalone', 'sql', minimal, '-f', statement) == '42'
+        assert command('frontend', '-e', 'SELECT 42',
+                       env=dict(os.environ, LEMO_FRONTEND_DUCKDB_ENDPOINTS=endpoint('duckdb'))) == '42'
+        initialize_parquet_table(binary, endpoint('catalog'), endpoint('master'), user,
+            'managed:business:sample', 'local.default.sample', 'standalone-duckdb-only',
+            [hdfs.stage(source)], [('k', 'BIGINT', True)], root, partitions=1)
+        assert duckdb(minimal, query) == '3\t2\t2'
+        assert duckdb(minimal, 'SELECT COUNT(*) FROM sample') == '3'
+        # The original instance is stopped and its old port now belongs to minimal.
+        assert 'not running' in reject('sql', instance, '-e', 'SELECT 42')
         supervisor = children[-1]
         rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,command='], text=True).splitlines()
         children_by_pid = {int(pid): cmd for pid, parent, cmd in (row.split(None, 2) for row in rows)
@@ -176,17 +250,29 @@ def test_standalone_common_store(e2e_command, request, monkeypatch):
         os.kill(workers[0], signal.SIGKILL)
         assert supervisor.wait(timeout=30) != 0
         assert not (minimal / 'pg/tmp/data').exists()
-        for name in ('master', 'catalog', 'pg'):
+        for name in ('master', 'catalog', 'duckdb', 'pg'):
             with socket.socket() as probe:
                 probe.settimeout(1)
                 assert probe.connect_ex(('127.0.0.1', int(ports[name]))) != 0, name
         (root / 'result.json').write_text(json.dumps({'head': head, 'rows': '3\t2\t2',
+            'duckdb_only': True, 'removed_module_bytes': removed_bytes,
             'modes': ['standalone', 'common', 'standalone-restart'], 'duplicate_rejected': True}) + '\n')
     finally:
         try:
             stop_roles()
         finally:
             close_cluster(root, children)
+
+
+def loopback_frontend(master, directory):
+    # Both simulated nodes run on loopback. Let the server allocate a free
+    # port and relocate the container-local state directory into the fixture.
+    node = {'host': '127.0.0.1'}
+    config = {'control': node['host'], 'master_port': int(master.rsplit(':', 1)[1]), 'pg_user': 'fixture',
+              'duckdb_frontend': {'port': 0, 'managed_schema': 'business', 'replicas': [node]}}
+    value = role_configuration(config, node, 'duckdb-frontend', None)
+    value['frontend_duckdb_state_directory'] = str(directory / 'tmp')
+    return value
 
 
 def test_common_control_supervisor(e2e_command, request, monkeypatch):
@@ -236,6 +322,25 @@ def test_common_control_supervisor(e2e_command, request, monkeypatch):
         rows = command('frontend', 'spark-sql', '-e', 'SELECT count(*) FROM range(3)',
                        env=dict(os.environ, LEMO_SPARK_SQL_MASTER=master, LEMO_SPARK_SQL_ROLE='fixture'))
         assert rows == '3', rows
+        peers = {}
+        for index in range(2):
+            directory = root / f'node-{index}' / 'duckdb-frontend'
+            (directory / 'conf').mkdir(parents=True)
+            value = loopback_frontend(master, directory)
+            (directory / 'conf/duckdb-frontend.conf').write_text(json.dumps(value))
+            address = start(sys.executable, root, children, 'duckdb-frontend', runtime / 'start_role.py',
+                            'duckdb-frontend', '--instance-dir', directory)
+            peers[address] = children[-1]
+            assert json.loads((directory / 'tmp/duckdb-frontend.startup.json').read_text()) == value
+            assert command('frontend', '-e', 'SELECT 40 + 2 AS answer',
+                           env=dict(os.environ, LEMO_FRONTEND_DUCKDB_ENDPOINTS=address)) == '42'
+        first, second = peers.values()
+        first.terminate()
+        assert first.wait(timeout=15) == 0
+        assert command('frontend', '-e', 'SELECT 42',
+                       env=dict(os.environ, LEMO_FRONTEND_DUCKDB_ENDPOINTS=','.join(peers))) == '42'
+        second.terminate()
+        assert second.wait(timeout=15) == 0
         processes = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True).splitlines()
         roles = [int(pid) for pid, parent in (row.split() for row in processes) if int(parent) == supervisor.pid]
         assert len(roles) == 2, roles
@@ -385,6 +490,16 @@ for p in sys.argv[1:]:
                        'SELECT count(*),count(k),min(tiny),max(tiny),min(u64),max(u64) '
                        'FROM `managed:business:imported`', env=env)
         assert rows == '9\t6\t-128\t127\t0\t18446744073709551615', rows
+        frontend = loopback_frontend(master, root / 'duckdb-frontend')
+        args, environment = launch_spec('duckdb-frontend', frontend)
+        assert not environment
+        endpoint = start(binary, root, children, 'duckdb-frontend', *args[1:])
+        duckdb_env = dict(os.environ, LEMO_FRONTEND_DUCKDB_ENDPOINTS=endpoint)
+        actual = command('frontend', '-e', 'SELECT count(*),count(k),min(tiny),max(tiny),min(u64),max(u64) '
+                         'FROM business.imported', env=duckdb_env)
+        assert actual == rows
+        assert 'not authorized' in command('frontend', '-e', 'SELECT * FROM private.imported',
+                                           env=duckdb_env, success=False)
         # Failed physical input must not publish a second snapshot or alter rows.
         mismatch = root / 'wrong.parquet'
         subprocess.run([str(data_python), '-c',

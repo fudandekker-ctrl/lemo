@@ -205,7 +205,11 @@ int main(int argc, char **argv) {
                       << "  lemo catalog-serve IPV4:PORT DATABASE SESSION_DIRECTORY\n"
                       << "  lemo master HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo worker MASTER HOST:PORT ROOT [OPTIONS]\n"
-                      << "  lemo frontend [duckdb] serve HOST:PORT ROOT --frontend-duckdb-master-endpoint HOST:PORT --frontend-duckdb-role ROLE [--frontend-duckdb-source NAME ...]\n"
+#ifdef LEMO_STANDALONE_SCRIPT
+                      << "  lemo standalone init|start ROOT [OPTIONS]\n"
+                      << "  lemo standalone sql ROOT -e SQL | -f FILE\n"
+#endif
+                      << "  lemo frontend [duckdb] serve HOST:PORT ROOT --frontend-duckdb-master-endpoint HOST:PORT --frontend-duckdb-role ROLE [--frontend-duckdb-source NAME ... | --frontend-duckdb-managed-schema NAME]\n"
                       << "  lemo frontend [duckdb] -e SQL | -f FILE\n"
                       << "  lemo frontend spark-sql -e SQL | -f FILE (experimental)\n"
                       << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS] (experimental)\n"

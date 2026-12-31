@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import duckdb_client
 from diagnostics import plan_summary, parse_plan, attempts
 from retention import SessionWorkspace
 from resident import result_csv, Catalog, PgLibrary, observations, members, source_catalogs, process_info
@@ -42,11 +43,15 @@ WHERE name IN ('listen_addresses','unix_socket_directories','port','max_connecti
 
 
 class Console:
+    peers = ()
+    pool = None
+
     def __init__(self,opts):
         self.opts=opts
         self.master=opts.master
         self.config=None
         self.pg=None
+        self.peers=opts.duckdb_endpoints
         if opts.frontend_dir and not opts.deployment_info:
             self._load_frontend()
         self.catalog=Catalog(opts.catalog) if opts.catalog else None
@@ -120,6 +125,29 @@ class Console:
         executions,compaction=observations(self.master,include_monitor=True)
         return workers,executions,source_catalogs(self.master) if self.catalog else [],compaction
 
+    def _duckdb_services(self, services, errors):
+        from resident import rpc
+        try:
+            incarnation = rpc(self.master, timeout=1).incarnation
+        except Exception as error:
+            errors['frontend'] = str(error)
+            incarnation = None
+        pools = set()
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            probes = [(peer, executor.submit(duckdb_client.probe, peer, incarnation)) for peer in self.peers]
+            for peer, future in probes:
+                service = dict(role='frontend', protocol='DuckDB', endpoint=peer, pid=None, sampled_at=time.time())
+                try:
+                    pools.add(future.result())
+                    service.update(state='在线', detail='DuckDB Frontend Ready')
+                except Exception as error:
+                    errors[peer] = str(error)[:256]
+                    service.update(state='不可达 / 探测失败', detail=errors[peer])
+                services.append(service)
+        if len(pools) > 1:
+            errors['frontend'] = 'DuckDB Frontend 副本配置不一致'
+        return next(iter(pools)) if len(pools) == 1 else None
+
     def _sample(self):
         services=[];errors={}
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -156,7 +184,11 @@ class Console:
                         with self.lock:
                             self.compaction=None
                             self.workers=[{**w,'online':False,'stale':True,'pid':None} for w in self.workers]
-        with self.lock:self.services=services;self.errors=errors
+        pool = self._duckdb_services(services, errors) if self.peers else None
+        with self.lock:
+            self.services=services
+            self.errors=errors
+            self.pool=pool
 
     def _sample_loop(self):
         while not self.closed.is_set():
@@ -164,7 +196,7 @@ class Console:
             self.closed.wait(2)
 
     def summary(self,job):
-        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers','_pending_close')}
+        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers','_pending_close','_pool')}
 
     def _local_startup_config(self, role):
         if not self.opts.deployment_info:
@@ -180,6 +212,18 @@ class Console:
         except (OSError, ValueError, TypeError):
             return {}
 
+    def _relation(self, table):
+        # Only the configured Master namespace can supply managed table names.
+        if self.peers:
+            mapping = self.opts.duckdb_namespace
+            if (mapping and self.pool and table['catalog'] + '.' + table['namespace'] == mapping[1]
+                    and re.fullmatch(r'[a-z0-9_]{1,63}', table['table'])):
+                return dict(schema=mapping[0], relation=table['table'])
+            return None
+        sources = {r['source'] for r in self.source_catalogs
+                   if r['endpoint'] == self.opts.catalog and r['table'] == table['name']}
+        return next((m for m in self.mappings if m['source'] in sources), None)
+
     def state(self):
         deployment=None
         deployment_error=None
@@ -192,9 +236,7 @@ class Console:
             mappings=list(self.mappings)
             tables=[]
             for table in self.catalogs:
-                # The mapping is explicit: same table name alone is not sufficient proof of identity.
-                sources={r['source'] for r in self.source_catalogs if r['endpoint']==self.opts.catalog and r['table']==table['name']}
-                relation=next((m for m in mappings if m['source'] in sources),None)
+                relation=self._relation(table)
                 tables.append({**table,'sql_schema':relation['schema'] if relation else None,'sql_relation':relation['relation'] if relation else None})
             executions=[self._execution(q) for q in self.executions]
             online={service['role'] for service in self.services if service['state']=='在线'}
@@ -209,6 +251,7 @@ class Console:
                 endpoint=local_worker['listen']
                 worker_config[endpoint]={**worker_config.get(endpoint,{}),**local_worker}
             configuration={
+                'duckdb':dict(endpoints=self.peers,namespace=self.opts.duckdb_namespace) if self.peers else None,
                 'postgresql':{**{key:frontend_config.get(key) for key in ('postgres_version','portal_abi','master','user')},
                               'settings':self.pg_settings if 'frontend' in online else {},
                               'auth_rules':self.pg_auth_rules if 'frontend' in online else [],
@@ -220,8 +263,9 @@ class Console:
                 'workers':worker_config,
                 'console':self._local_startup_config('console'),
             }
-            return {'session':self.root.name,'workspace':str(self.root),'demo':False,'pg_available':'frontend' in online,
-                    'frontend_ready':'frontend' in online,'catalog_configured':self.catalog is not None,
+            return {'session':self.root.name,'workspace':str(self.root),'demo':False,'pg_available':bool(self.pg and 'frontend' in online),
+                    'frontend':'duckdb' if self.peers else 'pg' if self.opts.frontend_dir else None,
+                    'frontend_ready':bool(self.pool) if self.peers else 'frontend' in online,'catalog_configured':self.catalog is not None,
                     'deployment':deployment,'deployment_error':deployment_error,'catalog_pg_available':self.catalog is not None,
                     'configuration':configuration,
                     'tables':[],'catalogs':tables,'workers':list(self.workers),
@@ -237,11 +281,9 @@ class Console:
         source=request.get('table')
         with self.lock:
             table=next((t for t in self.catalogs if t['name']==source),None)
-            mappings=list(self.mappings)
+            relation=self._relation(table) if table else None
         if not table:raise ValueError('请选择 Catalog 当前列出的表')
         binding=self.catalog.describe(source)
-        with self.lock:sources={r['source'] for r in self.source_catalogs if r['endpoint']==self.opts.catalog and r['table']==source}
-        relation=next((m for m in mappings if m['source'] in sources),None)
         binding['queryable']=bool(relation)
         if relation:
             binding['mapping'].update(pg_schema=relation['schema'],pg_relation=relation['relation'])
@@ -259,15 +301,17 @@ class Console:
             raise ValueError('query_partitions 必须是 1 到 4096 之间的整数')
         with self.lock:
             if self.closed.is_set():raise ValueError('Web 已停止')
-            if self.pg is None:raise ValueError('frontend 尚未就绪')
+            if not self.pool and self.pg is None:raise ValueError('frontend 尚未就绪')
             if sum(j['status'] in ('queued','planning','running') for j in self.jobs.values())>=8:
                 raise ValueError('等待中的 SQL 已达 8 条')
             self.query_threads[:]=[thread for thread in self.query_threads if thread.is_alive()]
             identity=uuid.uuid4().hex;folder=self.root/identity;folder.mkdir()
-            job={'id':identity,'sql':sql,'frontend':'pg','mode':mode,'query_partitions':query_partitions,'strategy':'shuffle',
+            job={'id':identity,'sql':sql,'frontend':'duckdb' if self.peers else 'pg','mode':mode,'query_partitions':query_partitions,'strategy':'shuffle',
                  'status':'queued','created_at':time.time(),'started_at':None,'finished_at':None,'error':'',
                  'preview_error':'','source':request.get('source',''),'binding':None,'folder':folder,
                  'execution_id':None,'sqlstate':'','compile_plan':'','backend_pid':None}
+            if self.peers:
+                job['_pool']=self.pool
             self.jobs[identity]=job
             thread=threading.Thread(target=self._run,args=(job,),daemon=True);self.query_threads.append(thread);thread.start()
             return self.summary(job)
@@ -291,7 +335,42 @@ class Console:
                 matches=[q for q in records if q['id']==job.get('execution_id')]
                 if matches:job['execution_id']=matches[0]['id']
         except Exception:
-            pass  # Observation failure must not change a PG query's actual result.
+            pass  # Observation failure must not change a query's actual result.
+
+    def _run_duckdb(self, job):
+        deadline = time.monotonic() + 120
+        def check():
+            if self.closed.is_set():
+                raise InterruptedError('Web 已停止')
+            if time.monotonic() >= deadline:
+                raise TimeoutError('SQL 执行超时')
+
+        with duckdb_client.Replicas(self.peers, job['_pool']) as client:
+            check()
+            read = client.execute(job['sql'], self.closed, query_partitions=job['query_partitions'],
+                                  explain=job['mode'] == 'explain')
+            if read.HasField('explanation'):
+                self._set(job, mode='explain', compile_plan=read.explanation)
+                return
+            if not read.query_id:
+                raise ValueError('提交状态未知，未收到查询编号，未重放 SQL')
+            try:
+                if job['mode'] == 'explain':
+                    raise ValueError('计划预览意外返回查询编号')
+                self._set(job, execution_id=read.query_id, status='running')
+                client.wait(read.query_id, check)
+                preview = client.preview(read, check, math.ceil(self.retention_seconds * 1000))
+            except Exception:
+                try:
+                    client.release(read.query_id, cancel=True)
+                except Exception:
+                    pass
+                raise
+            finally:
+                self._associate(job)
+            # A retained result must stay available for subsequent downloads.
+            with self.lock:
+                job['preview'] = preview
 
     def _run(self,job):
         connection=None;cancel=None
@@ -300,6 +379,10 @@ class Console:
             try:
                 if self.closed.is_set():raise RuntimeError('Web 已停止')
                 self._set(job,status='planning',started_at=time.time())
+                if self.peers:
+                    self._run_duckdb(job)
+                    terminal=dict(status='succeeded',finished_at=time.time())
+                    return
                 connection=self.pg.connect(self.config);job['backend_pid']=connection.pid
                 cancel=connection.lib.PQgetCancel(connection.handle)
                 with self.lock:
@@ -360,7 +443,7 @@ class Console:
         else:
             sql='外部 frontend 查询（SQL 文本未采集）'
         return {**q,'mode':'execute','sql':sql,
-                'sql_query_id':own['id'] if own else None,'frontend':'pg','query_partitions':own['query_partitions'] if own else None,
+                'sql_query_id':own['id'] if own else None,'frontend':own['frontend'] if own else None,'query_partitions':own['query_partitions'] if own else None,
                 'plan_origin':'execution',**plan_summary(q['plan']),'stages':parse_plan(q['plan']),'attempts':attempts(q['events'],q.get('observed_at')),
                 'logs':q['events'],'result':None,'binding':None,'observation_note':'最近 16 个释放查询；计划与事件各最多 32 KiB，可能截断'}
 
@@ -400,7 +483,8 @@ class Console:
             job['_readers']=1;self.downloads+=1
         try:
             preview=job['preview']
-            stream=result_csv(self.master,job['execution_id'],preview['columns'],int(preview['row_count']),
+            source = (duckdb_client.Replicas(self.peers, job['_pool']) if self.peers else self.master)
+            stream=result_csv(source,job['execution_id'],preview['columns'],int(preview['row_count']),
                               job.setdefault('_pending_close',{}))
             try:
                 # Open before HTTP success. Closing the generator drains the cursor on disconnect.
@@ -584,7 +668,10 @@ from parameter_names import NAMES, normalize_arguments, validate_environment
 
 def options(argv=None):
     parser=argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--console-frontend-directory', dest='frontend_dir',type=Path,help='Resident frontend deployment')
+    frontend=parser.add_mutually_exclusive_group()
+    frontend.add_argument('--console-frontend-directory', dest='frontend_dir',type=Path,help='Experimental PG deployment')
+    frontend.add_argument('--console-duckdb-endpoints', dest='duckdb_endpoints',type=duckdb_client.endpoints,default=())
+    parser.add_argument('--console-duckdb-namespace', dest='duckdb_namespace',type=duckdb_client.namespace)
     parser.add_argument('--console-metadata-endpoint', dest='catalog',help='Existing metadata Catalog service HOST:PORT')
     parser.add_argument('--console-master-endpoint', dest='master',help='Required without a ready frontend; must match the frontend when present')
     parser.add_argument('--console-deployment-info-file', dest='deployment_info',type=Path,help='Deployment status written by deploy_cluster.py')
@@ -599,6 +686,8 @@ def options(argv=None):
     except ValueError as error:
         parser.error(str(error))
     opts=parser.parse_args(inputs)
+    if opts.duckdb_namespace and not (opts.duckdb_endpoints and opts.catalog):
+        parser.error('DuckDB namespace requires frontend and metadata endpoints')
     if opts.result_retention_seconds>7*86400:parser.error('结果保留期不能超过 7 天')
     if not opts.master and (not opts.frontend_dir or opts.deployment_info):
         parser.error('--console-master-endpoint is required without an existing frontend or with --console-deployment-info-file')

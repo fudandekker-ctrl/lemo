@@ -19,7 +19,7 @@
 
 部署目标包含 standalone 和 common 两种模式。两者共享表身份、Schema、快照、目录模型、初始化业务逻辑及元数据服务实现，不维护两套表注册权威。Master 只消费 metastore 的服务合同；同进程部署也不能将元数据职责转交给 Master。 `--master-shared-table`／`--master-object-table` 等直接向 Master 注入表定义的产品入口及其文件发现分支已删除，旧参数明确拒绝，不作为第三种模式、common 的降级路径或 standalone 的实现方式。测试数据生成与表初始化必须向同一 metastore 角色登记，Master 的连接配置只携带目录定位信息，不再携带另一份权威表定义。
 
-- **standalone**：metastore 与 Master 同进程组装，元信息调用沿用相同 RPC 和事务合同。每个实例独占根目录，Catalog 只使用 `catalog/data/` 保存持久状态。前台[启动器](../../modules/application/runtime/standalone.py)管理该宿主、单个 Worker、PG 和可选 Web。只支持单机，不提供 HA。原生命令 `standalone HOST:PORT ROOT ...` 仅运行控制端宿主。
+- **standalone**：metastore 与 Master 同进程组装，元信息调用沿用相同 RPC 和事务合同。每个实例独占根目录，Catalog 只使用 `catalog/data/` 保存持久状态。前台[启动器](../../modules/application/runtime/standalone.py)默认管理该宿主、单个 Worker 和 DuckDB Frontend。Web 直接连接 DuckDB Frontend，旧实例沿用原角色。只支持单机，不提供 HA。原生命令 `standalone HOST:PORT ROOT ...` 仅运行控制端宿主。
 - **common**：metastore 与 Master 独立进程，通过 RPC 消费同一服务合同。各角色的 HA 按实际需求另行实现，独立进程不代表已有 HA。
 
 单机实例的启动顺序参考 Spark 4.0.1 的 `LocalSparkCluster.start/stop`、`sbin/start-all.sh` 和 `sbin/stop-all.sh`，并核对了 `SparkContextSuite` 的 local-cluster 场景。先等待控制端恢复和 Worker 注册，再开放前端，关闭时先停止入口，最后解除控制端。Lemo 的 Worker 独立进程隔离计算和临时目录。PG 继续使用 PostgreSQL 17.4 的 `pg_ctl`，参考 `do_status` 与 `t/001_start_stop.pl` 区分已有实例与本次启动的实例，运行期间持有管理锁。任一必需角色退出则结束此次运行，退出时只管理本次启动的服务。启动器被强杀时不能保证清理。目录布局和命令见[单机启动](../guides/deployment/cluster.md#单机启动)。
