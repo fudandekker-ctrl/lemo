@@ -2239,7 +2239,7 @@ protected:
     enum class CursorShape { Projection, Group, Join, RegionTotals, SharedJoin, SharedGroups };
     void expect_published_cursor(ClusterClient &client, const std::string &id, const wire::QueryArtifact &artifact,
             bool filtered = false, const std::string &cursor = "published-reader", bool ordered = false,
-            CursorShape shape = CursorShape::Projection) {
+            CursorShape shape = CursorShape::Projection, const std::vector<ResultRow> &group_rows = {}) {
         const bool groups = shape == CursorShape::Group;
         const bool join = shape == CursorShape::Join;
         const bool totals = shape == CursorShape::RegionTotals;
@@ -2277,7 +2277,7 @@ protected:
             done = batch->end;
         }
         client.close_result(id, cursor);
-        const auto wanted = aliases ?
+        const auto wanted = !group_rows.empty() ? group_rows : aliases ?
             std::vector<ResultRow>{{"5", "5"}, {"5", "7"}, {"7", "5"}, {"7", "7"}, {"4", "4"}} :
             branches ?
             std::vector<ResultRow>{{"1", "1"}, {"1", "2"}, {"2", "1"}, {std::nullopt, "1"}, {std::nullopt, "1"}} :
@@ -2765,7 +2765,7 @@ protected:
     enum class ReadGraph { Group, HashLeft, HashRight, Broadcast, HashRegion, BroadcastRegion, SharedJoin, SharedGroups };
     enum class ExchangeCase { Local, RepairMap, RemoteEmpty, CancelMap, FailDelivery };
 
-    enum class ResultRead { Fixed, Merge, DisableAQE, DisableCoalesce };
+    enum class ResultRead { Fixed, Merge, Sparse, DisableAQE, DisableCoalesce };
 
     struct ExchangeTrace : PublicationTrace {
         std::string expected_revision;
@@ -2777,7 +2777,7 @@ protected:
         ExchangeObserver(std::shared_ptr<ExchangeTrace> trace, ExchangeCase scenario, ReadGraph graph,
                 const ExecutionPlan &plan)
             : trace_(std::move(trace)), scenario_(scenario), result_(plan.result_stage),
-              results_(!trace_->expected_revision.empty() ? 1 : graph == ReadGraph::Broadcast ? 2 : 4) {
+              results_(!trace_->expected_revision.empty() ? trace_->expected_tasks : graph == ReadGraph::Broadcast ? 2 : 4) {
             const bool regroup = graph == ReadGraph::HashRegion || graph == ReadGraph::BroadcastRegion;
             const bool shared = graph == ReadGraph::SharedJoin || graph == ReadGraph::SharedGroups;
             const auto name = shared ? "events" : graph == ReadGraph::Group ? "t" :
@@ -2795,7 +2795,7 @@ protected:
             port_ = writer.exchanges.at(0).port;
             maps_ = graph == ReadGraph::HashRegion ? 4 : 2;
             if (writer.tasks.size() != maps_) throw std::logic_error("unexpected writer task domain");
-            if (!regroup) target_ = writer.tasks.back().id;
+            if (!regroup && trace_->expected_tasks != 2) target_ = writer.tasks.back().id;
             trace_->recovery = std::make_shared<RecoveryTrace>();
         }
         void completed(uint32_t stage, std::shared_ptr<const Materialization> current) override {
@@ -2820,11 +2820,13 @@ protected:
                     if (!target_) {
                         for (const auto &block : current->blocks) {
                             if (block.output.port != port_ || !block.output.rows) continue;
+                            // Target the second interval by bucket, independent of map order.
+                            if (trace_->expected_tasks == 2 && block.output.partition != 2) continue;
                             target_ = block.producer.task_id;
                             break;
                         }
                     }
-                    if (!target_) throw std::logic_error("no nonempty Join output");
+                    if (!target_) throw std::logic_error("no nonempty target block");
                     const TaskIdentity target{current->statistics.query_id, map_, *target_, 0};
                     loss_ = std::make_unique<LoseSelectedFile>(trace_->tasks, target, port_, trace_->recovery, maps_);
                 }
@@ -2853,11 +2855,39 @@ protected:
         std::unique_ptr<LoseSelectedFile> loss_;
     };
 
+    TableDefinition sparse_group_inputs(std::vector<ResultRow> &expected_rows) {
+        // Give each middle bucket one large, poorly compressible block.
+        // Empty edge buckets join their neighbors at the minimum size.
+        const auto write = [&](unsigned bucket) {
+            const auto path = root / ("bucket-" + std::to_string(bucket) + ".parquet");
+            std::string key;
+            oracle->query("SELECT i FROM range(1,512) t(i) WHERE hash(i)%4=" + std::to_string(bucket) +
+                " ORDER BY i LIMIT 1", [&](duckdb_data_chunk chunk) {
+                    if (duckdb_data_chunk_get_size(chunk))
+                        key = std::to_string(*static_cast<const int64_t *>(
+                            duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0))));
+                    return true;
+                });
+            if (key.empty()) throw std::logic_error("missing bucket representative");
+            // Consecutive pairs sum to zero, independent of their payload.
+            oracle->query("COPY (SELECT " + key + "::BIGINT k, "
+                "(hash(i//2)%1000000000)::BIGINT * IF(i%2=0,1,-1) AS v FROM range(16384) t(i)) TO " +
+                sql_string(path.string()) + " (FORMAT PARQUET)");
+            expected_rows.push_back({key, "16384", "0"});
+            return path;
+        };
+        auto table = pinned_file(write(1));
+        table.files.push_back(write(2));
+        return table;
+    }
+
     void exchange_service_read(ExchangeCase scenario, ReadGraph graph = ReadGraph::Group,
             ResultRead read = ResultRead::Fixed) {
         using namespace std::chrono_literals;
         const bool opt_in = read != ResultRead::Fixed;
-        const bool merge = read == ResultRead::Merge;
+        const bool sparse = read == ResultRead::Sparse;
+        const bool merge = read == ResultRead::Merge || sparse;
+        std::vector<ResultRow> sparse_rows;
         const bool branches = graph == ReadGraph::SharedGroups;
         const bool shared = branches || graph == ReadGraph::SharedJoin;
         const bool join = !shared && graph != ReadGraph::Group;
@@ -2881,6 +2911,7 @@ protected:
             return path;
         };
         const auto tables = [&]() -> TableCatalog {
+            if (sparse) return {{"t", sparse_group_inputs(sparse_rows)}};
             if (shared) {
                 auto events = pinned_file(file("first", "(1,5),(2,4)"));
                 events.files.push_back(file("second", "(1,7),(NULL,5)"));
@@ -2904,6 +2935,7 @@ protected:
             regroup ? joined_group(tables, GroupBy::Region) : join ? joined(tables) : grouped(tables.at("t"));
         if (regroup) std::reverse(query.relational->relations.begin(), query.relational->relations.end());
         auto trace = std::make_shared<ExchangeTrace>();
+        trace->expected_tasks = sparse ? 2 : 1;
         auto reached = trace->reached.get_future();
         auto retired = trace->retired.get_future();
         FixedReadPeer peer(root / "journal", tables);
@@ -2926,21 +2958,27 @@ protected:
             policy->materialization_observer = [trace, scenario, graph, merge](auto snapshot, auto) {
                 trace->definition = snapshot->sha256();
                 if (merge) {
-                    // Independently describe the expected one-Task layout.
-                    // History must name this plan, while map statistics keep
-                    // the initial digest across recovery.
+                    // Build the expected digest from the original anchors,
+                    // independent of the production sizing and merge rules.
                     auto expected = snapshot->plan();
                     auto &result = expected.stages.back();
                     if (result.tasks.size() != 4) throw std::logic_error("missing initial buckets");
-                    result.tasks.resize(1);
-                    auto &inputs = result.tasks.front().inputs;
-                    if (inputs.size() != (graph == ReadGraph::Group ? 1u : 2u))
-                        throw std::logic_error("missing coalesced reader");
-                    for (auto &input : inputs) input.shuffle.value().bucket_end = 4;
                     auto &group = result.shuffle_reads.at(0);
                     group.revision = 1;
-                    group.tasks = {0};
-                    group.boundaries = {0, 4};
+                    group.tasks.clear();
+                    group.boundaries = {0};
+                    const uint32_t width = trace->expected_tasks == 2 ? 2 : 4;
+                    auto originals = std::move(result.tasks);
+                    result.tasks.clear();
+                    for (uint32_t first = 0; first < 4; first += width) {
+                        auto &anchor = originals.at(first);
+                        if (anchor.id != first || anchor.inputs.size() != (graph == ReadGraph::Group ? 1u : 2u))
+                            throw std::logic_error("missing coalesced reader");
+                        for (auto &input : anchor.inputs) input.shuffle.value().bucket_end = first + width;
+                        group.tasks.push_back(first);
+                        group.boundaries.push_back(first + width);
+                        result.tasks.push_back(std::move(anchor));
+                    }
                     trace->expected_revision = make_plan_snapshot(std::move(expected), snapshot->query())->sha256();
                 }
                 return std::make_unique<ExchangeObserver>(trace, scenario, graph, snapshot->plan());
@@ -2963,7 +3001,8 @@ protected:
         // The existing fixed graph must remain frozen even with AQE enabled.
         options.aqe_enabled = opt_in ? read != ResultRead::DisableAQE : scenario == ExchangeCase::Local || retry;
         options.aqe_rules.coalesce = read != ResultRead::DisableCoalesce;
-        options.aqe_rules.coalesce_min_bytes = 1024 * 1024;
+        options.aqe_rules.coalesce_min_bytes = sparse ? 8192 : 1024 * 1024;
+        if (sparse) options.aqe_rules.target_bytes = options.aqe_rules.coalesce_min_bytes;
         const auto directory = root / "service";
         ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, options, 60000,
             unexpected_read, {}, {}, {}, {}, {}, {}, {}, resolve);
@@ -2986,11 +3025,14 @@ protected:
                 const auto &result = *trace->delivered;
                 outputs = trace->selection->statistics.selected;
                 std::sort(outputs.begin(), outputs.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
-                ASSERT_EQ(outputs.size(), merge ? 1u : graph == ReadGraph::Broadcast ? 2u : 4u);
+                ASSERT_EQ(outputs.size(), merge ? trace->expected_tasks : graph == ReadGraph::Broadcast ? 2u : 4u);
                 if (merge) {
                     EXPECT_NE(trace->expected_revision, trace->definition);
                     EXPECT_EQ(outputs.front().task_id, 0u);
-                    EXPECT_EQ(outputs.front().attempt_id, retry ? 1u : 0u);
+                    if (sparse) {
+                        EXPECT_EQ(outputs.back().task_id, 2u);
+                        EXPECT_EQ(outputs.back().attempt_id, retry ? 1u : 0u);
+                    } else EXPECT_EQ(outputs.front().attempt_id, retry ? 1u : 0u);
                 }
                 if (remote) {
                     MaterializedBlocks::Producers producers;
@@ -3004,8 +3046,19 @@ protected:
                     std::sort(published.begin(), published.end(), [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
                     if (!merge && (graph != ReadGraph::Broadcast || empty)) EXPECT_LT(published.size(), outputs.size());
                     if (empty) EXPECT_EQ(published.size(), 1u);
+                    if (sparse) EXPECT_EQ(published, outputs);
                     ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, producers, published,
                         result.bytes, result.sha256, &result.remote_files));
+                    if (sparse) {
+                        for (size_t i = 0; i < sparse_rows.size(); ++i) {
+                            const auto file = root / ("retained-" + std::to_string(i) + ".parquet");
+                            const auto scan = "SELECT * FROM read_parquet(" + sql_string(file.string()) +
+                                ") AS part(k,n,total)";
+                            EXPECT_EQ(oracle->query(scan).rows, 1u);
+                            EXPECT_EQ(oracle->query(scan + " WHERE k=" + sparse_rows[i][0].value() +
+                                " AND n=16384 AND total=0").rows, 1u);
+                        }
+                    }
                 }
                 if (!fail) EXPECT_FALSE(client.cancel_query(id));
             }
@@ -3022,6 +3075,15 @@ protected:
         ASSERT_EQ(maps.completed.size(), retry ? 2u : 1u);
         const auto &first = maps.completed.front()->statistics;
         for (const auto &map : maps.completed) EXPECT_EQ(map->statistics.plan_sha256, trace->definition);
+        if (sparse) {
+            ASSERT_EQ(first.port_partitions.size(), 4u);
+            for (const auto &[port_bucket, stats] : first.port_partitions) {
+                const bool middle = port_bucket.second == 1 || port_bucket.second == 2;
+                EXPECT_EQ(stats.rows, middle ? 16384u : 0u);
+                if (middle) EXPECT_GT(stats.stored_bytes, options.aqe_rules.target_bytes);
+                else EXPECT_LT(stats.stored_bytes, options.aqe_rules.coalesce_min_bytes);
+            }
+        }
         if (branches && retry) {
             // output_lost reports the failed map first, then any outputs
             // already selected in either branch before the shared loss.
@@ -3091,7 +3153,7 @@ protected:
         }
         if (success) {
             EXPECT_EQ(artifact.sha256(), trace->delivered->sha256);
-            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, empty, "exchange", false, shape));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact, empty, "exchange", false, shape, sparse_rows));
         } else {
             EXPECT_TRUE(artifact.key().empty());
             ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
@@ -4826,6 +4888,18 @@ TEST_F(NativeReadExecutionComparison, ScopedHashJoinAbortsBothReadsOnDeliveryFai
 
 TEST_F(NativeReadExecutionComparison, GroupedReadPublishesOneLocalCursorAfterBothStages) {
     exchange_service_read(ExchangeCase::Local);
+}
+
+TEST_F(NativeReadExecutionComparison, SparseGroupDeliversTasksZeroAndTwoAfterMapRepair) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::Group, ResultRead::Sparse);
+}
+
+TEST_F(NativeReadExecutionComparison, SparseGroupDeliveryFailureReleasesBothRemoteFiles) {
+    exchange_service_read(ExchangeCase::FailDelivery, ReadGraph::Group, ResultRead::Sparse);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelBeforeGroupCoalescingPreventsResultRegistration) {
+    exchange_service_read(ExchangeCase::CancelMap, ReadGraph::Group, ResultRead::Merge);
 }
 
 TEST_F(NativeReadExecutionComparison, CoalescedGroupPublishesOneLocalResultFromFourBuckets) {
