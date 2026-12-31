@@ -12,6 +12,13 @@ Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已�
 
 原生标量源码模型已收敛为 NativeScalarUDF → NativeScalarEval → NativeScalarEvalExec，共用既有 DuckDB Task 计算；Python eval type、Batch/Arrow 专属分支及类型分类插件已删除。参数预求值、嵌套依赖、确定性和结果身份校验保留；原接入记录仅覆盖源码，详见[原生标量执行](../reference/spark-plan.md#native-scalar-eval)。
 
+<a id="duckdb-frontend"></a>
+## DuckDB Frontend 默认读入口
+
+支持单条 SELECT 或普通 EXPLAIN SELECT。首批覆盖无来源字面量、显式类型转换、基础算术、单个已注册的固定快照表、列投影与别名、星号、比较与 NULL 过滤、普通 GROUP BY、COUNT、SUM、MIN、MAX、AVG、排序及常量 LIMIT/OFFSET。类型受[公共标量映射](../design/types.md)及后端绑定约束，整数 SUM 在公开边界使用 DECIMAL(38,0)。超出准入范围的语句明确失败。
+
+文件和表函数、扩展、CTE、子查询、Join、窗口、写入、DDL、多语句和持久客户端会话不在此入口范围。其他前端的支持项不能直接推定为 DuckDB Frontend 支持。独立副本可分担请求并在客户端存活时接续同一 Master 查询，限制见[协议](../reference/protocols/frontend-master.md#duckdb-client)。
+
 ## 当前 NativeQuery 物理链的支持边界
 
 PG 入口的查询链路为 `PG Query → owned NativeQuery / SourceBinding → Catalyst LP → Spark Optimizer/Planner/物理准备 → RDD/Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。

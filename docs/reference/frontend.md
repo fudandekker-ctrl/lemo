@@ -1,6 +1,10 @@
 # 前端实现参考
 
-本文描述 PostgreSQL 前端的源码与调用链。Spark SQL 本地 CLI 的会话与提交入口见 [cli.cpp](../../modules/frontend/spark_sql/src/cli.cpp)。职责与不变量见[前端设计](../design/frontend.md)，部署见[指南](../guides/deployment/frontend.md)，SQL 支持范围见[能力矩阵](../development/capabilities.md)。
+默认的 DuckDB Frontend 由 [main.cpp](../../modules/application/src/main.cpp) 分派。[客户端](../../modules/frontend/duckdb/src/cli.cpp)负责选择副本和消费批次，[服务](../../modules/frontend/duckdb/src/service.cpp)转交请求，[适配器](../../modules/frontend/duckdb/src/adapter.cpp)在绑定期间使用 DuckDB 私有对象。详见[前端设计](../design/frontend.md#duckdb-frontend)。
+
+## PostgreSQL 兼容链
+
+下文描述 PostgreSQL 前端的源码与调用链。Spark SQL 本地 CLI 的会话与提交入口见 [cli.cpp](../../modules/frontend/spark_sql/src/cli.cpp)。职责与不变量见[前端设计](../design/frontend.md)，部署见[指南](../guides/deployment/frontend.md)，SQL 支持范围见[能力矩阵](../development/capabilities.md)。
 
 ```text
 psql / libpq → 常驻 PG 17.4

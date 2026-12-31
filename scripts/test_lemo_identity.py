@@ -21,6 +21,7 @@ class Identity(unittest.TestCase):
         help_result = self.run_cli()
         self.assertEqual(help_result.returncode, 2)
         self.assertIn('lemo master', help_result.stderr)
+        self.assertIn('lemo frontend [duckdb] serve', help_result.stderr)
         self.assertIn('lemo frontend pg', help_result.stderr)
         self.assertIn('lemo frontend spark-sql', help_result.stderr)
         for role in ('master', 'worker'):
@@ -31,6 +32,19 @@ class Identity(unittest.TestCase):
             old = self.run_cli(retired)
             self.assertEqual(old.returncode, help_result.returncode)
             self.assertEqual(old.stderr, help_result.stderr)
+
+    def test_default_duckdb_frontend(self):
+        default = self.run_cli('frontend', '--help')
+        explicit = self.run_cli('frontend', 'duckdb', '--help')
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(default.stdout, explicit.stdout)
+        self.assertIn('lemo frontend [duckdb] -e SQL', default.stdout)
+        for name in ('pg', 'spark-sql'):
+            self.assertRegex(default.stdout, rf'frontend {name} .*experimental')
+        result = self.run_cli('frontend', '-e', 'SELECT 1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('missing LEMO_FRONTEND_DUCKDB_ENDPOINTS', result.stderr)
 
     def test_frontend_protocol_dispatch(self):
         result = self.run_cli('frontend', 'pg', '--help')

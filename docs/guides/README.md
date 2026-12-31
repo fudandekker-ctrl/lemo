@@ -8,10 +8,10 @@
 
 1. 按[首次部署教程](getting-started.md#1-准备环境和固定依赖)准备依赖，构建主程序、PG 模块和独立 metastore。
 2. 按[部署准备](deployment/cluster.md#部署前准备)选择目录、地址和资源，启动 metastore、master 与 Worker，将演示 Parquet 导入受管内表。
-3. 按[frontend 部署](deployment/frontend.md#一次部署常驻运行)初始化 PG、配置认证、绑定业务表并执行第一条查询。
+3. 按[frontend 部署](deployment/frontend.md#duckdb-frontend)启动 DuckDB Frontend、配置授权来源和客户端地址并执行第一条查询。
 4. 按[部署验收](deployment/cluster.md#部署验收与停止顺序)核对成员、结果和退出方式。
 
-首次部署使用本地 Iceberg 仓库。接入其他来源时再追加对应配置。
+首次部署使用已配置远端存储的 Iceberg 仓库。接入其他来源时再追加对应配置。
 
 ## 按任务查找
 
@@ -33,6 +33,6 @@
 
 ## 使用范围
 
-教程采用 [common 模式](deployment/cluster.md)，通过常驻 PG 前端访问集群。也可以在可信环境中使用 Spark SQL 本地 CLI，无需启动 PG。多机地址配置、查询生命周期和资源设置各有具体约束；它们的存在不表示已经具备 HA、生产容量或全部 PostgreSQL 兼容保证。实际制品的验证范围见[开发状态](../development/README.md#验证边界)。
+教程采用 [common 模式](deployment/cluster.md)，通过独立 DuckDB Frontend 访问集群。PG 与 Spark SQL 属于实验性兼容前端。多机地址配置、查询生命周期和资源设置各有具体约束；它们的存在不表示已经具备 HA、生产容量或全部 PostgreSQL 兼容保证。实际制品的验证范围见[开发状态](../development/README.md#验证边界)。
 
 默认参数、接口说明和验收记录各保留在其责任文档，本手册只提供操作入口。

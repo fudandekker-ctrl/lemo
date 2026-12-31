@@ -3,6 +3,24 @@
 macro(lemo_register_frontend_tests_part_095)
 # Included in the root source scope; original ordering/conditions are preserved.
 
+  add_executable(duckdb_frontend_adapter_test modules/frontend/duckdb/tests/adapter_test.cpp)
+  target_link_libraries(duckdb_frontend_adapter_test PRIVATE lemo_frontend_duckdb lemo_query_plan)
+  add_test(NAME duckdb_frontend_adapter COMMAND duckdb_frontend_adapter_test)
+  lemo_use_googletest(duckdb_frontend_adapter_test duckdb_frontend_adapter)
+  set_tests_properties(duckdb_frontend_adapter PROPERTIES TIMEOUT 30)
+
+  add_executable(duckdb_frontend_transport_test modules/frontend/duckdb/tests/transport_test.cpp)
+  target_link_libraries(duckdb_frontend_transport_test PRIVATE lemo_frontend_duckdb lemo_duckdb_frontend_wire lemo_query_result_wire)
+  add_test(NAME duckdb_frontend_transport COMMAND duckdb_frontend_transport_test)
+  lemo_use_googletest(duckdb_frontend_transport_test duckdb_frontend_transport)
+  set_tests_properties(duckdb_frontend_transport PROPERTIES TIMEOUT 60)
+
+  if(LEMO_S3_TEST_PYTHON AND EXISTS "${LEMO_METADATA_BINARY}")
+    add_test(NAME duckdb_frontend_sql COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" duckdb_frontend_sql
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_duckdb_frontend.py" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
+    set_tests_properties(duckdb_frontend_sql PROPERTIES TIMEOUT 180)
+  endif()
+
   add_executable(spark_sql_dialect_test modules/frontend/spark_sql/tests/dialect_test.cpp)
   target_include_directories(spark_sql_dialect_test PRIVATE modules/frontend/spark_sql/src)
   target_link_libraries(spark_sql_dialect_test PRIVATE lemo_frontend_spark_sql lemo_plan)

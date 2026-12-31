@@ -1,6 +1,15 @@
 # Lemo
 
-Lemo 是分布式 OLAP SQL 引擎。用户通过[常驻 PostgreSQL 前端](docs/guides/deployment/frontend.md#一次部署常驻运行)提交查询，C++ 负责全局规划和调度，DuckDB 负责任务内计算。
+Lemo 是分布式 OLAP SQL 引擎。默认通过独立的 [DuckDB Frontend](docs/guides/deployment/frontend.md#duckdb-frontend) 提交查询，C++ 负责全局规划和调度，DuckDB 负责任务内计算。
+
+在已启动的集群上，客户端可以配置多个前端地址。每次调用选择一个可用副本。
+
+```sh
+export LEMO_FRONTEND_DUCKDB_ENDPOINTS=127.0.0.1:19094,127.0.0.1:19095
+./build/test-runner/lemo frontend -e 'SELECT COUNT(*) FROM orders'
+```
+
+PG 和 Spark SQL 是实验性兼容入口。已有 standalone、Web 控制台和脚本部署仍沿用 PG，独立 DuckDB 前端的启动方式见[首次部署](docs/guides/getting-started.md)。
 
 ## 架构与当前范围
 
@@ -49,7 +58,7 @@ lemo 与历史 Spark 三轮均一致的 SQL 为 65/99。Q8、Q14、Q49 执行成
 
 ## 常驻集群示例
 
-构建后，按[首次部署教程](docs/guides/getting-started.md)生成演示数据，启动 metastore、master 和两个 Worker，将 Parquet 导入受管内表，再部署常驻 PG 前端并用 psql 核对查询结果。
+构建后，按[首次部署教程](docs/guides/getting-started.md)生成演示数据，启动 metastore、master 和两个 Worker，将 Parquet 导入受管内表，再启动 DuckDB Frontend 并用默认 CLI 核对查询结果。
 
 集群配置和优化开关见[集群指南](docs/guides/deployment/cluster.md)。认证、表绑定和升级隔离见[常驻 frontend](docs/guides/deployment/frontend.md)。
 

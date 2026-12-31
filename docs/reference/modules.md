@@ -2,11 +2,11 @@
 
 本页定位源码职责和构建依赖。角色及交接契约见[标准架构](../design/README.md)，目录、构建库和进程可以有不同的边界。
 
-模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<lemo/...>` 项目头文件；公共 include 按实际头文件索引解析并拒绝重复拼写，不将命名空间等同于物理模块；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属；链接检查同时遍历普通库、INTERFACE 头文件目标和 LINK_ONLY 静态链接边，不证明运行时正确性。
+模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<lemo/...>` 项目头文件；公共 include 按实际头文件索引解析并拒绝重复拼写，不将命名空间等同于物理模块；外部系统头文件不按项目目录推断所有者；PG、Spark SQL 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属；链接检查同时遍历普通库、INTERFACE 头文件目标和 LINK_ONLY 静态链接边，不证明运行时正确性。
 
 ## 模块构建声明的组织
 
-查询语义环境的捕获、连接固定及 SESSION 安装归 `lemo_duckdb_types`；表达式快照归 `lemo_duckdb_semantics`，Task 原生载荷交接归 query/native_fragment，查询级后续编译连接继承归 query/spark_task。公共 Task 值仍不包含 DuckDB 对象，frontend 无引擎依赖闭包不变；详细合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)。
+查询语义环境的捕获、连接固定及 SESSION 安装归 `lemo_duckdb_types`；表达式快照归 `lemo_duckdb_semantics`，Task 原生载荷交接归 query/native_fragment，查询级后续编译连接继承归 query/spark_task。公共 Task 值仍不包含 DuckDB 对象，公共前端接口保持无引擎依赖；详细合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)。
 
 主工程的库声明按能力归属集中在 `modules/`；实现、公共头和模块测试按原代码归属迁入对应模块，公共 include 名继续使用 `lemo/...`。跨模块测试夹具继续由根 `tests/` 提供。兼容入口的库名与产物路径继续保留；独立职责通过显式子库及依赖约束拆开。目录是能力分组，不自动生成聚合库。
 
@@ -15,7 +15,7 @@
 | 公共基础 | `modules/foundation/` | common、通用配置、通信、指纹和规划内存设施 |
 | 存储 | `modules/storage/` | 文件/对象存储、格式访问及 FileIO；DuckDB 文件系统适配保留显式引擎依赖 |
 | 目录与事务 | `modules/catalog/` | metastore、第三方元信息、快照、表事务；独立服务仍由 modules/catalog/service 构建 |
-| 前端 | `modules/frontend/` | PostgreSQL 协议、绑定、权限、Portal 和网关，以及 Spark SQL 本地 CLI 与 adapter |
+| 前端 | `modules/frontend/` | DuckDB Frontend 服务、客户端与绑定适配，PostgreSQL 协议、权限、Portal 和网关，以及 Spark SQL 本地 CLI 与 adapter |
 | 单机引擎 | `modules/engine/` | DuckDB 类型、语义、局部片段执行和原生批次适配 |
 | 分布式查询 | `modules/query/` | 查询契约、规划、RDD/Stage/Task、查询调度、Shuffle 控制、AQE 与引擎/目录适配 |
 | 集群 | `modules/cluster/` | 成员、容量与预留、任务协议/客户端、Worker 执行承载 |
@@ -260,6 +260,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 | 交接 | 源码入口 |
 |---|---|
+| DuckDB Frontend | [客户端](../../modules/frontend/duckdb/src/cli.cpp)选择副本和接续结果。[服务](../../modules/frontend/duckdb/src/service.cpp)检查来源并转发查询。[适配器](../../modules/frontend/duckdb/src/adapter.cpp)利用独立 Catalog 提供的 Schema 绑定查询并生成 NativeQuery |
 | Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责会话内语句解析、读来源和写目标检查、`NativeQuery` 构造、写入提交与结果游标消费；依赖公共查询合同与 cluster client |
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
 | 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，生产查询通过 C++ Spark 规划应用编译，[physical_rdd.cpp](../../modules/query/lowering/physical/src/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
@@ -631,7 +632,7 @@ entry ─────────────────→ frontend / master /
 lemo 可执行程序 ──────→ entry / worker
 ```
 
-CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 lemo_plan 经 lemo_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属。CTest 将该检查注册为 `module_boundaries`。通过项目入口运行 `python3 scripts/run_tests.py --tests module_boundaries`。
+CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 lemo_plan 经 lemo_duckdb_types 复用类型值；前端不依赖 master/worker/Catalog 实现。PG 和 Spark SQL 无 DuckDB 依赖，只有 `lemo_frontend_duckdb` 私有链接 `lemo_duckdb_types`，客户端协议单独生成于 `lemo_duckdb_frontend_wire`；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属。CTest 将该检查注册为 `module_boundaries`。通过项目入口运行 `python3 scripts/run_tests.py --tests module_boundaries`。
 
 检查器在一次调用内复用文件文本、include 解析、目标路径和模块归属，并一次统计 CMake 来源引用数；各规则仍独立检查其依赖闭包。缓存不跨调用保留，每次调用重新建立公共头索引，保证隔离夹具切换源码目录或在调用之间新增、修改、删除文件后重新检查。
 
@@ -647,6 +648,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_cluster_client` | query_plan_wire、query_result_wire、transport | Cluster RPC 调用 |
 | `lemo_worker_client` | protocol、query_result_wire、transport | task_wire |
 | `lemo_metadata_client` | metadata_model、endpoint | transport |
+| `lemo_frontend_duckdb` | CLI 入口不要求引擎头文件 | duckdb_types、cluster_client、duckdb_frontend_wire、fingerprint |
 | `lemo_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
 | `lemo_metadata_maintenance` | query_integration_headers、metadata_model | metadata_client、master、query_read_adapter、query_write_adapter、spark_read_application、executor、duckdb_types |
 | `lemo_compilation_contracts` | plan | 既有读取许可的强制校验实现；无 Master 运行时 |

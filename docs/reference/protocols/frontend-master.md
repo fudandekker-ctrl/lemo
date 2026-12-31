@@ -4,6 +4,16 @@
 
 内部接口由构建时组装的 `transport.proto` 中的 `Cluster` 服务及 `values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
+<a id="duckdb-client"></a>
+## DuckDB 客户端与前端服务
+
+[DuckDBFrontend](../../../modules/frontend/duckdb/protocol/duckdb_frontend.proto) 仅由前端监听。SQL 只从客户端发送到前端。服务通过已有 Cluster 方法与 Master 通信，不开放直接提交任意计划的接口。
+
+- 新调用从地址列表中随机选起点，环形探测可用副本。`Ready` 比较角色、分区数与读取来源集合的摘要和 Master 的运行实例身份。摘要用于一致性检查，不承担认证。参考 gRPC 1.76.0 的 `round_robin.cc` 中 Picker 随机起点与 `client_lb_end2end_test.cc` 的轮转用例，单语句 CLI 在应用层选择地址，按方法限制重试。
+- `Execute` 接收一条最多 512 KiB 的 SQL。普通读返回查询编号和绑定字段，EXPLAIN 返回规划文本。每次调用只提交一次。未收到提交结果时报告状态未知，不自动重发。未取得编号的提交由 Master 消费租约兜底。
+- 查询建立后，前端按原查询编号转发下表的 WaitQuery、OpenResult、FetchBatch、CloseResult、CancelQuery、ReleaseQuery。网络中断或繁忙时客户端在有界时间内尝试同池的下一地址。保持游标、限制和批次序号，批次重组状态留在客户端。关闭不请求额外保留。释放回复丢失后仍可能收到查询已不存在的错误。
+- 不迁移客户端进程状态，不覆盖 Master 或 Catalog 故障。SQL 和权限错误直接返回。传输沿用内部明文 gRPC，只适用于同一受信任角色的网络边界。
+
 ## 计划提交与固定来源
 
 | 方法 | 请求 | 结果 |

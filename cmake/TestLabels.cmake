@@ -8,6 +8,7 @@ function(lemo_label_tests label)
   endforeach()
 endfunction()
 lemo_label_tests(ut
+  duckdb_frontend_adapter
   spark_sql_dialect
   metadata_read_poll_schedule
   native_analysis_contract
@@ -388,6 +389,7 @@ lemo_label_tests(ut
   log_record transport_channel_cache
 )
 lemo_label_tests(it
+  duckdb_frontend_transport
   fragment_read
   native_read_comparison
   native_read_execution_comparison
@@ -564,6 +566,7 @@ lemo_label_tests(it
 
 )
 lemo_label_tests(e2e
+  duckdb_frontend_sql
   deployment_common_empty_namespace deployment_common_file_import deployment_common_s3_warehouse deployment_common_control deployment_standalone
   lemo_identity
   pg_iceberg_schema_recovery
@@ -813,6 +816,7 @@ lemo_label_tests(worker
   worker_execution  worker_resources worker_memory_budget
 )
 lemo_label_tests(frontend
+  duckdb_frontend_adapter duckdb_frontend_transport duckdb_frontend_sql
   spark_sql_dialect
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery

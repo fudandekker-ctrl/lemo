@@ -42,6 +42,7 @@ ALLOWED = {
     "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb", "metadata_model"},
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
+    "duckdb_frontend": {"duckdb_frontend", "client", "plan", "common", "query_protocol", "transport", "duckdb"},
     "spark_sql_frontend": {"spark_sql_frontend", "client", "plan", "common", "query_protocol", "protocol", "transport"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"query_handoff", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "compilation", "cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
@@ -90,6 +91,7 @@ MODULES = {
     "duckdb": Path("modules/engine/duckdb"),
     "execution": Path("modules/query/execution"),
     "executor": Path("modules/engine/executor"),
+    "duckdb_frontend": Path("modules/frontend/duckdb"),
     "spark_sql_frontend": Path("modules/frontend/spark_sql"),
     "frontend": Path("modules/frontend/postgres"),
     "master": Path("modules/query/runtime/master"),
@@ -162,7 +164,7 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
-            if name in {"spark_sql_frontend", "query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff"}:
+            if name in {"duckdb_frontend", "spark_sql_frontend", "query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff"}:
                 return name
             relative = relative.relative_to(module)
             break
@@ -321,7 +323,8 @@ def main():
         errors.append("product native read host construction belongs to query integration")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
-    pending = [ROOT / "modules/query/plan/include/lemo/plan/native_query.hpp",
+    pending = [ROOT / "modules/frontend/duckdb/include/lemo/frontend/duckdb.hpp",
+               ROOT / "modules/query/plan/include/lemo/plan/native_query.hpp",
                ROOT / "modules/query/plan/include/lemo/plan/source_binding.hpp",
                *[p for frontend in ("frontend", "spark_sql_frontend")
                  for subtree in ("src", "include")

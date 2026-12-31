@@ -11,7 +11,7 @@
 ### 名称与兼容入口
 
 产品名称为 Lemo。正式计算入口使用 `lemo master HOST:PORT ROOT ...`、
-`lemo worker MASTER HOST:PORT ROOT ...`；PG 管理入口使用
+`lemo worker MASTER HOST:PORT ROOT ...`。默认访问入口为[独立 DuckDB Frontend](frontend.md#duckdb-frontend)。PG 管理入口使用
 `lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
 独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
 
@@ -127,10 +127,10 @@ S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或
 ## 部署验收与停止顺序
 
 1. 用 `cluster-members` 确认预期 Worker 在线，检查 slots、threads、memory_bytes 与计划配置一致。
-2. 用 `python3 modules/frontend/postgres/runtime/pg_frontend.py status runs/frontend` 确认 PG 实例运行，再通过 psql 执行绑定表的聚合查询；与已知演示输入或独立预期结果核对，不能仅以没有报错作为正确性验收。
+2. 默认部署按[首次查询](../getting-started.md#6-执行-sql-并核对结果)核对双副本。PG 部署用 `python3 modules/frontend/postgres/runtime/pg_frontend.py status runs/frontend` 确认 PG 实例运行，再通过 psql 执行绑定表的聚合查询；与已知演示输入或独立预期结果核对，不能仅以没有报错作为正确性验收。
 3. 保存制品版本、启动参数、目录、来源映射及查询结果。此闭环只确认本次部署和来源，其他存储、表写、故障恢复另按对应指南验收。
 
-计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
+计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。DuckDB Frontend 逐实例发送 SIGTERM。PG 部署执行 `python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
 
 开发阶段从同一份源码统一构建并重启 master、Worker 及相关客户端，不维护滚动升级或混部流程。旧任务不接续。未完成的 SELECT 与结果未知的表写入分别按[查询恢复指南](../recovery.md#按失败阶段处理)处理。Region 的格式与最低任务能力见[Region 协议](../../reference/protocols/task.md#原生多输出区域)。
 

@@ -1,9 +1,7 @@
 # Lemo 总体架构
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
-对外角色统一为 `frontend`、`master`、`worker`、`metadata`。当前研发主线是 [PostgreSQL 前端](frontend.md)（`frontend pg`）及其端到端查询链。后端借鉴 Spark 的关系优化、分布式规划和 AQE 机制。业务计算以 DuckDB 语义为基准，PG 的兼容行为按前端合同逐项说明。
-
-Spark SQL 前端尚不成熟，现有入口为[本地 CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)（`frontend spark-sql`）。
+对外角色统一为 `frontend`、`master`、`worker`、`metadata`。默认入口和研发主线为 [DuckDB Frontend](frontend.md#duckdb-frontend)。PostgreSQL 和 Spark SQL 均为尚不成熟的实验性兼容前端，分别通过 `frontend pg` 和 `frontend spark-sql` 显式选择。后端继续借鉴 Spark 的关系优化、分布式规划和 AQE 机制。业务计算以 DuckDB 语义为基准。
 
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
@@ -19,7 +17,7 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 ## 目标与语义边界
 
-Lemo 面向批处理 OLAP SQL。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。两种前端都将查询绑定为 NativeQuery，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
+Lemo 面向批处理 OLAP SQL。多个 DuckDB Frontend 副本各自解析和绑定读查询，经 Master 从独立元信息系统取得固定来源。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。各前端将查询绑定为 NativeQuery，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
 
 **`develop-execute` 的设计目标**是由 DuckDB 表达关系计算，Lemo 组织多个 DuckDB 实例协作。master 在[统一的 DuckDB 逻辑计划上决定切分](planning.md#duckdb-distributed-planning)，产出[由单机计算片段与 Exchange 组成的分布式物理计划](physical-plan.md#fragment-dag)。query 按[分区依赖展开任务](planning/compilation.md#fragment-task-mapping)，调度器负责派发与恢复。片段内部可以包含多条 DuckDB Pipeline，Lemo 只在片段边界组织数据和执行。
 
@@ -76,6 +74,7 @@ cluster 各角色使用独立的 `conf/`，按需创建 `logs/` 和 `tmp/`，仅
 
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
+| frontend / DuckDB | 默认服务，按部署角色和来源授权，私有使用 DuckDB Parser 和 Binder，转交查询和结果 | 不持有业务目录、查询进度或结果游标权威，不执行用户查询 |
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
 | frontend / Spark SQL CLI | 本地会话、语句解析、来源与写目标授权检查、结果消费 | 使用部署配置的角色直接连接 master，不提供独立多用户认证 |
 | adapter | 将各前端的类型、字段、作用域和消费语义转换为自有描述，保留方言差异 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
@@ -92,6 +91,7 @@ cluster 各角色使用独立的 `conf/`，按需创建 `logs/` 和 `tmp/`，仅
 
 ```mermaid
 flowchart LR
+    D[默认 CLI] <--> DF[DuckDB Frontend 多副本]
     C[PG 客户端] <--> F[frontend / PG 与语义 adapter]
     CLI[Spark SQL 本地 CLI 与语义 adapter]
     subgraph MASTER[C++ master]
@@ -99,6 +99,8 @@ flowchart LR
         R[结果游标与读取适配]
         M --> R
     end
+    DF -->|固定读取 / 自有计划 / 取消| M
+    R -->|可重放结果批次| DF
     F -->|固定读取 / 自有计划 / 取消| M
     R -->|有界结果批次 / 消费错误| F
     CLI -->|类型化查询 / 写入请求| M
@@ -111,7 +113,7 @@ flowchart LR
     W <--> S[固定来源 / 表存储]
 ```
 
-图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。业务表输入只由 Worker 按固定 URI/范围直接读取存储；master 不提供源文件下载服务。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。正常远端结果由 Worker 使用 DuckDB 适配解码为有界批次，master 只转发批次并维护游标；显式本地文件交付仍可使用本地读取适配，不因此取得重新规划或重算业务 SQL 的职责；frontend 不链接 DuckDB。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
+图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。业务表输入只由 Worker 按固定 URI/范围直接读取存储；master 不提供源文件下载服务。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。正常远端结果由 Worker 使用 DuckDB 适配解码为有界批次，master 只转发批次并维护游标；显式本地文件交付仍可使用本地读取适配，不因此取得重新规划或重算业务 SQL 的职责。仅 DuckDB Frontend 私有链接 DuckDB 做解析和绑定。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
 
 所有用户 SELECT 由生产 Worker 将选中分区写入 S3/HDFS，远端确认后发布结果租约。Master 维护消费顺序，通过游标转发有界批次。Shuffle、broadcast 和 spill 按计算生命周期管理。
 

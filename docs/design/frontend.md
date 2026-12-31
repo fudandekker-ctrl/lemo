@@ -1,4 +1,18 @@
-# PG frontend 整体设计
+# 前端设计
+
+<a id="duckdb-frontend"></a>
+## DuckDB Frontend
+
+默认客户端连接一个或多个无状态前端副本。每个服务进程只信任部署配置的角色与读取来源集合，客户端不能指定 principal。所有副本应使用同一配置、同一 Master 和同一版本。服务仅适用于受信任网络，一个池内的客户端共享角色和结果访问边界。多用户认证与隔离仍需独立设计。
+
+1. 使用固定 DuckDB 2.0.0 的 `Parser::GetBuiltinParser` 和 `ParseQuery` 取得单条语句，在绑定前检查允许的关系、函数和表达式。关闭外部访问和扩展自动安装、加载。
+2. 先按受信来源名授权，再以 `ReadContext` 取得独立 Catalog 的字段和快照。请求独占 DuckDB 连接，建立只含字段的空临时表，原表引用指向该占位表。无来源字面量跳过来源请求。不能把本地表或文件路径当成业务来源。
+3. `Planner::CreatePlan` 调用原生 Binder。按表索引、列位置和固定字段 ID 将未优化的绑定树转为自有 NativeQuery，保留别名、类型、排序、NULL 位置与聚合身份。沿用未标记的原生会话语义。拒绝无法表达的算子和类型。业务 SQL 不交给前端执行器。
+4. Master 复核角色、来源和快照，沿现有生产链规划和执行。客户端保存查询编号、游标和下一批序号，Master 持有查询与游标状态。副本失效时通过其他副本继续消费，同一提交不能因断线而重复执行。详见[前端接口](../reference/protocols/frontend-master.md#duckdb-client)。
+
+上游依据为 DuckDB v2.0.0 的 `src/parser/parser.cpp`、`src/main/client_context.cpp`、`src/planner/planner.cpp`、`src/planner/binder/tableref/bind_basetableref.cpp` 和 `test/common/test_parser_statement.cpp`、`test/api/test_bind_statement.cpp`。使用底层 Planner 保留列绑定和表达式树，避免仅凭结果签名推导计划。与上游通用表查找的区别是只允许固定来源，不触发文件替代扫描。
+
+## PostgreSQL 兼容前端
 
 本文细化[总体设计](README.md)的前端职责：PG 完成协议、会话、解析绑定、权限和改写；adapter 交接 owned 查询语义；master 沿 C++ Spark 链完成全局规划，并使用固定 DuckDB 绑定计算语义；Worker 执行固定片段。实际支持与限制见[能力矩阵](../development/capabilities.md)。
 
@@ -10,7 +24,7 @@
 
 ### 原生 Query 入口
 
-adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。它与语句公开结果、OpenResult 返回的 ResultDescriptor 采用同一套[逻辑字段定义](types.md#type-model)。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 与 frontend 不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
+adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。它与语句公开结果、OpenResult 返回的 ResultDescriptor 采用同一套[逻辑字段定义](types.md#type-model)。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 及其适配器不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
 
 只读视图查询先保留原始函数权限，再等 PostgreSQL 展开视图后判定业务归属。改写后的权限节点由 PG 检查，默认以视图所有者身份核对基表权限，`security_invoker` 则核对调用者权限。规划器同时补收集改写展开的函数权限，Portal 在重新绑定时按原有合同复验。只有改写后指向已映射业务来源的视图进入原生执行。[PostgreSQL 17 视图权限](https://www.postgresql.org/docs/17/sql-createview.html#SQL-CREATEVIEW-NOTES)
 

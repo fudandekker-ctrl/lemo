@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
+  duckdb_frontend_adapter
   spark_sql_dialect
   metadata_read_poll_schedule
   native_analysis_contract
@@ -535,6 +536,7 @@ lemo_label_tests(resource_1
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution
 )
 lemo_label_tests(resource_2
+  duckdb_frontend_transport duckdb_frontend_sql
   deployment_common_empty_namespace deployment_common_file_import deployment_common_s3_warehouse deployment_common_control deployment_standalone
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery

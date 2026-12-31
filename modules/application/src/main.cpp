@@ -1,6 +1,7 @@
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "admin_commands.hpp"
+#include "lemo/frontend/duckdb.hpp"
 #include "lemo/frontend/spark_sql.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
@@ -108,8 +109,10 @@ int main(int argc, char **argv) {
         if (argc >= 2 && std::string(argv[1]) == "frontend") {
             if (argc >= 3 && std::string(argv[2]) == "spark-sql")
                 return lemo::run_spark_sql(argc - 3, argv + 3);
+            if (argc >= 3 && std::string(argv[2]) == "duckdb")
+                return lemo::run_duckdb_frontend(argc - 3, argv + 3);
             if (argc < 3 || std::string(argv[2]) != "pg")
-                throw std::invalid_argument("usage: lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS] or lemo frontend spark-sql -e SQL | -f FILE");
+                return lemo::run_duckdb_frontend(argc - 2, argv + 2);
             std::vector<char *> arguments;
             auto script = frontend_script().string();
             arguments.push_back(const_cast<char *>("python3"));
@@ -202,8 +205,10 @@ int main(int argc, char **argv) {
                       << "  lemo catalog-serve IPV4:PORT DATABASE SESSION_DIRECTORY\n"
                       << "  lemo master HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo worker MASTER HOST:PORT ROOT [OPTIONS]\n"
-                      << "  lemo frontend spark-sql -e SQL | -f FILE\n"
-                      << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]\n"
+                      << "  lemo frontend [duckdb] serve HOST:PORT ROOT --frontend-duckdb-master-endpoint HOST:PORT --frontend-duckdb-role ROLE [--frontend-duckdb-source NAME ...]\n"
+                      << "  lemo frontend [duckdb] -e SQL | -f FILE\n"
+                      << "  lemo frontend spark-sql -e SQL | -f FILE (experimental)\n"
+                      << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS] (experimental)\n"
                       << "  lemo cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE\n"
                       << "  lemo metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION\n"
                       << "  lemo metadata-preview-rewrite ENDPOINT TABLE BIGINT|--automatic\n"

@@ -12,7 +12,7 @@
 
 | 目的 | 当前设置 | 查阅 |
 |---|---|---|
-| 服务连接和实例目录 | 各角色 HOST:PORT、ROOT；frontend `--frontend-pg-master-endpoint` | [角色入口](#角色入口) |
+| 服务连接和实例目录 | 各角色 HOST:PORT、ROOT；DuckDB Frontend `--frontend-duckdb-master-endpoint` | [角色入口](#角色入口) |
 | Worker 并发与计算预算 | `LEMO_WORKER_SLOTS`、`LEMO_WORKER_ENGINE_THREADS`、`LEMO_WORKER_ENGINE_MEMORY_BYTES` | [Worker 资源](#worker-资源) |
 | Worker spill 上限 | `LEMO_WORKER_ENGINE_MAX_TEMP_BYTES` | [Worker 资源](#worker-资源) |
 | 查询并行度 | `lemo.query_partitions` | [PG 会话参数](#pg-会话参数) |
@@ -43,7 +43,7 @@
 - `worker`：整个 Worker 的引擎预算、进程准入、缓存及 Shuffle；不能暗示已实现每 Task 固定内存配额。
 - `task`：Task 接纳、执行和定义/结果元信息策略；当前由 Master 启动选项提供默认策略。
 - `query`：查询分区、优化、AQE、结果批次及消费；可在 Master 配置后续查询策略，不因此获得 SQL SET 入口。
-- `master`、`metadata`、`frontend_pg`、`console`：角色自身的服务、连接和维护配置。其他 frontend 按协议增加前缀。
+- `master`、`metadata`、`frontend_duckdb`、`frontend_pg`、`console`：角色自身的服务、连接和维护配置。其他 frontend 按协议增加前缀。
 - `storage`：被多个角色使用的存储设置。
 - `session`：前端会话中的最近查询/操作状态；只读状态与可写查询设置分开。
 - `rpc`：共享 RPC 客户端配置。
@@ -86,6 +86,16 @@ Master 通过 `--master-metadata-endpoint` 连接元信息服务，Console 使�
 - Console 旧秒制选项已拒绝；迁移时乘 1000，例如 3600 秒改为 `--console-result-retention-ms 3600000`，300 秒改为 `--console-cleanup-interval-ms 300000`。支持有限正数毫秒，不截断亚秒精度。
 - 本表只描述参数作用域映射。产品标识、FDW、RPC/文件格式与 ABI 已统一为 Lemo，旧产品名称不兼容；详见部署命名边界。PostgreSQL/AWS/Hadoop 等外部标准变量保持原名。
 
+## DuckDB Frontend 配置
+
+| 入口 | 作用 |
+|---|---|
+| `--frontend-duckdb-master-endpoint HOST:PORT` | 服务必填，连接持有查询的 Master |
+| `--frontend-duckdb-role ROLE` | 服务必填，须列入 Master 的角色白名单，1 至 256 字节 |
+| `--frontend-duckdb-source NAME` | 可重复，精确匹配已注册的来源名称。缺省仅允许无来源查询 |
+| `--query_partitions N` | 每次提交使用的查询分区数，1 至 4096，默认 2 |
+| `LEMO_FRONTEND_DUCKDB_ENDPOINTS` | 客户端必填，1 至 16 个不同的前端 HOST:PORT，逗号分隔，不加空格。重复地址合并 |
+
 ## 角色入口
 
 ```text
@@ -93,6 +103,9 @@ lemo standalone init ROOT [选项]
 lemo standalone start ROOT
 lemo master HOST:PORT ROOT [选项]
 lemo worker MASTER HOST:PORT ROOT [选项]
+lemo frontend [duckdb] serve HOST:PORT ROOT [选项]
+lemo frontend [duckdb] -e SQL | -f FILE
+lemo frontend spark-sql -e SQL | -f FILE
 lemo frontend pg init|start|bootstrap|stop|status|bind ROOT [选项]
 lemo-metadata init ROOT
 lemo-metadata HOST:PORT ROOT

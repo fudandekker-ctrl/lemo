@@ -1,6 +1,6 @@
 # 研发入口
 
-从 [PG 前端与 adapter](../design/frontend.md) 开始了解查询链。C++ master 负责规划和调度，Worker 内的 DuckDB 负责执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
+从 [DuckDB Frontend](../design/frontend.md#duckdb-frontend) 开始了解查询链。C++ master 负责规划和调度，Worker 内的 DuckDB 负责执行。支持范围与未实现目标分别由能力矩阵和所属设计维护，本页只提供导航。
 
 | 阅读目标 | 正文入口 |
 |---|---|

@@ -15,7 +15,8 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Before making changes
 
-- 日常讨论中，“前端”默认指 PG 前端。分析、设计、进度更新和交付总结都围绕 [PG 查询链](docs/design/frontend.md) 展开。仅在用户明确询问或当前问题直接涉及 Spark SQL 前端时提及它，不在例行范围说明中反复列为排除项。引用 Spark 的优化器、分布式规划或 AQE 实现时也遵循这一约定。
+- 日常讨论中的“前端”默认指 [DuckDB Frontend](docs/design/frontend.md#duckdb-frontend)。新 SQL 能力和前端验收以此为主线。PG、Spark SQL 是尚不成熟的实验性兼容入口，涉及其行为时保留针对性验证。后端的 Spark 规划、调度和 AQE 不受这一分类影响。
+- 前端原则上不依赖引擎。仅 DuckDB Frontend 可私有依赖固定 DuckDB 做解析和绑定。业务表元信息来自独立 Catalog，查询经 Master 提交，禁止在前端直接读取业务文件或执行用户查询。
 - Establish the user-assigned scope from the request and existing authorization; ask only when it is unclear or must expand. Inspect relevant source, dependencies and Git state; preserve existing uncommitted work.
 - Select the primary workflow by the requested outcome using the [project skill index](skills/README.md#按主任务选择); load supporting skills only when their specific work is needed.
 - Read the [standard design](docs/design/README.md) and the detailed contracts relevant to the task. Check [module ownership](docs/reference/modules.md) before changing module boundaries or dependencies.

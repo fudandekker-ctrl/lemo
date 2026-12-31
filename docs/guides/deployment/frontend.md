@@ -1,5 +1,33 @@
+# 前端部署
+
+<a id="duckdb-frontend"></a>
+## DuckDB Frontend
+
+默认在可信网络中运行独立服务。先按[首次部署教程](../getting-started.md#4-启动-common-角色并初始化内表)启动独立 metastore、Master 和 Worker，完成内表初始化。每个副本使用同一角色和授权来源列表。下面两条命令各占用一个终端，省略 `duckdb` 与显式指定等价。
+
+```sh
+./build/test-runner/lemo frontend serve 127.0.0.1:19094 runs/first-sql/frontend-a \
+  --frontend-duckdb-master-endpoint 127.0.0.1:19090 \
+  --frontend-duckdb-role "$(id -un)" --frontend-duckdb-source orders
+
+./build/test-runner/lemo frontend duckdb serve 127.0.0.1:19095 runs/first-sql/frontend-b \
+  --frontend-duckdb-master-endpoint 127.0.0.1:19090 \
+  --frontend-duckdb-role "$(id -un)" --frontend-duckdb-source orders
+```
+
+客户端只配置前端地址。在另一终端执行以下命令，或用 `-f FILE` 提交含一条语句的文件。
+
+```sh
+export LEMO_FRONTEND_DUCKDB_ENDPOINTS=127.0.0.1:19094,127.0.0.1:19095
+./build/test-runner/lemo frontend -e 'SELECT COUNT(*) FROM orders'
+```
+
+结果按行输出，列用制表符分隔，NULL 显示为 `\N`。反斜杠、制表符、换行、回车和零字节会转义。扩容时启动相同版本和配置的新副本，更新客户端地址列表。下线时先从新请求的地址列表中移除实例，再用 SIGTERM 停止。若客户端提示提交状态未知，先核对 Master 记录，不要自动重放。
+
+同一地址池内的客户端共享角色。这里没有 TLS、用户认证或独立会话隔离，请勿开放给不受信任的客户端。前端切换不覆盖 Master 重启、元信息不可用或客户端退出。详见[配置](../../reference/configuration.md#duckdb-frontend-配置)、[支持范围](../../development/capabilities.md#duckdb-frontend)和[切换语义](../../reference/protocols/frontend-master.md#duckdb-client)。
+
 <a id="常驻-postgresql-frontend"></a>
-# PostgreSQL 前端与 Spark SQL 本地 CLI
+## 实验性 PostgreSQL 入口
 
 参数统一查阅[配置与参数参考](../../reference/configuration.md)。仅接受规范名称；旧 CLI、环境和实例字段须按迁移表更新，PG 同样不接受旧名称。
 
@@ -9,7 +37,7 @@ PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06
 
 ## 一次部署、常驻运行
 
-本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。本例用 Parquet 初始化内表，已有符合示例 Schema 的内表时可跳过导入。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录以非 root 用户执行。
+本例使用独立 metastore，先执行 `python3 scripts/prepare_dev.py --with-metadata`。`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。本例用 Parquet 初始化内表，已有符合示例 Schema 的内表时可跳过导入。首次部署所需的演示数据可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录以非 root 用户执行。
 
 各终端先按[远端结果存储](cluster.md#远端结果存储)设置相同的仓库和存储环境，再依次启动 metastore 和 master。
 
@@ -29,7 +57,26 @@ PG 前端的职责和约束见[前端设计](../../design/frontend.md)；P05/P06
 
 待 Worker 注册后，按[标准创建和导入](../tables/internal.md#批量-parquet-初始化)初始化 `local.default.orders`。使用教程数据时，可直接沿用[教程第 4 步](../getting-started.md#4-启动-common-角色并初始化内表)中的建命名空间、写 Schema、建表和导入命令，无需重复启动服务。
 
-在新终端部署 PG 前端、绑定表并查询。下例使用教程中的单行密码文件和 Master 已允许的 PG 用户。首次 `init` 要求 `runs/frontend` 尚不存在，部署目录和 socket 目录的父目录须存在且可写。
+在终端执行下面的命令，交互输入本次 PG 密码。密码不出现在命令参数中；文件放在仓库外，权限为仅当前用户可读写。已有同名文件时命令拒绝覆盖，可更换路径并同步后续参数。
+
+```sh
+python3 - <<'PY'
+import getpass
+import os
+from pathlib import Path
+
+password = getpass.getpass('本次 PG 密码: ')
+if not password or '\n' in password or '\r' in password:
+    raise SystemExit('密码须为非空单行')
+path = Path.home() / '.lemo-first-sql-password'
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w') as output:
+    output.write(password + '\n')
+print('密码文件已创建:', path)
+PY
+```
+
+在新终端部署 PG 前端、绑定表并查询。下例使用上面的单行密码文件和 Master 已允许的 PG 用户。首次 `init` 要求 `runs/frontend` 尚不存在，部署目录和 socket 目录的父目录须存在且可写。
 
 ```sh
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
@@ -61,7 +108,7 @@ PGDATA、扩展副本和默认 Unix socket 分别在 `tmp/data`、`tmp/modules`�
 
 日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/lemo_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如按需用 `python3 scripts/run_tests.py --tests pg_adapter --list` 预览选择，再按所需阶段运行；不直接配置 CMake 或运行 CTest。
 
-源码仍保留 `modules/frontend/postgres/service` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
+源码仍保留 `modules/frontend/postgres/service` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。PG 模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
 
 ## 查询路径与权限
 

@@ -1,6 +1,6 @@
 # SQL 使用指南
 
-通过 [PG 客户端](#pg-客户端)连接常驻前端，或在可信环境中使用 [Spark SQL 本地 CLI](deployment/frontend.md#spark-sql-本地-cli) 直连 master。两个入口分别解析 SQL、检查权限，再将类型化查询交给 master。[能力矩阵](../development/capabilities.md)统一维护支持范围，[语义参考](../reference/sql-semantics.md)解释关键行为。
+默认使用 [DuckDB Frontend](deployment/frontend.md#duckdb-frontend)。配置客户端地址后执行 `lemo frontend -e 'SELECT COUNT(*) FROM orders'`。查询范围见[能力矩阵](../development/capabilities.md#duckdb-frontend)。下文另列实验性 [PG 客户端](#pg-客户端)与 [Spark SQL 本地 CLI](deployment/frontend.md#spark-sql-本地-cli) 用法。
 
 ## PG 客户端
 
@@ -27,7 +27,9 @@ DESCRIBE QUERY SELECT CAST(1 AS DECIMAL(20,0)) AS amount;
 
 ## CLI 与解释计划
 
-两个入口均可用 `EXPLAIN SELECT ...` 查看 master 的查询计划。已编译的 NativeQuery 也可通过 `cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
+三个入口均可用 `EXPLAIN SELECT ...` 查看 master 的查询计划。默认 CLI 可运行 `lemo frontend -e 'EXPLAIN SELECT COUNT(*) FROM orders'`。DuckDB Frontend 只支持普通 EXPLAIN SELECT，下文的写入、Join 和 ANALYZE 示例需使用支持相应语法的兼容入口。
+
+已编译的 NativeQuery 也可通过 `cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
 
 已移除本地 `sql`、`explain`、`insert`、`run-aggregate`、`run-join`、`aggregate`、`self-test`、`cluster`/`cluster-join` 和直接指定 Worker 的表查询命令。Worker 使用 `worker MASTER BIND ROOT` 注册；客户端不能直派任务。表目录与提交状态的管理命令不代表 SQL 执行入口。
 

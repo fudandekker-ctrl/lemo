@@ -1,0 +1,22 @@
+syntax = "proto3";
+package lemo.wire;
+import "values.proto";
+import "transport.proto";
+
+// Only DuckDB frontend listeners serve these methods. Master accepts NativeQuery only.
+message DuckDBSql { string sql = 1; }
+message DuckDBReady { string pool = 1; }
+message DuckDBRead {
+  oneof result { string query_id = 1; string explanation = 2; }
+  repeated ColumnField schema = 3;
+}
+service DuckDBFrontend {
+  rpc Ready(Empty) returns (DuckDBReady);
+  rpc Execute(DuckDBSql) returns (DuckDBRead);
+  rpc WaitQuery(WaitQueryRequest) returns (QueryStatus);
+  rpc OpenResult(OpenResultRequest) returns (ResultDescriptor);
+  rpc FetchBatch(FetchBatchRequest) returns (FetchBatchResponse);
+  rpc CloseResult(CloseResultRequest) returns (Ack);
+  rpc CancelQuery(QueryId) returns (Ack);
+  rpc ReleaseQuery(QueryId) returns (Ack);
+}
