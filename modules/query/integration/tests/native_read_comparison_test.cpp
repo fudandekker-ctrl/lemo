@@ -1340,10 +1340,17 @@ protected:
         EXPECT_FALSE(error) << error.message();
     }
 
+    // A pinned metadata read binds by field ID, even when the physical
+    // names happen to match. Keep all file variants on the same schema.
+    void write_input(const fs::path &path, const std::string &select, bool split = false) {
+        oracle->query("COPY (" + select + ") TO " + sql_string(path.string()) +
+            " (FORMAT PARQUET, FIELD_IDS {k:" + std::to_string(fields.at(0).id) +
+            ", v:" + std::to_string(fields.at(1).id) + "}" + (split ? ", ROW_GROUP_SIZE 2048)" : ")"));
+    }
+
     fs::path input(const std::string &name, const std::string &values) {
         const auto file = root / (name + ".parquet");
-        oracle->query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + values +
-            ") t(k,v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+        write_input(file, "SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + values + ") t(k,v)");
         return file;
     }
 
@@ -2871,9 +2878,8 @@ protected:
                 });
             if (key.empty()) throw std::logic_error("missing bucket representative");
             // Consecutive pairs sum to zero, independent of their payload.
-            oracle->query("COPY (SELECT " + key + "::BIGINT k, "
-                "(hash(i//2)%1000000000)::BIGINT * IF(i%2=0,1,-1) AS v FROM range(16384) t(i)) TO " +
-                sql_string(path.string()) + " (FORMAT PARQUET)");
+            write_input(path, "SELECT " + key + "::BIGINT k, "
+                "(hash(i//2)%1000000000)::BIGINT * IF(i%2=0,1,-1) AS v FROM range(16384) t(i)");
             expected_rows.push_back({key, "16384", "0"});
             return path;
         };
@@ -2907,8 +2913,7 @@ protected:
         const auto file = [&](const std::string &name, const std::string &values) {
             if (!empty) return input(name, values);
             auto path = root / (name + ".parquet");
-            oracle->query("COPY (SELECT NULL::BIGINT k, NULL::BIGINT v WHERE FALSE) TO " +
-                sql_string(path.string()) + " (FORMAT PARQUET)");
+            write_input(path, "SELECT NULL::BIGINT k, NULL::BIGINT v WHERE FALSE");
             return path;
         };
         const auto tables = [&]() -> TableCatalog {
@@ -4495,8 +4500,7 @@ TEST_F(NativeReadExecutionComparison, FragmentJobReadsAllPackedOccurrencesInOneT
 
 TEST_F(NativeReadExecutionComparison, FragmentJobReadsRealRowGroupsExactlyOnce) {
     const auto file = root / "groups.parquet";
-    oracle->query("COPY (SELECT i AS k, (i % 3) AS v FROM range(5000) t(i)) TO " +
-        sql_string(file.string()) + " (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    write_input(file, "SELECT i AS k, (i % 3) AS v FROM range(5000) t(i)", true);
     auto table = pinned_file(file);
     const auto discovered = discover_parquet_table({file});
     table.file_statistics = discovered.file_statistics;
