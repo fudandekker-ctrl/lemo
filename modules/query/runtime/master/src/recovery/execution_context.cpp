@@ -101,20 +101,25 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_re
 }
 
 std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_fragment_coalesce(
-        uint32_t stage, std::shared_ptr<const Materialization> source, const AdaptiveOptimizationOptions &options,
+        uint32_t stage, std::shared_ptr<const Materialization> source,
+        std::shared_ptr<const Materialization> secondary, const AdaptiveOptimizationOptions &options,
         AdaptiveDecisionDiagnostic *diagnostic, const std::function<bool(AdaptivePlanRevision)> &admit) const {
     const auto base = current_state_;
     require(source && stage == base->plan().result_stage && !revisions_, "invalid fragment read base");
     auto rules = options;
     rules.broadcast = rules.skew = rules.non_equi_split = false;
-    auto prepared = prepare_revision(base->plan(), stage, *source, nullptr, rules, diagnostic, nullptr, admit);
+    auto prepared = prepare_revision(base->plan(), stage, *source, secondary.get(), rules, diagnostic, nullptr, admit);
     if (!prepared) return {};
     const auto &decision = prepared->revision();
     require(decision.rule == AdaptiveRule::Coalesce && decision.revised_stages.size() == 1 &&
         decision.revised_stages.front() == stage, "fragment revision must only coalesce the Result");
     // Recheck the exact winning map attempts at commit, after Worker admission.
-    prepared->source_fences_.push_back({source, source->statistics.stage_id, source->generation,
-        source->statistics.selected});
+    const auto retain = [&](const auto &writer) {
+        prepared->source_fences_.push_back({writer, writer->statistics.stage_id, writer->generation,
+            writer->statistics.selected});
+    };
+    retain(source);
+    if (secondary) retain(secondary);
     prepared->fragment_read_ = true;
     return prepared;
 }

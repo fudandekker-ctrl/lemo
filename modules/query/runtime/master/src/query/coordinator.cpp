@@ -1143,12 +1143,16 @@ struct NetworkCoordinator::Impl {
             };
             check_cancelled();
             AdaptivePlanState::CurrentMaterialization selected;
-            if (fragment) {
-                check(!secondary, "fragment read requires one selected writer");
+            if (fragment)
                 selected = [&](uint32_t producer) { return outputs->materialization_snapshot(producer); };
-            }
+            const auto pin = [&](const Materialization *writer) {
+                if (!writer) return std::shared_ptr<const Materialization>{};
+                auto current = selected(writer->statistics.stage_id);
+                check(current.get() == writer, "fragment selected writer changed");
+                return current;
+            };
             auto prepared = fragment ?
-                adaptive_state->prepare_fragment_coalesce(id, selected(materialized->statistics.stage_id),
+                adaptive_state->prepare_fragment_coalesce(id, pin(materialized), pin(secondary),
                     adaptive_rules, &choice, admit_adaptive_candidate) :
                 adaptive_state->prepare_revision(plan(), id, *materialized, secondary, adaptive_rules, &choice,
                     physical_plan.get(), admit_adaptive_candidate, observed_statistics ? &*observed_statistics : nullptr);

@@ -602,8 +602,8 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_fragment_read(
     const auto &binding = impl_->index->job->fragment;
     const auto &proof = prepared.proof();
     const auto &revision = prepared.revision();
-    const auto *source = prepared.fragment_source();
-    require(binding && binding->coalesce_result && source && !impl_->closed && !impl_->publication &&
+    require(binding && binding->coalesce_result && prepared.fragment_source_count() == binding->writers.size() &&
+        !impl_->closed && !impl_->publication &&
         !impl_->result_job && impl_->installed == impl_->initial && proof.base() == impl_->installed &&
         proof.snapshot() && proof.snapshot() == revision.snapshot && proof.snapshot()->query() == impl_->initial->query(),
         "fragment read revision is unauthorized or stale");
@@ -613,11 +613,13 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_fragment_read(
         revision.revised_stages.front() == result && proof.snapshot()->plan().result_stage == result &&
         !impl_->domains.count(result), "fragment read revision changed the Job graph");
     impl_->outputs->require_active();
-    const auto writer = source->statistics.stage_id;
-    require(binding->writers.size() == 1 && binding->writers.begin()->first.first == writer &&
-        impl_->outputs->materialization_snapshot(writer).get() == source && impl_->domains.count(writer),
-        "fragment read revision lost its selected writer");
-    impl_->domains.at(writer)->matches(*proof.snapshot());
+    for (const auto &entry : binding->writers) {
+        const auto writer = entry.first.first;
+        const auto *source = prepared.fragment_source(writer);
+        require(source && impl_->outputs->materialization_snapshot(writer).get() == source &&
+            impl_->domains.count(writer), "fragment read revision lost its selected writer");
+        impl_->domains.at(writer)->matches(*proof.snapshot());
+    }
     PlanInstallation installation;
     installation.owner_ = this;
     installation.base_ = proof.base();

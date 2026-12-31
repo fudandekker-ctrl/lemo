@@ -1036,9 +1036,33 @@ TEST_F(NativeReadComparison, OnlyDirectSharedHashReadersMayCoalesceTogether) {
     ASSERT_EQ(read.inputs.size(), 2u);
     EXPECT_NE(read.inputs[0].port, read.inputs[1].port);
     EXPECT_EQ(read.inputs[0].exchange, read.inputs[1].exchange);
-    const auto tables = pin_join({{"orders", table}, {"customers", pinned_file("/fixed/c")}});
-    EXPECT_FALSE(application->compile_fragment_job(joined(tables), tables, 4, [] {}, false, options)
-        .native_job->fragment->coalesce_result);
+}
+
+TEST_F(NativeReadComparison, OnlyDirectTwoWriterHashJoinsMayReviseBothReads) {
+    auto tables = pin_join({{"orders", pinned_file("/fixed/o")}, {"customers", pinned_file("/fixed/c")}});
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    const auto compile = [&](const NativeQuery &query, uint32_t buckets = 4) {
+        return application->compile_fragment_job(query, tables, buckets, [] {}, false, options);
+    };
+    options.coalesce_fragment_result = true;
+    EXPECT_FALSE(compile(joined(tables)).native_job->fragment->coalesce_result);
+    tables.at("orders").files.emplace_back("/fixed/other");
+    options.coalesce_fragment_result = false;
+    EXPECT_FALSE(compile(joined(tables)).native_job->fragment->coalesce_result);
+    options.coalesce_fragment_result = true;
+    EXPECT_FALSE(compile(joined(tables), 1).native_job->fragment->coalesce_result);
+    const auto plan = compile(joined(tables));
+    EXPECT_EQ(plan.native_job->fragment->coalesce_result, plan.result_stage);
+    ASSERT_EQ(plan.native_job->fragment->writers.size(), 2u);
+    ASSERT_EQ(plan.native_job->stages.back().parents.size(), 2u);
+    const auto &read = plan.stages.back().shuffle_reads.at(0);
+    ASSERT_EQ(read.inputs.size(), 2u);
+    EXPECT_NE(read.inputs[0].exchange, read.inputs[1].exchange);
+    EXPECT_FALSE(compile(joined_group(tables, GroupBy::Customer)).native_job->fragment->coalesce_result);
+    EXPECT_FALSE(compile(joined_group(tables, GroupBy::Region)).native_job->fragment->coalesce_result);
+    options.join_strategy = JoinStrategy::BroadcastRight;
+    EXPECT_FALSE(compile(joined(tables)).native_job->fragment->coalesce_result);
 }
 
 TEST_F(NativeReadComparison, GroupedJobChecksPublicNullabilityAndDistinguishesInputOrdinalFromPort) {
@@ -3526,21 +3550,36 @@ protected:
         ASSERT_TRUE(maps);
         AdaptivePlanState state(initial);
         AdaptiveOptimizationOptions rules;
-        // Two maps write 32 bytes each per bucket. Size both logical
-        // reads even when two aliases share one physical materialization.
-        const auto ports = initial->plan().stages.back().tasks.at(0).input_ports.size();
-        rules.target_bytes = 128 * ports;
+        const auto &stages = initial->plan().stages;
+        const auto &original = stages.back().tasks.at(0);
+        const auto ports = original.input_ports.size();
+        const bool paired = stages.size() == 3;
+        const auto other = paired ? outputs.materialization_snapshot(stages.front().id) : nullptr;
+        ASSERT_EQ(bool(other), paired);
+        // Each map writes 32 bytes per bucket. Group and shared cases
+        // have two maps. The two-table fixture has two and three maps.
+        rules.target_bytes = paired ? 320 : 128 * ports;
         rules.coalesce_min_bytes = 1;
         const auto prepare = [&](bool allow) {
-            return state.prepare_fragment_coalesce(result, maps, rules, nullptr, [allow](const auto &) { return allow; });
+            return state.prepare_fragment_coalesce(result, maps, other, rules, nullptr,
+                [allow](const auto &) { return allow; });
         };
+        if (paired) {
+            EXPECT_FALSE(state.prepare_fragment_coalesce(result, maps, nullptr, rules, nullptr, {}));
+            EXPECT_THROW(state.prepare_fragment_coalesce(result, maps, maps, rules, nullptr, {}), std::runtime_error);
+        }
         EXPECT_FALSE(prepare(false));
         EXPECT_EQ(state.validated_plan().snapshot(), initial);
-        auto stale = prepare(true);
-        ASSERT_TRUE(stale);
-        EXPECT_THROW(state.commit_revision(std::move(*stale), [](const auto &) { ADD_FAILURE(); },
-            [](uint32_t) { return std::shared_ptr<const Materialization>{}; }), std::runtime_error);
-        EXPECT_EQ(state.validated_plan().snapshot(), initial);
+        for (const auto &source : {maps, other}) {
+            if (!source) continue;
+            auto stale = prepare(true);
+            ASSERT_TRUE(stale);
+            const auto lost = source->statistics.stage_id;
+            EXPECT_THROW(state.commit_revision(std::move(*stale), [](const auto &) { ADD_FAILURE(); },
+                [&](uint32_t id) { return id == lost ? nullptr : outputs.materialization_snapshot(id); }),
+                std::runtime_error);
+            EXPECT_EQ(state.validated_plan().snapshot(), initial);
+        }
         auto candidate = prepare(true);
         ASSERT_TRUE(candidate);
         EXPECT_THROW(owner.prepare_plan(candidate->proof()), std::invalid_argument);
@@ -3557,6 +3596,7 @@ protected:
         EXPECT_EQ(initial->plan().stages.back().tasks.size(), 4u);
         EXPECT_EQ(installed->plan().partition_count, 4u);
         EXPECT_EQ(outputs.materialization_snapshot(writer), maps);
+        if (other) EXPECT_EQ(outputs.materialization_snapshot(stages.front().id), other);
         const auto &reader = installed->plan().stages.back();
         const auto &read = reader.shuffle_reads.at(0);
         EXPECT_EQ(read.tasks, (std::vector<uint32_t>{0, 2}));
@@ -3570,11 +3610,19 @@ protected:
                 ASSERT_EQ(port.inputs.size(), 1u);
                 const auto &input = task.inputs.at(port.inputs.front());
                 ASSERT_TRUE(input.shuffle && input.producer);
-                EXPECT_EQ(input.producer->stage_id, writer);
+                const auto expected = std::find_if(original.input_ports.begin(), original.input_ports.end(),
+                    [&](const auto &candidate) { return candidate.port == port.port; });
+                ASSERT_NE(expected, original.input_ports.end());
+                const auto &before = original.inputs.at(expected->inputs.at(0));
+                ASSERT_TRUE(before.producer && before.shuffle);
+                EXPECT_EQ(port.exchange, expected->exchange);
+                EXPECT_EQ(input.producer->stage_id, before.producer->stage_id);
+                EXPECT_EQ(input.producer->port, before.producer->port);
                 EXPECT_EQ(input.producer->partition, task.id);
                 EXPECT_EQ(input.shuffle->bucket_end, task.id + 2);
                 EXPECT_EQ(input.shuffle->map_begin, 0u);
-                EXPECT_EQ(input.shuffle->map_end, 2u);
+                EXPECT_EQ(input.shuffle->map_end, before.shuffle->map_end);
+                if (!paired) EXPECT_EQ(input.shuffle->map_end, 2u);
             }
         }
         EXPECT_THROW(owner.before_begin(initial, result, 1, read.tasks), std::invalid_argument);
@@ -3591,9 +3639,13 @@ protected:
         const auto writer_index = compiled.stages.size() - 2;
         const auto &writer = compiled.stages.at(writer_index);
         ASSERT_EQ(job->stages.at(writer_index).execution_stage, writer.id);
-        ASSERT_EQ(job->stages.back().parents, (std::vector<int32_t>{job->stages[writer_index].id}));
+        auto &parents = job->stages.back().parents;
+        const bool paired = job->fragment->coalesce_result && writer_index == 1;
+        ASSERT_EQ(parents.size(), paired ? 2u : 1u);
+        const auto mapped = std::find(parents.begin(), parents.end(), job->stages[writer_index].id);
+        ASSERT_NE(mapped, parents.end());
+        *mapped = 41;
         job->stages[writer_index].id = 41;
-        job->stages.back().parents = {41};
         job->result_stage = job->stages.back().id = 72;
         std::reverse(job->stages.begin(), job->stages.end());
         job->make_result_observer = [](auto) { return std::make_unique<Observer>(); };
@@ -3706,7 +3758,7 @@ protected:
             EXPECT_EQ(materialized->statistics.plan_sha256, snapshot->sha256());
             EXPECT_THROW(owner.prepare_result(snapshot, materialized), std::invalid_argument);
             owner.prepare_result(installed, materialized);
-            owner.published(fingerprint_bytes("sparse group"), true);
+            owner.published(fingerprint_bytes("sparse result"), true);
             ASSERT_FALSE(owner.action_failure());
             ASSERT_EQ(listener->receipts.size(), 2u);
             for (size_t i = 0; i < 2; ++i) {
@@ -4303,6 +4355,20 @@ TEST_F(NativeReadExecutionComparison, RevisedSharedJoinCountsBothReadsAndRepairs
     expect_writer_recovery(job, false);
 }
 
+TEST_F(NativeReadExecutionComparison, RevisedHashJoinFencesBothSelectionsAndPreservesUnequalMapDomains) {
+    auto tables = pin_join(join_inputs());
+    tables.at("customers").files.push_back(input("c3", "(2,10)"));
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    options.coalesce_fragment_result = true;
+    const auto job = application->compile_fragment_job(joined(tables), tables, 4, [] {}, false, options);
+    ASSERT_EQ(job.native_job->fragment->coalesce_result, job.result_stage);
+    ASSERT_EQ(job.stages.size(), 3u);
+    ASSERT_EQ(job.stages.front().tasks.size(), 2u);
+    ASSERT_EQ(job.stages[1].tasks.size(), 3u);
+    expect_writer_recovery(job, false);
+}
+
 TEST_F(NativeReadExecutionComparison, GroupedJobRetainsMetricRolesAndRejectsLateMapLoss) {
     auto table = pinned_file(input("first", "(1,2)"));
     table.files.push_back(input("second", "(1,3)"));
@@ -4627,6 +4693,26 @@ TEST_F(NativeReadExecutionComparison, ScopedHashJoinRepairsOnlyLostLeftMap) {
 
 TEST_F(NativeReadExecutionComparison, ScopedHashJoinRepairsOnlyLostRightMap) {
     exchange_service_read(ExchangeCase::RepairMap, ReadGraph::HashRight);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedHashJoinRepairsOnlyLostLeftMap) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::HashLeft, ResultRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedHashJoinRepairsOnlyLostRightMap) {
+    exchange_service_read(ExchangeCase::RepairMap, ReadGraph::HashRight, ResultRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedHashJoinPublishesOneTypedEmptyResult) {
+    exchange_service_read(ExchangeCase::RemoteEmpty, ReadGraph::HashRight, ResultRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, CoalescedHashJoinAbortsBothReadsOnDeliveryFailure) {
+    exchange_service_read(ExchangeCase::FailDelivery, ReadGraph::HashLeft, ResultRead::Merge);
+}
+
+TEST_F(NativeReadExecutionComparison, HashJoinKeepsBothLayoutsWhenCoalescingIsDisabled) {
+    exchange_service_read(ExchangeCase::Local, ReadGraph::HashLeft, ResultRead::DisableCoalesce);
 }
 
 TEST_F(NativeReadExecutionComparison, ScopedHashJoinCancelsBeforeResultRegistration) {

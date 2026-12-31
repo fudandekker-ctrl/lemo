@@ -16,9 +16,14 @@ public:
         PreparedRevision(PreparedRevision &&) noexcept = default;
         const AdaptivePlanRevision &revision() const noexcept { return revision_; }
         const ValidatedAdaptivePlan &proof() const noexcept { return proof_; }
-        // Only the native single-source selector can issue this evidence.
-        const Materialization *fragment_source() const noexcept {
-            return fragment_read_ && source_fences_.size() == 1 ? source_fences_.front().source.get() : nullptr;
+        // Count distinct selected writers, not logical read occurrences.
+        std::size_t fragment_source_count() const noexcept {
+            return fragment_read_ ? source_fences_.size() : 0;
+        }
+        const Materialization *fragment_source(uint32_t stage) const noexcept {
+            if (fragment_read_) for (const auto &fence : source_fences_)
+                if (fence.stage == stage) return fence.source.get();
+            return nullptr;
         }
     private:
         friend class AdaptivePlanState;
@@ -56,8 +61,9 @@ public:
         const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
         const AdaptiveShuffleStatistics *statistics = nullptr) const;
     std::optional<PreparedRevision> prepare_fragment_coalesce(uint32_t stage,
-        std::shared_ptr<const Materialization> source, const AdaptiveOptimizationOptions &options,
-        AdaptiveDecisionDiagnostic *diagnostic, const std::function<bool(AdaptivePlanRevision)> &admit) const;
+        std::shared_ptr<const Materialization> source, std::shared_ptr<const Materialization> secondary,
+        const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
+        const std::function<bool(AdaptivePlanRevision)> &admit) const;
     using CurrentMaterialization = std::function<std::shared_ptr<const Materialization>(uint32_t)>;
     std::optional<PreparedRevision> prepare_source_revision(SourceAdaptiveRevision,
         const CurrentMaterialization &, const std::function<bool(AdaptivePlanRevision)> &admit,
