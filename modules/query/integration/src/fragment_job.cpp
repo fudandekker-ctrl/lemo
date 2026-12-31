@@ -378,11 +378,18 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fra
                 source.provenance).second, "fragment Job repeated a writer");
         }
         std::optional<uint32_t> coalesce;
-        if (options.coalesce_fragment_result && options.adaptive_coalesce && !join && !shared &&
-            query.native_blocks.front().aggregation && writers.size() == 1) {
-            const auto &result = fragment_stage(compiled, compiled.result_stage);
-            if (result.tasks.size() > 1 && result.shuffle_reads.size() == 1 &&
-                result.shuffle_reads.front().inputs.size() == 1)
+        const auto &result = fragment_stage(compiled, compiled.result_stage);
+        if (options.coalesce_fragment_result && options.adaptive_coalesce && result.tasks.size() > 1 &&
+            result.shuffle_reads.size() == 1 && writers.size() == 1) {
+            // validate_read_shape proved the full map domain on each port.
+            // Shared aliases are two reads of the same selected Hash output.
+            const auto &read = result.shuffle_reads.front();
+            const auto scope = result.native_fragment->partitioning.scope;
+            const bool group = !join && !shared && scope == NativePartitionScope::HashAggregate &&
+                read.inputs.size() == 1;
+            const bool aliases = shared && join && scope == NativePartitionScope::HashJoin &&
+                read.inputs.size() == 2;
+            if ((group || aliases) && !read.revision && read.tasks.size() == result.tasks.size())
                 coalesce = result.id;
         }
         job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
