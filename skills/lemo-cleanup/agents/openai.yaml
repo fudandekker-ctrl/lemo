@@ -1,4 +1,4 @@
 interface:
   display_name: "lemo 空间清理"
-  short_description: "检查并定点清理测试现场、构建暂存和共享缓存，保留在用依赖与必要证据"
-  default_prompt: "Use $lemo-cleanup to inspect the requested paths, reclaim confirmed unused artifacts within the authorized scope, and report retained items and actual disk space."
+  short_description: "用统一脚本清理缓存、构建与测试产物，补查依赖、工作区和分支"
+  default_prompt: "使用 $lemo-cleanup 先运行清理脚本，按授权处理明确项，补查余项，仅在确需取舍时集中提问。"

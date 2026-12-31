@@ -1,19 +1,19 @@
 ---
 name: lemo-cleanup
-description: Use when checking or reclaiming disk space from lemo worktrees, generated builds, test artifacts or shared dependency caches, including targeted cleanup of unused large files. Not for deleting test source or changing build mechanisms.
+description: Use when checking or reclaiming disk space from lemo worktrees, generated builds, test artifacts or shared dependency caches, including unused local branches, stale compiler cache entries and large files. Not for deleting test source or changing build mechanisms.
 ---
 
 # 项目空间清理
 
 先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[产物保留边界](../../docs/testing/README.md#测试产物的保留边界)和[runner 的依赖复用规则](../../docs/testing/runner.md#编译缓存与固定依赖复用)。本 skill 提供清理方法；保留政策由测试文档维护，依赖身份与锁由当前源码维护。
 
-## 确定范围并完整盘点
+## 先跑脚本，再处理例外
 
-用户只要求查看时先只读；已有同范围删除授权继续有效。定点清理只处理指定路径，发现范围外大头时说明位置、用途和扩展范围，取得授权后再删除。创建本 skill 不授权执行清理。清理生成制品不等于删除测试源码、修改构建类型或停止别人的任务。
+只读请求运行 `python3 scripts/cleanup_local.py`。全量本地清理已获授权时，在仓库根目录直接运行 `python3 scripts/cleanup_local.py --apply`，不强制先预览。执行范围、筛选条件和参数见[产物保留边界](../../docs/testing/README.md#测试产物的保留边界)。仅有部分授权时使用对应定点模式，不能运行超出授权的全量删除。修改技能或脚本本身不授权清理。
 
-使用 `git worktree list --porcelain` 定位受影响的 checkout，批量检查相关 checkout 的 Git 状态、活动聊天/任务、进程、磁盘可用量和目录分层占用。既检查 `build/`、`.deps/`、`runs/`、未跟踪目录，也定位实际共享缓存；默认缓存线索为 `~/.cache/lemo/native-v1`、`metadata-v1`，以当前 runner 参数、环境变量和源码为准。范围外缓存只盘点，不因发现大目录自动删除。
-
-输出候选的绝对路径、用途、分配占用、删除依据和保留理由。文件年龄和大小只帮助排序；锁文件存在、任务 idle 或一次 `lsof` 无结果都不能独立证明闲置。`du` 的分配占用、逻辑文件大小、文件系统可用量分开记录；硬链接、克隆副本和并行写盘会影响回收量。
+1. 从输出的 `report` 读取 `items` 和 `follow_up`，复用已完成的删除、校验及后续通过线索。按 `review` 的占用顺序补查遗漏的自定义目录、依赖和未知大文件。不要把盘点目录当作待删清单。
+2. 补查程序无法取得的聊天归档、任务归属、失败等价性和回退需求。核实后，按授权直接用 `--apply --unused-branch 本地分支名=完整tip` 或 `--apply --retired-worktree 工作区绝对路径=完整tip`，可重复指定。仅清缓存加 `--ccache-only`，定点处理无引用编译对象用 `--idle-build 工作区绝对路径`。
+3. 对 `skipped`、`error` 和 `inventory_error` 查明原因，不绕过锁、占用或身份保护。已授权且符合规则的对象直接清理，明确应保留的写出原因及退出条件。只有补查后仍需用户取舍或扩大授权时集中提问，其他项继续执行。
 
 ## 先保护 worktree 和分支
 
@@ -25,13 +25,7 @@ description: Use when checking or reclaiming disk space from lemo worktrees, gen
 
 将远端可恢复性和功能集成证据分别记录。旧 tip 未发布时，按 owner 的已授权旧历史退出条件判断；保留政策只在 owner 定义。不得通过额外 push 或无实际改动的合并绕过保护。用户只授权清文件时不附带删除 branch/worktree，只授权移除 worktree 时不附带删除 branch；远端分支不随本地清理删除。
 
-## 已授权清理的执行方式
-
-用户明确要求清理时，同范围内通过保护检查的对象直接执行。候选记录用于执行和追溯，无需用户逐项确认。复用与当前对象和 tip 一致的证据，删除前复核会变化的状态。单项受阻时记录原因并继续其他候选；仅在范围不明确或确需扩大授权时询问。Git 传输失败时，可以用同一远端的认证 API 核实当前完整引用和提交，再用可取得的 Git 历史验证可达性。
-
-## 一次完成候选处置
-
-按现有授权持续处理范围内全部候选，直到每项已删除、明确保留或确实受阻。批量执行独立核查；单项受阻继续其他项。普通差异核查和已授权的配套适配无需反复确认，不以“还需核查”结束有可执行下一步的任务。用户要求逐个处理时按指定节奏交付。
+Git 传输失败可用同一远端的认证 API 核实完整引用，再用可取得的历史验证可达性。脚本判定不了的标签、地址和历史沿用上述规则。不要因脚本只识别部分格式而放弃其他可达性证据。
 
 对独有提交及未提交草稿，核对完整行为边界，给出用途、当前替代、缺失行为或测试覆盖、完整性和迁移成本，再决定集成、舍弃或保留。需求有用不自动证明旧实现值得移植；名称相同不证明语义等价。使用补丁比较追踪差异，检查合并提交的实际冲突解决；不得整树覆盖较新的实现，也不为清理补齐相邻功能。
 
@@ -62,13 +56,6 @@ description: Use when checking or reclaiming disk space from lemo worktrees, gen
 
 按候选小批删除，逐项记录 planned/deleting/removed/skipped/error。记录使用临时文件加原子替换落盘，包含包 key/回执摘要或提交与制品身份、允许路径、原进程/session、锁位置及前后占用；路径相同不代表对象身份相同。同一 key 的回执放在一份轻量记录中即可，不重复备份数据或整个缓存。进程/session 未结束时持续跟进。中断恢复先核实原进程是否仍运行、磁盘现状与记录；重新检查引用和锁后处理部分删除项，不并发重启第二个删除进程，也不重复累加回收量。
 
-结束时核对路径实际退出、保留依赖仍存在、Git 状态及文件系统可用量；对实际变化过的保留制品按需校验。最终聊天回复必须直接包含下列交付内容；落盘记录作为追溯附件，不能用一个记录链接、剩余数量或“详见记录”代替聊天中的逐项清单。
+结束时核对实际退出路径、保留依赖、Git 状态和同一文件系统可用量。涉及工作区或分支时重新读取两份清单，复核并行变化。按 [owner 的交付规则](../../docs/testing/README.md#测试产物的保留边界)给出实际结果和可点击记录。对已判定的常规项合并报告，突出受阻项、重建影响和确实需要用户决策的差异。
 
-- 本次范围与实际删除的 worktree、branch、缓存/产物；执行失败或部分完成单列。
-- 删除项分配占用合计（回收量估计）、清理前可用空间、清理后当前可用空间、可用空间净变化，采用同一文件系统及一致单位；并行写入、硬链接和克隆造成差异时说明，不将两种数字等同。
-- 在最终聊天回复中逐项列出本次检查范围内所有剩余 worktree 的绝对路径、关联 branch/HEAD 及具体保留原因；剩余本地 branch 单列或与 worktree 合并展示，必须覆盖没有 worktree 的分支。合并展示时明确分支随对应 worktree 保留，不遗漏或重复计数。附未归档聊天、未提交内容、无远端可恢复证明、授权范围或其他占用依据，写出实际使用者/关联问题和退出条件；无法核实则明确证据缺口。仅“使用中”“可能有用”等无使用者或证据的措辞不能作为保留说明；历史引用不自动证明当前依赖，未归档不自动代表正在运行。
-- 已删除 worktree/branch 的 tip、远端地址/引用/提交恢复依据，保留依赖/最小证据及位置、重建影响和可点击清理记录。没有安全候选时仍给当前空间和未清理原因。
-
-发送最终回复前重新读取 `git worktree list --porcelain` 和本地分支列表，将删除终态、剩余对象与聊天清单逐项对账；并行任务新增或改变的对象重新核对，无法核实的明确标记待核实，不能套用旧状态。清单较长时使用表格，不能以精简回复为由省略条目。零删除或部分完成同样必须列出剩余清单；范围内没有剩余 worktree 或 branch 时分别明确写“无”，未检查的范围另行说明。
-
-清理不证明产品测试通过，也不为回收空间自动构建或跑回归。夹具对自身成功测试的正常退出清理由 owner 管理，与跨任务集中清理分开。
+清理不证明产品测试通过，也不为回收空间自动构建或跑回归。夹具对自身成功测试的正常清理由 owner 管理，与跨任务集中清理分开。
