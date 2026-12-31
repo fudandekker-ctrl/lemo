@@ -102,7 +102,7 @@ Spark 规划路径默认开启 Exchange 复用，包括启用 AQE 的查询。�
 
 `pg_resident_shared_aqe_result_retention` 沿用同一条 PG SQL。新图的 Result Stage 选中多个输出后，夹具移除一个非空分区的 Worker 文件，触发远端 Result 保留失败。用例核对仅该 Result 分区补跑一次、两个分支和共享 Shuffle 不补算、交付清单引用新的 Attempt、Master 成功发布一次及 PG 与 DuckDB 完整行袋一致。
 
-`pg_resident_shared_aqe_result_read_loss` 沿用同一条 PG SQL。Portal 先分批读取第一个已发布分区，夹具再破坏下一个 Worker 保留文件。用例检查后续 Execute 返回 `08006` 且没有重复或额外数据行，故障注入后无新增派发或补算，Master 游标及各 Worker 结果租约随后释放。
+`pg_resident_shared_aqe_result_read_loss` 沿用同一条 PG SQL。Portal 先分批读取第一个已发布分区，夹具再等长破坏下一个已确认的 WebHDFS 归档对象。用例检查后续 Execute 返回 `08006` 且没有重复或额外数据行，故障注入后无新增派发或补算，Master 游标关闭，消费者脱离已提交的结果。此时查询未被释放，归档对象仍在，后续清理由[结果保留规则](result-storage.md)管理。
 
 `pg_resident_shared_aqe_sibling_forward` 和 `pg_resident_shared_aqe_sibling_reverse` 使用同一条 PG SQL。夹具暂存一个新分支的真实 Worker 成功通知，等另一分支在 Master 完成才转发。两种顺序分别检查 Result 的 AQE 准备只能在两个分支的物化齐备后进入、各 Stage 完成一次、两台 Worker 无重复执行，以及与 DuckDB 的完整行袋一致。
 
