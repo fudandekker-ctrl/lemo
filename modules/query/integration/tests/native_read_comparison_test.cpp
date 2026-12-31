@@ -2116,6 +2116,8 @@ protected:
         std::shared_future<void> release = resume.get_future().share();
         bool timed_out = false;
         size_t expected_tasks = 1;
+        execution::metric::SQLMetric::Ptr counter;
+        std::vector<int64_t> counts;
         size_t completions = 0, closes = 0, invalidations = 0, notifications = 0;
         std::exception_ptr error;
         TaskIdentity selected;
@@ -2146,6 +2148,7 @@ protected:
                 current->statistics.selected.size() != trace_->expected_tasks)
                 throw std::logic_error("unexpected selected result count");
             ++trace_->completions;
+            if (trace_->counter) trace_->counts.push_back(trace_->counter->value());
             const auto &selected = current->statistics.selected;
             trace_->selected = *std::max_element(selected.begin(), selected.end(),
                 [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
@@ -3103,6 +3106,80 @@ protected:
         drain.drained.get()();
         ASSERT_NO_FATAL_FAILURE(peer.expect_released(first.query_id, &worker, success));
         EXPECT_TRUE(manager->query_drained(first.query_id));
+    }
+
+    // The scoped compiler leaves SQL counters off. Use the direct fragment
+    // compiler with the real service handoff and its normal completion adapter.
+    void counted_remote_projection(PublicationCase scenario) {
+        using namespace std::chrono_literals;
+        const bool cancel = scenario == PublicationCase::CancelSelected;
+        auto table = pinned_file(input("one", "(NULL,2),(5,0)"));
+        table.files.push_back(input("two", "(1,3),(1,3),(2,NULL)"));
+        auto trace = std::make_shared<PublicationTrace>();
+        trace->expected_tasks = 2;
+        auto reached = trace->reached.get_future();
+        auto retired = trace->retired.get_future();
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &,
+                const PlanningCheck &check) {
+            auto job = application->compile_fragment_job(plan, {{"t", table}}, partitions, check, true);
+            const auto &stage = job.stages.at(0);
+            const auto &binding = stage.native_fragment->metrics.at(0).binding;
+            trace->counter = std::dynamic_pointer_cast<execution::metric::SQLMetric>(
+                util::AccumulatorContext::get(binding.accumulator));
+            if (stage.tasks.size() != 2 || !trace->counter || trace->counter->value() != 0 ||
+                trace->counter->native_row_count_identity() != binding.definition.identity)
+                throw std::logic_error("missing original projection counter");
+            trace->result_port = job.result_port;
+            observe_publication(job, trace, scenario);
+            return job;
+        };
+        test::FileBackedShuffleFixture files;
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        files.restore();
+        worker.start();
+        trace->tasks = root / "worker" / "tmp" / ("session-" + worker.incarnation()) / "tasks";
+        const auto directory = root / "service";
+        ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", directory, NetworkOptions{}, 60000, resolve);
+        WorkerRegistration membership(service.endpoint(), worker, 50);
+        ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
+        ClusterClient client(service.endpoint(), 3000);
+        const auto id = client.submit_plan(4, "reader", projection(table), true);
+        if (cancel) {
+            Resume resume{*trace};
+            ASSERT_EQ(reached.wait_for(10s), std::future_status::ready) << client.query_artifact(id).detail();
+            EXPECT_EQ(trace->counts, (std::vector<int64_t>{3}));
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+            ASSERT_TRUE(client.cancel_query(id));
+        }
+        const auto status = wait_terminal(client, id);
+        ASSERT_EQ(status.state, cancel ? "cancelled" : "succeeded") << status.message;
+        ASSERT_EQ(retired.wait_for(5s), std::future_status::ready);
+        ASSERT_TRUE(trace->counter && trace->selection);
+        EXPECT_FALSE(trace->timed_out);
+        EXPECT_EQ(trace->counter->value(), 3);
+        EXPECT_EQ(trace->counts, std::vector<int64_t>(cancel ? 1 : 2, 3));
+        EXPECT_EQ(trace->notifications, cancel ? 0u : 1u);
+        EXPECT_EQ(trace->closes, 1u);
+        EXPECT_EQ(bool(trace->error), cancel);
+        const auto &stats = trace->selection->statistics;
+        const TaskIdentity lost{stats.query_id, stats.stage_id, 1, 0};
+        const std::vector<TaskIdentity> outputs{{stats.query_id, stats.stage_id, 0, 0},
+            {stats.query_id, stats.stage_id, 1, cancel ? 0u : 1u}};
+        EXPECT_TRUE(std::is_permutation(outputs.begin(), outputs.end(), stats.selected.begin(), stats.selected.end()));
+        const auto artifact = client.query_artifact(id);
+        if (cancel) {
+            EXPECT_TRUE(artifact.key().empty());
+            ASSERT_NO_FATAL_FAILURE(expect_no_cursor(client, id));
+        } else {
+            ASSERT_TRUE(trace->recovery);
+            EXPECT_EQ(trace->recovery->invalidated, std::vector<TaskIdentity>{lost});
+            expect_released_lease(worker, lost);
+            ASSERT_NO_FATAL_FAILURE(expect_remote_files(worker, trace->selection->blocks.producers,
+                outputs, artifact.bytes(), artifact.sha256()));
+            ASSERT_NO_FATAL_FAILURE(expect_published_cursor(client, id, artifact));
+        }
+        release_fragment_request(client, id);
+        for (const auto &output : outputs) expect_released_lease(worker, output);
     }
 
     void remote_split_delivery(PublicationCase scenario) {
@@ -4267,6 +4344,14 @@ TEST_F(NativeReadExecutionComparison, FragmentRetryCountsOutputRowsOnceAcrossBot
     EXPECT_EQ(metric->value(), 0);
     ASSERT_NO_FATAL_FAILURE(recover_single_fragment("counted", compiled, true));
     EXPECT_EQ(metric->value(), 3);
+}
+
+TEST_F(NativeReadExecutionComparison, RemoteRetentionRetryDoesNotCountProjectionRowsTwice) {
+    counted_remote_projection(PublicationCase::RemoteRetry);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelAfterSelectionKeepsCommittedCountWithoutPublishingRows) {
+    counted_remote_projection(PublicationCase::CancelSelected);
 }
 
 TEST_F(NativeReadExecutionComparison, FragmentActionCancellationDoesNotConsumeNextAction) {
