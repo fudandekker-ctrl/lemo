@@ -29,6 +29,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/native_planning/state.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/protocol/worker_wire.hpp"
@@ -43,6 +44,8 @@
 #include "lemo/transport/value_wire.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/registration.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include <duckdb.hpp>
 #include <grpcpp/grpcpp.h>
 #include <algorithm>
 #include <any>
@@ -4557,6 +4560,49 @@ TEST_F(NativeReadExecutionComparison, FragmentRetryCountsOutputRowsOnceAcrossBot
     EXPECT_EQ(metric->value(), 0);
     ASSERT_NO_FATAL_FAILURE(recover_single_fragment("counted", compiled, true));
     EXPECT_EQ(metric->value(), 3);
+}
+
+TEST_F(NativeReadExecutionComparison, MetricReceiptReadNeverGrantsPlanningFileAccess) {
+    const auto job = fragment_job(pinned_file(input("source", "(1,7)")), true);
+    const auto &binding = job.stages.at(0).native_fragment->metrics.at(0).binding;
+    auto metric = std::dynamic_pointer_cast<execution::metric::SQLMetric>(
+        util::AccumulatorContext::get(binding.accumulator));
+    ASSERT_TRUE(metric);
+    const auto &stage = job.stages.front();
+    const auto &task = stage.tasks.front();
+    const auto spec = plan_task_spec(job, stage, task, {"metric-reader", stage.id, task.id, 0}, root / "output");
+    execute_task(spec);
+    const auto result = read_result_manifest(spec.output_directory / "manifest.txt");
+    validate_result_layout(spec, result);
+    ASSERT_EQ(result.metrics.size(), 1u);
+    const auto &path = result.metrics.front().path;
+    duckdb::Connection planner(runtime->database());
+    const auto denied = [&](const fs::path &file) {
+        const auto scan = planner.Query("SELECT * FROM read_parquet(" + sql_string(file.string()) + ")");
+        ASSERT_TRUE(scan->HasError());
+        EXPECT_NE(scan->GetError().find("file system operations are disabled"), std::string::npos);
+    };
+    ASSERT_NO_FATAL_FAILURE(denied(path));
+    const auto state = metric->read_native_row_count_state(path.string());
+    ASSERT_TRUE(state);
+    EXPECT_EQ(metric->prepare_native_row_counts(binding.definition.identity, {state}), std::vector<int64_t>{1});
+    ASSERT_NO_FATAL_FAILURE(denied(path));
+
+    // Duplicate the real aggregate state, retaining its native type proof.
+    const auto invalid = root / "extra-row.parquet";
+    const auto metadata = duckdb::Value::BLOB_RAW(native_boundary_metadata({state->data[0].GetType()})).ToSQLString();
+    oracle->query("COPY (SELECT s.* FROM read_parquet(" + sql_string(path.string()) +
+        ") s CROSS JOIN range(2)) TO " + sql_string(invalid.string()) + " (FORMAT PARQUET, KV_METADATA { '" +
+        native_boundary_metadata_key + "': " + metadata + " })");
+    try {
+        metric->read_native_row_count_state(invalid.string());
+        FAIL() << "accepted multiple state rows";
+    } catch (const std::invalid_argument &error) {
+        EXPECT_STREQ(error.what(), "metric state file must contain exactly one native row");
+    }
+    ASSERT_NO_FATAL_FAILURE(denied(invalid));
+    EXPECT_EQ(metric->value(), 0);
+    EXPECT_THROW(metric->read_native_row_count_state(root.string()), std::invalid_argument);
 }
 
 TEST_F(NativeReadExecutionComparison, RemoteRetentionRetryDoesNotCountProjectionRowsTwice) {
