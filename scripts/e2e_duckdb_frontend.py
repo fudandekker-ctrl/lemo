@@ -1,5 +1,5 @@
 """The product DuckDB client talks only to frontend replicas, with no PG instance."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import select
@@ -26,14 +26,15 @@ def cluster(e2e_command):
         subprocess.run([python, Path(__file__).with_name('spark_sql_cluster_fixture.py'), root], check=True, timeout=30)
         try:
             catalog = start_metastore(metadata, root, children)
-            settings = start_cluster(binary, root, children, catalog=catalog)
+            extra_sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0')
+            settings = start_cluster(binary, root, children, extra_sources, catalog=catalog)
             yield binary, root, settings['LEMO_SPARK_SQL_MASTER'], python
         finally:
             close_cluster(root, children)
 
 
-@pytest.fixture
-def replicas(cluster):
+@contextmanager
+def frontend_pool(cluster):
     binary, root, master, _ = cluster
     children = []
     peers = {}
@@ -44,11 +45,18 @@ def replicas(cluster):
                     endpoint = start(binary, Path(directory), children, 'duckdb-frontend', 'frontend',
                                      *(['duckdb'] if index else []), 'serve', '127.0.0.1:0',
                                      Path(directory) / str(index), '--frontend-duckdb-master-endpoint', master,
-                                     '--frontend-duckdb-role', 'fixture', '--frontend-duckdb-source', 'slice_source')
+                                     '--frontend-duckdb-role', 'fixture', '--frontend-duckdb-source', 'slice_source',
+                                     '--frontend-duckdb-source', 'showdb.slice_source')
                 peers[endpoint] = (children[-1], Path(directory) / f'duckdb-frontend-{index}.log')
             yield peers
         finally:
             close_cluster(directory, children)
+
+
+@pytest.fixture
+def replicas(cluster):
+    with frontend_pool(cluster) as peers:
+        yield peers
 
 
 def execute(binary, peers, sql, *, explicit=False, error=None):
@@ -81,6 +89,207 @@ def test_distributed_sql(cluster, replicas, sql):
     binary, root, _, python = cluster
     expected = oracle_rows(python, [root / f'part-{i}.parquet' for i in range(2)], sql)
     assert execute(binary, replicas, sql) == expected
+
+
+@pytest.mark.parametrize('sql', [
+    pytest.param('SELECT a.user_id, a.amount, b.amount FROM slice_source a '
+                 'JOIN slice_source b ON a.user_id = b.user_id AND a.amount < b.amount '
+                 'ORDER BY 1, 2, 3', id='self_join_residual'),
+    pytest.param('SELECT a.user_id, a.amount, b.amount FROM slice_source a '
+                 'LEFT JOIN slice_source b ON a.user_id = b.user_id AND b.amount > 5 '
+                 'WHERE a.amount IS NOT NULL ORDER BY 1, 2, 3', id='left_on_and_where'),
+    pytest.param('SELECT a.user_id, b.amount FROM slice_source a RIGHT JOIN slice_source b '
+                 'ON a.amount = b.user_id ORDER BY 1, 2', id='right_reversed_columns'),
+    pytest.param('SELECT a.amount, b.user_id FROM slice_source a FULL OUTER JOIN slice_source b '
+                 'ON a.amount = b.user_id ORDER BY 1, 2', id='full_null_extension'),
+    pytest.param('SELECT a.user_id, count(*) AS n FROM slice_source a '
+                 'JOIN slice_source b ON a.user_id = b.user_id '
+                 'JOIN slice_source c ON b.user_id = c.user_id GROUP BY a.user_id ORDER BY 1',
+                 id='three_inputs_grouped'),
+    pytest.param('SELECT a.user_id, a.amount, d.n FROM slice_source a LEFT JOIN '
+                 '(SELECT user_id, count(*) AS n FROM slice_source GROUP BY user_id) d '
+                 'ON a.user_id = d.user_id WHERE a.amount > 0 ORDER BY 1, 2, 3', id='join_grouped_derived'),
+    pytest.param('SELECT user_id, amount FROM slice_source '
+                 'WHERE amount = (SELECT max(amount) FROM slice_source) ORDER BY 1, 2', id='scalar_max'),
+    pytest.param('SELECT (SELECT amount FROM slice_source WHERE user_id > 100) AS empty_value, '
+                 '(SELECT max(amount) FROM slice_source) + 1 AS next_value', id='scalar_empty_and_arithmetic'),
+    pytest.param('SELECT user_id FROM slice_source WHERE EXISTS '
+                 '(SELECT amount FROM slice_source WHERE amount > 40) ORDER BY 1', id='uncorrelated_exists'),
+    pytest.param('WITH seed(k, v) AS (SELECT user_id, amount FROM slice_source), '
+                 'totals AS (SELECT k, max(v) AS m FROM seed GROUP BY k) '
+                 'SELECT a.k, a.v FROM seed a JOIN totals t ON a.k = t.k AND a.v = t.m ORDER BY 1, 2',
+                 id='cte_chain_and_reuse'),
+    pytest.param('WITH slice_source AS (SELECT 42 AS k) '
+                 'SELECT k, (WITH slice_source AS (SELECT 7 AS k) SELECT k FROM slice_source) AS nested '
+                 'FROM slice_source', id='cte_shadowing'),
+    pytest.param('SELECT user_id, amount FROM slice_source WHERE user_id IN '
+                 '(SELECT user_id FROM slice_source WHERE amount > 5) ORDER BY 1, 2', id='in_duplicates_and_null'),
+    pytest.param('SELECT user_id, amount FROM slice_source WHERE user_id NOT IN '
+                 '(SELECT user_id FROM slice_source WHERE amount > 5) ORDER BY 1, 2', id='not_in_with_null'),
+    pytest.param('SELECT user_id FROM slice_source WHERE user_id NOT IN '
+                 '(SELECT user_id FROM slice_source WHERE amount > 100) ORDER BY 1', id='not_in_empty'),
+    pytest.param('SELECT a.user_id, a.amount FROM slice_source a WHERE EXISTS '
+                 '(SELECT 1 FROM slice_source b WHERE b.user_id = a.user_id AND b.amount > a.amount) '
+                 'ORDER BY 1, 2', id='correlated_exists'),
+    pytest.param('SELECT a.user_id, a.amount FROM slice_source a WHERE NOT EXISTS '
+                 '(SELECT 1 FROM slice_source b WHERE b.user_id = a.user_id AND b.amount > 5) '
+                 'ORDER BY 1, 2', id='correlated_not_exists'),
+    pytest.param('SELECT a.user_id, (SELECT max(b.amount) FROM slice_source b '
+                 'WHERE a.user_id = b.user_id) AS m FROM slice_source a ORDER BY 1, 2',
+                 id='correlated_scalar'),
+    pytest.param('SELECT a.user_id, a.amount FROM slice_source a WHERE a.amount IN '
+                 '(SELECT b.amount FROM slice_source b WHERE b.user_id = a.user_id) ORDER BY 1, 2',
+                 id='correlated_in'),
+    pytest.param('SELECT a.user_id, a.amount FROM slice_source a WHERE a.amount NOT IN '
+                 '(SELECT b.amount FROM slice_source b WHERE b.user_id = a.user_id AND b.amount > 5) '
+                 'ORDER BY 1, 2', id='correlated_not_in'),
+    pytest.param('SELECT t.x FROM (SELECT s.amount AS x FROM '
+                 '(SELECT amount FROM slice_source WHERE amount IS NOT NULL ORDER BY amount DESC LIMIT 4) s '
+                 'WHERE s.amount < 50) t ORDER BY t.x', id='nested_limit_before_filter'),
+])
+def test_join_and_subquery_sql(cluster, replicas, sql):
+    binary, root, _, python = cluster
+    expected = oracle_rows(python, [root / f'part-{i}.parquet' for i in range(2)], sql)
+    assert execute(binary, replicas, sql) == expected
+
+
+class TestAnalytics:
+    # These cases use fresh clients over fixed, read-only data. Release the
+    # shared services before the separate replica lifecycle/fault tests.
+    @pytest.fixture(scope='class')
+    def readers(self, cluster):
+        with frontend_pool(cluster) as peers:
+            yield peers
+
+    @pytest.mark.parametrize('sql', [
+        pytest.param('SELECT DISTINCT user_id FROM slice_source ORDER BY 1 NULLS FIRST', id='distinct'),
+        pytest.param('SELECT DISTINCT ON (user_id) user_id, amount FROM slice_source '
+                     'ORDER BY user_id NULLS FIRST, amount DESC NULLS LAST', id='distinct_on_best_per_user'),
+        pytest.param('SELECT user_id, a.amount, b.v FROM slice_source a FULL OUTER JOIN '
+                     '(SELECT user_id, amount AS v FROM slice_source WHERE amount > 5) b '
+                     'USING (user_id) ORDER BY 1, 2, 3', id='full_using_merged_key'),
+        pytest.param('SELECT * FROM slice_source a NATURAL JOIN '
+                     '(SELECT user_id, amount AS v FROM slice_source WHERE amount > 0) b '
+                     'ORDER BY 1, 2, 3', id='natural_join_star'),
+        pytest.param('SELECT user_id, count(*) FILTER (WHERE amount > 5) AS n, '
+                     'sum(amount) FILTER (WHERE amount < 10) AS small FROM slice_source '
+                     'GROUP BY user_id ORDER BY 1', id='aggregate_filter'),
+        pytest.param('SELECT user_id, amount, sum(amount) FILTER (WHERE amount > 5) OVER '
+                     '(PARTITION BY user_id) AS total FROM slice_source ORDER BY 1, 2', id='window_filter'),
+        pytest.param('SELECT user_id, amount, ntile(3) OVER (ORDER BY user_id, amount) AS bucket '
+                     'FROM slice_source ORDER BY 1, 2, 3', id='ntile_uneven'),
+        pytest.param('SELECT user_id, amount, ntile(10) OVER (PARTITION BY user_id ORDER BY amount) AS bucket '
+                     'FROM slice_source ORDER BY 1, 2, 3', id='ntile_short_partitions'),
+        pytest.param('SELECT user_id, ntile(NULL) OVER (ORDER BY user_id) AS bucket '
+                     'FROM slice_source ORDER BY 1', id='ntile_null'),
+        pytest.param('SELECT user_id, amount, count(*) OVER (ORDER BY user_id DESC NULLS FIRST '
+                     'RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING) AS n FROM slice_source ORDER BY 1, 2',
+                     id='range_desc_offset'),
+        pytest.param('SELECT user_id, amount, sum(amount) OVER (ORDER BY user_id '
+                     'GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS total '
+                     'FROM slice_source ORDER BY 1, 2', id='groups_exclude_group'),
+        pytest.param('SELECT user_id, amount, count(*) OVER (ORDER BY user_id '
+                     'RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n, '
+                     'count(*) OVER (PARTITION BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND '
+                     'UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS others FROM slice_source ORDER BY 1, 2',
+                     id='exclude_ties_and_current'),
+        pytest.param('SELECT user_id, amount, row_number() OVER (PARTITION BY user_id ORDER BY amount DESC) AS rn '
+                     'FROM slice_source QUALIFY rn = 1 ORDER BY 1 NULLS FIRST LIMIT 3 OFFSET 1',
+                     id='qualify_alias_slice'),
+        pytest.param('SELECT user_id, amount FROM slice_source '
+                     'QUALIFY rank() OVER (PARTITION BY user_id ORDER BY amount) = 1 ORDER BY 1, 2',
+                     id='qualify_hidden_rank'),
+        pytest.param('WITH ranked AS (SELECT user_id, count(*) AS n FROM slice_source WHERE amount IS NOT NULL '
+                     'GROUP BY user_id HAVING count(*) > 0 QUALIFY row_number() OVER (ORDER BY count(*) DESC, user_id) '
+                     '<= 3) SELECT user_id, n FROM ranked ORDER BY n DESC, user_id', id='qualify_grouped_cte'),
+        pytest.param("SELECT CAST(CASE WHEN amount > 10 THEN '1' ELSE 'bad' END AS INTEGER) AS x "
+                     'FROM slice_source QUALIFY row_number() OVER (ORDER BY amount DESC) = 1',
+                     id='qualify_before_throwing_projection'),
+        pytest.param('SELECT user_id, count(DISTINCT amount) AS n FROM slice_source WHERE user_id IS NOT NULL '
+                     'GROUP BY user_id HAVING count(DISTINCT amount) > 1 ORDER BY 1', id='having_distinct'),
+        pytest.param('SELECT user_id, sum(amount) AS total FROM slice_source '
+                     'GROUP BY user_id HAVING total > 9 ORDER BY 1', id='having_sum_alias'),
+        pytest.param("SELECT CASE WHEN amount IS NULL THEN 'empty' WHEN amount > 5 THEN 'high' ELSE 'low' END AS label, "
+                     "coalesce(amount, 0) AS v FROM slice_source ORDER BY 1, 2", id='case_coalesce'),
+        pytest.param('SELECT CASE WHEN user_id NOT IN (SELECT user_id FROM slice_source WHERE amount > 5) '
+                     'THEN 1 WHEN user_id IN (SELECT user_id FROM slice_source WHERE amount > 5) THEN 2 '
+                     'ELSE 3 END AS flag FROM slice_source ORDER BY 1', id='membership_unknown'),
+        pytest.param('SELECT amount FROM slice_source WHERE amount IN (SELECT 4 UNION ALL SELECT 12) '
+                     'ORDER BY 1', id='in_mixed_integer_types'),
+        pytest.param('SELECT user_id, amount, row_number() OVER (PARTITION BY user_id ORDER BY amount DESC) AS rn, '
+                     'rank() OVER (ORDER BY user_id) AS r, dense_rank() OVER (ORDER BY user_id) AS d '
+                     'FROM slice_source ORDER BY 1, 2, 3', id='ranking_and_peers'),
+        pytest.param('WITH totals AS (SELECT user_id, max(amount) AS largest FROM slice_source '
+                     'GROUP BY user_id HAVING count(*) >= 2) '
+                     'SELECT user_id, largest, dense_rank() OVER (ORDER BY largest DESC NULLS LAST) AS pos '
+                     'FROM totals ORDER BY pos, user_id', id='guide_cte_having_rank'),
+        pytest.param('SELECT user_id, CAST(percent_rank() OVER (ORDER BY user_id) * 100 AS INTEGER) AS p, '
+                     'CAST(cume_dist() OVER (ORDER BY user_id) * 100 AS INTEGER) AS c '
+                     'FROM slice_source ORDER BY 1', id='fractional_ranks'),
+        pytest.param('SELECT amount, lag(amount, 2, 0) OVER (ORDER BY amount) AS prev, '
+                     'nth_value(amount, 2) OVER (ORDER BY amount) AS second_value '
+                     'FROM slice_source WHERE amount IS NOT NULL ORDER BY 1', id='explicit_positions'),
+        pytest.param('SELECT user_id, amount, lag(amount) OVER (ORDER BY user_id, amount) AS prev, '
+                     'lead(amount) OVER (ORDER BY user_id, amount) AS nxt '
+                     'FROM slice_source WHERE amount IS NOT NULL ORDER BY 1, 2', id='lag_lead'),
+        pytest.param('SELECT user_id, amount, sum(amount) OVER (PARTITION BY user_id ORDER BY amount '
+                     'ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling '
+                     'FROM slice_source ORDER BY 1, 2', id='rolling_sum_rows'),
+        pytest.param('SELECT user_id, amount, count(*) OVER (ORDER BY user_id) AS n, '
+                     'max(amount) OVER (PARTITION BY user_id) AS m FROM slice_source ORDER BY 1, 2',
+                     id='range_peers_and_partition'),
+        pytest.param('SELECT user_id, first_value(amount) OVER (PARTITION BY user_id ORDER BY amount) AS lo, '
+                     'last_value(amount) OVER (PARTITION BY user_id ORDER BY amount ROWS BETWEEN UNBOUNDED '
+                     'PRECEDING AND UNBOUNDED FOLLOWING) AS hi FROM slice_source ORDER BY 1, 2, 3',
+                     id='value_frames'),
+        pytest.param('WITH q AS (SELECT user_id, amount FROM slice_source WHERE amount IS NOT NULL) '
+                     'SELECT user_id FROM q UNION SELECT user_id FROM slice_source ORDER BY 1', id='cte_union'),
+        pytest.param('(SELECT user_id FROM slice_source ORDER BY user_id LIMIT 3) UNION ALL '
+                     'SELECT 7 UNION ALL SELECT NULL::BIGINT ORDER BY 1 NULLS FIRST LIMIT 4 OFFSET 1',
+                     id='union_all_slices'),
+        pytest.param('SELECT user_id FROM slice_source INTERSECT SELECT user_id FROM slice_source '
+                     'WHERE amount > 5 ORDER BY 1', id='intersect'),
+        pytest.param('SELECT user_id FROM slice_source INTERSECT ALL SELECT user_id FROM slice_source '
+                     'WHERE amount > 3 ORDER BY 1', id='intersect_all'),
+        pytest.param('SELECT user_id FROM slice_source EXCEPT SELECT user_id FROM slice_source '
+                     'WHERE amount > 5 ORDER BY 1', id='except'),
+        pytest.param('SELECT user_id FROM slice_source EXCEPT ALL SELECT user_id FROM slice_source '
+                     'WHERE amount > 5 ORDER BY 1', id='except_all'),
+    ])
+    def test_analytics(self, cluster, readers, sql):
+        binary, root, _, python = cluster
+        expected = oracle_rows(python, [root / f'part-{i}.parquet' for i in range(2)], sql)
+        assert execute(binary, readers, sql) == expected
+
+
+def test_ntile_invalid_control_and_recovery(cluster, replicas):
+    binary = cluster[0]
+    execute(binary, replicas, 'SELECT ntile(0) OVER (ORDER BY user_id) FROM slice_source',
+            error='Argument for ntile must be greater than zero')
+    assert execute(binary, replicas, 'SELECT 1') == ['1']
+
+
+def test_scalar_cardinality_and_recovery(cluster, replicas):
+    binary = cluster[0]
+    execute(binary, replicas, 'SELECT (SELECT user_id FROM slice_source)',
+            error='21000: SCALAR_SUBQUERY_TOO_MANY_ROWS')
+    assert execute(binary, replicas, 'SELECT (SELECT 1)') == ['1']
+
+
+def test_distinct_snapshots_and_nested_authorization(cluster, replicas):
+    binary = cluster[0]
+    sql = ('SELECT a.user_id, a.amount, b.amount FROM slice_source a '
+           'JOIN "showdb.slice_source" b ON a.user_id = b.user_id '
+           'WHERE a.amount IS NOT NULL ORDER BY 1, 2, 3')
+    assert 'planning_path native' in execute(binary, replicas, 'EXPLAIN ' + sql)
+    # The second Catalog table contains only the even-indexed seed rows.
+    assert execute(binary, replicas, sql) == ['1\t4\t4', '1\t6\t4', '2\t10\t10', '4\t-1\t12', '4\t12\t12']
+    execute(binary, replicas, 'SELECT a.user_id FROM slice_source a JOIN '
+            '(SELECT user_id FROM forbidden) d ON a.user_id = d.user_id', error='not authorized')
+    execute(binary, replicas, 'WITH q AS (SELECT user_id FROM forbidden) '
+            'SELECT * FROM slice_source WHERE user_id IN (SELECT user_id FROM q)', error='not authorized')
+    execute(binary, replicas, "SELECT * FROM (SELECT * FROM read_parquet('secret')) d",
+            error='registered base table')
 
 
 def test_explain_authorization_and_unavailable_peer(cluster, replicas):

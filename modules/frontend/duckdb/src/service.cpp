@@ -39,10 +39,12 @@ public:
             const auto partitions = request->has_query_partitions() ? request->query_partitions() : options_.partitions;
             if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
             const auto &sql = request->has_explain_sql() ? request->explain_sql() : request->sql();
-            auto read = prepare_read(sql, [&](const std::string &name) {
-                if (options_.managed_schema.empty() && !options_.sources.count(name))
-                    throw std::invalid_argument("DuckDB frontend source is not authorized: " + name);
-                return master_.read_context(options_.role, {name}).at(0);
+            auto read = prepare_read(sql, [&](const std::vector<std::string> &names) {
+                for (const auto &name : names) {
+                    if (options_.managed_schema.empty() && !options_.sources.count(name))
+                        throw std::invalid_argument("DuckDB frontend source is not authorized: " + name);
+                }
+                return master_.read_context(options_.role, names);
             }, options_.managed_schema);
             if (context->IsCancelled()) throw NetworkError("cancelled before submission");
             if (request->has_explain_sql() || read.explain) {

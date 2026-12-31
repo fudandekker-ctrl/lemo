@@ -1,33 +1,58 @@
 #include "adapter.hpp"
 #include "lemo/duckdb/types.hpp"
 
+#include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/common/string_util.hpp>
+#include <duckdb/function/window_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/main/query_result.hpp>
+#include <duckdb/parser/common_table_expression_info.hpp>
+#include <duckdb/parser/expression/cast_expression.hpp>
+#include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/expression/operator_expression.hpp>
+#include <duckdb/parser/expression/parameter_expression.hpp>
 #include <duckdb/parser/expression/star_expression.hpp>
+#include <duckdb/parser/expression/subquery_expression.hpp>
+#include <duckdb/parser/expression/window_expression.hpp>
 #include <duckdb/parser/parsed_expression_iterator.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/query_node/set_operation_node.hpp>
 #include <duckdb/parser/statement/explain_statement.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/tableref/basetableref.hpp>
+#include <duckdb/parser/tableref/joinref.hpp>
+#include <duckdb/parser/tableref/subqueryref.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_parameter_expression.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/expression/window_range_info.hpp>
+#include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_any_join.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_distinct.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <algorithm>
+#include <map>
 #include <set>
+#include <utility>
 
 namespace lemo::duckdb_frontend {
 namespace {
@@ -43,13 +68,13 @@ void require(bool condition, const std::string &message) {
 
 // Check syntax before binding. Even a SELECT may request external data, extension
 // loading or arbitrary statements through a table/scalar function.
-void check_expression(const d::ParsedExpression &expr, unsigned depth) {
-    require(depth < 60, "expression too deep");
+void check_expression(const d::ParsedExpression &expr) {
     switch (expr.GetExpressionClass()) {
     case C::COLUMN_REF:
     case C::CONSTANT:
     case C::COMPARISON:
     case C::CONJUNCTION:
+    case C::CASE:
     case C::CAST:
     case C::TYPE:
         break;
@@ -59,23 +84,32 @@ void check_expression(const d::ParsedExpression &expr, unsigned depth) {
         break;
     }
     case C::OPERATOR:
-        require(expr.GetExpressionType() == T::OPERATOR_IS_NULL || expr.GetExpressionType() == T::OPERATOR_IS_NOT_NULL,
+        require(expr.GetExpressionType() == T::OPERATOR_IS_NULL || expr.GetExpressionType() == T::OPERATOR_IS_NOT_NULL ||
+                expr.GetExpressionType() == T::OPERATOR_NOT || expr.GetExpressionType() == T::OPERATOR_COALESCE,
                 "unsupported operator");
         break;
+    case C::WINDOW: {
+        const auto &win = expr.Cast<d::WindowExpression>();
+        static const std::set<std::string> names{
+            "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
+            "first_value", "last_value", "nth_value", "count", "count_star", "sum", "min", "max", "avg"};
+        require(win.GetQualifiedName().Schema().empty() && win.GetQualifiedName().Catalog().empty() &&
+                names.count(d::StringUtil::Lower(win.FunctionName().GetIdentifierName())) &&
+                !win.Distinct() && !win.IgnoreNulls() && win.ArgOrders().empty(),
+                "unsupported window function or modifier");
+        break;
+    }
     case C::FUNCTION: {
         const auto &fn = expr.Cast<d::FunctionExpression>();
         static const std::set<std::string> allowed{"+", "-", "*", "/", "count", "count_star", "sum", "min", "max", "avg"};
         require(fn.GetQualifiedName().Schema().empty() && fn.GetQualifiedName().Catalog().empty() &&
                 allowed.count(d::StringUtil::Lower(fn.FunctionName().GetIdentifierName())) &&
-                !fn.ExportState() && !fn.Filter() && (!fn.OrderBy() || fn.OrderBy()->orders.empty()),
+                !fn.ExportState() && (!fn.OrderBy() || fn.OrderBy()->orders.empty()),
                 "unsupported function " + fn.FunctionName().GetIdentifierName());
         break;
     }
     default: throw std::invalid_argument("DuckDB frontend: unsupported expression");
     }
-    d::ParsedExpressionIterator::EnumerateChildren(expr, [depth](const d::ParsedExpression &child) {
-        check_expression(child, depth + 1);
-    });
 }
 
 d::DuckDB &binding_database() {
@@ -89,11 +123,9 @@ d::DuckDB &binding_database() {
     return db;
 }
 
-void install_source(d::Connection &connection, d::BaseTableRef &ref, const ResolveSource &resolve,
-                    const std::string &managed_schema, NativeQuery &query, NativeQueryBlock &block) {
+std::string source_name(const d::BaseTableRef &ref, const std::string &managed_schema) {
     const auto &path = ref.GetQualifiedName();
-    require(!ref.at_clause && !ref.sample && ref.column_name_alias.empty() &&
-            path.Catalog().empty(), "expected one registered source name");
+    require(!ref.at_clause && path.Catalog().empty(), "expected one registered source name");
     auto name = ref.Table().GetIdentifierName();
     if (managed_schema.empty()) {
         require(path.Schema().empty(), "expected one registered source name");
@@ -106,30 +138,353 @@ void install_source(d::Connection &connection, d::BaseTableRef &ref, const Resol
                 "invalid managed table name");
         name = "managed:" + managed_schema + ":" + name;
     }
-    auto source = resolve(name);
-    validate_source_binding(source);
-    require(source.source_name == name && source.snapshot.has_value(), "expected matching fixed Catalog source");
-    if (ref.alias.empty()) ref.alias = ref.Table();
-    const auto alias = ref.alias.GetIdentifierName();
-    // A connection-local, empty schema placeholder. Never execute user SQL,
-    // register a file replacement scan, or persist a second table catalog.
-    std::string ddl = "CREATE TEMP TABLE __lemo_input (";
-    for (const auto &field : source.source_schema) {
-        if (&field != &source.source_schema.front()) ddl += ", ";
+    return name;
+}
+
+NativeJoinKind join_kind(d::JoinType type) {
+    switch (type) {
+    case d::JoinType::INNER: return NativeJoinKind::Inner;
+    case d::JoinType::LEFT: return NativeJoinKind::Left;
+    case d::JoinType::RIGHT: return NativeJoinKind::Right;
+    case d::JoinType::OUTER: return NativeJoinKind::Full;
+    default: throw std::invalid_argument("DuckDB frontend: unsupported join type");
+    }
+}
+
+struct InputRef {
+    std::string placeholder, alias, source;
+    uint32_t child = 0;
+    bool null_extended = false;
+    const d::LogicalGet *scan = nullptr;
+};
+
+struct SubqueryRef {
+    d::unique_ptr<d::ParsedExpression> &slot;
+    NativeQuerySubqueryKind kind;
+    uint32_t child;
+};
+
+using CteNames = d::identifier_map_t<uint32_t>;
+using Sources = std::map<std::string, SourceBinding>;
+using ParsedSlot = d::unique_ptr<d::ParsedExpression>;
+
+struct SelectScope {
+    d::unique_ptr<d::SQLStatement> statement;
+    std::vector<InputRef> inputs;
+    std::vector<SubqueryRef> subqueries;
+    std::vector<ParsedSlot *> columns;
+    CteNames ctes;
+    d::vector<d::Identifier> output_aliases;
+    uint32_t parent = 0;
+    bool qualify = false;
+    bool set_operation = false;
+    bool cte = false;
+    bool expression_child = false;
+};
+
+// Split the statement into child-first native blocks. Bind
+// each scope against empty placeholders only after the entire tree is checked.
+class Scopes {
+public:
+    explicit Scopes(const std::string &managed_schema) : managed_schema_(managed_schema) {}
+
+    uint32_t collect(d::unique_ptr<d::SQLStatement> statement, unsigned depth = 0, CteNames visible = {}) {
+        require(depth < 32 && ++blocks_ <= 128, "too many or deeply nested SELECT blocks");
+        auto &node = *statement->Cast<d::SelectStatement>().node;
+        SelectScope scope;
+        scope.set_operation = node.type == d::QueryNodeType::SET_OPERATION_NODE;
+        require(scope.set_operation || node.type == d::QueryNodeType::SELECT_NODE, "expected non-recursive SELECT");
+        // Definitions see the inherited scope and preceding siblings. Sharing
+        // one block per definition keeps multiple references and lexical
+        // owners distinct from Catalog tables, including in nested queries.
+        std::vector<uint32_t> definitions;
+        for (auto &entry : node.cte_map.map) {
+            auto &cte = *entry.second;
+            require(cte.materialized == d::CTEMaterialize::CTE_MATERIALIZE_DEFAULT &&
+                    cte.key_targets.empty() && cte.payload_aggregates.empty(), "expected ordinary CTE");
+            auto child = d::make_uniq<d::SelectStatement>();
+            child->node = std::move(cte.query_node);
+            auto id = collect(std::move(child), depth + 1, visible);
+            auto &definition = scopes.at(id - 1);
+            definition.cte = true;
+            definition.output_aliases = std::move(cte.aliases);
+            visible[entry.first] = id;
+            definitions.push_back(id);
+        }
+        node.cte_map.map.clear();
+        scope.ctes = std::move(visible);
+        if (scope.set_operation) {
+            collect_set(node.Cast<d::SetOperationNode>(), scope, depth);
+        } else {
+            auto &select = node.Cast<d::SelectNode>();
+            require(!select.sample, "unsupported SELECT sample");
+            scope.qualify = !!select.qualify;
+            if (select.from_table && select.from_table->type != d::TableReferenceType::EMPTY_FROM)
+                collect_from(select.from_table, scope, false, depth);
+            for (auto &item : select.select_list) {
+                if (item->HasSubquery() && !item->HasAlias()) item->SetAlias(item->GetName());
+            }
+        }
+        d::ParsedExpressionIterator::EnumerateQueryNodeChildren(node,
+            [&](ParsedSlot &expr) { collect_expression(expr, scope, depth, 0); });
+        require(!scope.set_operation || scope.subqueries.empty(), "subquery in set modifier");
+        // Reserve the inner window block before assigning the externally
+        // visible ID. CTE and subquery edges always point to the final result.
+        if (scope.qualify) {
+            require(++blocks_ <= 128, "too many SELECT blocks for QUALIFY");
+            scopes.emplace_back();
+        }
+        const auto owner = static_cast<uint32_t>(scopes.size() + 1);
+        for (auto id : definitions) scopes.at(id - 1).parent = owner;
+        for (auto &subquery : scope.subqueries) {
+            auto &child = scopes.at(subquery.child - 1);
+            child.parent = owner;
+            child.expression_child = true;
+        }
+        for (const auto &input : scope.inputs) {
+            if (input.child && !scopes.at(input.child - 1).cte) scopes.at(input.child - 1).parent = owner;
+        }
+        scope.statement = std::move(statement);
+        scopes.push_back(std::move(scope));
+        return owner;
+    }
+
+    std::vector<SelectScope> scopes;
+    std::set<std::string> sources;
+
+private:
+    void collect_set(d::SetOperationNode &node, SelectScope &scope, unsigned depth) {
+        require(node.setop_type != d::SetOperationType::UNION_BY_NAME && node.children.size() >= 2,
+                "expected positional set operation");
+        // DuckDB flattens consecutive UNIONs. Native set blocks are binary,
+        // with ORDER/LIMIT owned only by the original root.
+        if (node.children.size() > 2) {
+            auto left = d::make_uniq<d::SetOperationNode>();
+            left->setop_type = node.setop_type;
+            left->setop_all = node.setop_all;
+            auto last = std::move(node.children.back());
+            node.children.pop_back();
+            left->children = std::move(node.children);
+            node.children.clear();
+            node.children.push_back(std::move(left));
+            node.children.push_back(std::move(last));
+        }
+        for (auto &child : node.children) {
+            auto statement = d::make_uniq<d::SelectStatement>();
+            statement->node = std::move(child);
+            auto &input = scope.inputs.emplace_back();
+            input.child = collect(std::move(statement), depth + 1, scope.ctes);
+            input.placeholder = "__lemo_input_" + std::to_string(++placeholders_);
+            // Reuse DuckDB's set binder for width, types, names and ordinals.
+            auto scan = d::make_uniq<d::BaseTableRef>();
+            scan->SetQualifiedName({}, {}, d::Identifier(input.placeholder));
+            auto branch = d::make_uniq<d::SelectNode>();
+            branch->from_table = std::move(scan);
+            branch->select_list.push_back(d::make_uniq<d::StarExpression>());
+            child = std::move(branch);
+        }
+    }
+
+    void collect_expression(d::unique_ptr<d::ParsedExpression> &expr, SelectScope &scope,
+                            unsigned depth, unsigned expression_depth) {
+        require(expression_depth < 60, "expression too deep");
+        if (expr->GetExpressionClass() == C::SUBQUERY) {
+            auto &sub = expr->Cast<d::SubqueryExpression>();
+            NativeQuerySubqueryKind kind;
+            if (sub.GetSubqueryType() == d::SubqueryType::ANY) {
+                require(sub.GetChild() && sub.GetComparisonType() == T::COMPARE_EQUAL,
+                        "expected single-column IN subquery");
+                collect_expression(sub.GetChildMutable(), scope, depth, expression_depth + 1);
+                kind = NativeQuerySubqueryKind::Any;
+            } else {
+                const bool scalar = sub.GetSubqueryType() == d::SubqueryType::SCALAR;
+                require(!sub.GetChild() && (scalar || sub.GetSubqueryType() == d::SubqueryType::EXISTS),
+                        "expected scalar or EXISTS subquery");
+                kind = scalar ? NativeQuerySubqueryKind::Scalar : NativeQuerySubqueryKind::Exists;
+            }
+            auto id = collect(std::move(sub.SubqueryMutable()), depth + 1, scope.ctes);
+            scope.subqueries.push_back({expr, kind, id});
+            return;
+        }
+        if (expr->GetExpressionClass() == C::COLUMN_REF) scope.columns.push_back(&expr);
+        check_expression(*expr);
+        d::ParsedExpressionIterator::EnumerateChildren(*expr, [&](d::unique_ptr<d::ParsedExpression> &child) {
+            collect_expression(child, scope, depth, expression_depth + 1);
+        });
+    }
+
+    void collect_from(d::unique_ptr<d::TableRef> &ref, SelectScope &scope, bool nullable, unsigned depth) {
+        using R = d::TableReferenceType;
+        require(depth < 64 && !ref->sample && ref->column_name_alias.empty(), "unsupported FROM modifier or depth");
+        if (ref->type == R::JOIN) {
+            auto &join = ref->Cast<d::JoinRef>();
+            const bool regular = join.ref_type == d::JoinRefType::REGULAR &&
+                                 (join.condition || !join.using_columns.empty());
+            require((regular || join.ref_type == d::JoinRefType::NATURAL) && ref->alias.empty(),
+                    "expected ON, USING or NATURAL JOIN");
+            auto kind = join_kind(join.type);
+            collect_from(join.left, scope, nullable || kind == NativeJoinKind::Right || kind == NativeJoinKind::Full,
+                         depth + 1);
+            collect_from(join.right, scope, nullable || kind == NativeJoinKind::Left || kind == NativeJoinKind::Full,
+                         depth + 1);
+            return;
+        }
+        require(scope.inputs.size() < 32, "too many FROM inputs");
+        auto &input = scope.inputs.emplace_back();
+        if (ref->type == R::SUBQUERY) {
+            require(!ref->alias.empty(), "derived table requires an alias");
+            input.child = collect(std::move(ref->Cast<d::SubqueryRef>().subquery), depth + 1, scope.ctes);
+        } else {
+            require(ref->type == R::BASE_TABLE, "expected registered base table");
+            auto &base = ref->Cast<d::BaseTableRef>();
+            auto cte = scope.ctes.find(base.Table());
+            if (cte != scope.ctes.end() && base.GetQualifiedName().Schema().empty() &&
+                base.GetQualifiedName().Catalog().empty()) {
+                require(!base.at_clause, "unexpected CTE version");
+                input.child = cte->second;
+            } else {
+                require(++tables_ <= 128, "too many table references");
+                input.source = source_name(base, managed_schema_);
+                sources.insert(input.source);
+            }
+            if (ref->alias.empty()) ref->alias = base.Table();
+        }
+        input.alias = ref->alias.GetIdentifierName();
+        input.null_extended = nullable;
+        input.placeholder = "__lemo_input_" + std::to_string(++placeholders_);
+        auto replacement = d::make_uniq<d::BaseTableRef>();
+        replacement->alias = ref->alias;
+        replacement->SetQualifiedName({}, {}, d::Identifier(input.placeholder));
+        ref = std::move(replacement);
+    }
+
+    const std::string &managed_schema_;
+    unsigned blocks_ = 0, tables_ = 0, placeholders_ = 0;
+};
+
+void install_schema(d::Connection &connection, const std::string &name, const LogicalSchema &schema) {
+    std::string ddl = "CREATE TEMP TABLE " + name + " (";
+    for (const auto &field : schema) {
+        if (&field != &schema.front()) ddl += ", ";
         ddl += sql_identifier(field.name) + " " + decode_duckdb_type(field.type).ToString();
     }
     auto created = connection.Query(ddl + ")");
     if (created->HasError()) created->ThrowError();
-    ref.SetQualifiedName({}, {}, d::Identifier("__lemo_input"));
-    TableDefinition table({}, source.source_schema);
-    table.snapshot = source.snapshot;
-    query.relational->relations.push_back({1, name, alias, std::move(table)});
+}
+
+void install_input(d::Connection &connection, const InputRef &ref, const Sources &sources,
+                   NativeQuery &query, NativeQueryBlock &block) {
     auto &input = block.inputs.emplace_back();
-    input.source = 1;
-    input.alias = alias;
-    input.schema = std::move(source.source_schema);
-    block.joins.push_back({1, 0, 0, NativeJoinKind::Inner, {}});
-    block.join_root = 1;
+    input.alias = ref.alias;
+    if (ref.child) {
+        input.query = ref.child;
+        input.schema = query.native_blocks.at(ref.child - 1).output_schema;
+    } else {
+        const auto &source = sources.at(ref.source);
+        input.schema = source.source_schema;
+        TableDefinition table({}, input.schema);
+        table.snapshot = source.snapshot;
+        auto &relations = query.relational->relations;
+        input.source = static_cast<uint32_t>(relations.size() + 1);
+        relations.push_back({input.source, ref.source, input.alias, std::move(table)});
+    }
+    install_schema(connection, ref.placeholder, input.schema);
+}
+
+// Keep subquery cardinality and execution with Master. A typed parameter
+// lets the parent Binder resolve operators without evaluating a child or
+// lowering it into DuckDB's local cross product and cardinality check.
+// Client-supplied parameter expressions are rejected during collection.
+using SubquerySlots = std::map<std::string, Expression>;
+
+ParsedSlot parameter(SelectScope &scope, SubquerySlots &slots, Expression value) {
+    auto id = slots.size() + 1;
+    auto name = "__lemo_slot_" + std::to_string(id);
+    slots.emplace(name, value);
+    auto param = d::make_uniq<d::ParameterExpression>();
+    param->IdentifierMutable() = d::Identifier(name);
+    scope.statement->named_param_map.emplace(param->Identifier(), id);
+    return d::make_uniq<d::CastExpression>(decode_duckdb_type(value->type), std::move(param));
+}
+
+// Local resolution remains DuckDB's. Only capture a field when it is
+// unambiguously owned by an enclosing expression scope. Never search past
+// a derived table or CTE boundary, or through a shadowing table alias.
+Expression outer_column(const d::ColumnRefExpression &column, const SelectScope &scope, const Scopes &tree,
+                        const Sources &sources, const NativeQuery &query) {
+    const auto &parts = column.ColumnNames();
+    if (parts.empty() || parts.size() > 2) return {};
+    const auto *owner = &scope;
+    for (int64_t depth = 0; ; ++depth) {
+        Expression match;
+        bool qualified = false;
+        for (size_t i = 0; i < owner->inputs.size(); ++i) {
+            const auto &input = owner->inputs[i];
+            if (parts.size() == 2) {
+                if (!(parts.front() == input.alias)) continue;
+                qualified = true;
+            }
+            const auto &schema = input.child ? query.native_blocks.at(input.child - 1).output_schema :
+                                               sources.at(input.source).source_schema;
+            for (const auto &field : schema) {
+                if (!(parts.back() == field.name)) continue;
+                if (!depth) return {};
+                require(!match, "ambiguous outer column " + column.ToString());
+                match = std::make_shared<const BoundExpression>(BoundExpression{
+                    E::Column, field.type, field.nullable || input.null_extended, static_cast<uint32_t>(i + 1),
+                    field.id, input.alias, field.name, 0, {}});
+            }
+        }
+        if (match) return std::make_shared<const BoundExpression>(BoundExpression{
+            E::Scalar, match->type, match->nullable, 0, 0, {}, "__lemo_native_outer_ref", depth, {match}});
+        if (qualified || !owner->expression_child) return {};
+        if (parts.size() == 1) {
+            auto &select = owner->statement->Cast<d::SelectStatement>().node->Cast<d::SelectNode>();
+            for (const auto &item : select.select_list)
+                if (item->HasAlias() && item->GetAlias() == parts.back()) return {};
+        }
+        // Captures leave the window block through the QUALIFY wrapper.
+        if (owner->qualify) ++depth;
+        owner = &tree.scopes.at(owner->parent - 1);
+    }
+}
+
+SubquerySlots install_subqueries(SelectScope &scope, const Scopes &tree, const Sources &sources,
+                                  const NativeQuery &query, NativeQueryBlock &block) {
+    SubquerySlots slots;
+    if (scope.expression_child) {
+        for (auto slot : scope.columns) {
+            auto value = outer_column((*slot)->Cast<d::ColumnRefExpression>(), scope, tree, sources, query);
+            if (!value) continue;
+            auto replacement = parameter(scope, slots, value);
+            replacement->SetAlias((*slot)->GetName());
+            *slot = std::move(replacement);
+        }
+    }
+    for (auto &ref : scope.subqueries) {
+        const auto &child = query.native_blocks.at(ref.child - 1);
+        const bool exists = ref.kind == NativeQuerySubqueryKind::Exists;
+        const bool membership = ref.kind == NativeQuerySubqueryKind::Any;
+        require(exists || child.output_schema.size() == 1, "scalar or IN subquery must return exactly one column");
+        const auto type = (exists || membership) ? LogicalType{LogicalTypeId::Boolean} : child.output_schema.front().type;
+        block.subqueries.push_back({ref.kind, ref.child, {}});
+        auto value = std::make_shared<const BoundExpression>(BoundExpression{
+            E::Scalar, type, !exists, 0, 0, {}, "__lemo_native_subquery",
+            static_cast<int64_t>(block.subqueries.size()), {}});
+        auto replacement = parameter(scope, slots, value);
+        if (membership) {
+            // An IN list would force the left operand to the type of its
+            // elements. Preserve the untouched, bound operand inside a
+            // Boolean wrapper until membership() applies the ANY rules.
+            // This synthetic operator is never executed or sent to Master.
+            auto &sub = ref.slot->Cast<d::SubqueryExpression>();
+            auto lhs = d::make_uniq<d::OperatorExpression>(T::OPERATOR_IS_NOT_NULL, std::move(sub.GetChildMutable()));
+            replacement = d::make_uniq<d::OperatorExpression>(T::COMPARE_IN, std::move(lhs), std::move(replacement));
+        }
+        replacement->SetAlias(ref.slot->GetAlias());
+        ref.slot = std::move(replacement);
+    }
+    return slots;
 }
 
 Expression constant(const d::Value &value, LogicalType type) {
@@ -172,42 +527,73 @@ Expression operation(E kind, LogicalType type, std::vector<Expression> children,
 // objects are alive. Only owned values leave this translation unit.
 class Adapter {
 public:
-    explicit Adapter(NativeQueryBlock &block) : block_(block) {}
+    Adapter(d::ClientContext &context, NativeQuery &query, std::vector<InputRef> &inputs, const SubquerySlots &slots)
+        : context_(context), query_(query), block_(query.native_blocks.back()), inputs_(inputs), slots_(slots) {}
 
     void convert(d::LogicalOperator &op) {
+        if (op.type == Op::LOGICAL_UNION || op.type == Op::LOGICAL_INTERSECT || op.type == Op::LOGICAL_EXCEPT) {
+            require(block_.left && block_.right && op.children.size() == 2, "unexpected set operator");
+            set_ = &op.Cast<d::LogicalSetOperation>();
+            using K = NativeQueryKind;
+            if (op.type == Op::LOGICAL_UNION) block_.kind = set_->setop_all ? K::UnionAll : K::UnionDistinct;
+            if (op.type == Op::LOGICAL_EXCEPT) block_.kind = set_->setop_all ? K::ExceptAll : K::ExceptDistinct;
+            if (op.type == Op::LOGICAL_INTERSECT) block_.kind = set_->setop_all ? K::IntersectAll : K::IntersectDistinct;
+            return;
+        }
+        if (op.type == Op::LOGICAL_GET || op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN) {
+            block_.join_root = from(op);
+            return;
+        }
         require(op.children.size() <= 1, "unsupported multi-input operator");
         if (!op.children.empty()) convert(*op.children.front());
         switch (op.type) {
         case Op::LOGICAL_DUMMY_SCAN:
             require(block_.inputs.empty(), "missing bound scan");
             break;
-        case Op::LOGICAL_GET:
-            require(!scan_ && block_.inputs.size() == 1, "unexpected scan");
-            scan_ = &op.Cast<d::LogicalGet>();
-            break;
         case Op::LOGICAL_FILTER: {
-            require(!aggregate_ && !projection_, "unsupported post-aggregation filter");
+            auto &filter = window_ ? qualify_ : (aggregate_ ? block_.having : block_.filter);
             auto predicates = expressions(op.expressions);
-            require(!predicates.empty() && !block_.filter, "invalid filter");
-            block_.filter = predicates.size() == 1 ? predicates.front() :
+            require(!projection_ && !predicates.empty() && !filter, "invalid filter");
+            filter = predicates.size() == 1 ? predicates.front() :
                 operation(E::And, {LogicalTypeId::Boolean}, std::move(predicates));
             break;
         }
         case Op::LOGICAL_AGGREGATE_AND_GROUP_BY:
             aggregate(op.Cast<d::LogicalAggregate>());
             break;
+        case Op::LOGICAL_WINDOW:
+            window(op.Cast<d::LogicalWindow>());
+            break;
         case Op::LOGICAL_PROJECTION:
             outputs_ = expressions(op.expressions);
             projection_ = &op.Cast<d::LogicalProjection>();
             break;
-        case Op::LOGICAL_ORDER_BY:
-            for (const auto &key : op.Cast<d::LogicalOrder>().orders) {
-                require((key.type == d::OrderType::ASCENDING || key.type == d::OrderType::DESCENDING) &&
-                        (key.null_order == d::OrderByNullType::NULLS_FIRST || key.null_order == d::OrderByNullType::NULLS_LAST),
-                        "unresolved sort order");
-                block_.order.push_back({expression(*key.expression), key.type == d::OrderType::DESCENDING,
-                                        key.null_order == d::OrderByNullType::NULLS_FIRST});
+        case Op::LOGICAL_DISTINCT: {
+            const auto &distinct = op.Cast<d::LogicalDistinct>();
+            if (distinct.distinct_type == d::DistinctType::DISTINCT_ON) {
+                require(projection_ && !set_ && !distinct.distinct_targets.empty(), "invalid DISTINCT ON");
+                // VisitQueryNode also emits the ordinary ORDER BY above
+                // LogicalDistinct. Its copy here must not be applied twice.
+                block_.distinct_on = expressions(distinct.distinct_targets);
+                break;
             }
+            if (set_) {
+                // DuckDB represents UNION as DISTINCT over UNION ALL.
+                // EXCEPT/INTERSECT also carry their own multiplicity flag.
+                require(distinct.distinct_targets.size() == block_.output_schema.size(), "invalid set DISTINCT");
+                if (block_.kind == NativeQueryKind::UnionAll) block_.kind = NativeQueryKind::UnionDistinct;
+                require(block_.kind == NativeQueryKind::UnionDistinct ||
+                        block_.kind == NativeQueryKind::ExceptDistinct ||
+                        block_.kind == NativeQueryKind::IntersectDistinct, "unexpected set DISTINCT");
+            } else {
+                require(projection_ && distinct.distinct_targets.size() == outputs_.size(),
+                        "expected DISTINCT over projected columns");
+                block_.distinct = true;
+            }
+            break;
+        }
+        case Op::LOGICAL_ORDER_BY:
+            for (const auto &key : op.Cast<d::LogicalOrder>().orders) block_.order.push_back(order(key));
             break;
         case Op::LOGICAL_LIMIT: {
             const auto &limit = op.Cast<d::LogicalLimit>();
@@ -220,8 +606,9 @@ public:
         }
     }
 
-    void finish(const d::vector<d::Identifier> &names) {
-        require(projection_ && names.size() == outputs_.size() && (scan_ != nullptr) == !block_.inputs.empty(),
+    Expression finish(const d::vector<d::Identifier> &names) {
+        require(projection_ && names.size() == outputs_.size() &&
+                std::all_of(inputs_.begin(), inputs_.end(), [](const auto &input) { return input.scan; }),
                 "unexpected result layout");
         for (size_t i = 0; i < names.size(); ++i) {
             const auto &name = names[i].GetIdentifierName();
@@ -229,13 +616,166 @@ public:
             block_.projections.push_back({name, value});
             block_.output_schema.push_back({static_cast<uint32_t>(i + 1), name, value->type, value->nullable});
         }
+        return qualify_;
     }
 
 private:
+    uint32_t from(d::LogicalOperator &op) {
+        if (op.type == Op::LOGICAL_GET) {
+            auto &scan = op.Cast<d::LogicalGet>();
+            auto table = scan.GetTable();
+            require(table && op.children.empty(), "unexpected scan");
+            // DuckDB may normalize RIGHT to LEFT by swapping children. Match
+            // the unique placeholder, never the traversal order or SQL alias.
+            auto it = std::find_if(inputs_.begin(), inputs_.end(), [&](const auto &input) {
+                return input.placeholder == table->name.GetIdentifierName();
+            });
+            require(it != inputs_.end() && !it->scan, "unexpected input table");
+            it->scan = &scan;
+            auto id = static_cast<uint32_t>(it - inputs_.begin() + 1);
+            block_.joins.push_back({id, 0, 0, NativeJoinKind::Inner, {}});
+        } else {
+            require(op.children.size() == 2 &&
+                    (op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN),
+                    "unsupported bound join");
+            std::vector<Expression> predicates;
+            auto child = [&](d::LogicalOperator &side) {
+                if (side.type != Op::LOGICAL_FILTER) return from(side);
+                // The binder can push single-side ON conjuncts into the child.
+                // Keep them at this join, never in the block's WHERE filter.
+                require(side.children.size() == 1, "unexpected join filter");
+                auto id = from(*side.children.front());
+                for (const auto &predicate : side.expressions) predicates.push_back(expression(*predicate));
+                return id;
+            };
+            const auto left = child(*op.children[0]);
+            const auto right = child(*op.children[1]);
+            NativeJoinKind kind;
+            if (op.type == Op::LOGICAL_COMPARISON_JOIN) {
+                auto &join = op.Cast<d::LogicalComparisonJoin>();
+                kind = join_kind(join.join_type);
+                auto condition = d::JoinCondition::CreateExpression(std::move(join.conditions));
+                require(!!condition, "missing join predicate");
+                predicates.push_back(expression(*condition));
+            } else {
+                auto &join = op.Cast<d::LogicalAnyJoin>();
+                kind = join_kind(join.join_type);
+                predicates.push_back(expression(*join.condition));
+            }
+            auto condition = predicates.size() == 1 ? predicates.front() :
+                operation(E::And, {LogicalTypeId::Boolean}, std::move(predicates));
+            block_.joins.push_back({0, left, right, kind, std::move(condition)});
+        }
+        return static_cast<uint32_t>(block_.joins.size());
+    }
+
     static std::optional<uint64_t> slice(const d::BoundLimitNode &node) {
         if (node.Type() == d::LimitNodeType::UNSET) return {};
         require(node.Type() == d::LimitNodeType::CONSTANT_VALUE, "expected constant LIMIT/OFFSET");
         return node.GetConstantValue();
+    }
+
+    NativeQueryOrder order(const d::BoundOrderByNode &key) const {
+        require((key.type == d::OrderType::ASCENDING || key.type == d::OrderType::DESCENDING) &&
+                (key.null_order == d::OrderByNullType::NULLS_FIRST || key.null_order == d::OrderByNullType::NULLS_LAST),
+                "unresolved sort order");
+        return {expression(*key.expression), key.type == d::OrderType::DESCENDING,
+                key.null_order == d::OrderByNullType::NULLS_FIRST};
+    }
+
+    NativeWindowBoundary boundary(const d::BoundWindowExpression &win, bool start,
+                                  NativeWindowFrameUnit &unit, Expression &offset) const {
+        auto bound = start ? win.WindowStart() : win.WindowEnd();
+        const auto &value = start ? win.StartExpr() : win.EndExpr();
+        using B = d::WindowBoundary;
+        using N = NativeWindowBoundary;
+        switch (bound) {
+        case B::UNBOUNDED_PRECEDING: return N::UnboundedPreceding;
+        case B::UNBOUNDED_FOLLOWING: return N::UnboundedFollowing;
+        case B::CURRENT_ROW_RANGE:
+            unit = NativeWindowFrameUnit::Range;
+            return N::CurrentRow;
+        case B::CURRENT_ROW_ROWS: return N::CurrentRow;
+        case B::CURRENT_ROW_GROUPS:
+            unit = NativeWindowFrameUnit::Groups;
+            return N::CurrentRow;
+        case B::EXPR_PRECEDING_RANGE:
+        case B::EXPR_FOLLOWING_RANGE: {
+            // The bound endpoint is order +/- offset (reversed for DESC).
+            // Match DuckDB's recorded operands instead of exporting the
+            // endpoint as a second offset, or evaluating anything here.
+            const auto &origin = start ? win.SQLRangeStartBoundary() : win.SQLRangeEndBoundary();
+            require(win.OrderBy().size() == 1 && value && origin && origin->boundary == bound &&
+                    origin->direction == win.OrderBy().front().type, "missing RANGE boundary binding");
+            auto key = d::WindowRangeCast::Match(*win.OrderBy().front().expression, win.SQLRangeOrderCasts());
+            require(key && key->GetReturnType().IsNumeric(), "expected numeric RANGE ordering key");
+            auto distance = origin->Match(*value, *key);
+            require(distance && distance->GetReturnType().IsNumeric() && distance->IsFoldable() &&
+                    !distance->IsVolatile(), "expected constant numeric RANGE offset");
+            unit = NativeWindowFrameUnit::Range;
+            offset = expression(*distance);
+            return bound == B::EXPR_PRECEDING_RANGE ? N::Preceding : N::Following;
+        }
+        case B::EXPR_PRECEDING_GROUPS:
+        case B::EXPR_FOLLOWING_GROUPS:
+            unit = NativeWindowFrameUnit::Groups;
+            require(!!value, "missing GROUPS offset");
+            offset = expression(*value);
+            return bound == B::EXPR_PRECEDING_GROUPS ? N::Preceding : N::Following;
+        case B::EXPR_PRECEDING_ROWS:
+        case B::EXPR_FOLLOWING_ROWS:
+            require(!!value, "missing ROWS offset");
+            offset = expression(*value);
+            return bound == B::EXPR_PRECEDING_ROWS ? N::Preceding : N::Following;
+        default: throw std::invalid_argument("DuckDB frontend: unsupported window frame");
+        }
+    }
+
+    // DuckDB 2.0 binds LAG/LEAD (including the implicit 1), NTILE and NTH_VALUE
+    // controls as BIGINT. The existing native window input requires INTEGER.
+    static Expression window_position(const Expression &value) {
+        if (value->type.kind == LogicalTypeId::Integer) return value;
+        if (value->kind == E::Cast && value->type.kind == LogicalTypeId::BigInt &&
+            value->children.at(0)->type.kind == LogicalTypeId::Integer) return value->children.front();
+        if (value->kind == E::Null) return null_expression({LogicalTypeId::Integer});
+        require(value->kind == E::Integer && value->integer >= INT32_MIN && value->integer <= INT32_MAX,
+                "expected an INTEGER window position");
+        return constant(d::Value::INTEGER(static_cast<int32_t>(value->integer)), {LogicalTypeId::Integer});
+    }
+
+    void window(const d::LogicalWindow &op) {
+        require(!window_, "unexpected second window operator");
+        for (const auto &entry : op.expressions) {
+            const auto &win = entry->Cast<d::BoundWindowExpression>();
+            auto &result = block_.windows.emplace_back();
+            result.function = (win.AggregateFunction() ? win.AggregateFunction()->GetName() :
+                                                         win.WindowFunction()->GetName()).GetIdentifierName();
+            result.arguments = expressions(win.GetChildren());
+            if (result.function == "count" && result.arguments.empty()) result.function = "count_star";
+            if ((result.function == "lag" || result.function == "lead" || result.function == "nth_value") &&
+                result.arguments.size() > 1)
+                result.arguments[1] = window_position(result.arguments[1]);
+            result.type = result.function == "sum" && win.GetReturnType() == d::LogicalType::HUGEINT
+                ? LogicalType{LogicalTypeId::Decimal, 38, 0} : encode_duckdb_type(win.GetReturnType());
+            if (result.function == "ntile") {
+                // The native slot is INTEGER. A valid bucket number cannot
+                // exceed the control. NULL and invalid controls stay runtime facts.
+                result.arguments.at(0) = window_position(result.arguments.at(0));
+                result.type = {LogicalTypeId::Integer};
+            }
+            result.partitions = expressions(win.Partitions());
+            for (const auto &key : win.OrderBy()) result.order.push_back(order(key));
+            result.start = boundary(win, true, result.frame_unit, result.start_expression);
+            result.end = boundary(win, false, result.frame_unit, result.end_expression);
+            if (win.Filter()) result.filter = expression(*win.Filter());
+            switch (win.WindowExclude()) {
+            case d::WindowExcludeMode::NO_OTHER: break;
+            case d::WindowExcludeMode::CURRENT_ROW: result.exclusion = NativeWindowExclusion::CurrentRow; break;
+            case d::WindowExcludeMode::GROUP: result.exclusion = NativeWindowExclusion::Group; break;
+            case d::WindowExcludeMode::TIES: result.exclusion = NativeWindowExclusion::Ties; break;
+            }
+        }
+        window_ = &op;
     }
 
     void aggregate(const d::LogicalAggregate &op) {
@@ -245,13 +785,14 @@ private:
         block_.groups = expressions(op.groups);
         for (const auto &entry : op.expressions) {
             const auto &call = entry->Cast<d::BoundAggregateExpression>();
-            require(!call.IsDistinct() && !call.GetFilter() && !call.GetOrderBys(), "unsupported aggregate modifier");
+            require(!call.GetOrderBys(), "unsupported aggregate modifier");
             auto name = call.Function().GetName().GetIdentifierName();
             if (name == "count" && call.GetChildren().empty()) name = "count_star";
             // The existing public integer SUM contract exposes exact DECIMAL(38,0).
             const auto type = name == "sum" && call.GetReturnType() == d::LogicalType::HUGEINT
                 ? LogicalType{LogicalTypeId::Decimal, 38, 0} : encode_duckdb_type(call.GetReturnType());
-            block_.aggregates.push_back({name, type, expressions(call.GetChildren()), false, {}});
+            block_.aggregates.push_back({name, type, expressions(call.GetChildren()), call.IsDistinct(),
+                                         call.GetFilter() ? expression(*call.GetFilter()) : Expression{}});
         }
         aggregate_ = &op;
     }
@@ -260,7 +801,20 @@ private:
         const auto &binding = ref.Binding();
         const auto index = binding.column_index.GetIndex();
         require(!ref.Depth(), "unexpected correlated column");
+        if (set_ && binding.table_index == set_->table_index) {
+            auto &schema = block_.output_schema;
+            return bind_column(1, "set_output", schema, schema.at(index).name);
+        }
         if (projection_ && binding.table_index == projection_->table_index) return outputs_.at(index);
+        if (window_ && binding.table_index == window_->window_index) {
+            const auto &win = block_.windows.at(index);
+            static const std::set<std::string> non_null{
+                "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "count", "count_star"};
+            auto slot = std::make_shared<const BoundExpression>(BoundExpression{
+                E::Scalar, win.type, !non_null.count(win.function), 0, 0, {},
+                "__lemo_native_window", static_cast<int64_t>(index + 1), {}});
+            return win.function == "ntile" ? cast_expression(slot, {LogicalTypeId::BigInt}) : slot;
+        }
         if (aggregate_ && binding.table_index == aggregate_->group_index) return block_.groups.at(index);
         if (aggregate_ && binding.table_index == aggregate_->aggregate_index) {
             const auto &call = block_.aggregates.at(index);
@@ -268,13 +822,18 @@ private:
                 E::Scalar, call.type, call.function != "count" && call.function != "count_star", 0, 0, {},
                 "__lemo_native_aggregate", static_cast<int64_t>(index + 1), {}});
         }
-        require(scan_ && binding.table_index == scan_->table_index, "unbound input");
-        const auto &id = scan_->GetColumnIds().at(index);
+        auto it = std::find_if(inputs_.begin(), inputs_.end(), [&](const auto &input) {
+            return input.scan && binding.table_index == input.scan->table_index;
+        });
+        require(it != inputs_.end(), "unbound input");
+        const auto &id = it->scan->GetColumnIds().at(index);
         require(!id.IsVirtualColumn() && id.HasPrimaryIndex() && !id.HasChildren(), "unsupported input column");
-        const auto &input = block_.inputs.front();
+        const auto slot = static_cast<uint32_t>(it - inputs_.begin());
+        const auto &input = block_.inputs.at(slot);
         const auto &field = input.schema.at(id.GetPrimaryIndex());
         require(ref.GetReturnType() == decode_duckdb_type(field.type), "input type mismatch");
-        return bind_column(1, input.alias, input.schema, field.name);
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            E::Column, field.type, field.nullable || it->null_extended, slot + 1, field.id, input.alias, field.name, 0, {}});
     }
 
     std::vector<Expression> expressions(const d::vector<d::unique_ptr<d::Expression>> &children) const {
@@ -283,17 +842,71 @@ private:
         return result;
     }
 
+    Expression membership(const d::BoundOperatorExpression &op) const {
+        const auto &args = op.GetChildren();
+        require(args.size() == 2 && args[0]->GetExpressionType() == T::OPERATOR_IS_NOT_NULL &&
+                args[1]->GetExpressionClass() == C::BOUND_PARAMETER, "unexpected IN operands");
+        const auto &lhs = *args[0]->Cast<d::BoundOperatorExpression>().GetChildren().at(0);
+        auto slot = expression(*args[1]);
+        require(slot->name == "__lemo_native_subquery", "unexpected IN binding");
+        auto &sub = block_.subqueries.at(slot->integer - 1);
+        require(sub.kind == NativeQuerySubqueryKind::Any, "unexpected IN descriptor");
+        const auto &output = query_.native_blocks.at(sub.query - 1).output_schema.at(0);
+        d::LogicalType common;
+        require(d::LogicalType::TryGetMaxLogicalType(context_, d::ExpressionBinder::GetExpressionReturnType(lhs),
+                                                     decode_duckdb_type(output.type), common),
+                "incompatible IN subquery types");
+        auto target = encode_duckdb_type(common);
+        auto left = cast_expression(expression(lhs), target);
+        auto field = std::make_shared<const BoundExpression>(BoundExpression{
+            E::Scalar, output.type, output.nullable, 0, 0, {}, "__lemo_native_subquery_column", 1, {}});
+        sub.test = operation(E::Compare, {LogicalTypeId::Boolean}, {left, cast_expression(field, target)}, "=");
+        return slot;
+    }
+
     Expression expression(const d::Expression &expr) const {
         if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF)
             return column(expr.Cast<d::BoundColumnRefExpression>());
-        const auto type = encode_duckdb_type(expr.GetReturnType());
+        // Integer SUM and its implicit comparison operands share the
+        // existing lossless DECIMAL(38,0) representation on the wire.
+        const auto type = expr.GetReturnType() == d::LogicalType::HUGEINT
+            ? LogicalType{LogicalTypeId::Decimal, 38, 0} : encode_duckdb_type(expr.GetReturnType());
         const auto op = expr.GetExpressionType();
         switch (expr.GetExpressionClass()) {
+        case C::BOUND_PARAMETER: {
+            auto &parameter = expr.Cast<d::BoundParameterExpression>();
+            auto it = slots_.find(parameter.Identifier().GetIdentifierName());
+            require(it != slots_.end() && it->second->type == type, "unexpected subquery binding");
+            return it->second;
+        }
         case C::BOUND_CONSTANT: return constant(expr.Cast<d::BoundConstantExpression>().GetValue(), type);
+        case C::BOUND_CASE: {
+            const auto &conditional = expr.Cast<d::BoundCaseExpression>();
+            std::vector<Expression> children;
+            bool nullable = false;
+            for (const auto &branch : conditional.CaseChecks()) {
+                children.push_back(expression(*branch.when_expr));
+                children.push_back(expression(*branch.then_expr));
+                nullable |= children.back()->nullable;
+            }
+            children.push_back(expression(conditional.Else()));
+            nullable |= children.back()->nullable;
+            return std::make_shared<const BoundExpression>(BoundExpression{
+                E::Case, type, nullable, 0, 0, {}, {}, 0, std::move(children)});
+        }
         case C::BOUND_CONJUNCTION:
             return operation(op == T::CONJUNCTION_AND ? E::And : E::Or, type,
                              expressions(expr.Cast<d::BoundConjunctionExpression>().GetChildren()));
         case C::BOUND_OPERATOR:
+            if (op == T::OPERATOR_COALESCE) {
+                auto args = expressions(expr.Cast<d::BoundOperatorExpression>().GetChildren());
+                const bool nullable = std::all_of(args.begin(), args.end(), [](const auto &v) { return v->nullable; });
+                return std::make_shared<const BoundExpression>(BoundExpression{
+                    E::Coalesce, type, nullable, 0, 0, {}, {}, 0, std::move(args)});
+            }
+            if (op == T::COMPARE_IN) return membership(expr.Cast<d::BoundOperatorExpression>());
+            if (op == T::OPERATOR_NOT)
+                return operation(E::Scalar, type, expressions(expr.Cast<d::BoundOperatorExpression>().GetChildren()), "not");
             require(op == T::OPERATOR_IS_NULL || op == T::OPERATOR_IS_NOT_NULL, "unsupported unary operation");
             return operation(op == T::OPERATOR_IS_NULL ? E::IsNull : E::IsNotNull, type,
                              expressions(expr.Cast<d::BoundOperatorExpression>().GetChildren()));
@@ -323,15 +936,79 @@ private:
         }
     }
 
+    d::ClientContext &context_;
+    const NativeQuery &query_;
     NativeQueryBlock &block_;
-    const d::LogicalGet *scan_ = nullptr;
+    std::vector<InputRef> &inputs_;
+    const SubquerySlots &slots_;
+    const d::LogicalSetOperation *set_ = nullptr;
     const d::LogicalAggregate *aggregate_ = nullptr;
+    const d::LogicalWindow *window_ = nullptr;
     const d::LogicalProjection *projection_ = nullptr;
     std::vector<Expression> outputs_;
+    Expression qualify_;
 };
+
+// DuckDB applies QUALIFY between the window and final projection. Use a
+// derived input so late expressions (including casts that may fail), DISTINCT,
+// ORDER BY and LIMIT stay above the filter. Export only its required values.
+void split_qualify(NativeQuery &query, const Expression &predicate) {
+    const auto outer_id = static_cast<uint32_t>(query.native_blocks.size());
+    const auto inner_id = outer_id - 1;
+    auto &outer = query.native_blocks.back();
+    auto &inner = query.native_blocks.at(inner_id - 1);
+    inner = std::exchange(outer, NativeQueryBlock{});
+    outer.parent = inner.parent;
+    inner.parent = outer_id;
+    for (uint32_t i = 0; i < inner_id - 1; ++i) {
+        auto &child = query.native_blocks[i];
+        if (child.parent == outer_id) child.parent = inner_id;
+    }
+    outer.ordinary_cte = std::exchange(inner.ordinary_cte, false);
+    outer.distinct = std::exchange(inner.distinct, false);
+    outer.has_slice = std::exchange(inner.has_slice, false);
+    outer.limit = std::exchange(inner.limit, std::nullopt);
+    outer.offset = std::exchange(inner.offset, 0);
+    outer.output_schema.swap(inner.output_schema);
+    outer.projections.swap(inner.projections);
+    outer.distinct_on.swap(inner.distinct_on);
+    outer.order.swap(inner.order);
+
+    auto &input = outer.inputs.emplace_back();
+    input.query = inner_id;
+    input.alias = "__lemo_window";
+    outer.joins.push_back({1, 0, 0, NativeJoinKind::Inner, {}});
+    outer.join_root = 1;
+    std::map<Expression, Expression> exported;
+    auto expose = [&](const Expression &value) {
+        auto &column = exported[value];
+        if (!column) {
+            auto id = static_cast<uint32_t>(inner.projections.size() + 1);
+            auto name = "__lemo_value_" + std::to_string(id);
+            inner.projections.push_back({name, value});
+            inner.output_schema.push_back({id, name, value->type, value->nullable});
+            column = std::make_shared<const BoundExpression>(BoundExpression{
+                E::Column, value->type, value->nullable, 1, id, input.alias, name, 0, {}});
+        }
+        return column;
+    };
+    auto project = [&](auto &self, const Expression &value) -> Expression {
+        if (value->kind == E::Column || (value->kind == E::Scalar && value->name.rfind("__lemo_native_", 0) == 0))
+            return expose(value);
+        if (value->children.empty()) return value;
+        auto copy = *value;
+        for (auto &child : copy.children) child = self(self, child);
+        return std::make_shared<const BoundExpression>(std::move(copy));
+    };
+    outer.filter = expose(predicate);
+    for (auto &output : outer.projections) output.expression = project(project, output.expression);
+    for (auto &key : outer.order) key.expression = project(project, key.expression);
+    for (auto &key : outer.distinct_on) key = project(project, key);
+    input.schema = inner.output_schema;
+}
 } // namespace
 
-PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve, const std::string &managed_schema) {
+PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve, const std::string &managed_schema) {
     require(!sql.empty() && sql.size() <= 512 * 1024 && sql.find('\0') == std::string::npos, "invalid SQL size or NUL");
     auto parser = d::Parser::GetBuiltinParser();
     parser.ParseQuery(sql);
@@ -347,29 +1024,60 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve, 
         read.explain = true;
     }
     require(statement->type == d::StatementType::SELECT_STATEMENT, "only SELECT and EXPLAIN SELECT are supported");
-    auto &node = *statement->Cast<d::SelectStatement>().node;
-    require(node.type == d::QueryNodeType::SELECT_NODE && node.cte_map.map.empty(), "expected a single SELECT block");
-    auto &select = node.Cast<d::SelectNode>();
-    require(!select.having && !select.qualify && !select.sample, "unsupported SELECT clause");
-    auto &from = select.from_table;
-    const bool has_table = from && from->type != d::TableReferenceType::EMPTY_FROM;
-    require(!has_table || from->type == d::TableReferenceType::BASE_TABLE, "expected one registered base table");
-    d::ParsedExpressionIterator::EnumerateQueryNodeChildren(node,
-        [](d::unique_ptr<d::ParsedExpression> &expr) { check_expression(*expr, 0); });
+    Scopes tree(managed_schema);
     auto &query = read.query;
-    query.native_root = 1;
+    query.native_root = tree.collect(std::move(statement));
+    Sources sources;
+    if (!tree.sources.empty()) {
+        auto bindings = resolve({tree.sources.begin(), tree.sources.end()});
+        for (auto &source : bindings) {
+            validate_source_binding(source);
+            require(source.snapshot && tree.sources.count(source.source_name), "expected matching fixed Catalog source");
+            require(sources.try_emplace(source.source_name, std::move(source)).second, "duplicate Catalog source");
+        }
+        require(sources.size() == tree.sources.size(), "incomplete Catalog sources");
+    }
     query.relational.emplace();
-    auto &block = query.native_blocks.emplace_back();
     d::Connection connection(binding_database());
-    if (has_table) install_source(connection, from->Cast<d::BaseTableRef>(), resolve, managed_schema, query, block);
-    connection.context->RunFunctionInTransaction([&] {
-        d::Planner planner(*connection.context);
-        planner.CreatePlan(std::move(statement));
-        require(!!planner.plan, "missing bound plan");
-        Adapter adapter(block);
-        adapter.convert(*planner.plan);
-        adapter.finish(planner.names);
-    });
+    for (auto &scope : tree.scopes) {
+        auto &block = query.native_blocks.emplace_back();
+        if (!scope.statement) continue; // Reserved for split_qualify.
+        block.parent = scope.parent;
+        block.ordinary_cte = scope.cte;
+        if (scope.set_operation) {
+            block.left = scope.inputs.at(0).child;
+            block.right = scope.inputs.at(1).child;
+            for (const auto &branch : scope.inputs)
+                install_schema(connection, branch.placeholder, query.native_blocks.at(branch.child - 1).output_schema);
+        } else {
+            for (const auto &input : scope.inputs) install_input(connection, input, sources, query, block);
+        }
+        auto slots = install_subqueries(scope, tree, sources, query, block);
+        connection.context->RunFunctionInTransaction([&] {
+            d::Planner planner(*connection.context);
+            planner.CreatePlan(std::move(scope.statement));
+            require(!!planner.plan, "missing bound plan");
+            Adapter adapter(*connection.context, query, scope.inputs, slots);
+            // Native result schemas require unique names, including SELECT a.k, b.k.
+            require(scope.output_aliases.size() <= planner.names.size(), "too many CTE column aliases");
+            std::copy(scope.output_aliases.begin(), scope.output_aliases.end(), planner.names.begin());
+            d::QueryResult::DeduplicateColumns(planner.names);
+            if (scope.set_operation) {
+                const auto &left = query.native_blocks.at(block.left - 1).output_schema;
+                const auto &right = query.native_blocks.at(block.right - 1).output_schema;
+                for (size_t i = 0; i < planner.names.size(); ++i) {
+                    block.output_schema.push_back({static_cast<uint32_t>(i + 1), planner.names[i].GetIdentifierName(),
+                        encode_duckdb_type(planner.types.at(i)), left.at(i).nullable || right.at(i).nullable});
+                }
+            }
+            adapter.convert(*planner.plan);
+            if (!scope.set_operation) {
+                auto predicate = adapter.finish(planner.names);
+                require(bool(predicate) == scope.qualify, "unexpected QUALIFY layout");
+                if (predicate) split_qualify(query, predicate);
+            }
+        });
+    }
     validate_native_query(query);
     return read;
 }

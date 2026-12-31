@@ -2,6 +2,34 @@
 
 默认使用 [DuckDB Frontend](deployment/frontend.md#duckdb-frontend)。配置客户端地址后执行 `lemo frontend -e 'SELECT COUNT(*) FROM orders'`。查询范围见[能力矩阵](../development/capabilities.md#duckdb-frontend)。下文另列实验性 [PG 客户端](#pg-客户端)与 [Spark SQL 本地 CLI](deployment/frontend.md#spark-sql-本地-cli) 用法。
 
+## DuckDB Frontend 分析查询
+
+例如 `orders` 有 `user_id` 和 `amount` 两列，下面的查询筛选至少有两笔订单的用户，再按最高订单金额排名。同一最高金额的用户并列。
+
+```sql
+WITH totals AS (
+    SELECT user_id, max(amount) AS largest
+    FROM orders
+    GROUP BY user_id
+    HAVING count(*) >= 2
+)
+SELECT user_id, largest, dense_rank() OVER (ORDER BY largest DESC NULLS LAST) AS pos
+FROM totals
+ORDER BY pos, user_id;
+```
+
+如果只想保留每位用户金额最高的订单，可以用 `QUALIFY` 在窗口计算后过滤。下面的 `rank()` 会保留所有并列第一的订单。只想要一笔时，可以换成 `row_number()`，并在窗口排序中增加唯一订单号来打破并列。
+
+```sql
+SELECT user_id, amount
+FROM orders
+WHERE amount IS NOT NULL
+QUALIFY rank() OVER (PARTITION BY user_id ORDER BY amount DESC) = 1
+ORDER BY user_id;
+```
+
+若要找出没有匹配记录的行，可使用带关联条件的 `NOT EXISTS`。`NOT IN` 的子查询包含 NULL 时，未匹配的比较可能得到 UNKNOWN，WHERE 会过滤该行。
+
 ## PG 客户端
 
 先按[部署指南](deployment/frontend.md#一次部署常驻运行)启动 PG 服务、绑定来源，并确认查询表名与 Foreign Table 映射一致。示例使用部署时的本地 socket 和端口。将 `ROLE` 换成部署用的 PG 用户，并按提示输入密码。
@@ -27,7 +55,7 @@ DESCRIBE QUERY SELECT CAST(1 AS DECIMAL(20,0)) AS amount;
 
 ## CLI 与解释计划
 
-三个入口均可用 `EXPLAIN SELECT ...` 查看 master 的查询计划。默认 CLI 可运行 `lemo frontend -e 'EXPLAIN SELECT COUNT(*) FROM orders'`。DuckDB Frontend 只支持普通 EXPLAIN SELECT，下文的写入、Join 和 ANALYZE 示例需使用支持相应语法的兼容入口。
+三个入口均可用 `EXPLAIN SELECT ...` 查看 master 的查询计划。默认 CLI 可运行 `lemo frontend -e 'EXPLAIN SELECT COUNT(*) FROM orders'`。DuckDB Frontend 支持普通 EXPLAIN SELECT，包括 JOIN 和子查询。写入和 ANALYZE 需要使用支持相应语法的兼容入口。
 
 已编译的 NativeQuery 也可通过 `cluster-submit MASTER --query-native-plan-file FILE --query-principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
 
@@ -41,12 +69,12 @@ WITH TIES、RANGE 偏移及求值边界见[SQL 转换契约](../reference/sql-fo
 不支持的形状明确拒绝，不自动改走旧规划器；Stage 数量和分布策略以当前 `EXPLAIN` 为准。
 
 原生普通 `EXPLAIN` 向 master 请求规划，能看到 Stage、Exchange 和选择原因，不提交计算任务。`EXPLAIN INSERT ... SELECT ...` 展示输入查询的分布式计划，并标注 `INSERT source query`；它不执行写入，也不表示已展示目标发布或提交步骤。`EXPLAIN ANALYZE INSERT` 仍不支持。
-例如已绑定的 `business.orders` 含整数 `user_id` 时，可查看同一来源两次引用的自连接计划：
+例如 DuckDB Frontend 配置了受管 schema `business` 且 `orders` 含整数 `user_id` 时，可以查看自连接的计划。
 
 ```sql
 EXPLAIN SELECT l.user_id, count(*)
 FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id
-GROUP BY l.user_id HAVING count(*)>0;
+GROUP BY l.user_id;
 ```
 
 当物理规划证明 Join 输出的 Hash 分布满足分组要求时，计划可在 Join Stage 内完成聚合并省去第二次 Exchange。以本次 EXPLAIN 显示的分布和选择原因为准。

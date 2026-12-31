@@ -3,10 +3,14 @@
 
 namespace lemo::duckdb_frontend {
 namespace {
-SourceBinding orders(const std::string &name) {
-    EXPECT_EQ(name, "orders");
+SourceBinding table(const std::string &name) {
     return {name, {{11, "k", {LogicalTypeId::BigInt}, true}, {29, "v", {LogicalTypeId::BigInt}, true}},
             SourceSnapshot{"table-id", 7, "/v7", 31}};
+}
+
+std::vector<SourceBinding> orders(const std::vector<std::string> &names) {
+    EXPECT_EQ(names, std::vector<std::string>{"orders"});
+    return {table("orders")};
 }
 
 TEST(DuckDBFrontend, FixedFieldIdentityAndOrderSurviveWire) {
@@ -27,11 +31,9 @@ TEST(DuckDBFrontend, FixedFieldIdentityAndOrderSurviveWire) {
     EXPECT_EQ(block.filter->name, ">");
 }
 TEST(DuckDBFrontend, ManagedSchemaUsesMasterIdentityAndPreservesSqlAlias) {
-    auto resolve = [](const std::string &name) {
-        EXPECT_EQ(name, "managed:business:orders");
-        auto source = orders("orders");
-        source.source_name = name;
-        return source;
+    auto resolve = [](const std::vector<std::string> &names) {
+        EXPECT_EQ(names, std::vector<std::string>{"managed:business:orders"});
+        return std::vector<SourceBinding>{table(names.at(0))};
     };
     const std::pair<const char *, const char *> cases[] = {
         {"SELECT orders.k FROM orders", "orders"}, {"SELECT orders.k FROM business.orders", "orders"},
@@ -50,6 +52,10 @@ TEST(DuckDBFrontend, ManagedSchemaUsesMasterIdentityAndPreservesSqlAlias) {
         EXPECT_THROW(prepare_read(sql, {}, "business"), std::invalid_argument);
     }
     EXPECT_THROW(prepare_read("SELECT * FROM business.orders", {}), std::invalid_argument);
+    EXPECT_THROW(prepare_read("SELECT * FROM orders a JOIN (SELECT k FROM private.orders) b ON a.k = b.k",
+                              {}, "business"), std::invalid_argument);
+    auto read = prepare_read("SELECT a.k, b.v FROM business.orders a JOIN orders b ON a.k = b.k", resolve, "business");
+    EXPECT_EQ(read.query.relational->relations.size(), 2U);
 }
 TEST(DuckDBFrontend, ExplainUsesRealBoundAggregateSignature) {
     auto read = prepare_read("EXPLAIN SELECT k, count(*) AS n, sum(v) AS total FROM orders GROUP BY k", orders);
@@ -71,10 +77,334 @@ TEST(DuckDBFrontend, LiteralAndTypedNullNeedNoSource) {
     EXPECT_TRUE(block.output_schema.at(1).nullable);
     EXPECT_EQ(block.projections.at(2).expression->name, "a;b");
 }
+TEST(DuckDBFrontend, JoinUsesOneCatalogRequestAndPreservesRightJoinBindings) {
+    unsigned calls = 0;
+    auto read = prepare_read("SELECT a.v AS x, b.k AS y FROM orders a RIGHT JOIN items b ON a.k = b.v",
+                             [&](const auto &names) {
+        ++calls;
+        EXPECT_EQ(names, (std::vector<std::string>{"items", "orders"}));
+        auto items = table("items"), left = table("orders");
+        items.source_schema[0].id = 71;
+        items.source_schema[0].nullable = left.source_schema[1].nullable = false;
+        items.snapshot->snapshot_id = 52;
+        return std::vector<SourceBinding>{left, items};
+    });
+    EXPECT_EQ(calls, 1U);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    EXPECT_EQ(query.relational->relations.at(1).definition.snapshot->snapshot_id, 52);
+    EXPECT_FALSE(block.inputs.at(0).schema.at(1).nullable);
+    EXPECT_TRUE(block.output_schema.at(0).nullable);
+    EXPECT_FALSE(block.output_schema.at(1).nullable);
+    EXPECT_EQ(block.projections.at(0).expression->column_id, 29U);
+    EXPECT_EQ(block.projections.at(1).expression->column_id, 71U);
+    EXPECT_EQ(block.projections.at(1).expression->relation_id, 2U);
+    EXPECT_EQ(block.join_root, 3U);
+    EXPECT_EQ(block.joins.back().condition->name, "=");
+}
+
+TEST(DuckDBFrontend, DerivedSelfJoinPreservesScopesAndOnFilter) {
+    unsigned calls = 0;
+    auto read = prepare_read("SELECT a.k, d.n FROM orders a LEFT JOIN "
+                             "(SELECT k, COUNT(*) AS n FROM orders GROUP BY k) d "
+                             "ON a.k = d.k AND d.n > 1 WHERE a.v IS NOT NULL", [&](const auto &names) {
+        ++calls;
+        return orders(names);
+    });
+    EXPECT_EQ(calls, 1U);
+    auto query = decode_native_query(encode_native_query(read.query));
+    ASSERT_EQ(query.native_root, 2U);
+    const auto &child = query.native_blocks.front();
+    const auto &root = query.native_blocks.back();
+    EXPECT_EQ(child.parent, 2U);
+    EXPECT_TRUE(child.aggregation);
+    EXPECT_EQ(root.inputs.at(1).query, 1U);
+    EXPECT_EQ(root.inputs.at(1).schema, child.output_schema);
+    EXPECT_FALSE(child.output_schema.at(1).nullable);
+    EXPECT_TRUE(root.output_schema.at(1).nullable);
+    EXPECT_EQ(root.joins.back().kind, NativeJoinKind::Left);
+    EXPECT_EQ(root.joins.back().condition->kind, ExpressionKind::And);
+    ASSERT_TRUE(root.filter);
+    EXPECT_EQ(root.filter->kind, ExpressionKind::IsNotNull);
+}
+
+TEST(DuckDBFrontend, RejectsAmbiguityCorrelationAndIncompleteCatalog) {
+    EXPECT_THROW(prepare_read("SELECT k FROM orders a JOIN orders b ON a.k = b.k", orders), std::exception);
+    EXPECT_THROW(prepare_read("SELECT * FROM orders a JOIN (SELECT a.k AS x) d ON a.k = d.x", orders),
+                 std::exception);
+    EXPECT_THROW(prepare_read("SELECT a.k FROM orders a JOIN items b ON a.k = b.k",
+                              [](const auto &) { return std::vector<SourceBinding>{table("orders")}; }),
+                 std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, DeduplicatesJoinOutputsWithoutChangingFieldIdentity) {
+    auto read = prepare_read("SELECT a.k, b.k, a.k FROM orders a JOIN orders b ON a.k = b.k", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    EXPECT_EQ(block.output_schema.at(0).name, "k");
+    EXPECT_EQ(block.output_schema.at(1).name, "k_1");
+    EXPECT_EQ(block.output_schema.at(2).name, "k_2");
+    EXPECT_EQ(block.projections.at(1).expression->relation_id, 2U);
+    EXPECT_EQ(block.projections.at(1).expression->column_id, 11U);
+}
+
+TEST(DuckDBFrontend, ScalarAndExistsKeepChildScopesAndTypes) {
+    auto read = prepare_read("SELECT (SELECT max(v) FROM orders) AS x, EXISTS (SELECT * FROM orders) AS ok "
+                             "FROM orders WHERE k = (SELECT min(k) FROM orders)", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    ASSERT_EQ(query.native_root, 4U);
+    const auto &block = query.native_blocks.back();
+    ASSERT_EQ(block.subqueries.size(), 3U);
+    for (auto &sub : block.subqueries) EXPECT_EQ(query.native_blocks.at(sub.query - 1).parent, 4U);
+    EXPECT_EQ(block.subqueries.at(0).kind, NativeQuerySubqueryKind::Scalar);
+    EXPECT_EQ(block.subqueries.at(1).kind, NativeQuerySubqueryKind::Exists);
+    EXPECT_EQ(block.output_schema.at(0).type.kind, LogicalTypeId::BigInt);
+    EXPECT_EQ(block.output_schema.at(0).name, "x");
+    EXPECT_TRUE(block.output_schema.at(0).nullable);
+    EXPECT_FALSE(block.output_schema.at(1).nullable);
+    EXPECT_EQ(block.output_schema.at(1).type.kind, LogicalTypeId::Boolean);
+    EXPECT_EQ(block.filter->children.at(1)->integer, 3);
+    EXPECT_THROW(prepare_read("SELECT (SELECT k, v FROM orders)", orders), std::invalid_argument);
+    EXPECT_THROW(prepare_read("SELECT k IN (SELECT k, v FROM orders) FROM orders", orders), std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, CteReferencesShareDefinitionAndPreserveLexicalOwner) {
+    auto read = prepare_read("WITH seed(x) AS (SELECT k FROM orders), q AS (SELECT x FROM seed) "
+                             "SELECT a.x, b.x FROM q a JOIN seed b ON a.x = b.x", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    ASSERT_EQ(query.native_root, 3U);
+    EXPECT_EQ(query.relational->relations.size(), 1U);
+    EXPECT_TRUE(query.native_blocks.at(0).ordinary_cte);
+    EXPECT_EQ(query.native_blocks.at(0).parent, 3U);
+    EXPECT_EQ(query.native_blocks.at(1).inputs.at(0).query, 1U);
+    EXPECT_EQ(query.native_blocks.at(2).inputs.at(1).query, 1U);
+    EXPECT_EQ(query.native_blocks.at(0).output_schema.front().name, "x");
+    auto nested = prepare_read("WITH orders AS (SELECT 1 AS k) SELECT k, "
+                               "(WITH orders AS (SELECT 2 AS k) SELECT k FROM orders) AS x FROM orders", {});
+    EXPECT_TRUE(nested.query.relational->relations.empty());
+    EXPECT_EQ(nested.query.native_blocks.back().inputs.front().query, 1U);
+    EXPECT_EQ(nested.query.native_blocks.at(2).inputs.front().query, 2U);
+}
+
+TEST(DuckDBFrontend, MembershipKeepsPredicateAndNullSemantics) {
+    auto read = prepare_read("SELECT a.k NOT IN (SELECT b.v FROM orders b WHERE b.k = a.k) AS missing "
+                             "FROM orders a", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &root = query.native_blocks.back();
+    ASSERT_EQ(root.subqueries.size(), 1U);
+    auto &sub = root.subqueries.front();
+    EXPECT_EQ(sub.kind, NativeQuerySubqueryKind::Any);
+    ASSERT_TRUE(sub.test);
+    EXPECT_EQ(sub.test->children.front()->column_id, 11U);
+    EXPECT_EQ(sub.test->children.back()->name, "__lemo_native_subquery_column");
+    EXPECT_TRUE(root.output_schema.front().nullable);
+    EXPECT_EQ(root.projections.front().expression->name, "not");
+    auto filter = query.native_blocks.front().filter;
+    ASSERT_TRUE(filter);
+    EXPECT_EQ(filter->children.at(1)->name, "__lemo_native_outer_ref");
+    EXPECT_EQ(filter->children.at(1)->integer, 1);
+    EXPECT_EQ(filter->children.at(1)->children.front()->column_id, 11U);
+}
+
+TEST(DuckDBFrontend, CorrelationResolvesNearestScopeAndRejectsAmbiguousCaptures) {
+    auto read = prepare_read("SELECT (SELECT (SELECT a.v)) AS x FROM orders a", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    auto captured = query.native_blocks.at(0).projections.front().expression;
+    EXPECT_EQ(captured->name, "__lemo_native_outer_ref");
+    EXPECT_EQ(captured->integer, 2);
+    EXPECT_EQ(captured->children.at(0)->column_id, 29U);
+    auto shadow = prepare_read("SELECT (SELECT max(a.v) FROM orders a) FROM orders a", orders);
+    EXPECT_EQ(shadow.query.native_blocks.front().aggregates.front().arguments.front()->kind, ExpressionKind::Column);
+    EXPECT_THROW(prepare_read("SELECT (SELECT k) FROM orders a JOIN orders b ON a.k=b.k", orders),
+                 std::invalid_argument);
+    EXPECT_THROW(prepare_read("SELECT (SELECT a.v FROM (SELECT k FROM orders) a) FROM orders a", orders),
+                 std::exception);
+}
+
+TEST(DuckDBFrontend, MembershipChecksCoercionAndCteAuthorization) {
+    EXPECT_THROW(prepare_read("SELECT CAST(k AS VARCHAR) IN (SELECT v FROM orders) FROM orders", orders),
+                 std::invalid_argument);
+    auto read = prepare_read("SELECT 1 IN (SELECT v FROM orders) AS hit", orders);
+    EXPECT_EQ(read.query.native_blocks.back().subqueries.front().test->children.front()->type.kind, LogicalTypeId::BigInt);
+    EXPECT_THROW(prepare_read("WITH orders AS (SELECT 1 AS k) SELECT * FROM private.orders", {}, "business"),
+                 std::invalid_argument);
+    EXPECT_THROW(prepare_read("WITH RECURSIVE r(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM r) SELECT * FROM r", {}),
+                 std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, HavingAndDistinctPreserveComputationPhases) {
+    auto read = prepare_read("SELECT k, count(DISTINCT v) AS n FROM orders WHERE v > 0 GROUP BY k "
+                             "HAVING count(DISTINCT v) > 1 ORDER BY n", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    ASSERT_TRUE(block.filter);
+    ASSERT_TRUE(block.having);
+    EXPECT_TRUE(block.aggregates.at(0).distinct);
+    EXPECT_EQ(block.filter->children.at(0)->column_id, 29U);
+    EXPECT_EQ(block.having->children.at(0)->name, "__lemo_native_aggregate");
+    auto distinct = prepare_read("SELECT DISTINCT k FROM orders ORDER BY k", orders);
+    EXPECT_TRUE(distinct.query.native_blocks.front().distinct);
+}
+
+TEST(DuckDBFrontend, CaseAndCoalesceUseValueBranchNullability) {
+    auto read = prepare_read("SELECT CASE WHEN k > 0 THEN 1 WHEN k IS NULL THEN 2 ELSE 3 END AS x, "
+                             "coalesce(v, 0) AS y, CASE WHEN k > 0 THEN v END AS z FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    EXPECT_FALSE(block.output_schema.at(0).nullable);
+    EXPECT_FALSE(block.output_schema.at(1).nullable);
+    EXPECT_TRUE(block.output_schema.at(2).nullable);
+    EXPECT_EQ(block.projections.at(0).expression->children.size(), 5U);
+    EXPECT_EQ(block.projections.at(1).expression->kind, ExpressionKind::Coalesce);
+}
+
+TEST(DuckDBFrontend, WindowRetainsSortFrameAndArgumentBindings) {
+    auto read = prepare_read("SELECT k, row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST) AS rn, "
+                             "sum(v) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS total, "
+                             "lag(k) OVER (ORDER BY v) AS prev FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    ASSERT_EQ(block.windows.size(), 3U);
+    const auto &rank = block.windows.at(0);
+    EXPECT_EQ(rank.function, "row_number");
+    EXPECT_EQ(rank.partitions.at(0)->column_id, 11U);
+    EXPECT_TRUE(rank.order.at(0).descending);
+    EXPECT_FALSE(rank.order.at(0).nulls_first);
+    EXPECT_EQ(rank.frame_unit, NativeWindowFrameUnit::Range);
+    EXPECT_EQ(block.windows.at(1).start, NativeWindowBoundary::Preceding);
+    EXPECT_EQ(block.windows.at(1).frame_unit, NativeWindowFrameUnit::Rows);
+    EXPECT_TRUE(block.windows.at(1).start_expression);
+    EXPECT_FALSE(block.output_schema.at(1).nullable);
+    EXPECT_TRUE(block.output_schema.at(3).nullable);
+    EXPECT_EQ(block.windows.at(2).function, "lag");
+    EXPECT_EQ(block.windows.at(2).arguments.at(1)->type.kind, LogicalTypeId::Integer);
+    EXPECT_EQ(block.windows.at(2).arguments.at(1)->integer, 1);
+    EXPECT_THROW(prepare_read("SELECT lead(v, 2147483648) OVER (ORDER BY k) FROM orders", orders),
+                 std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, SetBranchesKeepWidthTypesAndOrdering) {
+    auto read = prepare_read("SELECT 1 AS x UNION ALL SELECT k FROM orders UNION ALL SELECT NULL::BIGINT "
+                             "ORDER BY x DESC NULLS FIRST LIMIT 4", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &root = query.native_blocks.back();
+    EXPECT_EQ(root.kind, NativeQueryKind::UnionAll);
+    EXPECT_EQ(query.native_blocks.at(root.left - 1).kind, NativeQueryKind::UnionAll);
+    EXPECT_TRUE(query.native_blocks.at(root.left - 1).order.empty());
+    EXPECT_TRUE(root.output_schema.at(0).nullable);
+    EXPECT_EQ(root.output_schema.at(0).type.kind, LogicalTypeId::BigInt);
+    EXPECT_EQ(root.order.at(0).expression->name, "x");
+    EXPECT_TRUE(root.order.at(0).nulls_first);
+    EXPECT_EQ(root.limit, 4U);
+    const std::pair<const char *, NativeQueryKind> kinds[] = {
+        {"UNION", NativeQueryKind::UnionDistinct}, {"INTERSECT", NativeQueryKind::IntersectDistinct},
+        {"EXCEPT", NativeQueryKind::ExceptDistinct}, {"INTERSECT ALL", NativeQueryKind::IntersectAll},
+        {"EXCEPT ALL", NativeQueryKind::ExceptAll}};
+    for (const auto &[op, kind] : kinds) {
+        SCOPED_TRACE(op);
+        auto set = prepare_read(std::string("SELECT 1 AS k ") + op + " SELECT 1 AS k", {});
+        EXPECT_EQ(set.query.native_blocks.back().kind, kind);
+    }
+    EXPECT_THROW(prepare_read("SELECT 1 UNION SELECT 1, 2", {}), std::exception);
+    EXPECT_THROW(prepare_read("SELECT 1 AS x UNION BY NAME SELECT 2 AS y", {}), std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, NtilePreservesPublicBigintAndRejectsLossyControls) {
+    auto read = prepare_read("SELECT ntile(3) OVER (ORDER BY k) AS bucket FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    const auto &tile = block.windows.at(0);
+    EXPECT_EQ(tile.function, "ntile");
+    EXPECT_EQ(tile.arguments.at(0)->type.kind, LogicalTypeId::Integer);
+    EXPECT_EQ(tile.arguments.at(0)->integer, 3);
+    EXPECT_EQ(tile.type.kind, LogicalTypeId::Integer);
+    EXPECT_EQ(block.projections.at(0).expression->kind, ExpressionKind::Cast);
+    EXPECT_EQ(block.output_schema.at(0).type.kind, LogicalTypeId::BigInt);
+    EXPECT_THROW(prepare_read("SELECT ntile(2147483648) OVER (ORDER BY k) FROM orders", orders),
+                 std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, AdvancedFramesRetainOffsetDirectionExclusionAndFilter) {
+    auto read = prepare_read("SELECT count(*) FILTER (WHERE v > 0) OVER "
+                             "(ORDER BY k DESC RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) AS n, "
+                             "sum(v) OVER (ORDER BY k GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW "
+                             "EXCLUDE GROUP) AS s FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &windows = query.native_blocks.back().windows;
+    ASSERT_EQ(windows.size(), 2U);
+    const auto &range = windows.front();
+    EXPECT_EQ(range.frame_unit, NativeWindowFrameUnit::Range);
+    EXPECT_TRUE(range.order.front().descending);
+    EXPECT_EQ(range.exclusion, NativeWindowExclusion::Ties);
+    EXPECT_EQ(range.start, NativeWindowBoundary::Preceding);
+    EXPECT_EQ(range.end, NativeWindowBoundary::Following);
+    ASSERT_TRUE(range.start_expression && range.end_expression && range.filter);
+    EXPECT_EQ(range.filter->children.at(0)->column_id, 29U);
+    EXPECT_EQ(windows.back().frame_unit, NativeWindowFrameUnit::Groups);
+    EXPECT_EQ(windows.back().exclusion, NativeWindowExclusion::Group);
+    EXPECT_THROW(prepare_read("SELECT count(*) OVER (ORDER BY k RANGE BETWEEN v PRECEDING AND CURRENT ROW) "
+                              "FROM orders", orders), std::exception);
+}
+
+TEST(DuckDBFrontend, QualifyKeepsWindowBelowFinalProjectionAndSlice) {
+    auto read = prepare_read("SELECT DISTINCT k + 1 AS x FROM orders WHERE k > 0 "
+                             "QUALIFY row_number() OVER (PARTITION BY k ORDER BY v) = 1 "
+                             "ORDER BY x DESC LIMIT 2", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    ASSERT_EQ(query.native_root, 2U);
+    const auto &inner = query.native_blocks.front();
+    const auto &outer = query.native_blocks.back();
+    EXPECT_EQ(inner.parent, 2U);
+    ASSERT_EQ(inner.windows.size(), 1U);
+    EXPECT_TRUE(inner.filter);
+    EXPECT_FALSE(inner.distinct || inner.has_slice);
+    ASSERT_TRUE(outer.filter);
+    EXPECT_EQ(outer.filter->kind, ExpressionKind::Column);
+    EXPECT_EQ(outer.inputs.front().query, 1U);
+    EXPECT_TRUE(outer.windows.empty());
+    EXPECT_EQ(outer.projections.at(0).expression->kind, ExpressionKind::Add);
+    EXPECT_EQ(outer.output_schema.size(), 1U);
+    EXPECT_TRUE(outer.distinct && outer.order.at(0).descending);
+    EXPECT_EQ(outer.limit, 2U);
+    EXPECT_THROW(prepare_read("SELECT k FROM orders QUALIFY k > 0", orders), std::exception);
+}
+
+TEST(DuckDBFrontend, DistinctOnAndMergedJoinKeysKeepTheirOwners) {
+    auto read = prepare_read("SELECT DISTINCT ON (k) k, a.v FROM orders a FULL JOIN orders b USING(k) "
+                             "ORDER BY k, a.v DESC", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    auto &block = query.native_blocks.back();
+    EXPECT_EQ(block.distinct_on.size(), 1U);
+    EXPECT_FALSE(block.distinct);
+    EXPECT_EQ(block.order.size(), 2U);
+    EXPECT_EQ(block.projections.at(0).expression->kind, ExpressionKind::Coalesce);
+    EXPECT_EQ(block.projections.at(1).expression->relation_id, 1U);
+    EXPECT_THROW(prepare_read("SELECT * FROM orders a JOIN orders b USING (absent)", orders), std::exception);
+    EXPECT_THROW(prepare_read("SELECT * FROM orders NATURAL JOIN (SELECT 1 AS x) b", orders), std::exception);
+}
+
 TEST(DuckDBFrontend, RejectsExternalAccessBeforeResolution) {
     unsigned calls = 0;
     for (const auto *sql : {"SELECT * FROM read_parquet('file.parquet')", "ATTACH 'data.db'", "LOAD json",
-                            "SELECT * FROM orders; SELECT 2", "SELECT (SELECT 1) FROM orders",
+                            "SELECT * FROM orders; SELECT 2", "SELECT (SELECT read_blob('secret')) FROM orders",
+                            "SELECT $1 FROM orders", "SELECT $__lemo_subquery_1, (SELECT 1) FROM orders",
+                            "SELECT * FROM orders WHERE k IN (SELECT k FROM read_csv('secret'))",
+                            "SELECT read_blob('secret') IN (SELECT k FROM orders)",
+                            "WITH secret AS (SELECT * FROM read_csv('secret')) SELECT * FROM orders",
+                            "WITH q AS (SELECT read_blob('secret')) SELECT * FROM q",
+                            "SELECT k FROM orders UNION ALL SELECT * FROM read_parquet('secret')",
+                            "SELECT k FROM orders EXCEPT SELECT read_blob('secret')",
+                            "SELECT row_number() OVER (ORDER BY read_blob('secret')) FROM orders",
+                            "SELECT CASE WHEN k > 1 THEN v ELSE read_blob('secret') END FROM orders",
+                            "SELECT k FROM orders GROUP BY k HAVING read_blob('secret') IS NULL",
+                            "SELECT count(*) FILTER (WHERE read_blob('secret') IS NULL) FROM orders",
+                            "SELECT sum(k) FILTER (WHERE read_blob('secret') IS NULL) OVER () FROM orders",
+                            "SELECT k FROM orders QUALIFY row_number() OVER () > read_blob('secret')",
+                            "SELECT DISTINCT ON (read_blob('secret')) k FROM orders",
+                            "SELECT * FROM orders a JOIN read_parquet('secret') b ON a.k = b.k",
+                            "SELECT * FROM orders a JOIN orders b ON read_blob('secret') IS NULL",
+                            "SELECT * FROM (SELECT * FROM read_csv('secret')) d",
+                            "SELECT * FROM orders a JOIN (SELECT read_blob('secret') AS k) d ON a.k = d.k",
                             "SELECT read_blob('secret') FROM orders", "EXPLAIN ANALYZE SELECT 1",
                             "EXPLAIN (FORMAT JSON) SELECT 1"}) {
         SCOPED_TRACE(sql);
@@ -85,12 +415,12 @@ TEST(DuckDBFrontend, RejectsExternalAccessBeforeResolution) {
 TEST(DuckDBFrontend, RejectsMissingOrWrongSnapshotAndUnknownField) {
     EXPECT_THROW(prepare_read("FROM orders", [](const auto &name) {
         auto source = orders(name);
-        source.snapshot.reset();
+        source.at(0).snapshot.reset();
         return source;
     }), std::invalid_argument);
     EXPECT_THROW(prepare_read("FROM orders", [](const auto &name) {
         auto source = orders(name);
-        source.source_name = "another";
+        source.at(0).source_name = "another";
         return source;
     }), std::invalid_argument);
     try {

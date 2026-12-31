@@ -9,6 +9,6 @@ struct PreparedRead {
     NativeQuery query;
     bool explain = false;
 };
-using ResolveSource = std::function<SourceBinding(const std::string &)>;
-PreparedRead prepare_read(const std::string &sql, const ResolveSource &resolve, const std::string &managed_schema = {});
+using ResolveSources = std::function<std::vector<SourceBinding>(const std::vector<std::string> &)>;
+PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve, const std::string &managed_schema = {});
 } // namespace lemo::duckdb_frontend
