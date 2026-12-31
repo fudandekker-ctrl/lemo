@@ -23,6 +23,7 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/execution/metric/sql_metrics.hpp"
+#include "lemo/master/dag_scheduler.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/master/stage_outputs.hpp"
 #include "lemo/master/query_service.hpp"
@@ -3767,6 +3768,164 @@ protected:
         EXPECT_THROW(owner.before_begin(initial, result, 1, read.tasks), std::invalid_argument);
     }
 
+    static TaskIdentity select_map(StageOutputTracker &outputs, const PlanStage &stage,
+            uint32_t task, uint32_t attempt) {
+        const auto &edge = stage.exchanges.at(0);
+        ResultManifest receipt;
+        receipt.identity = {outputs.query(), stage.id, task, attempt};
+        for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
+            auto &output = receipt.outputs.emplace_back();
+            output.port = edge.port;
+            output.partition = bucket;
+            output.path = "/metadata/" + std::to_string(stage.id) + "-" + std::to_string(task) +
+                "-" + std::to_string(attempt) + "-" + std::to_string(bucket);
+            output.bytes = 32;
+        }
+        outputs.register_selected(test::selected_output(receipt));
+        return receipt.identity;
+    }
+
+    enum class InstallStep { Outputs, Job };
+
+    void interrupt_group_install(InstallStep step, bool cancel) {
+        using namespace std::chrono_literals;
+        auto table = pinned_file(input("first", "(1,2)"));
+        table.files.push_back(input("second", "(1,3)"));
+        NativePlanningOptions options;
+        options.coalesce_fragment_result = true;
+        const auto compiled = application->compile_fragment_job(grouped(table), {{"t", table}}, 4, [] {}, false, options);
+        ASSERT_EQ(compiled.native_job->fragment->coalesce_result, compiled.result_stage);
+        const auto initial = make_plan_snapshot_from_validation(compiled, "group-install", compiled.validation);
+        auto outputs = std::make_shared<StageOutputTracker>(initial, initial->query(), initial->sha256(), root);
+        const auto &writer = compiled.stages.front();
+        const auto result = compiled.result_stage;
+        ASSERT_EQ(writer.tasks.size(), 2u);
+        for (const auto &task : writer.tasks) select_map(*outputs, writer, task.id, 0);
+        outputs->commit(writer.id, 1);
+
+        // Start from a retained producer. The real empty TaskSet completion
+        // makes the Result ready. No remote task should be constructed.
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled = [] {};
+        callbacks.submit_fenced = [](const auto &send) { send(); };
+        callbacks.acquire_dispatch = [] { return std::make_shared<int>(1); };
+        callbacks.prepare_task = [](RemoteTask task) { return task; };
+        callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
+        callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &) -> PreparedTaskResult {
+            throw std::logic_error("unexpected remote result");
+        };
+        callbacks.event = [](const auto &) {};
+        auto scheduler = workers.scheduler()->create_query(initial->query(), {}, workers.scheduling(), callbacks);
+        struct Observer final : NativeResultActionObserver {
+            std::vector<std::exception_ptr> &errors;
+            explicit Observer(std::vector<std::exception_ptr> &events) : errors(events) {}
+            void finished(std::optional<NativeResultActionPublication> publication, std::exception_ptr error) override {
+                EXPECT_FALSE(publication);
+                errors.push_back(error);
+            }
+        };
+        std::vector<std::exception_ptr> errors;
+        auto job = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+        job->make_result_observer = [&](auto) { return std::make_unique<Observer>(errors); };
+        NativeJobExecution owner(job, initial, outputs, AsyncLogFile{});
+        struct Cleanup {
+            TaskSchedulerQuery &scheduler;
+            NativeJobExecution &owner;
+            ~Cleanup() { scheduler.detach(); owner.close({}); }
+        } cleanup{*scheduler, owner};
+        scheduler->initialize();
+        const auto history = root / "install-history.log";
+        DAGScheduler dag(initial, *outputs, AsyncLogFile(history));
+        DAGScheduler::Callbacks hooks;
+        hooks.make_task = [](const auto &, const auto &) -> RemoteTask {
+            throw std::logic_error("interrupted installation attempted to dispatch");
+        };
+        hooks.before_begin = [&](const auto &stage, auto round, const auto &missing) {
+            owner.before_begin(initial, stage.id, round, missing);
+        };
+        hooks.committed = [&](auto stage, auto round) { owner.stage_completed(stage, round); };
+        dag.submit_ready(*scheduler, hooks);
+        const auto events = scheduler->wait_events(std::chrono::steady_clock::now() + 3s);
+        ASSERT_EQ(events.size(), 1u);
+        ASSERT_EQ(events.front().kind, TaskSetEventKind::Completed);
+        dag.handle_events(*scheduler, hooks, events, {});
+        scheduler->acknowledge_events();
+        const auto selected = [&](uint32_t id) { return outputs->materialization_snapshot(id); };
+        const auto maps = selected(writer.id);
+        AdaptivePlanState state(initial);
+        AdaptiveOptimizationOptions rules;
+        rules.target_bytes = 128;
+        rules.coalesce_min_bytes = 1;
+        auto candidate = state.prepare_fragment_coalesce(result, maps, nullptr, rules, nullptr, {});
+        ASSERT_TRUE(candidate);
+        const auto proposed = candidate->revision().snapshot;
+        auto token = owner.prepare_fragment_read(*candidate);
+        const auto failure = cancel ? std::make_exception_ptr(Cancelled()) :
+            std::make_exception_ptr(std::runtime_error("interrupted fragment installation"));
+        hooks.prepare = [&](uint32_t stage) {
+            if (stage != result) throw std::logic_error("unexpected installation target");
+            state.commit_revision(std::move(*candidate), [&](const auto &installation) {
+                const auto &next = installation.revision();
+                dag.replace_unstarted_tasks(next.snapshot, next.revised_stages, [&] {
+                    outputs->replace_unstarted_tasks(next.plan(), next.revised_stages, &installation.proof());
+                    if (step == InstallStep::Outputs) std::rethrow_exception(failure);
+                    owner.install_plan(std::move(token));
+                    std::rethrow_exception(failure);
+                });
+            }, selected);
+        };
+        try {
+            dag.submit_ready(*scheduler, hooks);
+            FAIL() << "partial installation returned success";
+        } catch (...) {
+            ASSERT_EQ(std::current_exception(), failure);
+        }
+        EXPECT_EQ(state.validated_plan().snapshot(), initial);
+        // Probe the Job's actual snapshot without attempting another installation.
+        auto probe = state.prepare_fragment_coalesce(result, maps, nullptr, rules, nullptr, {});
+        ASSERT_TRUE(probe);
+        if (step == InstallStep::Job) {
+            EXPECT_THROW(owner.prepare_fragment_read(*probe), std::invalid_argument);
+        } else {
+            EXPECT_NO_THROW(owner.prepare_fragment_read(*probe));
+        }
+        EXPECT_EQ(selected(writer.id), maps);
+        EXPECT_EQ(outputs->missing(result), (std::vector<uint32_t>{0, 2}));
+        EXPECT_FALSE(outputs->ready(result));
+        EXPECT_FALSE(owner.job());
+        EXPECT_FALSE(dag.finished());
+        EXPECT_THROW(dag.replace_unstarted_tasks(proposed, {result}, [] { ADD_FAILURE(); }), std::runtime_error);
+        EXPECT_THROW(dag.submit_ready(*scheduler, hooks), std::runtime_error);
+        try {
+            scheduler->submit_tasks({result, 1}, {});
+            FAIL() << "abandoned scheduler accepted a new TaskSet";
+        } catch (const std::runtime_error &error) {
+            EXPECT_NE(std::string(error.what()).find("scheduler stopped"), std::string::npos);
+        }
+        EXPECT_EQ(scheduler->last_stage_round(result), 0u);
+        EXPECT_TRUE(errors.empty());
+        scheduler->detach();
+        owner.close(failure);
+        EXPECT_EQ(errors, (std::vector<std::exception_ptr>{failure}));
+        drain_logging();
+        std::ifstream log(history);
+        ASSERT_TRUE(log.is_open());
+        size_t aborted = 0;
+        for (std::string line; std::getline(log, line);) {
+            if (line.find(R"("event":"stage_state")") == std::string::npos ||
+                line.find("\"stage_id\":" + std::to_string(result) + ",") == std::string::npos) continue;
+            EXPECT_NE(line.find(cancel ? R"("state":"cancelled")" : R"("state":"failed")"), std::string::npos)
+                << line;
+            ++aborted;
+        }
+        EXPECT_EQ(aborted, 1u);
+        outputs->retire();
+        outputs->release();
+    }
+
     void expect_writer_recovery(const CompiledQuery &compiled, bool collection) {
         struct Observer final : NativeResultActionObserver {
             void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) override {}
@@ -3807,19 +3966,7 @@ protected:
             ~Close() { owner.close({}); }
         } close{owner};
         const auto select = [&](const PlanStage &stage, uint32_t task, uint32_t attempt) {
-            const auto &edge = stage.exchanges.at(0);
-            ResultManifest receipt;
-            receipt.identity = {snapshot->query(), stage.id, task, attempt};
-            for (uint32_t bucket = 0; bucket < edge.buckets; ++bucket) {
-                auto &output = receipt.outputs.emplace_back();
-                output.port = edge.port;
-                output.partition = bucket;
-                output.path = "/metadata/" + std::to_string(stage.id) + "-" + std::to_string(task) +
-                    "-" + std::to_string(attempt) + "-" + std::to_string(bucket);
-                output.bytes = 32;
-            }
-            outputs->register_selected(test::selected_output(receipt));
-            return receipt.identity;
+            return select_map(*outputs, stage, task, attempt);
         };
         const auto metric = [&](TaskIdentity identity) {
             TaskSpec spec;
@@ -4479,6 +4626,22 @@ TEST_F(NativeReadExecutionComparison, GroupedJobPreservesNullGroupsCountsAndTota
     const auto zero = application->compile_fragment_job(grouped(empty), {{"t", empty}}, 4, [] {});
     EXPECT_EQ(result_schema(zero), result_schema(local));
     expect_execution("empty", zero, {}, "SELECT NULL::BIGINT k, 0::BIGINT n, NULL::DECIMAL(38,0) total WHERE FALSE", {});
+}
+
+TEST_F(NativeReadExecutionComparison, CancelAfterFragmentOutputInstallSealsResultSubmission) {
+    interrupt_group_install(InstallStep::Outputs, true);
+}
+
+TEST_F(NativeReadExecutionComparison, FailureAfterFragmentOutputInstallSealsResultSubmission) {
+    interrupt_group_install(InstallStep::Outputs, false);
+}
+
+TEST_F(NativeReadExecutionComparison, CancelAfterFragmentJobInstallWithholdsRevisionAndPublication) {
+    interrupt_group_install(InstallStep::Job, true);
+}
+
+TEST_F(NativeReadExecutionComparison, FailureAfterFragmentJobInstallWithholdsRevisionAndPublication) {
+    interrupt_group_install(InstallStep::Job, false);
 }
 
 TEST_F(NativeReadExecutionComparison, RevisedGroupKeepsSparseReaderIdsAndRejectsStaleInstallation) {
