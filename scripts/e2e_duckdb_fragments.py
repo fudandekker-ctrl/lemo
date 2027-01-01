@@ -137,6 +137,16 @@ def test_default_repeated_projection_uses_fragments(master):
     assert sorted(rows) == ROWS
 
 
+def test_projection_shape_controls_explain_and_delivery(master):
+    # Both requests reach the same pinned source. Only the second projection
+    # needs arithmetic, so the bound plan declines before split expansion.
+    source = ' FROM slice_source WHERE (user_id < amount OR user_id IS NULL) AND amount IS NOT NULL'
+    _, direct = run_read(master, 'SELECT amount AS a, user_id AS k, amount AS b' + source, 'fragment')
+    assert sorted(direct) == sorted(['4\t1\t4', '6\t1\t6', '10\t2\t10', '12\t4\t12', '7\t\\N\t7', '50\t0\t50'])
+    _, computed = run_read(master, 'SELECT amount AS a, user_id AS k, amount + amount AS b' + source, 'standard')
+    assert sorted(computed) == sorted(['4\t1\t8', '6\t1\t12', '10\t2\t20', '12\t4\t24', '7\t\\N\t14', '50\t0\t100'])
+
+
 def test_ordered_limit_keeps_standard_read(master):
     _, rows = run_read(master, SQL + ' ORDER BY user_id NULLS LAST, amount LIMIT 2', 'standard')
     assert rows == ['0\t50\t50', '1\t4\t4']
