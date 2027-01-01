@@ -983,7 +983,8 @@ macro(lemo_register_query_tests_part_013)
   set_tests_properties(native_read_planning PROPERTIES TIMEOUT 90)
 
   add_executable(native_read_comparison_test modules/query/integration/tests/native_read_comparison_test.cpp)
-  target_link_libraries(native_read_comparison_test PRIVATE lemo_native_read_environment lemo_spark_read_application
+  target_link_libraries(native_read_comparison_test PRIVATE lemo_frontend_duckdb lemo_duckdb_frontend_wire
+    lemo_native_read_environment lemo_spark_read_application
     lemo_native_result_stage lemo_native_rdd_lowering lemo_spark_task lemo_catalyst_ingress
     lemo_spark_read_session lemo_planning_request_context
     lemo_native_query_analysis lemo_master lemo_query_compilation lemo_test_expression_builders lemo_table
@@ -992,7 +993,7 @@ macro(lemo_register_query_tests_part_013)
   add_test(NAME native_read_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadComparison.*)
   add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*)
   add_test(NAME native_fragment_archive COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/hdfs_fixture.py"
-    $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*)
+    $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*:DuckDBFragmentRead.*)
   lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison native_fragment_archive)
   set_tests_properties(native_read_comparison native_read_execution_comparison native_fragment_archive PROPERTIES TIMEOUT 90)
   # Keep live archives at the service default across restart. Only the

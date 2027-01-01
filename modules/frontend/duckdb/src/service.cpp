@@ -98,15 +98,18 @@ private:
 };
 } // namespace
 
+Server::Server(ServiceOptions options)
+    : options_(std::move(options)), server_(options_.listen, options_.listen.host, options_.root) {
+    service_ = std::make_unique<Service>(server_, options_);
+    server_.add_service(service_.get());
+    server_.start();
+}
+
+Server::~Server() = default;
+
 void serve(const ServiceOptions &options, const volatile std::sig_atomic_t &stopped) {
-    std::optional<Service> service;
-    NetworkServer server(options.listen, options.listen.host, options.root);
-    service.emplace(server, options);
-    server.add_service(&*service);
-    server.start();
+    Server server(options);
     std::cout << "duckdb-frontend=" << server.endpoint().str() << std::endl;
     while (!stopped) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    server.stop();
-    server.join();
 }
 } // namespace lemo::duckdb_frontend

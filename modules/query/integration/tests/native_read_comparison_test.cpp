@@ -1232,7 +1232,11 @@ public:
         reply->set_metadata(version.metadata_uri);
         reply->set_snapshot(version.snapshot_id);
         for (const auto &field : table.schema) *reply->add_schema() = protobuf::to_wire(field);
-        for (const auto &file : table.files) reply->add_files(file.string());
+        for (const auto &file : table.files) {
+            reply->add_files(file.string());
+            if (!table.file_statistics.empty())
+                reply->add_file_bytes(table.file_statistics.at(file.string()).data_bytes);
+        }
         return grpc::Status::OK;
     }
     grpc::Status CancelReadAcquisition(grpc::ServerContext *, const wire::MetadataReadTransactionRequest *request,
@@ -2695,12 +2699,13 @@ protected:
             const FixedQuerySources &sources, ReadTrace &reads, const std::shared_ptr<PublicationTrace> &trace,
             bool disable_pruning = false, JoinStrategy strategy = JoinStrategy::Auto,
             std::map<std::string, std::string> catalog = {{"t", "local.default.t"}},
-            bool coalesce_fragment = false) const {
+            bool coalesce_fragment = false,
+            ScopedQueryCompilerOptions::SourceOptions source = {false, true, 128ULL << 20, 4ULL << 20}) const {
         ScopedQueryCompilerOptions options{};
         options.coalesce_fragment_result = coalesce_fragment;
         options.adaptive_coalesce = coalesce_fragment;
         options.strategy = strategy;
-        options.source = {false, true, 128ULL << 20, 4ULL << 20};
+        options.source = source;
         if (disable_pruning) options.native_optimizer.rules[NativeOptimizerRule::UnusedColumns] = false;
         options.observe = [&reads, trace](const NativeQuery &, const TableCatalog &, const std::string &) {
             if (++reads.observations != 1) throw std::logic_error("duplicate read observation");
@@ -5452,6 +5457,8 @@ TEST_F(NativeReadExecutionComparison, SharedJoinPreservesRepeatedFilesInsideTheD
         "(5,5),(5,5),(5,5),(5,5),(3,3),(3,3),(3,3),(3,3)) t(a,b)");
 }
 } // namespace
+
+#include "duckdb_fragment_read.hpp"
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);
