@@ -456,6 +456,8 @@ CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProje
     auto state = begin_projection(input.source(), partitions, principal, check, input.explain());
     require(bool(state), "projection no longer admissible");
     state->input = application_->import_projection(input);
+    native_preparation_detail::trace_read_policy(state->options, options_.source_exchange_reuse);
+    StartupTrace timing("master", "query.compile_projection");
     return ScopedProjectionRead(std::move(state)).compile(check,
         [&](duckdb::LogicalOperator &root, ScopedProjectionRead::State &read) {
             return fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{input.source(), root},

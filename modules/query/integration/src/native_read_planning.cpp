@@ -1652,6 +1652,10 @@ void native_preparation_detail::check_read_request(const NativeQuery &query, uin
     validate_native_query(query);
     if (!valid_query_partitions(partitions))
         throw std::invalid_argument(query_partitions_error);
+    trace_read_policy(options, exchange_reuse_enabled);
+}
+
+void native_preparation_detail::trace_read_policy(const NativePlanningOptions &options, bool exchange_reuse_enabled) {
     using Rule = NativeOptimizerRule;
     log_planning_decision("planning", "cbo_policy", [&](LogRecord &record) {
         const bool reorder_allowed = !options.optimizer.disabled(Rule::JoinOrder);

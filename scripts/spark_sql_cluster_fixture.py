@@ -52,11 +52,13 @@ def start_metastore(metadata, root, children):
     return start(metadata, root, children, 'metadata', '127.0.0.1:0', warehouse)
 
 
-def start_cluster(binary, root, children, extra_sources=(), *, catalog):
+def start_cluster(binary, root, children, extra_sources=(), *, catalog, existing_source=False):
     schema = root / 'source-schema.txt'
     schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n')
     part0 = 'showdb.slice_source=local.default.slice_source_part0' in extra_sources
     for table in (('slice_source', 'slice_source_part0') if part0 else ('slice_source',)):
+        if existing_source and table == 'slice_source':
+            continue
         subprocess.run([str(binary), 'metadata-create', catalog, 'local.default.' + table,
                         'create-' + table, str(schema)], check=True, capture_output=True,
                        text=True, timeout=30)

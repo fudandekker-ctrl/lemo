@@ -157,7 +157,9 @@ struct NativeReadQueryPreparation {
 };
 namespace native_preparation_detail {
 physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanningOptions &, uint32_t);
-// Both routes validate and trace the same request before metadata Job binding.
+// A transferred LP has no NativeQuery to validate. All reads still report
+// the same configured policy, once per selected planning route.
+void trace_read_policy(const NativePlanningOptions &, bool exchange_reuse_enabled);
 // Only the standard route materializes SQLConf, its callback and planning IDs.
 void check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
     bool exchange_reuse_enabled);

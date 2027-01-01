@@ -20,7 +20,7 @@ macro(lemo_register_frontend_tests_part_095)
       --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_duckdb_frontend.py" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
     set_tests_properties(duckdb_frontend_sql PROPERTIES TIMEOUT 180)
     add_test(NAME duckdb_frontend_fragments COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" duckdb_frontend_fragments
-      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_duckdb_fragments.py" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")
+      --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_duckdb_fragments.py" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}" "${LEMO_DUCKDB_EXTENSIONS}")
     set_tests_properties(duckdb_frontend_fragments PROPERTIES TIMEOUT 180)
     add_test(NAME duckdb_frontend_tpcds_local COMMAND "${LEMO_PYTEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/run_e2e_pytest.py" duckdb_frontend_tpcds_local
       --pytest "${CMAKE_SOURCE_DIR}/scripts/e2e_duckdb_tpcds.py" "${LEMO_S3_TEST_PYTHON}" $<TARGET_FILE:lemo> "${LEMO_METADATA_BINARY}")

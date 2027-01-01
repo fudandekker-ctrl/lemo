@@ -21,8 +21,8 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command):
-    python, executable, metadata = e2e_command
+def cluster(e2e_command, *, planner=None):
+    python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
         root = Path(directory)
@@ -31,8 +31,31 @@ def cluster(e2e_command):
         stack.callback(close_cluster, root, children)
         catalog = start_metastore(metadata, root, children)
         sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0')
+        if planner:
+            # The existing Metadata fixture owns prepare, commit and ack.
+            # Its protobuf and Iceberg dependencies live in the runner's data Python.
+            subprocess.run([python, '-c', '''
+import sys
+from grpc_transport import channel
+from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
+with channel(sys.argv[1]) as peer:
+    create_partitioned_table(peer, dict(catalog='local', ns='default', name='slice_source'),
+        columns=[dict(id=i, name=name, type={}, nullable=True)
+                 for i, name in enumerate(('user_id', 'amount'), 1)])
+''', catalog], cwd=Path(__file__).resolve().parent, check=True, timeout=30)
+            sources = ('--query-iceberg-scan-planner', planner, '--master-extension-directory', extensions)
+            key = stack.enter_context(tempfile.NamedTemporaryFile(dir=root))
+            key.write(os.urandom(32))
+            key.flush()
+            stack.enter_context(patch.dict(os.environ, LEMO_DUCKDB_PLAN_KEY_FILE=key.name))
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
-            settings = start_cluster(binary, root, children, sources, catalog=catalog)
+            settings = start_cluster(binary, root, children, sources, catalog=catalog, existing_source=bool(planner))
+        if planner:
+            # Use a BIGINT literal that the Binder need not widen from INTEGER.
+            seed = 'INSERT INTO slice_source SELECT CAST(2147483648 AS BIGINT), CAST(91 AS BIGINT)'
+            subprocess.run([binary, 'frontend', 'spark-sql', '-e', seed],
+                           env=dict(settings, LEMO_SPARK_SQL_WRITE_TARGETS='slice_source'),
+                           check=True, timeout=30)
         yield (binary, root, settings['LEMO_SPARK_SQL_MASTER'], python), children
 
 
@@ -41,7 +64,7 @@ def history(root):
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
 
 
-def submit_once(instance, peers, sql, route, sealed_empty):
+def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -77,6 +100,8 @@ def submit_once(instance, peers, sql, route, sealed_empty):
             return result
         assert len(scans) == 1, (sql, scans)
         scan, = scans
+        if inspect_scan:
+            inspect_scan(sql, result, records, scan)
         assert scan['query_source_row_group_splitting_enabled'] == 'on', scan
         assert scan['query_source_small_file_packing_enabled'] == 'on', scan
         assert scan['query_source_partition_bytes'] == 128 << 20, scan
@@ -89,7 +114,7 @@ def submit_once(instance, peers, sql, route, sealed_empty):
     return result
 
 
-def run_read(instance, sql, route, *, sealed_empty=False):
+def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
@@ -97,12 +122,12 @@ def run_read(instance, sql, route, *, sealed_empty=False):
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
     with frontend_pool(instance) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty)
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route, sealed_empty)
+        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -132,6 +157,42 @@ def run_read(instance, sql, route, *, sealed_empty=False):
 def master(e2e_command):
     with cluster(e2e_command) as (instance, _):
         yield instance
+
+
+@pytest.mark.parametrize('planner', ['master', 'metadata'])
+def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_command, planner):
+    with cluster(e2e_command, planner=planner) as (instance, _):
+        # Each selected identity has exactly one input row. Other identities
+        # include duplicates, so the full scan need not have one file per key.
+        sql = 'SELECT amount AS a, amount AS b FROM slice_source'
+        selected = 2 if planner == 'master' else 1
+        counts = []
+
+        def inspect_scan(statement, result, records, scan):
+            filtered = ' WHERE ' in statement
+            assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
+            if statement.startswith('EXPLAIN '):
+                assert 'input duckdb_projection_v2' in result, result
+            acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
+            assert acquisition['snapshot_only'] == int(planner == 'master'), acquisition
+            assert acquisition['has_predicate'] == int(filtered and planner == 'metadata'), acquisition
+            if planner == 'master':
+                pruning, = [e for e in records if e.get('event') == 'iceberg_partition_pruning']
+                assert pruning['applied'] == int(filtered), pruning
+                assert pruning['files_selected'] == scan['fixed_ranges'], (pruning, scan)
+            counts.append(scan['fixed_ranges'])
+
+        _, full = run_read(instance, sql, 'fragment', inspect_scan=inspect_scan)
+        assert len(full) == 11
+        predicate = '2147483648 = user_id'
+        expected = ['91\t91']
+        if planner == 'master':
+            predicate += ' OR user_id IS NULL'
+            expected.append('7\t7')
+        _, rows = run_read(instance, sql + ' WHERE ' + predicate, 'fragment', inspect_scan=inspect_scan)
+        assert sorted(rows) == sorted(expected)
+        assert len(counts) == 4 and counts[0] == counts[1] > selected, counts
+        assert counts[2:] == [selected, selected], counts
 
 
 def test_default_repeated_projection_uses_fragments(master):
