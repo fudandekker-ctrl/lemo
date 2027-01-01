@@ -3,6 +3,7 @@
 #include "fragment_archive_journal.hpp"
 #include "read_scope_peer.hpp"
 #include "observed_native_read.hpp"
+#include "../src/fragment_job_contract.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/selected_output_fixture.hpp"
 #include "../../../../tests/registered_cluster_fixture.hpp"
@@ -477,6 +478,60 @@ TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOn
     EXPECT_EQ(tasks[0].input_ports.at(0).inputs, (std::vector<uint32_t>{0, 1}));
     ASSERT_EQ(tasks[1].inputs.size(), 1u);
     EXPECT_EQ(tasks[1].inputs.front().uri, "file:///fixed/c.parquet");
+}
+
+TEST_F(NativeReadComparison, FragmentExpansionKeepsBoundProjectionAcrossSplitCallback) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    auto query = projection(table);
+    const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        // Reuse the request storage after binding. Neither task expansion
+        // nor the Job contract may consult the new aliases or snapshot.
+        auto &block = query.native_blocks.front();
+        block.output_schema.at(1).name = block.projections.at(1).name = "changed";
+        ++query.relational->relations.front().definition.snapshot->snapshot_id;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    const auto plan = try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, split);
+    ASSERT_EQ(calls, 1u);
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    EXPECT_EQ(result_schema(*plan), expected);
+    ASSERT_EQ(plan->snapshots.size(), 1u);
+    EXPECT_EQ(plan->snapshots.front().snapshot_id, 11);
+    EXPECT_TRUE(contract.validate(*plan, 4).empty());
+}
+
+TEST_F(NativeReadComparison, FragmentJobRejectsDifferentFieldIdentityWithSameResult) {
+    auto table = pinned_file("/fixed/a.parquet");
+    const fragment_job_detail::ReadContract contract(projection(table), JoinStrategy::Auto);
+    table.schema.at(1).id = 99;
+    const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4);
+    ASSERT_EQ(result_schema(plan), expected);
+    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
+}
+
+TEST_F(NativeReadComparison, FragmentJobRejectsDifferentSnapshotWithSameFields) {
+    auto table = pinned_file("/fixed/a.parquet");
+    const fragment_job_detail::ReadContract contract(projection(table), JoinStrategy::Auto);
+    ++table.snapshot->snapshot_id;
+    const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4);
+    ASSERT_EQ(result_schema(plan), expected);
+    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
+}
+
+TEST_F(NativeReadComparison, FragmentJobRejectsSwappedAliasesOfRepeatedColumn) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    auto query = projection(table);
+    const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
+    const auto key = test::query_column(query, 1, "k");
+    const auto value = test::query_column(query, 1, "v");
+    test::query_outputs(query, {{"k", key}, {"b", value}, {"a", value}});
+    const auto plan = compile_fragment_read(query, {{"t", table}}, *runtime, 4);
+    ASSERT_EQ(result_schema(plan).at(1).name, "b");
+    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
 }
 
 TEST_F(NativeReadComparison, GroupedBucketsUseStableMapDomainWithoutReorderingSplits) {

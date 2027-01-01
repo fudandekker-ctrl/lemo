@@ -542,42 +542,23 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     return result;
 }
 
-std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
-        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
-        const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
-        const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning) {
-    check_read(query);
-    require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
-    d::Connection connection(runtime.database());
-    auto subscription = cancellation.subscribe(connection);
-    configure_native_query_dialect(connection, query);
-    auto sources = native_query_detail::bind_sources(connection, query, fixed);
-    const auto &block = query.native_blocks.front();
-    const bool shared_join = block.materialized && query.native_blocks.back().kind == NativeQueryKind::Select;
-    require(strategy == JoinStrategy::Auto || (shared_join && strategy == JoinStrategy::Shuffle) ||
-        (sources.size() == 2 && (strategy == JoinStrategy::Shuffle || strategy == JoinStrategy::BroadcastRight)),
-        "invalid join strategy");
+// Only the existing CTE layouts need reader roles from the submitted query.
+enum class Sharing { None, Join, Union, GroupedUnion };
+struct Distribution {
+    uint32_t buckets;
+    JoinStrategy strategy;
     std::optional<NativeBroadcastJoin> broadcast;
-    if (strategy == JoinStrategy::BroadcastRight) {
-        const auto &join = block.joins.at(block.join_root - 1);
-        const auto port = [&](uint32_t child) {
-            return block.inputs.at(block.joins.at(child - 1).source - 1).source;
-        };
-        broadcast = NativeBroadcastJoin{port(join.right), port(join.left)};
-    }
+    Sharing sharing;
+    bool reuse_hash_partitioning;
+};
 
-    cancellation.check();
-    auto read = optimize(connection, native_query_detail::build_query(connection, query));
-    cancellation.check();
-    // DuckDB can prove a filter unsatisfiable, including from column
-    // statistics. A scan Job cannot claim a port that no longer exists.
-    using Operator = d::LogicalOperatorType;
-    const auto *root = read.logical.root.get();
-    while ((root->type == Operator::LOGICAL_PROJECTION || root->type == Operator::LOGICAL_FILTER) &&
-           root->children.size() == 1)
-        root = root->children.front().get();
-    if (root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty()) return std::nullopt;
-
+// The optimized tree owns computation. Task expansion can only see bound
+// ports, fixed storage facts, the result schema and distribution choices.
+ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &read,
+        std::vector<NativeTaskSource> sources, const TableCatalog &fixed, StorageSchema output,
+        const Distribution &distribution, const p::SourceDomainSplitProvider &get_splits,
+        const NativePlanningCancellation &cancellation) {
+    const auto &[shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning] = distribution;
     ExecutionPlan plan;
     std::vector<std::vector<PlanTask>> splits;
     std::set<std::string> seen;
@@ -590,24 +571,18 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
     PlanStage result;
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
-    if (output_rows) {
-        require(sources.size() == 1 && query.native_blocks.size() == 1 &&
-            !block.aggregation && !block.materialized, "output metric requires a row-local projection");
-        read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
-    }
-    const bool shared = block.materialized && (!complete || strategy == JoinStrategy::Shuffle);
+    const bool shared = sharing != Sharing::None && (!complete || strategy == JoinStrategy::Shuffle);
     const auto reserved = shared ? sources.front().port : 0;
     std::optional<PlanStage> producer_stage;
     if (shared) producer_stage = detach_shared(connection, read, sources, std::move(splits.front()));
-    auto output = scalar_storage_schema(query.native_blocks.back().output_schema);
     std::optional<NativeTaskFragment> group;
-    const bool distributed_join = sources.size() == 2 && (!shared || shared_join) &&
+    const bool distributed_join = sources.size() == 2 && (!shared || sharing == Sharing::Join) &&
         (!complete || strategy != JoinStrategy::Auto);
     // Broadcast probe splits have no inherited Hash guarantee. Match
     // EnsureRequirements for computed Hash properties over multiple buckets.
     const bool reuse_join_distribution = !broadcast && (shuffle_buckets == 1 || reuse_hash_partitioning);
     auto *boundary = distributed_join ? group_boundary(*read.logical.root, reuse_join_distribution) : nullptr;
-    if (shared && !shared_join && query.native_blocks.at(query.native_blocks.back().left - 1).aggregation) {
+    if (shared && sharing == Sharing::GroupedUnion) {
         result = grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
             shuffle_buckets);
         return finish_plan(std::move(plan), std::move(result));
@@ -622,7 +597,7 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
         result.native_fragment = encode_template(connection, read.logical, sources, std::move(output), broadcast);
     }
     const auto &contract = result.native_fragment->partitioning;
-    if (shared && !shared_join) {
+    if (shared && sharing == Sharing::Union) {
         require(contract.scope == NativePartitionScope::UnionLocal, "missing partition-local UNION ALL proof");
         result = local_union(std::move(*producer_stage), std::move(*result.native_fragment));
     } else if (broadcast) {
@@ -674,6 +649,58 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
         result = grouped_reader(plan.stages.back(), std::move(*group), shuffle_buckets);
     }
     return finish_plan(std::move(plan), std::move(result));
+}
+
+std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
+        const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
+        const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning) {
+    check_read(query);
+    require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
+    d::Connection connection(runtime.database());
+    auto subscription = cancellation.subscribe(connection);
+    configure_native_query_dialect(connection, query);
+    auto sources = native_query_detail::bind_sources(connection, query, fixed);
+    const auto &block = query.native_blocks.front();
+    const auto &root_block = query.native_blocks.back();
+    auto sharing = Sharing::None;
+    if (block.materialized) {
+        if (root_block.kind == NativeQueryKind::Select) sharing = Sharing::Join;
+        else sharing = query.native_blocks.at(root_block.left - 1).aggregation ? Sharing::GroupedUnion : Sharing::Union;
+    }
+    require(strategy == JoinStrategy::Auto || (sharing == Sharing::Join && strategy == JoinStrategy::Shuffle) ||
+        (sources.size() == 2 && (strategy == JoinStrategy::Shuffle || strategy == JoinStrategy::BroadcastRight)),
+        "invalid join strategy");
+    std::optional<NativeBroadcastJoin> broadcast;
+    if (strategy == JoinStrategy::BroadcastRight) {
+        const auto &join = block.joins.at(block.join_root - 1);
+        const auto port = [&](uint32_t child) {
+            return block.inputs.at(block.joins.at(child - 1).source - 1).source;
+        };
+        broadcast = NativeBroadcastJoin{port(join.right), port(join.left)};
+    }
+
+    const bool row_local = sources.size() == 1 && query.native_blocks.size() == 1 &&
+        !block.aggregation && !block.materialized;
+    const auto output = root_block.output_schema;
+    cancellation.check();
+    auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    cancellation.check();
+    // DuckDB can prove a filter unsatisfiable, including from column
+    // statistics. A scan Job cannot claim a port that no longer exists.
+    using Operator = d::LogicalOperatorType;
+    const auto *root = read.logical.root.get();
+    while ((root->type == Operator::LOGICAL_PROJECTION || root->type == Operator::LOGICAL_FILTER) &&
+           root->children.size() == 1)
+        root = root->children.front().get();
+    if (root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty()) return std::nullopt;
+
+    if (output_rows) {
+        require(row_local, "output metric requires a row-local projection");
+        read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
+    }
+    return expand_fragment_read(connection, read, std::move(sources), fixed, scalar_storage_schema(output),
+        {shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning}, get_splits, cancellation);
 }
 } // namespace
 

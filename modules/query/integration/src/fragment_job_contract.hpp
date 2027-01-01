@@ -1,0 +1,34 @@
+#pragma once
+#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/plan.hpp"
+
+namespace lemo::fragment_job_detail {
+
+// Captured once from an admitted request. No expressions, file lists or
+// references into the query survive here. The graph cannot supply its own
+// expected schema, input identities or broadcast roles.
+class ReadContract {
+public:
+    ReadContract(const NativeQuery &query, JoinStrategy requested);
+    bool shared() const { return shared_; }
+    bool has_join() const { return sources_.size() == 2 || shared_join_; }
+    bool row_local() const { return sources_.size() == 1 && !shared_ && !aggregation_; }
+    JoinStrategy strategy() const { return strategy_; }
+
+    // The graph must already have passed plan validation. Returned writers
+    // borrow from it and are ordered producer first.
+    std::vector<const PlanStage *> validate(const ExecutionPlan &plan, uint32_t buckets) const;
+
+private:
+    struct Source {
+        NativeTaskSource input;
+        SourceSnapshot snapshot;
+    };
+    std::vector<Source> sources_;
+    LogicalSchema output_;
+    bool aggregation_, shared_, shared_join_;
+    JoinStrategy strategy_;
+    std::optional<NativeBroadcastJoin> broadcast_;
+};
+
+} // namespace lemo::fragment_job_detail
