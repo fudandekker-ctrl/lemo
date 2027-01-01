@@ -408,6 +408,7 @@ bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions, bool maste
     // A Master-planned scan may still produce partition selectors. Until
     // ReadContext can rule them out, retain same-binding conversion there.
     return read_manager_ && application_ && fixed_sources_.metadata_reads_ &&
+        !options_.needs_projection_expressions() &&
         !(master_scan && options_.source_aqe_enabled && fixed_sources_.may_select_partitions_) &&
         application_->fragment_policy_allows(partitions, planning_options(), {});
 }
@@ -416,7 +417,8 @@ std::unique_ptr<ScopedProjectionRead::State> ScopedQueryCompiler::pin_projection
         const BoundRelation &source, uint32_t partitions, const std::string &principal,
         const PlanningCheck &check, bool master_scan) const {
     check();
-    if (!read_manager_ || !application_ || !fixed_sources_.metadata_reads_ || !source.definition.snapshot) return {};
+    if (!read_manager_ || !application_ || !fixed_sources_.metadata_reads_ || !source.definition.snapshot ||
+        options_.needs_projection_expressions()) return {};
     auto options = planning_options();
     if (!application_->fragment_policy_allows(partitions, options, {})) return {};
     auto state = std::make_unique<ScopedProjectionRead::State>();

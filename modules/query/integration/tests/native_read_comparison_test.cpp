@@ -2839,7 +2839,7 @@ protected:
         options.strategy = strategy;
         options.source = source;
         if (disable_pruning) options.native_optimizer.rules[NativeOptimizerRule::UnusedColumns] = false;
-        options.observe = [&reads, trace](const NativeQuery &, const TableCatalog &, const std::string &) {
+        if (trace) options.observe = [&reads, trace](const NativeQuery &, const TableCatalog &, const std::string &) {
             if (++reads.observations != 1) throw std::logic_error("duplicate read observation");
             return [owner = std::make_shared<ServiceNotification>(trace)] { ++owner->trace->notifications; };
         };

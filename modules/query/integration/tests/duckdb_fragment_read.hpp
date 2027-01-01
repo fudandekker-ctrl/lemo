@@ -150,10 +150,11 @@ protected:
         return key;
     }
 
-    enum class Entry { Isolated, Master, Authenticated };
+    enum class Entry { Isolated, Master, Authenticated, AuthenticatedWithObserver };
     void execute_sql(Case scenario, Entry entry = Entry::Isolated) {
         using namespace std::chrono_literals;
-        const bool authenticated = entry == Entry::Authenticated;
+        const bool authenticated = entry == Entry::Authenticated || entry == Entry::AuthenticatedWithObserver;
+        const bool observe = entry != Entry::Authenticated;
         const bool groups = scenario == Case::Groups || scenario == Case::StandardGroups;
         const bool standard = scenario == Case::Standard || scenario == Case::StandardGroups;
         const bool denied = scenario == Case::Denied;
@@ -173,10 +174,10 @@ protected:
         auto retired = trace->retired.get_future();
         trace->expected_tasks = groups ? 2 : 1;
         if (fail) trace->resume.set_value(); // Fail immediately after the real delivery.
-        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, observe ? trace : nullptr,
             scenario == Case::Disabled, JoinStrategy::Auto, peer.catalog(), false,
             {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
-        const bool native = authenticated && (fragment || empty || stale);
+        const bool native = authenticated && !observe && (fragment || empty || stale);
         std::atomic<unsigned> contexts{0}, plans{0}, compiled{0}, imported{0};
         const auto describe = [&](const std::vector<std::string> &names, const std::string &principal,
                 const PlanningCheck &check) {
@@ -188,6 +189,13 @@ protected:
         };
         const auto inspect = [&](CompiledQuery job) {
             ++compiled;
+            EXPECT_EQ(bool(job.read_published), observe);
+            if (!observe) {
+                // Keep the fixture's delivery probe independent of NDV observation.
+                job.read_published = [owner = std::make_shared<ServiceNotification>(trace)] {
+                    ++owner->trace->notifications;
+                };
+            }
             if (!job.lifecycle || !job.native_job || !job.read_published ||
                 bool(job.native_job->fragment) != (fragment || empty))
                 throw std::logic_error("unexpected SQL read route");
@@ -231,12 +239,6 @@ protected:
                 EXPECT_EQ(input.source().definition.schema, binding.source_schema);
                 EXPECT_EQ(input.output(), logical_scalar_schema(expected));
                 auto job = compiler.compile_master_projection(input, partitions, principal, check, false);
-                // Observe publication without constructing a NativeQuery for
-                // the optional statistics observer.
-                EXPECT_FALSE(job.read_published);
-                job.read_published = [owner = std::make_shared<ServiceNotification>(trace)] {
-                    ++owner->trace->notifications;
-                };
                 return inspect(std::move(job));
             };
         }
@@ -295,7 +297,7 @@ protected:
         EXPECT_EQ(reads.authorizations.load(), denied ? 0u : 1u);
         EXPECT_EQ(compiled.load(), denied || stale ? 0u : 1u) << error;
         EXPECT_EQ(imported.load(), native ? 1u : 0u);
-        EXPECT_EQ(reads.observations.load(), denied || stale || native ? 0u : 1u);
+        EXPECT_EQ(reads.observations.load(), denied || stale || !observe ? 0u : 1u);
         if (denied || stale) {
             EXPECT_NE(error.find(denied ? "source is not authorized" :
                 "fixed read differs from bound source snapshot"), std::string::npos) << error;
@@ -369,6 +371,9 @@ protected:
     }
 };
 
+TEST_F(DuckDBFragmentRead, AuthenticatedObserverPublishesOnceThroughCompatibilitySubmission) {
+    execute_sql(Case::Packed, Entry::AuthenticatedWithObserver);
+}
 TEST_F(DuckDBFragmentRead, AuthenticatedProjectionPacksBothFiles) {
     execute_sql(Case::Packed, Entry::Authenticated);
 }

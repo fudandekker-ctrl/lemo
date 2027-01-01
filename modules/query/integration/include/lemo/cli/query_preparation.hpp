@@ -79,6 +79,12 @@ struct ScopedQueryCompilerOptions {
     std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
         const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
     bool coalesce_fragment_result = false;
+    // A cost-only callback considers join keys exclusively. All other
+    // observers need the original expressions, including filter-only fields.
+    bool lookup_join_costs_only = false;
+    bool needs_projection_expressions() const {
+        return bool(observe) || (lookup_stats && !lookup_join_costs_only);
+    }
 };
 // A trusted, in-process handoff. The lease is aborted on abandonment or
 // failure, and transfers to exactly one compiled Job (including EXPLAIN).

@@ -54,8 +54,7 @@ protected:
             throw std::logic_error("planning must not register a Worker");
         }, peer.endpoint.str());
         ReadTrace reads;
-        auto trace = std::make_shared<PublicationTrace>();
-        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, {},
             scenario == ScopedCase::Disabled, JoinStrategy::Auto, peer.catalog(), false,
             {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
         std::unique_ptr<ScopedProjectionRead> pending;
@@ -178,13 +177,36 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, OnlyJoinCostLookupIsIndependentOfProjectionExpressions) {
+    FixedReadPeer peer(root / "lookup-journal", {{"orders", orders_definition()}});
+    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+    ReadTrace reads;
+    ScopedQueryCompilerOptions options{};
+    options.native_optimizer.cbo_enabled = true;
+    options.lookup_stats = [](const auto &, const auto &, const auto &, const auto &, auto *)
+            -> std::map<std::string, FileGroupObservation> {
+        throw std::logic_error("negotiation must not look up statistics");
+    };
+    const auto accepts = [&] {
+        ScopedQueryCompiler compiler(manager, peer.catalog(),
+            [](const std::string &) { return std::optional<std::string>{}; },
+            runtime, application, scoped_sources(peer, reads), options);
+        return compiler.can_receive_projection(1, false);
+    };
+    EXPECT_FALSE(accepts());
+    options.lookup_join_costs_only = true;
+    EXPECT_TRUE(accepts());
+    EXPECT_EQ(reads.authorizations.load(), 0u);
+    peer.expect_no_read();
+}
+
 TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithoutWorkers) {
     const auto table = orders(false);
     FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
     auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
     ReadTrace reads;
     const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads,
-        std::make_shared<PublicationTrace>(), false, JoinStrategy::Auto, peer.catalog());
+        {}, false, JoinStrategy::Auto, peer.catalog());
     const auto key = projection_key();
     std::atomic<unsigned> contexts{0}, imports{0};
     ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,

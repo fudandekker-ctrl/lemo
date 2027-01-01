@@ -595,6 +595,8 @@ bool run_cluster_cli(int argc,char **argv) {
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
              execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options,
              std::move(observe), std::move(lookup_stats)};
+        // lookup_planning_ndv selects only join keys when observation is off.
+        compiler_options.lookup_join_costs_only = !observe_ndv;
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
             planning_runtime, spark_read_application, fixed_sources, std::move(compiler_options));
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
