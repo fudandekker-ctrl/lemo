@@ -260,7 +260,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 | 交接 | 源码入口 |
 |---|---|
-| DuckDB Frontend | [客户端](../../modules/frontend/duckdb/src/cli.cpp)选择副本和接续结果。[服务](../../modules/frontend/duckdb/src/service.cpp)检查来源并转发查询。[适配器](../../modules/frontend/duckdb/src/adapter.cpp)利用独立 Catalog 提供的 Schema 绑定查询并生成 NativeQuery |
+| DuckDB Frontend | [客户端](../../modules/frontend/duckdb/src/cli.cpp)选择副本和接续结果。[服务](../../modules/frontend/duckdb/src/service.cpp)检查来源并转发查询。[适配器](../../modules/frontend/duckdb/src/adapter.cpp)利用独立 Catalog 提供的 Schema 绑定查询，生成公开列和现行 NativeQuery 载荷。进程内接收回调仅在绑定期间借用 LP |
 | Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责会话内语句解析、读来源和写目标检查、`NativeQuery` 构造、写入提交与结果游标消费；依赖公共查询合同与 cluster client |
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
 | 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，生产查询通过 C++ Spark 规划应用编译，[physical_rdd.cpp](../../modules/query/lowering/physical/src/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
@@ -574,7 +574,7 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `cluster/protocol/` | `lemo_protocol` | Task/资源/远程任务值与原文本编码、校验；不链接 protobuf/RPC |
 | `cluster/protocol_wire/` | `lemo_task_wire` | 原 protobuf 转换、共享 broadcast/definition wire 适配；显式消费值库与 transport |
 | `plan/` | `lemo_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `duckdb/` | `lemo_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换；仅依赖 common 和现有 DuckDB。旧表达式推导实现已从生产库移除，fixture 构造归测试专用库；不持有角色运行状态 |
+| `duckdb/` | `lemo_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换。[直接投影检查](../../modules/engine/duckdb/src/projection.cpp)提供原始扫描列位置与谓词形态，不决定查询路由。仅依赖 common 和现有 DuckDB。旧表达式推导实现已从生产库移除，fixture 构造归测试专用库；不持有角色运行状态 |
 | `duckdb/semantic.hpp`、`modules/engine/duckdb/src/semantic.cpp`、`array_item.cpp`、`order.cpp`、`grouping.cpp` 、`local_relation_data.cpp` 与 `expression_definition.hpp/.cpp` | `lemo_duckdb_semantics` | [局部语义绑定服务](planning-kernel.md#自有-lp-的局部语义绑定基础)：原生函数/CAST/聚合绑定、数组索引原生表达式组装、原生排序类型/键准备、原生分组类型能力探测、位置集合运算的原生共同类型查询、引擎属性与常量求值、本地只读列集合及引擎表达式定义快照/恢复；只依赖 DuckDB 类型库，不依赖 Catalyst 树、旧 planner、executor 或角色；永久表达式适配已消费该服务，完整 Task 与生产 LP 入口仍待接通 |
 | `plan/` | `lemo_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；保存 DuckDB LogicalType 值，不持有连接/算子对象、物理工作生成策略或物化状态 |
 | `transport/endpoint.hpp/.cpp` | `lemo_endpoint` | Endpoint 值及原解析/格式化，不依赖 RPC 实现 |

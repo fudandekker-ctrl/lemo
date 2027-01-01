@@ -17,11 +17,11 @@
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 请求校验和构造 DuckDB 查询仍使用 NativeQuery |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
 | [EXEC-12](#exec-12) 旧链依赖 | 命中片段时已跳过标准规划准备 | 共享宿主、AQE、写入和指标仍有独立依赖 |
-| [EXEC-13](#exec-13) 前端计划交接 | 固定单表共用 LP 准入与展开。扫描消失时直接交付零任务结果。跨实例交接仅限受控实验 | 评估只传 LP 时未接纳请求的处理、信任边界与生产协议 |
+| [EXEC-13](#exec-13) 前端计划交接 | 固定单表从 DuckDB 绑定结果生成公开列。已在进程内对照提交前选择与接收方准入 | 贯通前端绑定与可恢复的代理扫描，确定公开入口信任边界与版本策略 |
 
 ### 后续迁移顺序
 
-1. **先解决单表交接。** [EXEC-13](#exec-13) 下一步评估只持有 LP 时怎样处理禁用规则、未决裁剪和优化前未接纳。保证同一次授权、快照与交付后，再决定是否切换提交协议。
+1. **先解决单表交接。** [EXEC-13](#exec-13) 下一步在受控环境把[前端绑定结果](#pre-submit-projection)与可恢复扫描接起来。核对一次绑定、一次选择和结果交付，再决定是否调整提交协议。
 2. **按计算形态扩大默认覆盖。** 分布式优化直接使用 DuckDB LP 的列绑定与分布要求。先接固定分组，再接等值 Join 和共享 CTE。每批核对解释、真实结果、可选策略关闭、分片及失败交付，已覆盖的形态不再增加独立选择开关。
 3. **随迁移删除旧实现。** [EXEC-12](#exec-12) 按消费者核对旧关系块、Catalyst、SparkPlan、RDD 和共享规划宿主。某一职责被接管后即删除失去调用方的转换、配置和生成器。缓存失效、指标、写入输入、丢块补算或 AQE 仍使用的结构，先迁移实际依赖并核对恢复语义。
 4. **持续验证执行图。** 复用原 getSplit、Shuffle、调度、归档和恢复机制。每批验证对应的资源、失败及结果边界。跨机故障与归档中断归 EXEC-11，性能结论单独测量。
@@ -216,7 +216,7 @@ WHERE amount IS NOT NULL
 
 ### 一次请求中的两次绑定
 
-1. [前端服务](../../modules/frontend/duckdb/src/service.cpp)检查允许的来源并请求 ReadContext。[prepare_read](../../modules/frontend/duckdb/src/adapter.cpp)按作用域建立空临时表，调用 `Planner::CreatePlan`，经 `Adapter::convert` 生成关系块。前端还会处理重名列并用根块的 Schema 回复调用方。包含子查询的 SQL 不能假定已得到一棵可直接发送的完整 LP。
+1. [前端服务](../../modules/frontend/duckdb/src/service.cpp)检查允许的来源并请求 ReadContext。[prepare_read](../../modules/frontend/duckdb/src/adapter.cpp)按作用域建立空临时表，调用 `Planner::CreatePlan`，统一处理重名列。单表直接投影在创建关系块前已有[公开结果](#pre-submit-projection)，现行提交仍需编码列引用与过滤。其他查询沿用适配器生成的根块结果。包含子查询的 SQL 不能假定已得到一棵可直接发送的完整 LP。
 2. [客户端](../../modules/cluster/client/src/cluster.cpp)提交版本 1 的结构化计划，解释入口交接编码后的查询。[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp)对执行请求校验主体、计划与大小，再分配请求编号。两种入口都依赖 [NativeQuery](../../modules/query/plan/include/lemo/plan/native_query.hpp)。仅在前端去掉转换会同时破坏执行、解释和结果列交接。
 3. [Master 扫描绑定](../../modules/query/native_planning/src/query/query_sources.cpp)用固定目录复核引用，在当前连接按端口注册来源和统计。[build_fragment_read](../../modules/query/native_planning/src/query/fragment_read.cpp)从关系块[构造 QueryNode](../../modules/query/native_planning/src/query/query.cpp)，再调用 `CreatePlan`、`Optimize` 和 `ResolveOperatorTypes`。这里存在重复计算描述，也引入了前端空表没有的真实来源信息。
 
@@ -298,15 +298,34 @@ Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_
 
 **证据分层。** [跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)让接收实例对同一份 LP 和相同的列范围分别设置精确和非精确标记，前者零次取分片，后者一次。与现行结构化请求对照到任务图。[固定输入用例](../../modules/query/integration/tests/native_read_comparison_test.cpp)覆盖行组缺口、快照和回执错配。[真实进程](../../scripts/e2e_duckdb_fragments.py)用现行提交协议检查 EXPLAIN、执行、重启后原请求的列名、类型和零行结果。跨实例 LP 尚未通过公开 RPC 走到归档恢复。
 
+<a id="pre-submit-projection"></a>
+### 第六批 · 从绑定结果取公开列，在提交前决定能否接收
+
+**生产路径。** [前端绑定](../../modules/frontend/duckdb/src/adapter.cpp)在单表直接投影时用 DuckDB 去重后的名称和绑定类型生成顺序编号的结果列，按原扫描核对临时表身份。可空性取自固定来源字段。例子中 `SELECT v AS k, k, v FROM orders` 的原字段 ID 依次为 29、11、29，公开列为 `k,k_1,v`。即便列名与来源相反，也按原字段取类型和可空性。现有提交只需把这些位置编码成列引用，再转换子树中的过滤，不再遍历投影表达式重建公开描述。其他计算和多作用域查询仍经原转换器。[服务](../../modules/frontend/duckdb/src/service.cpp)从准备结果取公开列。
+
+**一次选择。** [共享检查](../../modules/engine/duckdb/src/projection.cpp)从未优化的列绑定追到扫描，区分普通谓词、改变类型的常量转换和其他谓词，不访问目录或决定分布式策略。[接收方判断](../../modules/query/integration/src/native_read_planning.cpp)复用现有规则和分片策略检查，再用[同一投影条件](../../modules/query/native_planning/src/query/fragment_read.cpp)校验固定输入、类型和可空性。仅当接收方在同一进程中持有读取作用域并可作出判断时，才可在 Binder 存活期间同步查看 LP。绑定引用不得逃逸。接收回调前沿用公开列校验，超过 10000 列时直接拒绝。特殊编码、不可编码的定型 NULL 和非简单谓词仍交给已有转换器处理。例如 `CAST(NULL AS INTERVAL) IS NULL` 不能因可折叠而越过前端类型限制。
+
+| 接收条件 | 提交前处理 |
+|---|---|
+| 接收方具备固定来源和允许的规则，且认可绑定投影 | 进程内回调可直接接收，不构造关系块。优化和分片仍由接收方负责 |
+| 没有接收方、禁用必要规则、有待决分区选择器、映射不能证明非空或计算形态未接纳 | 使用本次绑定构造原请求，不重复解析、取目录或绑定，不提前执行分区选择器 |
+| 固定来源已过期、绑定失败、接收方抛错 | 错误直接传播，不再尝试另一种提交 |
+
+**证据边界。** [适配器用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)对照不同类型、可空性、重名、普通读与 EXPLAIN，验证未接纳时的编码往返和异常不重试。[进程内对照](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)让相同 SQL 分别经过前端选择、代理扫描恢复和现行请求，检查选择与最终能否展开一致。代理计划仍独立绑定。进程内回调验证到接收决策，没有把前端临时表直接交给另一实例，也没有替代 RPC。
+
+**上游依据。** 核读 DuckDB v2.0.0 的 [Planner::CreatePlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L199-L220)、[QueryResult::DeduplicateColumns](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/query_result.cpp)、[LogicalGet](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp)、[LogicalProjection](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_projection.cpp)、[投影绑定用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/planner/projection_binding.test)及[视图重名列用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/catalog/view/test_view_duplicate_columns.test)。复用 Binder 的名称、类型和槽位关系。固定字段 ID、可空性、快照与授权由 Lemo 保留。未运行上游测试。
+
 ### 单次提交的协议边界（待讨论）
 
-**仍依赖 NativeQuery 的原因。** [前端服务](../../modules/frontend/duckdb/src/service.cpp)先取读取上下文，随后绑定。EXPLAIN 编码原请求，普通读从关系块取公开结果并提交一次。[现行协议](../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc)仅在读取上下文返回来源绑定，未约定本次可用的 Master 规则、待决分区选择器或物理列映射证明。即使前端判断计算形态合格，接收方也可能无法接纳。[旧转换器](../../modules/frontend/duckdb/src/adapter.cpp)按临时表身份查找输入，不能直接对恢复的代理扫描调用它来生成兼容请求。
+**仍依赖 NativeQuery 的原因。** [前端服务](../../modules/frontend/duckdb/src/service.cpp)先取读取上下文，随后绑定。EXPLAIN 编码原请求，普通读返回绑定阶段准备的公开结果并提交一次。[现行协议](../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc)仅在读取上下文返回来源绑定，未约定本次可用的 Master 规则、待决分区选择器或物理列映射证明。即使前端判断计算形态合格，接收方也可能无法接纳。[旧转换器](../../modules/frontend/duckdb/src/adapter.cpp)按临时表身份查找输入，不能直接对恢复的代理扫描调用它来生成兼容请求。
 
-**建议先在进程内验证。** 从 DuckDB 绑定结果和固定来源独立提取公开列名、类型、顺序与可空性，和现行转换结果逐项对照。让 EXPLAIN 和执行共用同一选择。对禁用规则、待决选择器、映射证据不足和不支持的计算形态，验证在提交前能否决定使用原请求。只要无法保证接收方能完成规划，就维持现行协议，代价是 Master 仍需重建计划。
+**尚缺的一段。** 前端绑定的扫描指向临时表，现有跨实例实验使用注册的扫描代理。下一步先验证如何让同一次前端绑定产生可恢复的来源，保留调用方提供的公开列、快照与语义环境。接收方不能承诺接纳时维持原请求。当前代价是 Master 仍需重建计划。
 
 **若扩展公开协议。** 可研究复用已有读取上下文往返，由 Master 为该次读取明确可用能力、版本与绑定条件。仅在约束可兑现且绑定后满足条件时提交 LP，其余在前端仍持有原绑定时完成兼容转换。每次请求只交一种计算表示。Master 仍负责授权、重新核对快照和约定条件。条件过期、来源不符、取消或应答丢失均不得触发第二次提交。需要先确定条件的有效期、旧客户端行为、版本切换和接收前的信任、大小与能力限制。现有[片段反序列化](../../modules/query/native_fragment/src/fragment_serialization.cpp)只面向受控规划器，恢复后的核对无法承担公开入口的安全检查。本批未改变协议、状态归属或执行阶段。
 
 ### EXEC-12 与 EXEC-13 的本地证据
+
+第六批 `3f1b31302` 的 `20270101T141509Z-29f23ca6` 通过 11 个入口共 401 项，含 102 项前端 SQL、40 项 PG 查询和模块边界。独立审查后 `8695ff4dd` 保留回调前结果校验和不支持类型的拒绝行为。`20270101T142302Z-71a7f833` 通过 7 个入口共 259 项，含 35 项前端适配、8 项传输、42 项读编译、136 项执行对照、27 项归档、10 项真实进程片段及模块边界。两次结果不累计。
 
 第五批 `61af20221` 的 `20270101T134938Z-a83c7f44` 通过 8 个入口共 256 项，含 PG 查询和模块边界。`5cd1a9f0a` 补充精确范围对照，`20270101T135511Z-30656c2b` 通过 135 项。独立审查发现空图绕过行组校验，`c80697aae` 恢复相同的固定输入检查并补负例。修订后 `20270101T135833Z-0bc116c3` 通过 42 项读编译、135 项执行对照、27 项归档和 10 项真实进程用例，共 214 项。三轮有重叠，不累计。
 
