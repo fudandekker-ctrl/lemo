@@ -1,6 +1,8 @@
 #include <duckdb_frontend.grpc.pb.h>
 #include "service.hpp"
 #include "adapter.hpp"
+#include "lemo/plan/projection_wire.hpp"
+#include <algorithm>
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/transport/server.hpp"
@@ -39,25 +41,63 @@ public:
             const auto partitions = request->has_query_partitions() ? request->query_partitions() : options_.partitions;
             if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
             const auto &sql = request->has_explain_sql() ? request->explain_sql() : request->sql();
-            auto read = prepare_read(sql, [&](const std::vector<std::string> &names) {
+            const auto &key = options_.projection_key;
+            wire::ProjectionGrant grant;
+            std::optional<wire::SignedProjection> projection;
+            LogicalSchema output;
+            bool explain = request->has_explain_sql();
+            ConsumeProjection consume;
+            const auto capture = [&](const ProjectionBinding &binding) {
+                // The metadata description cannot prove required columns in a
+                // mapped file. Decline before consuming the original binding.
+                if (!grant.ByteSizeLong() || std::any_of(binding.output.begin(), binding.output.end(),
+                        [](const auto &field) { return !field.nullable; })) return false;
+                if (context->IsCancelled()) throw NetworkError("cancelled before projection export");
+                wire::ProjectionPayload payload;
+                payload.set_alias(binding.source.alias);
+                payload.set_environment(binding.environment);
+                for (const auto &field : binding.output) *payload.add_output() = protobuf::to_wire(field);
+                payload.set_logical_plan(options_.exporter(binding));
+                if (payload.ByteSizeLong() > projection_wire::max_payload) return false;
+                explain = explain || binding.explain;
+                projection = projection_wire::seal(*key, grant, payload, explain);
+                output = binding.output;
+                return true;
+            };
+            auto read = bind_read(sql, [&](const std::vector<std::string> &names) {
                 for (const auto &name : names) {
                     if (options_.managed_schema.empty() && !options_.sources.count(name))
                         throw std::invalid_argument("DuckDB frontend source is not authorized: " + name);
                 }
-                return master_.read_context(options_.role, names);
-            }, options_.managed_schema);
+                if (!key || !options_.exporter || names.size() != 1)
+                    return master_.read_context(options_.role, names);
+                const auto hello = projection_wire::hello(*key, options_.role, names.front(), partitions);
+                auto bindings = master_.read_context(options_.role, names, &hello, &grant);
+                if (grant.ByteSizeLong()) {
+                    if (bindings.front().source_name != names.front() || !bindings.front().snapshot)
+                        throw std::invalid_argument("invalid DuckDB projection binding");
+                    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+                    consume = capture;
+                }
+                return bindings;
+            }, consume, options_.managed_schema);
             if (context->IsCancelled()) throw NetworkError("cancelled before submission");
-            if (request->has_explain_sql() || read.explain) {
-                reply->set_explanation(master_.explain_plan(options_.role, partitions,
-                                                            encode_native_query(read.query)));
+            if (read) {
+                explain = explain || read->explain;
+                output = std::move(read->output);
+            }
+            if (explain) {
+                reply->set_explanation(projection ?
+                    master_.explain_projection(partitions, options_.role, std::move(*projection)) :
+                    master_.explain_plan(options_.role, partitions, encode_native_query(read->query)));
                 return;
             }
-            for (const auto &field : read.output)
-                *reply->add_schema() = protobuf::to_wire(field);
+            for (const auto &field : output) *reply->add_schema() = protobuf::to_wire(field);
             if (reply->ByteSizeLong() > 512 * 1024) throw std::invalid_argument("result schema too large");
-            // Once dispatched there is no safe second Submit. A lost reply is
-            // handled by the original Master's consumer lease.
-            reply->set_query_id(master_.submit_plan(partitions, options_.role, read.query, true));
+            // A lost response belongs to the Master's existing consumer lease.
+            reply->set_query_id(projection ?
+                master_.submit_projection(partitions, options_.role, std::move(*projection)) :
+                master_.submit_plan(partitions, options_.role, read->query, true));
         });
     }
 

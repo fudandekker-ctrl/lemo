@@ -1,3 +1,4 @@
+#include "lemo/plan/projection_transfer.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -111,6 +112,9 @@ static d::unique_ptr<d::LogicalOperator> decode_plan_bytes(d::Connection &connec
     root->ResolveOperatorTypes();
     return root;
 }
+
+NativeProjectionPlan::NativeProjectionPlan(const VerifiedProjection &input)
+    : output_(input.output()), environment_(input.environment()), bytes_(input.plan()) {}
 
 NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const NativeFragmentSource &source,
         const LogicalSchema &expected) const {

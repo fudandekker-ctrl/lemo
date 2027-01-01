@@ -33,6 +33,7 @@ namespace lemo {
 namespace fragment_job_detail { class ReadContract; }
 struct FragmentReadProof;
 class BoundProjectionRead;
+class VerifiedProjection;
 class NativeResultRecipe;
 struct DuckDBProjection;
 namespace native_preparation_detail { class ResultReaderPool; }
@@ -108,6 +109,7 @@ public:
     std::shared_ptr<const BoundProjectionRead> try_capture_projection(duckdb::LogicalOperator &, const std::string &environment,
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
         const TableCatalog &, uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &) const;
+    static std::shared_ptr<const BoundProjectionRead> import_projection(const VerifiedProjection &);
     CompiledQuery compile_projection_job(const BoundProjectionRead &, const TableCatalog &, uint32_t partitions,
         const PlanningCheck &, const NativePlanningOptions & = {}, const PartitionFileSelectors & = {}) const;
     // Candidate selection checks the request and pins. Only the bound DuckDB

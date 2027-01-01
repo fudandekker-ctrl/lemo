@@ -1,5 +1,6 @@
 #include "lemo/frontend/duckdb.hpp"
 #include "service.hpp"
+#include "lemo/plan/projection_wire.hpp"
 #include "client.hpp"
 #include "lemo/common/query_partitions.h"
 #include "lemo/common/environment.hpp"
@@ -310,7 +311,7 @@ void duckdb_frontend::run_query(const std::string &addresses, const std::string 
     consume(replicas, replicas.execute(sql), out);
 }
 
-int run_duckdb_frontend(int argc, char **argv) {
+int run_duckdb_frontend(int argc, char **argv, ProjectionExporter exporter) {
     if (argc == 1 && std::string_view(argv[0]) == "--help") {
         std::cout << usage << '\n';
         return 0;
@@ -319,7 +320,10 @@ int run_duckdb_frontend(int argc, char **argv) {
     std::signal(SIGTERM, interrupt);
     std::signal(SIGPIPE, SIG_IGN);
     if (argc && std::string_view(argv[0]) == "serve") {
-        duckdb_frontend::serve(options(argc, argv), stopped);
+        auto config = options(argc, argv);
+        config.exporter = exporter;
+        config.projection_key = projection_wire::configured_key();
+        duckdb_frontend::serve(config, stopped);
         return 0;
     }
     if (argc != 2) throw std::invalid_argument(usage);

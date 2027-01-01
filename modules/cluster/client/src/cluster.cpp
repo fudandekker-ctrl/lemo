@@ -110,10 +110,38 @@ bool ClusterClient::cancel_query(const std::string &id) {
     wire_text::require(state=="accepted" || state=="terminal","invalid cancel acknowledgement");return state=="accepted";
 }
 void ClusterClient::release_query(const std::string &id) {accepted(call<wire::Ack>(query_id(id),&wire::Cluster::Stub::ReleaseQuery, transport_detail::RpcClass::Lifecycle),"released");}
-std::vector<SourceBinding> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources) {
+std::string ClusterClient::submit_projection(uint32_t partitions, const std::string &principal,
+        wire::SignedProjection projection) {
+    wire::SubmitPlanRequest request;
+    request.set_submission_version(2);
+    request.set_partitions(partitions);
+    request.set_principal(principal);
+    *request.mutable_projection() = std::move(projection);
+    const auto response = call<wire::QuerySubmission>(request, &wire::Cluster::Stub::SubmitCursorPlan);
+    wire_text::require(!response.query_id().empty(), "missing server query ID");
+    return response.query_id();
+}
+
+std::string ClusterClient::explain_projection(uint32_t partitions, const std::string &principal,
+        wire::SignedProjection projection) {
+    wire::PlanExplanationRequest request;
+    request.set_partitions(partitions);
+    request.set_principal(principal);
+    *request.mutable_projection() = std::move(projection);
+    // This metadata operation consumes a ticket. Never replay a busy/lost reply.
+    const auto response = call<wire::PlanExplanationResponse>(request, &wire::Cluster::Stub::ExplainPlan);
+    if (response.has_error()) throw ResultFetchError(response.error().sqlstate(), response.error().message());
+    wire_text::require(response.description().size() <= 512 * 1024, "plan explanation response too large");
+    return response.description();
+}
+
+std::vector<SourceBinding> ClusterClient::read_context(const std::string &principal,const std::vector<std::string> &sources,
+        const wire::ProjectionHello *hello, wire::ProjectionGrant *grant) {
     wire::ReadContextRequest request;request.set_principal(principal);for(const auto &source:sources)request.add_sources(source);
+    if (hello) *request.mutable_projection() = *hello;
     const auto response=metadata_read<wire::ReadContextResponse>(endpoint_,timeout_ms_,request,&wire::Cluster::Stub::ReadContext);
     wire_text::require(static_cast<size_t>(response.bindings_size())==sources.size(),"read context count mismatch");
+    if (grant) *grant = response.projection();
     std::vector<SourceBinding> result;for(const auto &binding:response.bindings()){result.push_back(protobuf::from_wire(binding));validate_source_binding(result.back());}
     return result;
 }

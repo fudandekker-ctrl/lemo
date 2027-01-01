@@ -28,6 +28,7 @@
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/query_preparation.hpp"
+#include "lemo/plan/projection_wire.hpp"
 #include "lemo/cli/query_write_preparation.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/plan/native_query.hpp"
@@ -621,7 +622,14 @@ bool run_cluster_cli(int argc,char **argv) {
             [lower_with_scope,master_iceberg_scan](const lemo::NativeQuery &query,uint32_t partitions,
                     const std::string &principal,const lemo::PlanningCheck &check,lemo::PlanningJobExecutor &jobs) {
                 return lower_with_scope.compile_master_read(query, partitions, principal, check, master_iceberg_scan, &jobs);
-            });
+            }, {lemo::projection_wire::configured_key(),
+                [lower_with_scope, master_iceberg_scan](uint32_t partitions) {
+                    return lower_with_scope.can_receive_projection(partitions, master_iceberg_scan);
+                },
+                [lower_with_scope, master_iceberg_scan](const lemo::VerifiedProjection &input, uint32_t partitions,
+                        const std::string &principal, const lemo::PlanningCheck &check) {
+                    return lower_with_scope.compile_master_projection(input, partitions, principal, check, master_iceberg_scan);
+                }});
         struct StopReads {std::shared_ptr<lemo::MetadataReadManager> manager;~StopReads(){if(manager)manager->stop();}} stop_reads{read_manager};
         read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
             service.watch_query_drain(worker,query,std::move(closed));

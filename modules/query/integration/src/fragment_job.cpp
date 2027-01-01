@@ -1,4 +1,7 @@
 #include "fragment_job_contract.hpp"
+#include "lemo/cli/query_preparation.hpp"
+#include "lemo/plan/projection_transfer.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/planning_request_context.hpp"
@@ -359,6 +362,19 @@ private:
     const std::shared_ptr<const NativeJobCompilation> job_;
 };
 } // namespace
+
+std::string export_bound_projection(const BoundProjectionView &binding) {
+    const auto &source = binding.source;
+    require_fragment(source.id == 1 && source.definition.snapshot.has_value(), "expected a bound single source");
+    return NativeProjectionPlan(binding.plan,
+        native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
+        binding.output, binding.environment).release_bytes();
+}
+
+std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::import_projection(
+        const VerifiedProjection &input) {
+    return std::make_shared<BoundProjectionRead>(input);
+}
 
 std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::try_capture_projection(
         duckdb::LogicalOperator &root, const std::string &environment, const DuckDBProjection &projection,

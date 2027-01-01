@@ -1,3 +1,4 @@
+#include "lemo/plan/projection_transfer.hpp"
 #include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -784,6 +785,9 @@ std::unique_ptr<BoundProjectionRead> BoundProjectionRead::try_capture(d::Logical
     if (!projection.scalar_literals || !admits_projection(projection, {table, output})) return {};
     return std::unique_ptr<BoundProjectionRead>(new BoundProjectionRead(root, source, output, environment));
 }
+
+BoundProjectionRead::BoundProjectionRead(const VerifiedProjection &input)
+    : source_(input.source()), plan_(input) {}
 
 BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRelation &source,
         const LogicalSchema &output, const std::string &environment)

@@ -983,7 +983,7 @@ macro(lemo_register_query_tests_part_013)
   set_tests_properties(native_read_planning PROPERTIES TIMEOUT 90)
 
   add_executable(native_read_comparison_test modules/query/integration/tests/native_read_comparison_test.cpp)
-  target_link_libraries(native_read_comparison_test PRIVATE lemo_frontend_duckdb lemo_duckdb_frontend_wire
+  target_link_libraries(native_read_comparison_test PRIVATE lemo_frontend_duckdb lemo_duckdb_frontend_wire lemo_fingerprint
     lemo_native_read_environment lemo_spark_read_application
     lemo_native_result_stage lemo_native_rdd_lowering lemo_spark_task lemo_catalyst_ingress
     lemo_spark_read_session lemo_planning_request_context
@@ -2276,7 +2276,7 @@ macro(lemo_register_query_tests_part_080)
   lemo_use_googletest(dag_installation_test shared_input_loss_contract)
   set_tests_properties(shared_input_loss_contract PROPERTIES TIMEOUT 30)
   add_executable(coordinator_admission_test modules/query/runtime/master/tests/coordinator_admission_test.cpp)
-  target_link_libraries(coordinator_admission_test PRIVATE lemo_master)
+  target_link_libraries(coordinator_admission_test PRIVATE lemo_master lemo_query_plan_wire lemo_fingerprint)
   add_test(NAME master_query_registry COMMAND coordinator_admission_test --gtest_filter=MasterQueryRegistry.*)
   lemo_use_googletest(coordinator_admission_test master_query_registry)
   set_tests_properties(master_query_registry PROPERTIES TIMEOUT 30)

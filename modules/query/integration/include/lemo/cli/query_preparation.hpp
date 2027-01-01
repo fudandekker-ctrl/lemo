@@ -16,6 +16,9 @@
 namespace duckdb { class LogicalOperator; }
 namespace lemo {
 struct DuckDBProjection;
+class VerifiedProjection;
+struct BoundProjectionView;
+std::string export_bound_projection(const BoundProjectionView &);
 struct NativePlanningOptions;
 class FixedSourceResolver;
 class MetadataReadScope;
@@ -49,6 +52,7 @@ private:
     using Resolve = std::function<TableCatalog(Input, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
         std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
+    bool metadata_reads_, may_select_partitions_;
     Resolve resolve_;
 };
 
@@ -112,6 +116,9 @@ public:
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;
+    bool can_receive_projection(uint32_t partitions, bool master_scan) const;
+    CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
+        const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
     CompiledQuery compile_isolated_read(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, PlanningJobExecutor &, bool master_scan) const;
@@ -130,5 +137,7 @@ private:
     ScopedQueryCompilerOptions options_;
     std::shared_ptr<NativePlanningRuntime> runtime_;
     NativePlanningOptions planning_options() const;
+    std::unique_ptr<ScopedProjectionRead::State> pin_projection(const BoundRelation &, uint32_t,
+        const std::string &, const PlanningCheck &, bool master_scan) const;
 };
 } // namespace lemo

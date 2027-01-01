@@ -178,6 +178,90 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithoutWorkers) {
+    const auto table = orders(false);
+    FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
+    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+    ReadTrace reads;
+    const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads,
+        std::make_shared<PublicationTrace>(), false, JoinStrategy::Auto, peer.catalog());
+    const auto key = projection_key();
+    std::atomic<unsigned> contexts{0}, imports{0};
+    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+        unexpected_read, {}, [&](const auto &names, const auto &principal, const PlanningCheck &check) {
+            check();
+            ++contexts;
+            EXPECT_EQ(principal, "reader");
+            EXPECT_EQ(names, std::vector<std::string>{"orders"});
+            return std::vector<SourceBinding>{source_binding("orders", table)};
+        }, {}, {}, {}, {}, {}, {}, {key,
+            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions, false); },
+            [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
+                    const PlanningCheck &check) {
+                ++imports;
+                return compiler.compile_master_projection(input, partitions, principal, check, false);
+            }});
+    manager->activate([](const auto &, const auto &, auto) {
+        throw std::logic_error("EXPLAIN must not register a Worker");
+    }, master.endpoint().str());
+    duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
+        "reader", {"orders"}, {}, 1, export_bound_projection, key});
+    std::ostringstream result;
+    duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql), result);
+    EXPECT_NE(result.str().find("input duckdb_projection_v1"), std::string::npos);
+    EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
+    EXPECT_EQ(contexts.load(), 1u);
+    EXPECT_EQ(imports.load(), 1u);
+    EXPECT_EQ(reads.authorizations.load(), 1u);
+    peer.expect_released();
+}
+
+TEST_F(PlanHandoff, AuthenticatedRpcRejectsMixedAndReplayedPlansBeforePlanning) {
+    const auto table = orders_definition();
+    const auto key = projection_key();
+    std::atomic<unsigned> imports{0};
+    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+        unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
+            return std::vector<SourceBinding>{source_binding("orders", table)};
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+            [&](const VerifiedProjection &, uint32_t, const std::string &, const PlanningCheck &) -> CompiledQuery {
+                ++imports;
+                throw ClusterQueryError("42501", "denied after authentication");
+            }});
+    ClusterClient client(master.endpoint(), 3000);
+    const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+    wire::ProjectionGrant grant;
+    const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
+    ASSERT_EQ(bindings.size(), 1u);
+    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+    auto stale = bindings.front();
+    ++stale.snapshot->snapshot_id;
+    EXPECT_THROW(projection_wire::verify_grant(*key, hello, stale, grant), std::invalid_argument);
+    wire::ProjectionPayload payload;
+    payload.set_environment("fixture");
+    payload.set_logical_plan("opaque to the transport");
+    for (const auto &field : logical_scalar_schema(expected)) *payload.add_output() = protobuf::to_wire(field);
+    const auto sealed = projection_wire::seal(*key, grant, payload, true);
+    auto changed = sealed;
+    changed.mutable_payload()->back() ^= 1;
+    EXPECT_THROW(client.explain_projection(1, "reader", changed), std::exception);
+    EXPECT_THROW(client.explain_projection(1, "other", sealed), std::exception);
+    EXPECT_THROW(client.explain_projection(2, "reader", sealed), std::exception);
+    EXPECT_THROW(client.submit_projection(1, "reader", sealed), std::exception);
+    wire::SubmitPlanRequest mixed;
+    mixed.set_principal("reader");
+    mixed.set_partitions(1);
+    mixed.set_submission_version(2);
+    *mixed.mutable_plan() = protobuf::to_wire(frontend(table, projection_sql));
+    *mixed.mutable_projection() = projection_wire::seal(*key, grant, payload, false);
+    EXPECT_THROW(client.call<wire::QuerySubmission>(mixed, &wire::Cluster::Stub::SubmitCursorPlan), std::exception);
+    EXPECT_EQ(imports.load(), 0u);
+    EXPECT_THROW(client.explain_projection(1, "reader", sealed), ResultFetchError);
+    EXPECT_EQ(imports.load(), 1u);
+    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+    EXPECT_EQ(imports.load(), 1u);
+}
+
 TEST_F(PlanHandoff, ScopedReadPinsOnceAndPacksBothFiles) {
     scoped_projection(ScopedCase::Packed);
 }

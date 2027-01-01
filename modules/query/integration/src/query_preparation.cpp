@@ -1,4 +1,5 @@
 #include "lemo/cli/query_preparation.hpp"
+#include "lemo/plan/projection_transfer.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/sql_execution.hpp"
@@ -301,7 +302,9 @@ std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &r
 FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
     std::function<void(const std::string &)> authorize,
     bool iceberg_partition_pruning, bool iceberg_join_partition_pruning)
-    : resolve_([resolve = std::move(resolve), authorize = std::move(authorize),
+    : metadata_reads_(resolve.uses_metadata_reads()),
+      may_select_partitions_(iceberg_partition_pruning && iceberg_join_partition_pruning),
+      resolve_([resolve = std::move(resolve), authorize = std::move(authorize),
             iceberg_partition_pruning, iceberg_join_partition_pruning]
         (Input input, const std::string &principal, lemo::SourceAccess access,
          const lemo::PlanningCheck &check_cancelled, const std::shared_ptr<lemo::MetadataReadScope> &scope,
@@ -311,7 +314,6 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
                 if (const auto *projection = std::get_if<std::reference_wrapper<const BoundRelation>>(&input)) {
-                    if (!resolve.uses_metadata_reads()) return TableCatalog{};
                     const auto &source = projection->get();
                     // No typed predicate tree. Let DuckDB apply the bound filter
                     // and keep the entire pinned file bag for the split provider.
@@ -402,12 +404,19 @@ struct ScopedProjectionRead::State {
 ScopedProjectionRead::ScopedProjectionRead(std::unique_ptr<State> state) : state_(std::move(state)) {}
 ScopedProjectionRead::~ScopedProjectionRead() = default;
 
-std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_projection(
-        duckdb::LogicalOperator &plan, const std::string &environment, const DuckDBProjection &projection,
-        const BoundRelation &source, const LogicalSchema &output, uint32_t partitions, const std::string &principal,
+bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions, bool master_scan) const {
+    // A Master-planned scan may still produce partition selectors. Until
+    // ReadContext can rule them out, retain same-binding conversion there.
+    return read_manager_ && application_ && fixed_sources_.metadata_reads_ &&
+        !(master_scan && options_.source_aqe_enabled && fixed_sources_.may_select_partitions_) &&
+        application_->fragment_policy_allows(partitions, planning_options(), {});
+}
+
+std::unique_ptr<ScopedProjectionRead::State> ScopedQueryCompiler::pin_projection(
+        const BoundRelation &source, uint32_t partitions, const std::string &principal,
         const PlanningCheck &check, bool master_scan) const {
     check();
-    if (!read_manager_ || !application_ || !source.definition.snapshot) return {};
+    if (!read_manager_ || !application_ || !fixed_sources_.metadata_reads_ || !source.definition.snapshot) return {};
     auto options = planning_options();
     if (!application_->fragment_policy_allows(partitions, options, {})) return {};
     auto state = std::make_unique<ScopedProjectionRead::State>();
@@ -420,9 +429,28 @@ std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_pr
     PartitionFileSelectors selectors;
     state->fixed = fixed_sources_.resolve_(std::cref(source), principal, SourceAccess::Read, check, state->scope,
         {}, master_scan, options_.source_aqe_enabled ? &selectors : nullptr, nullptr);
-    if (state->fixed.empty()) return {};
+    if (state->fixed.empty() || !selectors.empty()) return {};
+    return state;
+}
+
+CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProjection &input,
+        uint32_t partitions, const std::string &principal, const PlanningCheck &check, bool master_scan) const {
+    check();
+    require(can_receive_projection(partitions, master_scan), "projection policy changed after grant");
+    auto state = pin_projection(input.source(), partitions, principal, check, master_scan);
+    require(bool(state), "projection no longer admissible");
+    state->input = application_->import_projection(input);
+    return ScopedProjectionRead(std::move(state)).compile(check);
+}
+
+std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_projection(
+        duckdb::LogicalOperator &plan, const std::string &environment, const DuckDBProjection &projection,
+        const BoundRelation &source, const LogicalSchema &output, uint32_t partitions, const std::string &principal,
+        const PlanningCheck &check, bool master_scan) const {
+    auto state = pin_projection(source, partitions, principal, check, master_scan);
+    if (!state) return {};
     state->input = application_->try_capture_projection(plan, environment, projection, source, output,
-        state->fixed, partitions, state->options, selectors);
+        state->fixed, partitions, state->options, {});
     check();
     if (!state->input) return {};
     return std::unique_ptr<ScopedProjectionRead>(new ScopedProjectionRead(std::move(state)));

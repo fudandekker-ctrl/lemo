@@ -2,6 +2,7 @@
 #include "lemo/catalog/iceberg_references.hpp"
 #include "admin_commands.hpp"
 #include "lemo/frontend/duckdb.hpp"
+#include "lemo/cli/query_preparation.hpp"
 #include "lemo/frontend/spark_sql.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
@@ -110,9 +111,9 @@ int main(int argc, char **argv) {
             if (argc >= 3 && std::string(argv[2]) == "spark-sql")
                 return lemo::run_spark_sql(argc - 3, argv + 3);
             if (argc >= 3 && std::string(argv[2]) == "duckdb")
-                return lemo::run_duckdb_frontend(argc - 3, argv + 3);
+                return lemo::run_duckdb_frontend(argc - 3, argv + 3, lemo::export_bound_projection);
             if (argc < 3 || std::string(argv[2]) != "pg")
-                return lemo::run_duckdb_frontend(argc - 2, argv + 2);
+                return lemo::run_duckdb_frontend(argc - 2, argv + 2, lemo::export_bound_projection);
             std::vector<char *> arguments;
             auto script = frontend_script().string();
             arguments.push_back(const_cast<char *>("python3"));

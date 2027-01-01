@@ -1,4 +1,5 @@
 #include "query_registry.hpp"
+#include "projection_tickets.hpp"
 #include "lemo/common/temporary_cleanup.hpp"
 #include "result_retention.hpp"
 #include "remote_result_handoff.hpp"
@@ -87,6 +88,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool pg_receipt=false, maintenance=false;
         uint32_t retain_ms = 0;
         std::optional<NativeQuery> plan;
+        std::shared_ptr<const VerifiedProjection> projection;
         std::optional<SourceBinding> target;
         std::vector<int64_t> overwrite_partitions;
         std::optional<StatementPlan::DeleteEquality> cow_delete;
@@ -171,7 +173,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Query {
         std::string id, state="queued", detail, key, sha256;
         std::string trace_parent=current_rpc_trace_parent();
-        NativeQuery plan;
+        std::optional<NativeQuery> plan;
+        std::shared_ptr<const VerifiedProjection> projection;
         std::optional<SourceBinding> insert_target;
         std::vector<int64_t> overwrite_partitions;
         std::optional<StatementPlan::DeleteEquality> cow_delete;
@@ -239,6 +242,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     fs::path root;
     ClusterPlanResolver plan_resolver;
     ClusterJobPlanResolver job_plan_resolver;
+    ClusterProjectionResolver projections;
+    ProjectionTickets projection_tickets;
     ClusterReadContextResolver read_context;
     ClusterWriteResolver write_resolver;
     ClusterNativeDescribeResolver native_describe;
@@ -303,8 +308,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::atomic<bool> restored{false};
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt,ClusterJobPlanResolver jobs)
-        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),job_plan_resolver(std::move(jobs)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),result_storage_root(consume.journal ? consume.journal->storage : std::string{}),registry(lease,options.rpc_timeout_ms,{},
+    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt,ClusterJobPlanResolver jobs,ClusterProjectionResolver projection_resolver)
+        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),job_plan_resolver(std::move(jobs)),projections(std::move(projection_resolver)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),result_storage_root(consume.journal ? consume.journal->storage : std::string{}),registry(lease,options.rpc_timeout_ms,{},
             consume.journal ? consume.journal->inventory_digest(result_storage_root) :
             std::string{}),consumption(consume),
           scheduling_queue([this](LogRecord event) {
@@ -313,6 +318,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         require(consumption.lease_ms>=100 && consumption.lease_ms<=3600000 && consumption.sweep_ms>=10 && consumption.sweep_ms<=consumption.lease_ms,"invalid consumption lease");
         require(consumption.result_renew_ms>0 && consumption.result_renew_ms<=600000,"invalid result renewal cadence");
         require(bool(plan_resolver),"missing plan resolver");
+        require(!projections.key || (projections.accepts && projections.compile), "incomplete projection resolver");
         root_lease.acquire(root);
         const auto lock_dir = role_tmp(root);
         lock_fd=::open((lock_dir/"coordinator.lock").c_str(),O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -966,11 +972,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(bool(plan_resolver),"plan submission unavailable");
             if(writing)identity(call.operation);
             const auto partitions=call.partitions; require(valid_query_partitions(partitions),query_partitions_error);
-            std::string principal;
-            std::optional<NativeQuery> plan; std::optional<SourceBinding> target;
-            {
-                principal=call.principal;require(!principal.empty() && principal.size()<=256,"invalid frontend principal");
-                require(call.plan.has_value(),"missing query plan");plan=call.plan;validate_native_query(*plan);
+            auto principal = call.principal;
+            require(!principal.empty() && principal.size() <= 256, "invalid frontend principal");
+            require(bool(call.plan) != bool(call.projection), "expected exactly one query plan");
+            std::optional<NativeQuery> plan;
+            std::optional<SourceBinding> target;
+            if (call.projection) {
+                require(command == "submit_cursor_plan" && projections.key, "unexpected projection submission");
+            } else {
+                plan=call.plan;validate_native_query(*plan);
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
                 // Preserve owned-value validation and size limits without retaining replay payloads.
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
@@ -982,7 +992,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(next_query_id<UINT64_MAX,"query identity exhausted");
             const auto id="q-"+query_namespace+"-"+std::to_string(++next_query_id);
             auto q=std::make_shared<Query>();q->id=id;q->partitions=partitions;
-            q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
+            q->partitioned_result=partitioned;q->plan=std::move(plan);q->projection=call.projection;q->insert_target=std::move(target);
             q->overwrite_partitions=call.overwrite_partitions;q->cow_delete=call.cow_delete;q->cow_update=call.cow_update;q->rewrite_files=call.rewrite_files;
             q->rewrite_partition=call.rewrite_partition;
             q->overwrite_scope=call.overwrite_scope;
@@ -1288,23 +1298,34 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if(q.sealed_empty_result)*response.artifact.mutable_empty_result()=protobuf::to_wire(ResultDescriptor{q.key,q.result_schema,{}});
         return response;
     }
+    grpc::ServerUnaryReactor *submit_read(grpc::CallbackServerContext *context,
+            const wire::SubmitPlanRequest *request, wire::QuerySubmission *response, bool cursor) {
+        return server->dispatch(context, [this, context, request, response, cursor] {
+            require(request->ByteSizeLong() <= 1024 * 1024, "cluster request too large");
+            Request call;
+            call.partitions = request->partitions();
+            call.principal = request->principal();
+            if (request->has_projection()) {
+                require(cursor && projections.key && request->submission_version() == 2 && !request->has_plan(),
+                    "unsupported DuckDB projection submission");
+                call.projection = projection_tickets.consume(*projections.key, request->projection(),
+                    call.principal, call.partitions, false);
+                if (context->IsCancelled()) throw Cancelled();
+            } else {
+                require(request->submission_version() == 1 && request->has_plan(), "unsupported query submission version");
+                call.plan = protobuf::from_wire(request->plan());
+            }
+            const auto value = handle(cursor ? "submit_cursor_plan" : "submit_plan", call);
+            response->set_query_id(value.id);
+        }, RpcDispatch::Control);
+    }
     grpc::ServerUnaryReactor *SubmitPlan(grpc::CallbackServerContext *context,
         const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
-        return server->dispatch(context,[this,request,response] {
-            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            require(request->submission_version()==1,"unsupported query submission version");
-            Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
-            const auto value=handle("submit_plan",call);response->set_query_id(value.id);
-        },RpcDispatch::Control);
+        return submit_read(context, request, response, false);
     }
     grpc::ServerUnaryReactor *SubmitCursorPlan(grpc::CallbackServerContext *context,
         const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
-        return server->dispatch(context,[this,request,response] {
-            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            require(request->submission_version()==1,"unsupported query submission version");
-            Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
-            const auto value=handle("submit_cursor_plan",call);response->set_query_id(value.id);
-        },RpcDispatch::Control);
+        return submit_read(context, request, response, true);
     }
     grpc::ServerUnaryReactor *SubmitWritePlan(grpc::CallbackServerContext *context,
         const wire::SubmitWritePlanRequest *request, wire::QuerySubmission *response) override {
@@ -1469,15 +1490,28 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
             require(valid_query_partitions(request->partitions()),query_partitions_error);
             require(request->plan().size()<=512*1024,"plan explanation request too large");
-            const auto plan=decode_native_query(request->plan());
+            std::optional<NativeQuery> plan;
+            std::shared_ptr<const VerifiedProjection> projection;
+            if (request->has_projection()) {
+                require(projections.key && request->plan().empty() && request->ByteSizeLong() <= 1024 * 1024,
+                    "invalid DuckDB projection explanation");
+                check();
+                projection = projection_tickets.consume(*projections.key, request->projection(),
+                    request->principal(), request->partitions(), true);
+            } else {
+                plan = decode_native_query(request->plan());
+            }
             {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
             std::string description = "planning_path native\nfallback disabled (explicit path selection)\n"
                 "worker_capabilities not_checked (validated before dispatch)\n";
             try {
-                auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
+                auto compiled = projection ?
+                    projections.compile(*projection, request->partitions(), request->principal(), check) :
+                    plan_resolver(plan.value(), request->partitions(), request->principal(), check);
                 if(compiled.lifecycle)compiled.lifecycle->finish(false);
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-                const auto policy = plan.resolve_policy();
+                const auto policy = projection ? resolve_dialect_policy(SqlDialect::Default) : plan->resolve_policy();
+                if (projection) description += "input duckdb_projection_v1\n";
                 const auto marker = policy.profile.marker;
                 description += "udf_policy dialect=";
                 description += marker.empty() ? "default" : marker;
@@ -1532,6 +1566,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.principal=request->principal();call.names={request->sources().begin(),request->sources().end()};
             const auto value=handle("read_context",call,{},check);*response=value.context;
+            if (projections.key && request->has_projection() &&
+                    valid_query_partitions(request->projection().partitions()) &&
+                    projections.accepts(request->projection().partitions())) {
+                check();
+                projection_tickets.offer(*projections.key, *request, *response);
+            }
         });
     }
     static bool terminal(const Query &q) {
@@ -1850,7 +1890,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         query_state(q);
         scheduling_queue.close(q.ticket);
         q.execution.reset();
-        q.plan = NativeQuery{};
+        q.plan.reset();
+        q.projection.reset();
         queries.finish(q.id);
         wait_signal->notify();
     }
@@ -2090,11 +2131,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             } preparation_jobs(*this, q, check_cancelled);
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope,q->import_files,q->preserve_import_file},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan.value(),q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope,q->import_files,q->preserve_import_file},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
                 if (writing) return CompiledQuery(std::move(writing->plan));
                 if (q->internal_read) return q->internal_read->compile(check_cancelled);
-                if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
-                return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
+                if (q->projection)
+                    return projections.compile(*q->projection, q->partitions, q->principal, check_cancelled);
+                if (job_plan_resolver) return job_plan_resolver(q->plan.value(),q->partitions,q->principal,check_cancelled,preparation_jobs);
+                return plan_resolver(q->plan.value(),q->partitions,q->principal,check_cancelled);
             }();
             auto published = std::move(compiled.read_published);
             const auto observe_success = [&]() noexcept {
@@ -2385,8 +2428,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver,ClusterWriteReceiptResolver write_receipt,ClusterJobPlanResolver job_plan_resolver)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt),std::move(job_plan_resolver))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver,ClusterWriteReceiptResolver write_receipt,ClusterJobPlanResolver job_plan_resolver,ClusterProjectionResolver projections)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt),std::move(job_plan_resolver),std::move(projections))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 void ClusterQueryService::configure_compaction_monitor(std::string mode, bool enabled,

@@ -7,4 +7,4 @@ target_link_libraries(lemo_master PUBLIC lemo_master_headers lemo_cluster_contra
   PRIVATE lemo_native_adaptive_planning lemo_stage_statistics lemo_cluster_membership lemo_result lemo_worker_client lemo_query_plan_wire lemo_executor lemo_storage_base lemo_scheduler_core)
 target_include_directories(lemo_master PUBLIC modules/query/runtime/master/include)
 
-target_link_libraries(lemo_master PRIVATE lemo_task_wire)
+target_link_libraries(lemo_master PRIVATE lemo_task_wire lemo_fingerprint)

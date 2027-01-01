@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <utility>
 #include "lemo/protocol/native_fragment.hpp"
 #include <optional>
 #include <memory>
@@ -66,13 +67,16 @@ struct NativeLogicalPlan {
     // Query-scoped capture before binding; moving/copying a plan preserves it.
     std::string binding_environment;
 };
-// Trusted, same-build projection only. No constructor from external bytes.
+class VerifiedProjection;
+// Only the authenticated receiver can import a serialized plan.
 // Export while the frontend Binder owns the tree. Restore against a port
 // already registered by the receiver, before optimization.
 class NativeProjectionPlan {
 public:
     NativeProjectionPlan(duckdb::LogicalOperator &, const NativeFragmentSource &,
         LogicalSchema output, std::string environment);
+    explicit NativeProjectionPlan(const VerifiedProjection &);
+    std::string release_bytes() && { return std::move(bytes_); }
     const LogicalSchema &output() const { return output_; }
     NativeLogicalPlan restore(duckdb::Connection &, const NativeFragmentSource &,
         const LogicalSchema &expected) const;

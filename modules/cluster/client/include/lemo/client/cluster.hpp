@@ -42,7 +42,10 @@ public:
     wire::QueryArtifact query_artifact(const std::string &id);
     bool cancel_query(const std::string &id);
     void release_query(const std::string &id);
-    std::vector<SourceBinding> read_context(const std::string &principal,const std::vector<std::string> &sources);
+    std::vector<SourceBinding> read_context(const std::string &principal,const std::vector<std::string> &sources,
+        const wire::ProjectionHello *hello = nullptr, wire::ProjectionGrant *grant = nullptr);
+    std::string submit_projection(uint32_t partitions, const std::string &principal, wire::SignedProjection);
+    std::string explain_projection(uint32_t partitions, const std::string &principal, wire::SignedProjection);
     ResultDescriptor open_result(const std::string &id,const std::string &cursor,const ResultLimits &limits);
     wire::FetchBatchResponse fetch_batch(const std::string &id,const std::string &cursor,uint64_t sequence);
     std::future<wire::FetchBatchResponse> fetch_batch_async(const std::string &id,const std::string &cursor,

@@ -1,4 +1,6 @@
 #pragma once
+#include "lemo/frontend/duckdb.hpp"
+#include "lemo/common/message_key.hpp"
 #include "lemo/common/query_partitions.h"
 #include "lemo/transport/server.hpp"
 #include <csignal>
@@ -15,6 +17,8 @@ struct ServiceOptions {
     std::set<std::string> sources;
     std::string managed_schema;
     uint32_t partitions = LEMO_QUERY_PARTITIONS_DEFAULT;
+    ProjectionExporter exporter = nullptr;
+    std::shared_ptr<const MessageKey> projection_key = {};
 };
 // The transport drains outstanding RPCs before destroying the callbacks
 // and their configuration. Port zero selects a listener at startup.

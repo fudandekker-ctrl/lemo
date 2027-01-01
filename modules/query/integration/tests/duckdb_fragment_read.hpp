@@ -1,4 +1,6 @@
 #pragma once
+#include "lemo/plan/projection_wire.hpp"
+#include "lemo/plan/projection_transfer.hpp"
 #include "lemo/transport/grpc.hpp"
 #include <duckdb_frontend.grpc.pb.h>
 #include "../../../frontend/duckdb/src/client.hpp"
@@ -137,9 +139,21 @@ protected:
         expect_service_history(path, request, execution, terminal);
     }
 
-    enum class Entry { Isolated, Master };
+    std::shared_ptr<const MessageKey> projection_key(const std::string &name = "projection.key") {
+        const auto path = root / name;
+        std::ofstream file(path, std::ios::binary);
+        fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+        file << MessageKey::nonce();
+        file.close();
+        auto key = std::make_shared<MessageKey>(path.c_str());
+        fs::remove(path);
+        return key;
+    }
+
+    enum class Entry { Isolated, Master, Authenticated };
     void execute_sql(Case scenario, Entry entry = Entry::Isolated) {
         using namespace std::chrono_literals;
+        const bool authenticated = entry == Entry::Authenticated;
         const bool groups = scenario == Case::Groups || scenario == Case::StandardGroups;
         const bool standard = scenario == Case::Standard || scenario == Case::StandardGroups;
         const bool denied = scenario == Case::Denied;
@@ -162,7 +176,8 @@ protected:
         const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
             scenario == Case::Disabled, JoinStrategy::Auto, peer.catalog(), false,
             {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
-        std::atomic<unsigned> contexts{0}, plans{0}, compiled{0};
+        const bool native = authenticated && (fragment || empty || stale);
+        std::atomic<unsigned> contexts{0}, plans{0}, compiled{0}, imported{0};
         const auto describe = [&](const std::vector<std::string> &names, const std::string &principal,
                 const PlanningCheck &check) {
             check();
@@ -171,19 +186,7 @@ protected:
             EXPECT_EQ(names, std::vector<std::string>{"orders"});
             return std::vector<SourceBinding>{binding};
         };
-        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
-                const PlanningCheck &check, PlanningJobExecutor &jobs) {
-            if (++plans != 1) throw std::logic_error("repeated SQL submission");
-            check_binding(plan);
-            // The compatibility controls deliberately use the generic compiler.
-            // All Master cases exercise the same routing as ordinary clients.
-            const auto compile = [&] {
-                if (standard) return compiler(plan, partitions, principal, check, {}, {}, false, &jobs);
-                if (entry == Entry::Master)
-                    return compiler.compile_master_read(plan, partitions, principal, check, false, &jobs);
-                return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
-            };
-            auto job = compile();
+        const auto inspect = [&](CompiledQuery job) {
             ++compiled;
             if (!job.lifecycle || !job.native_job || !job.read_published ||
                 bool(job.native_job->fragment) != (fragment || empty))
@@ -200,20 +203,58 @@ protected:
             return job;
         };
 
+        const auto resolve = [&](const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+                const PlanningCheck &check, PlanningJobExecutor &jobs) {
+            if (++plans != 1) throw std::logic_error("repeated SQL submission");
+            check_binding(plan);
+            // The compatibility controls deliberately use the generic compiler.
+            // All Master cases exercise the same routing as ordinary clients.
+            const auto compile = [&] {
+                if (standard) return compiler(plan, partitions, principal, check, {}, {}, false, &jobs);
+                if (entry != Entry::Isolated)
+                    return compiler.compile_master_read(plan, partitions, principal, check, false, &jobs);
+                return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            };
+            return inspect(compile());
+        };
+        ClusterProjectionResolver projections;
+        if (authenticated) {
+            projections.key = projection_key();
+            projections.accepts = [&](uint32_t partitions) {
+                return compiler.can_receive_projection(partitions, false);
+            };
+            projections.compile = [&](const VerifiedProjection &input, uint32_t partitions,
+                    const std::string &principal, const PlanningCheck &check) {
+                if (++plans != 1) throw std::logic_error("repeated projection submission");
+                ++imported;
+                EXPECT_EQ(input.source().table, "orders");
+                EXPECT_EQ(input.source().definition.schema, binding.source_schema);
+                EXPECT_EQ(input.output(), logical_scalar_schema(expected));
+                auto job = compiler.compile_master_projection(input, partitions, principal, check, false);
+                // Observe publication without constructing a NativeQuery for
+                // the optional statistics observer.
+                EXPECT_FALSE(job.read_published);
+                job.read_published = [owner = std::make_shared<ServiceNotification>(trace)] {
+                    ++owner->trace->notifications;
+                };
+                return inspect(std::move(job));
+            };
+        }
+
         test::FragmentArchiveJournal journals(root / "catalog", Fault::None);
         QueryConsumptionOptions consumption;
         consumption.journal = journals.make(false);
         NetworkOptions options;
         options.aqe_enabled = false;
         ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", options, 60000,
-            unexpected_read, consumption, describe, {}, {}, {}, {}, {}, resolve);
+            unexpected_read, consumption, describe, {}, {}, {}, {}, {}, resolve, projections);
         DeferredDrain drain(*manager, master);
         WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker", journals.make(true));
         worker.start();
         WorkerRegistration membership(master.endpoint(), worker, 50);
         ASSERT_NO_FATAL_FAILURE(wait_registered(worker));
         duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
-            "reader", {"orders"}, {}, groups ? 4u : 1u});
+            "reader", {"orders"}, {}, groups ? 4u : 1u, export_bound_projection, projections.key});
         std::string sql = "SELECT k, v AS a, v AS b FROM orders WHERE v IS NOT NULL";
         if (scenario == Case::Ordered) sql += " ORDER BY k NULLS FIRST LIMIT 2";
         if (scenario == Case::CastFilter) sql = "SELECT k, v AS a, v AS b FROM orders WHERE v >= 2";
@@ -253,7 +294,8 @@ protected:
         EXPECT_EQ(plans.load(), denied ? 0u : 1u);
         EXPECT_EQ(reads.authorizations.load(), denied ? 0u : 1u);
         EXPECT_EQ(compiled.load(), denied || stale ? 0u : 1u) << error;
-        EXPECT_EQ(reads.observations.load(), denied || stale ? 0u : 1u);
+        EXPECT_EQ(imported.load(), native ? 1u : 0u);
+        EXPECT_EQ(reads.observations.load(), denied || stale || native ? 0u : 1u);
         if (denied || stale) {
             EXPECT_NE(error.find(denied ? "source is not authorized" :
                 "fixed read differs from bound source snapshot"), std::string::npos) << error;
@@ -326,6 +368,31 @@ protected:
         peer.expect_released(execution, empty ? nullptr : &worker, success);
     }
 };
+
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionPacksBothFiles) {
+    execute_sql(Case::Packed, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionSplitsAndDeliversBothRowGroups) {
+    execute_sql(Case::Groups, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionKeepsZeroTaskResult) {
+    execute_sql(Case::Empty, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionDoesNotRetryStaleSnapshot) {
+    execute_sql(Case::Stale, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionDrainsCancelledSelection) {
+    execute_sql(Case::CancelSelected, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedProjectionDoesNotRetryFailedDelivery) {
+    execute_sql(Case::DeliveryFailure, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedFrontendDeclinesImplicitCastBeforeSubmission) {
+    execute_sql(Case::CastFilter, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, DisabledRuleKeepsSingleCompatibilitySubmission) {
+    execute_sql(Case::Disabled, Entry::Authenticated);
+}
 
 TEST_F(DuckDBFragmentRead, MasterPacksBothSmallFiles) {
     execute_sql(Case::Packed, Entry::Master);

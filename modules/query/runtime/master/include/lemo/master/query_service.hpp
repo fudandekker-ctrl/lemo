@@ -21,6 +21,13 @@ using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(cons
 using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &, const PlanningCheck &)>;
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
                                                                const std::string &, const std::string &, bool, const PlanningCheck &, PlanningJobExecutor &)>;
+class MessageKey;
+class VerifiedProjection;
+struct ClusterProjectionResolver {
+    std::shared_ptr<const MessageKey> key;
+    std::function<bool(uint32_t)> accepts;
+    std::function<CompiledQuery(const VerifiedProjection &, uint32_t, const std::string &, const PlanningCheck &)> compile;
+};
 struct ResultJournal;
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
@@ -36,7 +43,8 @@ class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         NetworkOptions options = {}, int lease_ms = 60000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {}, ClusterJobPlanResolver job_plan_resolver = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {}, ClusterJobPlanResolver job_plan_resolver = {},
+                        ClusterProjectionResolver projections = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
     bool maintenance_available();

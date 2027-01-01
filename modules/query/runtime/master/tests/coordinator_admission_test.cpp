@@ -1,5 +1,6 @@
 #include "gtest_runner.hpp"
 #include "../src/query/query_registry.hpp"
+#include "../src/query/projection_tickets.hpp"
 #include "../src/query/source_proposal_trace.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -32,6 +33,47 @@ protected:
         return std::make_shared<Query>(Query{id, expiry != 0, expiry});
     }
 };
+
+TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
+    using namespace lemo;
+    auto path = (std::filesystem::temp_directory_path() / "lemo-grant-key-XXXXXX").string();
+    const int fd = ::mkstemp(path.data());
+    ASSERT_GE(fd, 0);
+    const auto secret = MessageKey::nonce();
+    const auto written = ::write(fd, secret.data(), secret.size());
+    ::close(fd);
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { ::unlink(path.c_str()); }
+    } cleanup{path};
+    ASSERT_EQ(written, 32);
+    const MessageKey key(path.c_str());
+    wire::ReadContextRequest request;
+    request.set_principal("reader");
+    request.add_sources("orders");
+    *request.mutable_projection() = projection_wire::hello(key, "reader", "orders", 1);
+    wire::ReadContextResponse response;
+    const SourceBinding binding{"orders", {{1, "k", {LogicalTypeId::BigInt}, true}},
+        SourceSnapshot{"orders-id", 7, "file:///orders.metadata.json", 31}};
+    *response.add_bindings() = protobuf::to_wire(binding);
+    ProjectionTickets tickets;
+    tickets.offer(key, request, response, std::chrono::steady_clock::now() -
+        std::chrono::seconds(projection_wire::ttl_seconds));
+    ASSERT_TRUE(response.has_projection());
+    wire::ProjectionPayload payload;
+    payload.set_environment("fixture");
+    payload.set_logical_plan("opaque");
+    *payload.add_output() = protobuf::to_wire(binding.source_schema.front());
+    const auto expired = projection_wire::seal(key, response.projection(), payload, false);
+    EXPECT_THROW(tickets.consume(key, expired, "reader", 1, false), std::invalid_argument);
+    response.clear_projection();
+    tickets.offer(key, request, response);
+    ASSERT_TRUE(response.has_projection());
+    const auto valid = projection_wire::seal(key, response.projection(), payload, false);
+    EXPECT_NE(valid.ticket(), expired.ticket());
+    EXPECT_EQ(tickets.consume(key, valid, "reader", 1, false)->source().table, "orders");
+    EXPECT_THROW(tickets.consume(key, valid, "reader", 1, false), std::invalid_argument);
+}
 
 TEST_F(MasterQueryRegistry, ExecutionAndQueueBoundariesExcludeTerminalQueries) {
     EXPECT_TRUE(registry.can_dispatch(4095));
