@@ -15,7 +15,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 <a id="fragment-design-validation"></a>
 ## develop-execute 的设计验证边界
 
-[规划目标](../design/planning.md#duckdb-distributed-planning)、[片段图](../design/physical-plan.md#fragment-dag)与[分区展开](../design/planning/compilation.md#fragment-task-mapping)已完成[固定来源读查询实验](develop-execute.md#execution-acceptance)。[默认 DuckDB Frontend 的实际绑定结果](develop-execute.md#exec-09)已在测试 Master 上接通固定单表隔离读。[片段展开和 Job 校验](develop-execute.md#exec-10)已脱离原关系块。[标准 Master 试点](develop-execute.md#exec-11)已接通普通读与 EXPLAIN，默认关闭。[片段读已跳过标准规划准备](develop-execute.md#exec-12)。[单表 LP 跨实例实验](develop-execute.md#exec-13)已执行恢复后的计算，仍需独立展开任务布局并处理合法未接纳的查询。下列条件用于判断能否简化规划链。现有 Spark 迁移的进度与测试不能代替新链路的验证。
+[规划目标](../design/planning.md#duckdb-distributed-planning)、[片段图](../design/physical-plan.md#fragment-dag)与[分区展开](../design/planning/compilation.md#fragment-task-mapping)已完成[固定来源读查询实验](develop-execute.md#execution-acceptance)。[默认 DuckDB Frontend 的实际绑定结果](develop-execute.md#exec-09)已在测试 Master 上接通固定单表隔离读。[片段展开和 Job 校验](develop-execute.md#exec-10)已脱离原关系块。[标准 Master 试点](develop-execute.md#exec-11)已接通普通读与 EXPLAIN，默认关闭。[片段读已跳过标准规划准备](develop-execute.md#exec-12)。[单表 LP 跨实例实验](develop-execute.md#exec-13)已从恢复 LP 独立展开任务图并完成 Worker 交付，仍需验证仅有 LP 时的准入和同请求回切。下列条件用于判断能否简化规划链。现有 Spark 迁移的进度与测试不能代替新链路的验证。
 
 | 要回答的问题 | 需要的证据 |
 |---|---|

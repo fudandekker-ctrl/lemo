@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**[EXEC-12](#exec-12) 已延迟标准读准备，[EXEC-13](#exec-13) 已用独立实例验证固定单表 LP 交接。** 标准 Master 已接入固定单表片段，默认关闭。EXEC-00 至 07 随 `2c203a0ae` 进入 main，[统一验证](#execution-acceptance)只覆盖当时的制品。EXEC-08 至 11 已随 `ce005ea0e` 快进到远端 main。新实验仅在测试内组合两实例，生产提交协议和 SQL 范围不变。
+**[EXEC-12](#exec-12) 已延迟标准读准备，[EXEC-13](#exec-13) 已从跨实例恢复的固定单表 LP 独立展开执行图。** 标准 Master 已接入固定单表片段，默认关闭。EXEC-00 至 07 随 `2c203a0ae` 进入 main，[统一验证](#execution-acceptance)只覆盖当时的制品。EXEC-08 至 11 已随 `ce005ea0e` 快进到远端 main。新实验仅在测试内组合两实例，生产提交协议和 SQL 范围不变。
 
 <a id="overall-progress"></a>
 ## 整体计划与剩余工作
@@ -17,7 +17,7 @@
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 入口准入和构造 DuckDB 查询仍使用 NativeQuery |
 | [EXEC-11](#exec-11) 标准 Master 试点 | 已接通普通执行与 EXPLAIN，保留原分片和结果归档 | 核对更广的故障与性能边界，再决定是否调整默认路径 |
 | [EXEC-12](#exec-12) 旧链依赖 | 命中片段时已跳过标准规划准备 | 共享宿主、AQE、写入和指标仍有独立依赖 |
-| [EXEC-13](#exec-13) 前端计划交接 | 独立实例恢复并优化受控代理 LP，Worker 结果与现行片段一致 | 去除测试对已有扫描布局的依赖，再评估未接纳路径与生产协议 |
+| [EXEC-13](#exec-13) 前端计划交接 | 已从恢复 LP、固定来源和原 getSplit 独立生成 DAG，Worker 完成交付 | 验证仅有 LP 时的准入与同请求回切，再评估生产协议 |
 
 后续顺序建议为分布式优化直接消费 LP、扩大分组和 Join 等标准入口覆盖、收敛 RDD 与执行图、验证结果及恢复并测量成本，最后决定默认切换和逐项移除。前端协议实验不阻塞 Master 内部清理。跨机故障与归档中断仍归 EXEC-11。
 
@@ -223,19 +223,34 @@ Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_
 | 在前端绑定时使用受控来源代理，交接优化前的 LP | 最有机会保留 DuckDB 列绑定与表达式，Master 用固定统计做优化 | 推荐只在测试内验证。要证明目标 Binder 编号、函数与语义环境可恢复，且不会带入空表统计。生产入口还涉及协议、模块依赖和未接纳路径 |
 | 把业务 SQL 交给 Master 统一绑定 | 可以集中解析与绑定 | 改变前端权限、作用域、输出 Schema 和提交职责，超出现行[前端合同](../design/frontend.md#duckdb-frontend)，本轮不采用 |
 
-[PlanHandoff](../../modules/query/integration/tests/duckdb_plan_handoff.hpp) 在 `native_read_execution_comparison` 中用七个具名用例验证交接。现有前端 `prepare_read` 和片段 Job 提供执行对照，手写预期以双向 `EXCEPT ALL` 检查行与重复次数。实验没有修改[前端运行库](../../modules/frontend/duckdb/runtime.cmake)。
+[PlanHandoff](../../modules/query/integration/tests/duckdb_plan_handoff.hpp) 在 `native_read_execution_comparison` 中用九个具名用例验证交接。现有前端 `prepare_read` 和片段 Job 提供执行对照，手写预期以双向 `EXCEPT ALL` 检查行与重复次数。实验没有修改[前端运行库](../../modules/frontend/duckdb/runtime.cmake)。
 
 1. 实例 A 用临时视图引用注册的来源代理，绑定 SELECT 后在优化前序列化 DuckDB 逻辑树，带出结果名称、类型和绑定环境。测试函数返回时实例与连接被销毁。普通临时表对照在 B 端恢复时报告目录项缺失。通过 [ErrorData](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/error_data.cpp#L29-L91) 核对类别为 CATALOG、原因为 MISSING_ENTRY、名称为 orders。
-2. 实例 B 注册独立的来源和估计行数，校验环境、列位置和输入，在本地事务中恢复 LP。通过 [copy_native_logical_plan](../../modules/query/native_fragment/src/fragment_plan_copy.cpp) 用新 Binder 分配表编号，运行 DuckDB Optimizer，复核端口并编码 Worker 片段。B 的计算入口没有业务 SQL、QueryNode 或整段查询的 `CreatePlan` 调用，仍有图复制和函数恢复成本。
-3. 测试从同表**无过滤**扫描取任务布局和快照，新建执行图并仅装入 B 的计算。关闭 B 后按原协议派发给 Worker。合并两个小文件得到一个任务，判非空返回七行。只把谓词改为判空，得到一行 `(2,NULL,NULL)` 和两行 `(3,NULL,NULL)`。两列各自都有 NULL，同时判空则交付保留列结构的零行文件。另一份 4096 行文件按真实页脚拆成两个各 2048 行的任务，共返回三行，含跨行组的重复行。
+2. 实例 B 通过 [bind_fixed_source](../../modules/query/native_planning/src/query/query_sources.cpp) 核对固定来源并注册来源和估计行数，校验环境、列位置、类型和输入，在本地事务中恢复 LP。通过 [copy_native_logical_plan](../../modules/query/native_fragment/src/fragment_plan_copy.cpp) 用新 Binder 分配表编号，运行 DuckDB Optimizer，复核端口并编码 Worker 片段。B 的计算入口没有业务 SQL、QueryNode 或整段查询的 `CreatePlan` 调用，仍有图复制和函数恢复成本。
+3. [try_expand](../../modules/query/native_planning/src/query/fragment_read.cpp) 直接消费恢复的 LP 和固定来源，用[原分片提供者](../../modules/query/integration/src/native_read_planning.cpp)生成 Task。测试用例独立提供固定关系描述和公开输出，[ReadContract](../../modules/query/integration/src/fragment_job.cpp) 据此校验已通过计划检查的图。关闭 B 后按原协议派发给 Worker。先执行恢复图，再编译现行前端对照查询。合并两个小文件得到一个任务，判非空返回七行。只把谓词改为判空，得到一行 `(2,NULL,NULL)` 和两行 `(3,NULL,NULL)`。两列各自都有 NULL，同时判空则交付保留列结构的零行文件。另一份 4096 行文件按真实页脚拆成两个各 2048 行的任务，共返回三行，含跨行组的重复行。
 4. 同一份无过滤 LP 分别交给两个注册了 10 行与 4096 行的实例。按 DuckDB [统计传播](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/statistics/operator/propagate_get.cpp#L142-L147)与[来源估计](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp#L305-L321)的分工，优化后直接检查扫描节点已标记的估计值，分别为 10 和 4096。断言前不调用可能重新计算的估计接口。
 5. 端口、结果别名位置和 `default_order` 不匹配被拒绝，正确输入仍可恢复。未验证任意函数、扩展或所有配置项。另用改变字段 ID 或快照的独立 ReadContract 验证拒绝同一张合法图。这两项保护来自请求与执行图的交叉核对，原生扫描代理本身无法提供。
 
-**仍需验证。** 测试借用了现行查询生成的任务布局和独立请求合同。下一步先让测试直接从已授权的来源、公开结果、原分片提供者及恢复 LP 展开图，保留运行时零行对照，并核对优化后扫描消失时的处理。规则禁用、未决裁剪和合法未接纳时，当前仍需原关系块进入标准规划。仅传 LP 前要证明同一请求内的处理方式，不能要求客户端重交或长期双传两套计算表示。
+### 第二批的分片和回切边界
+
+分片提供者仍然决定一个任务读取哪些文件或行组。两个小文件合并和单文件按行组拆分均只调用一次提供者。另一用例关闭小文件合并，第一次故意漏掉一个分片，覆盖校验必须拒绝。用同一 LP 在新实例重新展开后保留提供者给出的任务编号 19、7，并实际交付四行。该用例验证重新规划，不涉及调度器重试。
+
+| 触发条件 | 当前处理与证据 |
+|---|---|
+| 仍有扫描，运行时过滤后零行 | 调用一次 getSplit，Worker 交付有类型的空文件。不得根据结果行数取消任务 |
+| 优化后为 `LOGICAL_EMPTY_RESULT`，外层只有可剥离的投影或过滤 | 恢复实验中 `WHERE 1 = 0` 返回未接纳，不取分片、不造任务。现行 [Master 对照](../../modules/query/integration/tests/duckdb_fragment_read.hpp)仍用原请求完成标准规划，结果归档为 `sealed_empty` |
+| 禁用必要规则、带未决分区选择器或不支持的形状 | [准入检查](../../modules/query/integration/src/native_read_planning.cpp)提前返回未接纳。[读取作用域](../../modules/query/integration/src/query_preparation.cpp)保留授权、快照和原查询，再准备标准规划。该判断来自现行入口，跨实例实验尚未接入此入口 |
+| 快照或字段身份过期、输出错误、分片覆盖缺失 | 直接报错，不能转换为未接纳。即使谓词恒假，前两类检查也在取得分片前生效 |
+
+**上游依据。** DuckDB v2.0.0 的[过滤下推](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_filter.cpp#L9-L25)与[空结果传播](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/empty_result_pullup.cpp#L70-L89)消除不可能返回行的扫描，另核读[常量折叠用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/optimizer/constant_folding.test)。Lemo 只识别优化后已消失的扫描。Spark 4.0.1 的 [FilePartition](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L52-L80) 和[小文件用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala#L49-L68)按实际分组决定任务。Lemo 沿用原 Parquet 行组与打包策略。未运行上游测试。
+
+**仍需验证。** 当前夹具把明确限定的投影视为已准入，独立提供固定来源和输出。下一步在测试内逐项核对仅有 LP 时的准入、优化为空、规则关闭与未决裁剪，明确哪些请求必须在交接前留在现行入口。现有标准链仍需要 NativeQuery。生产协议切换前必须证明同一请求内能处理合法未接纳，不能要求客户端重交或长期双传两套计算表示。
 
 **上线前另行决策。** [现有片段载荷](../../modules/query/native_fragment/src/fragment_serialization.cpp)来自受控规划器。不能用反序列化后的检查代替接收前的信任、大小、版本和允许能力约束。两个实例的实验未覆盖公开入口安全、旧客户端、EXPLAIN 一致性或跨版本回切。提交协议、依赖边界和前端职责维持现状，待有实验证据后再决定。
 
 ### EXEC-12 与 EXEC-13 的本地证据
+
+第二批 `4f3d7ad8d` 的 `20270101T085133Z-b0d80d5f` 通过 208 项，包括 130 项执行对照（9 项 PlanHandoff）、42 项读取对照、26 项片段归档、9 项真实进程和 1 项模块边界。`20270101T085503Z-50ceba49` 另通过 33 项分析合同。跨实例部分仅覆盖同机、固定构建、可信测试输入。没有新增客户端提交方式或跨机恢复证据。
 
 `c205faa6b` 的统一报告 `20270101T083112Z-9d5ff2c9` 包含 11 个入口共 280 项通过。其中内核片段输入合同 61 项、读写准备及来源等集成检查 209 项、真实进程 9 项、模块边界 1 项。五个 PlanHandoff 场景已计入 126 项执行对照。范围限同机、固定 DuckDB 构建及上述场景。
 

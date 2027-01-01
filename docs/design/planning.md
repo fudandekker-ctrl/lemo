@@ -57,7 +57,7 @@
 | 分布要求、分片、交换和任务依赖 | Lemo 规划器选择片段边界，分片提供者给出输入，受检 DAG 记录每个任务的端口和覆盖 | 删除重复算子或 RDD 表示前，证明缺失分区仍可按原依赖补算，保留共享生产者、直接父依赖及读取修订 |
 | 运行状态、发布和恢复 | Job 绑定一次执行，调度器管理尝试和选中输出，Catalog 持有持久记录 | 计划仅描述预期依赖。实际成功的尝试、位置和结果提交状态仍由运行时及日志判定 |
 
-[Master 读准备](../development/develop-execute.md#exec-12)保留共同校验和策略日志，命中片段时跳过标准链专用配置和规划编号的构造。[独立实例实验](../development/develop-execute.md#exec-13)只验证受控来源的单表 LP 恢复、优化和 Worker 执行。生产交接仍用 NativeQuery，跨进程复用前端 LP 另有目录和信任边界。
+[Master 读准备](../development/develop-execute.md#exec-12)保留共同校验和策略日志，命中片段时跳过标准链专用配置和规划编号的构造。[独立实例实验](../development/develop-execute.md#exec-13)已从受控单表 LP 独立展开 DAG，复用原分片提供者和 Worker。优化后扫描消失时，在请求分片前返回未接纳。生产交接仍用 NativeQuery，跨进程复用前端 LP 另有目录和信任边界。
 
 ### 从关系要求到交换边界
 
