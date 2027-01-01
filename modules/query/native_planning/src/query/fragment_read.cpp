@@ -842,6 +842,9 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
         const auto &table = fixed.at(sources.front().identity);
         require(table.snapshot.has_value(), "empty projection requires a fixed snapshot");
         cancellation.check();
+        // Eliminating the scan skips splitting, not fixed row-group validation.
+        (void)fixed_source_ranges(table, table.schema);
+        cancellation.check();
         PlanStage result;
         result.native_fragment = encode_template(connection, read.logical, {}, scalar_storage_schema(output));
         ExecutionPlan plan;

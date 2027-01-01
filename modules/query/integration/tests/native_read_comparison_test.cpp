@@ -468,9 +468,22 @@ TEST_F(NativeReadComparison, FragmentExpansionPropagatesInvalidRowGroupCoverage)
     auto table = pinned_file("/fixed/broken.parquet");
     table.file_statistics["/fixed/broken.parquet"].rows = 4;
     table.file_row_groups["/fixed/broken.parquet"] = {{0, 2, 6}, {3, 1, 6}};
-    const auto query = projection(table);
+    auto query = projection(table);
     EXPECT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
     EXPECT_THROW(fragment_job(table), physical::InvalidPhysicalPlan);
+
+    query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    FragmentReadProof proof;
+    EXPECT_THROW(try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, split),
+        physical::InvalidPhysicalPlan);
+    EXPECT_EQ(calls, 0u);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_FALSE(proof.eliminated_scan);
 }
 
 TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOnce) {
