@@ -1,0 +1,157 @@
+"""Exercise the Master switch with real frontend, Catalog and Worker processes."""
+from contextlib import contextmanager, ExitStack
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+import pytest
+
+from e2e_duckdb_frontend import execute, frontend_pool
+from hdfs_fixture import install_warehouse
+from spark_sql_cluster_fixture import close_cluster, start, start_cluster, start_metastore, wait_for
+
+
+OPTION = '--query-single-table-fragments-enabled'
+SQL = 'SELECT user_id, amount AS a, amount AS b FROM slice_source WHERE amount IS NOT NULL'
+ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N\t7\t7', '0\t50\t50'])
+
+
+@contextmanager
+def cluster(e2e_command, *options):
+    python, executable, metadata = e2e_command
+    binary = Path(executable).resolve()
+    with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
+        root = Path(directory)
+        install_warehouse(stack, root)
+        children = []
+        stack.callback(close_cluster, root, children)
+        catalog = start_metastore(metadata, root, children)
+        sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0')
+        settings = start_cluster(binary, root, children, sources + options, catalog=catalog)
+        yield (binary, root, settings['LEMO_SPARK_SQL_MASTER'], python), children
+
+
+def history(root):
+    path = root / 'master/logs/query-history.log'
+    return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
+
+
+def run_read(instance, sql, route, *, sealed_empty=False):
+    binary, root, _, _ = instance
+    journals = root / 'warehouse/data/result-journals'
+    assert journals.is_dir(), journals
+    before = set(journals.glob('master-*/q-*.pb'))
+    workers = set(journals.glob('worker-*/a-*.pb'))
+    installed = len([e for e in history(root) if 'read_path' in e])
+    with frontend_pool(instance) as peers:
+        explanation = execute(binary, peers, 'EXPLAIN ' + sql)
+        assert 'planning_path native' in explanation, explanation
+        assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
+        assert set(journals.glob('master-*/q-*.pb')) == before
+        assert set(journals.glob('worker-*/a-*.pb')) == workers
+        rows = execute(binary, peers, sql)
+
+    record, = set(journals.glob('master-*/q-*.pb')) - before
+    request = record.stem[2:]
+    assert record.stat().st_size > 0
+    archived = set(journals.glob('worker-*/a-*.pb')) - workers
+    if sealed_empty:
+        assert not archived
+    else:
+        assert archived
+
+    def events_after_close():
+        events = [event for event in history(root) if event.get('request_id') == request]
+        if any(e.get('event') == 'result_consumer_detached' for e in events):
+            return events
+
+    events = wait_for(events_after_close)
+    assert len([e for e in history(root) if 'read_path' in e]) == installed + 1
+    selected, = [event for event in events if 'read_path' in event]
+    assert selected['read_path'] == route and selected['query_id'], selected
+    cursor = [e['event'] for e in events if e.get('event') in (
+        'result_cursor_opened', 'result_cursor_closed', 'result_consumer_detached')]
+    assert cursor == ['result_cursor_opened', 'result_cursor_closed', 'result_consumer_detached']
+    return request, rows
+
+
+def test_default_keeps_standard_read(e2e_command):
+    with cluster(e2e_command) as (instance, _):
+        _, rows = run_read(instance, SQL, 'standard')
+        assert sorted(rows) == ROWS
+
+
+@pytest.fixture(scope='module')
+def enabled(e2e_command):
+    with cluster(e2e_command, OPTION, 'on') as (instance, _):
+        yield instance
+
+
+def test_ordered_limit_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, SQL + ' ORDER BY user_id NULLS LAST, amount LIMIT 2', 'standard')
+    assert rows == ['0\t50\t50', '1\t4\t4']
+
+
+def test_group_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, 'SELECT user_id, count(*) FROM slice_source GROUP BY user_id', 'standard')
+    assert sorted(rows) == sorted(['1\t2', '2\t2', '3\t2', '4\t2', '\\N\t1', '0\t1'])
+
+
+def test_join_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, 'SELECT a.user_id, b.amount FROM slice_source a '
+                      'JOIN "showdb.slice_source" b ON a.user_id = b.user_id', 'standard')
+    assert sorted(rows) == sorted(['1\t4', '2\t10', '3\t\\N', '4\t12'] * 2)
+
+
+def test_cte_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, 'WITH q AS (' + SQL + ') SELECT * FROM q', 'standard')
+    assert sorted(rows) == ROWS
+
+
+def test_filtered_fragment_retains_empty_file(enabled):
+    # The value is inside the source range but no row matches.
+    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE amount = 5', 'fragment')
+    assert rows == []
+
+
+def test_optimized_empty_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE 1 = 0', 'standard', sealed_empty=True)
+    assert rows == []
+
+
+def test_fragment_reopens_after_disabling_and_restarting(e2e_command):
+    with cluster(e2e_command, OPTION, 'on') as (instance, children):
+        binary, root, master, python = instance
+        request, rows = run_read(instance, SQL, 'fragment')
+        assert sorted(rows) == ROWS
+
+        # Restart the same instances with their advertised addresses and storage.
+        # Catalog stays up. The query must reopen without a second submission.
+        _, coordinator, *workers = children
+        assert len(workers) == 2
+        addresses = [next(line.split()[0].split('=', 1)[1] for line in
+                          (root / f'worker-{i}.log').read_text().splitlines() if line.startswith('worker='))
+                     for i in range(2, 4)]
+        for process in [*workers, coordinator]:
+            process.terminate()
+            assert process.wait(timeout=15) == 0
+        args = list(coordinator.args[1:])
+        args[1] = master
+        args[args.index(OPTION) + 1] = 'off'
+        assert start(binary, root, children, 'coordinator', *args) == master
+        for worker, address in zip(workers, addresses):
+            args = list(worker.args[1:])
+            args[2] = address
+            assert start(binary, root, children, 'worker', *args) == address
+        wait_for(lambda: subprocess.run([binary, 'cluster-members', master], capture_output=True,
+                                        check=True, text=True, timeout=10).stdout.count(' alive ') == 2)
+        output = root / 'reopened.parquet'
+        subprocess.run([binary, 'cluster-result', master, request, output], check=True, timeout=30)
+        restored = subprocess.run([python, '-c',
+            'import json, sys, duckdb; print(json.dumps(duckdb.read_parquet(sys.argv[1]).fetchall()))',
+            output], check=True, text=True, capture_output=True, timeout=20)
+        assert sorted('\t'.join('\\N' if v is None else str(v) for v in row)
+                      for row in json.loads(restored.stdout)) == ROWS
+        _, rows = run_read(instance, SQL, 'standard')
+        assert sorted(rows) == ROWS

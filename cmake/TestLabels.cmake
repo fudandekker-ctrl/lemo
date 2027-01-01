@@ -566,7 +566,7 @@ lemo_label_tests(it
 
 )
 lemo_label_tests(e2e
-  duckdb_frontend_sql duckdb_frontend_tpcds_local
+  duckdb_frontend_sql duckdb_frontend_fragments duckdb_frontend_tpcds_local
   deployment_common_empty_namespace deployment_common_file_import deployment_common_s3_warehouse deployment_common_control deployment_standalone
   lemo_identity
   pg_iceberg_schema_recovery
@@ -816,7 +816,7 @@ lemo_label_tests(worker
   worker_execution  worker_resources worker_memory_budget
 )
 lemo_label_tests(frontend
-  duckdb_frontend_adapter duckdb_frontend_transport duckdb_frontend_sql duckdb_frontend_tpcds_local
+  duckdb_frontend_adapter duckdb_frontend_transport duckdb_frontend_sql duckdb_frontend_fragments duckdb_frontend_tpcds_local
   spark_sql_dialect
   pg_iceberg_schema_recovery
   pg_iceberg_create_recovery

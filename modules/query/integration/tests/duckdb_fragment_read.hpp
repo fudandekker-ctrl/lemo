@@ -132,7 +132,8 @@ protected:
         expect_service_history(path, request, execution, terminal);
     }
 
-    void execute_sql(Case scenario) {
+    enum class Entry { Isolated, Master };
+    void execute_sql(Case scenario, Entry entry = Entry::Isolated) {
         using namespace std::chrono_literals;
         const bool groups = scenario == Case::Groups || scenario == Case::StandardGroups;
         const bool standard = scenario == Case::Standard || scenario == Case::StandardGroups;
@@ -155,7 +156,7 @@ protected:
         if (fail) trace->resume.set_value(); // Fail immediately after the real delivery.
         const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
             scenario == Case::Disabled, JoinStrategy::Auto, peer.catalog(), false,
-            {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
+            {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20}, entry == Entry::Master);
         std::atomic<unsigned> contexts{0}, plans{0}, compiled{0};
         const auto describe = [&](const std::vector<std::string> &names, const std::string &principal,
                 const PlanningCheck &check) {
@@ -169,8 +170,8 @@ protected:
                 const PlanningCheck &check, PlanningJobExecutor &jobs) {
             if (++plans != 1) throw std::logic_error("repeated SQL submission");
             check_binding(plan);
-            auto job = standard
-                ? compiler(plan, partitions, principal, check, {}, {}, false, &jobs)
+            auto job = standard || entry == Entry::Master
+                ? compiler.compile_master_read(plan, partitions, principal, check, false, &jobs)
                 : compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
             ++compiled;
             if (!job.lifecycle || !job.native_job || !job.read_published ||
@@ -313,6 +314,28 @@ protected:
         peer.expect_released(execution, empty ? nullptr : &worker, success);
     }
 };
+
+TEST_F(DuckDBFragmentRead, MasterPacksBothSmallFiles) {
+    execute_sql(Case::Packed, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterSplitsAtRowGroupBoundary) {
+    execute_sql(Case::Groups, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterDisabledPruningKeepsStandardRead) {
+    execute_sql(Case::Disabled, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterOptimizedEmptyKeepsStandardRead) {
+    execute_sql(Case::Empty, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterStaleSnapshotAbortsBeforeDispatch) {
+    execute_sql(Case::Stale, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterCancelAfterSelectionPreventsPublication) {
+    execute_sql(Case::CancelSelected, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterFailedDeliveryDoesNotResubmit) {
+    execute_sql(Case::DeliveryFailure, Entry::Master);
+}
 
 TEST_F(DuckDBFragmentRead, StandardReadPreservesDuplicateProjection) { execute_sql(Case::Standard); }
 TEST_F(DuckDBFragmentRead, StandardReadSplitsOneFileAtRowGroupBoundary) { execute_sql(Case::StandardGroups); }

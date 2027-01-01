@@ -589,11 +589,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     // Called at authoritative transitions under the registry mutex, never by
     // polling RPCs. This bounded diagnostic state dies with its Query.
-    void query_event(const Query &q,const char *event, int remote_read_timeout_ms = 0) noexcept {
+    void query_event(const Query &q,const char *event, int remote_read_timeout_ms = 0,
+                     const char *read_path = nullptr) noexcept {
         capture_log([&] {
             LogRecord record("master","query_service",q.state=="failed"?"ERROR":"INFO",event);
             record.context(query_context(q)).field("state",q.state).field("phase",q.phase_name())
                 .field("message",q.detail);
+            if (read_path) record.field("read_path", read_path);
             if (remote_read_timeout_ms > 0) record.field("remote_result_read_timeout_ms", remote_read_timeout_ms);
             if(q.cleanup_reported && std::string(event)=="query_released")record.field("cleanup_recovered",uint64_t(1));
             if(q.state=="failed")record.field("sqlstate",q.sqlstate);
@@ -607,11 +609,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             query_history.append(message);
         });
     }
-    void query_state(Query &q) noexcept {
+    void query_state(Query &q, const char *read_path = nullptr) noexcept {
         capture_log([&] {
             const auto key=q.state+"/"+q.phase_name();
             if(q.logged_state==key)return;
-            q.logged_state=key;query_event(q,"query_state");
+            q.logged_state=key;query_event(q,"query_state",0,read_path);
         });
     }
     void fetch_event(Query &q,const FetchResult &result,uint64_t sequence) noexcept {
@@ -1490,6 +1492,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 case DivisionPolicy::Error: description += " division=error\n"; break;
                 }
                 describe_comparison_policy(description, policy.profile.comparison);
+                if (compiled.native_job && compiled.native_job->fragment) description += "read_path fragment\n";
                 description += compiled.udf_bindings;
                 description += describe_plan(*inspected);
             } catch (const RangeSamplingRequired &pending) {
@@ -2141,7 +2144,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             bool cancel_after_install=false;
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->execution=execution;q->diagnostics=execution->diagnostics();q->execution_id=execution->query_id();q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);query_state(*q);
+                q->execution=execution;q->diagnostics=execution->diagnostics();q->execution_id=execution->query_id();q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);
+                // Record the installed Job, not an eligibility prediction.
+                const bool fragment = definition.native_job && definition.native_job->fragment;
+                query_state(*q, writing || q->internal_read ? nullptr : (fragment ? "fragment" : "standard"));
                 cancel_after_install=q->cancel_accepted || stopping;
             }
             if(cancel_after_install)execution->request_cancel();

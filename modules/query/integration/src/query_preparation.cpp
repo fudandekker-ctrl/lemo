@@ -355,6 +355,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes,
             non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows,
             coalesce_fragment_result = options.coalesce_fragment_result,
+            single_table_fragments = options.single_table_fragments,
             adaptive_coalesce = options.adaptive_coalesce, source_aqe_enabled = options.source_aqe_enabled,
             source_coalesce_enabled = options.source_coalesce_enabled,
             source_exchange_reuse = options.source_exchange_reuse,
@@ -473,7 +474,14 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     };
                     // Decide while both paths can still borrow the same authorized
                     // snapshot. Never retry a failed fragment via recipe planning.
-                    if (route == Route::IsolatedRead && read_query && scope && fixed_jobs) {
+                    // Narrow the Master's opt-in before the common eligibility
+                    // check. Keep the isolated Join, group and CTE trials separate.
+                    const bool master_projection = route == Route::MasterRead && single_table_fragments &&
+                        plan.relational && plan.relational->relations.size() == 1 && plan.native_blocks.size() == 1 &&
+                        !plan.native_blocks.front().aggregation && !plan.native_blocks.front().materialized;
+                    const bool explain = route == Route::MasterRead && !jobs;
+                    if (read_query && scope && (fixed_jobs || explain) &&
+                            (master_projection || route == Route::IsolatedRead)) {
                         native_options.coalesce_fragment_result = coalesce_fragment_result;
                         auto fragment = spark_read_application->try_compile_scoped_fragment(
                             plan, fixed, partitions, native_options, selectors, check_cancelled);
@@ -557,6 +565,12 @@ CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t 
     const std::vector<std::string> &import_files, bool preserve_import_file) const {
     return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan,
         jobs, table_write, import_files, preserve_import_file, Route::Standard);
+}
+
+CompiledQuery ScopedQueryCompiler::compile_master_read(const NativeQuery &plan, uint32_t partitions,
+        const std::string &principal, const PlanningCheck &check, bool master_scan, PlanningJobExecutor *jobs) const {
+    return compile_(plan, partitions, principal, check, {}, {}, master_scan, jobs, false, {}, false,
+        Route::MasterRead);
 }
 
 CompiledQuery ScopedQueryCompiler::compile_isolated_read(const NativeQuery &plan, uint32_t partitions,
