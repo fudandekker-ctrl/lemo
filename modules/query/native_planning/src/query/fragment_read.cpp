@@ -728,9 +728,15 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
     if (block.aggregation) return !block.materialized && fixed_group(block);
     if (!block.aggregates.empty() || !block.groups.empty() || (block.filter && !fixed_filter(block.filter))) return false;
     if (block.materialized) return fixed_shared_read(query);
-    return std::all_of(block.projections.begin(), block.projections.end(), [](const auto &projection) {
-        return projection.expression && projection.expression->kind == ExpressionKind::Column;
-    });
+    for (size_t i = 0; i < block.projections.size(); ++i) {
+        const auto &value = block.projections[i].expression;
+        if (!direct_column(block, value)) return false;
+        // Field-ID mapping establishes identity, not non-nullness. Let
+        // standard planning widen the result layout when proof is missing.
+        if (!block.output_schema.at(i).nullable &&
+                (value->nullable || !table.parquet_read_schema.empty())) return false;
+    }
+    return true;
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,

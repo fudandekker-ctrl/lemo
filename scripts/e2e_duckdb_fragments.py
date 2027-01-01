@@ -82,7 +82,7 @@ def test_default_keeps_standard_read(e2e_command):
         assert sorted(rows) == ROWS
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture
 def enabled(e2e_command):
     with cluster(e2e_command, OPTION, 'on') as (instance, _):
         yield instance
@@ -109,9 +109,15 @@ def test_cte_keeps_standard_read(enabled):
     assert sorted(rows) == ROWS
 
 
+def test_cast_literal_keeps_standard_read(enabled):
+    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE amount = 5', 'standard')
+    assert rows == []
+
+
 def test_filtered_fragment_retains_empty_file(enabled):
-    # The value is inside the source range but no row matches.
-    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE amount = 5', 'fragment')
+    # Each column contains NULLs, but never on the same input row.
+    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source '
+                       'WHERE amount IS NULL AND user_id IS NULL', 'fragment')
     assert rows == []
 
 

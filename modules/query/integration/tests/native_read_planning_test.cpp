@@ -2111,6 +2111,8 @@ void mapped_required_read_contract() {
     TableDefinition mapped({"mapped-source-must-not-open.parquet"}, schema);
     mapped.snapshot = SourceSnapshot{"mapped-source", 2, "hdfs://metadata-2.json", 13};
     auto mapped_query = test::scan_query_fixture("orders", mapped);
+    check(application.can_compile_fragment_job(mapped_query, {{"orders", mapped}}, 4, {}, {}),
+        "unmapped required field has a non-null proof");
     const auto configuration = [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; };
     const auto ordinary_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
         identity(), session_identity(), [] {}, scalar_storage_schema(schema));
@@ -2122,6 +2124,8 @@ void mapped_required_read_contract() {
     const auto required_key = test::query_column(mapped_query, 1, "key");
     mapped_query.native_blocks.front().filter = std::make_shared<BoundExpression>(BoundExpression{
         ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
+    check(!application.can_compile_fragment_job(mapped_query, {{"orders", mapped}}, 4, {}, {}),
+        "mapped required field must retain standard nullable planning");
     const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
         identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     bool has_mapped_input = false;

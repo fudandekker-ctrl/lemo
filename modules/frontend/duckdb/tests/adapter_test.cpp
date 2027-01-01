@@ -13,6 +13,17 @@ std::vector<SourceBinding> orders(const std::vector<std::string> &names) {
     return {table("orders")};
 }
 
+TEST(DuckDBFrontend, BigIntComparisonPreservesBoundLiteralCast) {
+    auto read = prepare_read("SELECT k FROM orders WHERE v = 5", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &filter = query.native_blocks.at(0).filter;
+    ASSERT_TRUE(filter);
+    ASSERT_EQ(filter->kind, ExpressionKind::Compare);
+    ASSERT_EQ(filter->children.size(), 2U);
+    ASSERT_TRUE(filter->children[1]);
+    EXPECT_EQ(filter->children[1]->kind, ExpressionKind::Cast);
+}
+
 TEST(DuckDBFrontend, FixedFieldIdentityAndOrderSurviveWire) {
     auto read = prepare_read("SELECT v AS x, k FROM orders o WHERE k > 1 ORDER BY x DESC LIMIT 4 OFFSET 2", orders);
     auto query = decode_native_query(encode_native_query(read.query));

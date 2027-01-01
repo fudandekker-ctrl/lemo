@@ -404,6 +404,14 @@ TEST_F(NativeReadComparison, FragmentAdmissionRequiresAnExistingPin) {
     EXPECT_FALSE(application->can_compile_fragment_job(projection(table), {{"t", table}}, 4, {}, {}));
 }
 
+TEST_F(NativeReadComparison, FragmentAdmissionRejectsNarrowedDuplicateOutput) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    auto query = projection(table);
+    ASSERT_TRUE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+    query.native_blocks.front().output_schema.at(2).nullable = false;
+    EXPECT_FALSE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+}
+
 TEST_F(NativeReadComparison, FragmentAdmissionDoesNotConsumePendingPruning) {
     const auto table = pinned_file("/fixed/a.parquet");
     const auto query = projection(table);
