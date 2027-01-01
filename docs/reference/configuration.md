@@ -158,7 +158,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 
 [Master](../../modules/application/src/cluster.cpp) 对普通读和只规划 EXPLAIN 默认优先使用单表片段，与调用客户端无关。升级时从启动命令中删除 `--query-single-table-fragments-enabled` 及其值。该参数已移除，继续传入 `on` 或 `off` 都会导致启动失败。
 
-当前只接纳一个固定来源上的直接列投影。过滤条件可使用比较、判空及 AND、OR 组合，表达式中的列和常量必须在[准入范围](../../modules/query/native_planning/src/query/fragment_read.cpp)内。绑定后含有类型转换的条件继续标准规划。输出声明为非空时，若对应输入可空或来源使用 Parquet 字段映射，也交给标准规划处理。
+当前只接纳一个固定来源上的直接列投影。过滤条件可使用比较、判空及 AND、OR 组合，表达式中的列和常量必须在[准入范围](../../modules/query/native_planning/src/query/fragment_read.cpp)内。请求中的类型转换仍走标准规划。DuckDB 为同类型字面量、定型 NULL 或重建已声明类型的常量生成的包装，按[字面量规则](../development/develop-execute.md#exec-13)处理。输出声明为非空时，若对应输入可空或来源使用 Parquet 字段映射，也交给标准规划处理。
 
 资格检查要求已有快照，保留过滤下推和列裁剪规则。共享规划宿主、待处理的文件选择器、排序、LIMIT、分组、Join 或 CTE 继续标准规划。优化后已知为空的扫描在获取切片前退出片段路径。命中时保留既有行组切分和小文件合并策略，跳过标准链的读计划配方查找和登记。错误不会触发另一条链重试。
 
