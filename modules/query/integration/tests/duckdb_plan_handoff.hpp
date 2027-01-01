@@ -177,6 +177,40 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, StaticPruningKeepsBoundPredicatesBeforeFileEnumeration) {
+    const auto table = orders_definition();
+    FixedReadPeer peer(root / "pruning-journal", {{"orders", table}});
+    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+    ReadTrace reads;
+    // Static pruning is independent of the dynamic selector and AQE.
+    FixedQuerySources sources(FixedSourceResolver({}, peer.catalog(), peer.endpoint, {}, true,
+        [](const std::string &) { return std::optional<std::string>{}; }),
+        [&](const auto &) { ++reads.authorizations; }, true, false);
+    const auto compiler = scoped_compiler(manager, sources, reads, {}, false, JoinStrategy::Auto, peer.catalog());
+    EXPECT_FALSE(compiler.can_receive_projection(1, true));
+    EXPECT_TRUE(compiler.can_receive_projection(1, false));
+    const auto unpruned = scoped_compiler(manager, scoped_sources(peer, reads), reads, {},
+        false, JoinStrategy::Auto, peer.catalog());
+    EXPECT_TRUE(unpruned.can_receive_projection(1, true));
+    const auto domains = scan_partition_domains(frontend(table, "SELECT k FROM orders WHERE k IS NULL"), false);
+    ASSERT_EQ(domains.count("orders"), 1u);
+    ASSERT_EQ(domains.at("orders").count(11), 1u);
+    EXPECT_TRUE(domains.at("orders").at(11).includes_null);
+    for (const auto *predicate : {"k = 2147483648", "2147483648 = k"}) {
+        SCOPED_TRACE(predicate);
+        const auto wire = duckdb_frontend::bind_read(std::string(projection_sql) + " WHERE " + predicate,
+            [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
+            [](const auto &) { return true; });
+        ASSERT_TRUE(wire);
+        const auto equality = fixed_source_integer_equality(wire->query);
+        ASSERT_TRUE(equality);
+        EXPECT_EQ(equality->field_id, 11u);
+        EXPECT_EQ(equality->value, 2147483648LL);
+    }
+    EXPECT_EQ(reads.authorizations.load(), 0u);
+    peer.expect_no_read();
+}
+
 TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimization) {
     const auto table = orders(false);
     FixedReadPeer peer(root / "lookup-journal", {{"orders", table}});
@@ -214,14 +248,15 @@ TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimizati
     ScopedQueryCompiler compiler(manager, peer.catalog(),
         [](const std::string &) { return std::optional<std::string>{}; },
         runtime, application, scoped_sources(peer, reads, true), options);
-    ASSERT_TRUE(compiler.can_receive_projection(1));
+    EXPECT_FALSE(compiler.can_receive_projection(1, true));
+    ASSERT_TRUE(compiler.can_receive_projection(1, false));
     peer.expect_no_read();
     std::unique_ptr<ScopedProjectionRead> pending;
     const auto wire = duckdb_frontend::bind_read("SELECT v AS k, v AS a, v AS b FROM orders WHERE k IS NOT NULL",
         [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
         [&](const duckdb_frontend::ProjectionBinding &offer) {
             pending = compiler.try_prepare_master_projection(offer.plan, offer.environment, offer.projection,
-                offer.source, offer.output, 1, "reader", {}, true, offer.explain);
+                offer.source, offer.output, 1, "reader", {}, false, offer.explain);
             return bool(pending);
         });
     ASSERT_FALSE(wire);
@@ -256,7 +291,7 @@ TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithout
             EXPECT_EQ(names, std::vector<std::string>{"orders"});
             return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {}, {}, {}, {}, {}, {}, {key,
-            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions); },
+            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions, false); },
             [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
                     const PlanningCheck &check) {
                 ++imports;

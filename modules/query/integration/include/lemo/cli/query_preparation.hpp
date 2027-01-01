@@ -53,7 +53,7 @@ private:
     using Resolve = std::function<TableCatalog(Input, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
         std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
-    bool metadata_reads_;
+    bool metadata_reads_, static_partition_pruning_;
     Resolve resolve_;
 };
 
@@ -118,7 +118,7 @@ public:
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan, bool explain) const;
-    bool can_receive_projection(uint32_t partitions) const;
+    bool can_receive_projection(uint32_t partitions, bool master_scan) const;
     CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
