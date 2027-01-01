@@ -102,10 +102,21 @@ Server::Server(ServiceOptions options)
     : options_(std::move(options)), server_(options_.listen, options_.listen.host, options_.root) {
     service_ = std::make_unique<Service>(server_, options_);
     server_.add_service(service_.get());
-    server_.start();
+    try {
+        server_.start();
+    } catch (...) {
+        // Publishing the endpoint can fail after gRPC starts accepting calls.
+        server_.stop();
+        server_.join();
+        throw;
+    }
 }
 
-Server::~Server() = default;
+Server::~Server() {
+    // Callbacks use NetworkServer::dispatch, so drain before its destructor runs.
+    server_.stop();
+    server_.join();
+}
 
 void serve(const ServiceOptions &options, const volatile std::sig_atomic_t &stopped) {
     Server server(options);

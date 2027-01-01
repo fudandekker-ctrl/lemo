@@ -113,6 +113,25 @@ protected:
             "result_cursor_closed", "result_consumer_detached"}));
     }
 
+    void check_failed_request(const std::string &execution, const std::string &terminal) const {
+        const auto path = root / "master" / "logs" / "query-history.log";
+        drain_logging();
+        std::ifstream history(path);
+        ASSERT_TRUE(history);
+        std::string request;
+        const std::string field = "\"request_id\":";
+        for (std::string line; std::getline(history, line);) {
+            if (line.find("\"query_id\":\"" + execution + "\"") == std::string::npos) continue;
+            const auto pos = line.find(field);
+            if (pos == std::string::npos) continue;
+            std::istringstream value(line.substr(pos + field.size()));
+            ASSERT_TRUE(value >> std::quoted(request));
+            break;
+        }
+        ASSERT_FALSE(request.empty());
+        expect_service_history(path, request, execution, terminal);
+    }
+
     void execute_sql(Case scenario) {
         using namespace std::chrono_literals;
         const bool groups = scenario == Case::Groups || scenario == Case::StandardGroups;
@@ -271,6 +290,7 @@ protected:
         if (!success) {
             EXPECT_EQ(count("committed"), 0);
             execution = trace->selected.query_id;
+            ASSERT_NO_FATAL_FAILURE(check_failed_request(execution, cancel ? "cancelled" : "failed"));
         } else {
             ASSERT_EQ(count("committed"), 1);
             const auto &request = std::find_if(events.begin(), events.end(),
