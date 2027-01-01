@@ -161,7 +161,7 @@ protected:
         if (fail) trace->resume.set_value(); // Fail immediately after the real delivery.
         const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
             scenario == Case::Disabled, JoinStrategy::Auto, peer.catalog(), false,
-            {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20}, entry == Entry::Master);
+            {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
         std::atomic<unsigned> contexts{0}, plans{0}, compiled{0};
         const auto describe = [&](const std::vector<std::string> &names, const std::string &principal,
                 const PlanningCheck &check) {
@@ -175,9 +175,15 @@ protected:
                 const PlanningCheck &check, PlanningJobExecutor &jobs) {
             if (++plans != 1) throw std::logic_error("repeated SQL submission");
             check_binding(plan);
-            auto job = standard || entry == Entry::Master
-                ? compiler.compile_master_read(plan, partitions, principal, check, false, &jobs)
-                : compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            // The compatibility controls deliberately use the generic compiler.
+            // All Master cases exercise the same routing as ordinary clients.
+            const auto compile = [&] {
+                if (standard) return compiler(plan, partitions, principal, check, {}, {}, false, &jobs);
+                if (entry == Entry::Master)
+                    return compiler.compile_master_read(plan, partitions, principal, check, false, &jobs);
+                return compiler.compile_isolated_read(plan, partitions, principal, check, jobs, false);
+            };
+            auto job = compile();
             ++compiled;
             if (!job.lifecycle || !job.native_job || !job.read_published ||
                 bool(job.native_job->fragment) != fragment)

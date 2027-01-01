@@ -355,7 +355,6 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes,
             non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows,
             coalesce_fragment_result = options.coalesce_fragment_result,
-            single_table_fragments = options.single_table_fragments,
             adaptive_coalesce = options.adaptive_coalesce, source_aqe_enabled = options.source_aqe_enabled,
             source_coalesce_enabled = options.source_coalesce_enabled,
             source_exchange_reuse = options.source_exchange_reuse,
@@ -469,9 +468,9 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     };
                     // Decide while both paths can still borrow the same authorized
                     // snapshot. Never retry a failed fragment via recipe planning.
-                    // Narrow the Master's opt-in before the common eligibility
-                    // check. Keep the isolated Join, group and CTE trials separate.
-                    const bool master_projection = route == Route::MasterRead && single_table_fragments &&
+                    // Master reads and EXPLAIN share projection admission. Only the
+                    // isolated resolver may also admit multi-stage experiments.
+                    const bool master_projection = route == Route::MasterRead &&
                         plan.relational && plan.relational->relations.size() == 1 && plan.native_blocks.size() == 1 &&
                         !plan.native_blocks.front().aggregation && !plan.native_blocks.front().materialized;
                     const bool explain = route == Route::MasterRead && !jobs;

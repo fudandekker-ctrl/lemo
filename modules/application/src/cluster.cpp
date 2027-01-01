@@ -148,7 +148,7 @@ bool run_cluster_cli(int argc,char **argv) {
     if(standalone)throw std::invalid_argument("standalone host requires prepare_dev.py --standalone-host with the metadata toolchain");
 #endif
     if (command=="master" || compaction_child || standalone) {
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-metadata-endpoint ENDPOINT [--master-frontend-role ROLE] [--master-ndv-observation-enabled on|off] [--master-auto-ndv-enabled on|off] [--master-auto-ndv-max-rows N] [--master-auto-ndv-max-files N] [--master-auto-ndv-window-ms N] [--master-auto-ndv-queue-capacity N] [--master-auto-ndv-retry-delay-ms N] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-cbo-enabled on|off] [--query-cbo-join-reorder-enabled on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-single-table-fragments-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-metadata-endpoint ENDPOINT [--master-frontend-role ROLE] [--master-ndv-observation-enabled on|off] [--master-auto-ndv-enabled on|off] [--master-auto-ndv-max-rows N] [--master-auto-ndv-max-files N] [--master-auto-ndv-window-ms N] [--master-auto-ndv-queue-capacity N] [--master-auto-ndv-retry-delay-ms N] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-optimizer-rule NAME=on|off] [--query-cbo-enabled on|off] [--query-cbo-join-reorder-enabled on|off] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-state-aggregates-enabled on|off] [--query-source-row-group-splitting-enabled on|off] [--query-source-small-file-packing-enabled on|off] [--query-source-partition-bytes N] [--query-source-file-open-cost-bytes N] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-iceberg-scan-planner metadata|master] [--query-iceberg-partition-pruning-enabled on|off] [--query-iceberg-join-partition-pruning-enabled on|off] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -157,7 +157,6 @@ bool run_cluster_cli(int argc,char **argv) {
         native_optimizer.cbo_join_reorder_enabled = true;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
-        bool single_table_fragments = false;
         const lemo::NativePlanningOptions defaults;
         uint64_t non_equi_broadcast_max_rows = defaults.non_equi_broadcast_max_rows;
         lemo::ScopedQueryCompilerOptions::SourceOptions scan_options{
@@ -257,10 +256,6 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--query-hash-partition-reuse-enabled") {
                 require(value=="on" || value=="off","--query-hash-partition-reuse-enabled requires on|off");
                 reuse_hash_partitioning=value=="on";
-            }
-            else if (option == "--query-single-table-fragments-enabled") {
-                require(value == "on" || value == "off", option + " requires on|off");
-                single_table_fragments = value == "on";
             }
             else if (option == "--query-source-row-group-splitting-enabled" ||
                      option == "--query-source-small-file-packing-enabled") {
@@ -599,7 +594,6 @@ bool run_cluster_cli(int argc,char **argv) {
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
              execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options,
              std::move(observe), std::move(lookup_stats)};
-        compiler_options.single_table_fragments = single_table_fragments;
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
             planning_runtime, spark_read_application, fixed_sources, std::move(compiler_options));
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,

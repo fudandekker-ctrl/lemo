@@ -1,4 +1,4 @@
-"""Exercise the Master switch with real frontend, Catalog and Worker processes."""
+"""Exercise default Master routing with real frontend, Catalog and Worker processes."""
 from contextlib import contextmanager, ExitStack
 import json
 import os
@@ -15,13 +15,12 @@ from hdfs_fixture import install_warehouse
 from spark_sql_cluster_fixture import close_cluster, start, start_cluster, start_metastore, wait_for
 
 
-OPTION = '--query-single-table-fragments-enabled'
 SQL = 'SELECT user_id, amount AS a, amount AS b FROM slice_source WHERE amount IS NOT NULL'
 ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N\t7\t7', '0\t50\t50'])
 
 
 @contextmanager
-def cluster(e2e_command, *options):
+def cluster(e2e_command):
     python, executable, metadata = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -32,7 +31,7 @@ def cluster(e2e_command, *options):
         catalog = start_metastore(metadata, root, children)
         sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0')
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
-            settings = start_cluster(binary, root, children, sources + options, catalog=catalog)
+            settings = start_cluster(binary, root, children, sources, catalog=catalog)
         yield (binary, root, settings['LEMO_SPARK_SQL_MASTER'], python), children
 
 
@@ -110,58 +109,60 @@ def run_read(instance, sql, route, *, sealed_empty=False):
     return request, rows
 
 
-def test_default_keeps_standard_read(e2e_command):
-    with cluster(e2e_command) as (instance, _):
-        _, rows = run_read(instance, SQL, 'standard')
-        assert sorted(rows) == ROWS
-
-
 @pytest.fixture
-def enabled(e2e_command):
-    with cluster(e2e_command, OPTION, 'on') as (instance, _):
+def master(e2e_command):
+    with cluster(e2e_command) as (instance, _):
         yield instance
 
 
-def test_ordered_limit_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, SQL + ' ORDER BY user_id NULLS LAST, amount LIMIT 2', 'standard')
+def test_default_repeated_projection_uses_fragments(master):
+    first, rows = run_read(master, SQL, 'fragment')
+    assert sorted(rows) == ROWS
+    second, rows = run_read(master, SQL, 'fragment')
+    assert second != first
+    assert sorted(rows) == ROWS
+
+
+def test_ordered_limit_keeps_standard_read(master):
+    _, rows = run_read(master, SQL + ' ORDER BY user_id NULLS LAST, amount LIMIT 2', 'standard')
     assert rows == ['0\t50\t50', '1\t4\t4']
 
 
-def test_group_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, 'SELECT user_id, count(*) FROM slice_source GROUP BY user_id', 'standard')
+def test_group_keeps_standard_read(master):
+    _, rows = run_read(master, 'SELECT user_id, count(*) FROM slice_source GROUP BY user_id', 'standard')
     assert sorted(rows) == sorted(['1\t2', '2\t2', '3\t2', '4\t2', '\\N\t1', '0\t1'])
 
 
-def test_join_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, 'SELECT a.user_id, b.amount FROM slice_source a '
+def test_join_keeps_standard_read(master):
+    _, rows = run_read(master, 'SELECT a.user_id, b.amount FROM slice_source a '
                       'JOIN "showdb.slice_source" b ON a.user_id = b.user_id', 'standard')
     assert sorted(rows) == sorted(['1\t4', '2\t10', '3\t\\N', '4\t12'] * 2)
 
 
-def test_cte_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, 'WITH q AS (' + SQL + ') SELECT * FROM q', 'standard')
+def test_cte_keeps_standard_read(master):
+    _, rows = run_read(master, 'WITH q AS (' + SQL + ') SELECT * FROM q', 'standard')
     assert sorted(rows) == ROWS
 
 
-def test_cast_literal_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE amount = 5', 'standard')
+def test_cast_literal_keeps_standard_read(master):
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE amount = 5', 'standard')
     assert rows == []
 
 
-def test_filtered_fragment_retains_empty_file(enabled):
+def test_filtered_fragment_retains_empty_file(master):
     # Each column contains NULLs, but never on the same input row.
-    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source '
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source '
                        'WHERE amount IS NULL AND user_id IS NULL', 'fragment')
     assert rows == []
 
 
-def test_optimized_empty_keeps_standard_read(enabled):
-    _, rows = run_read(enabled, 'SELECT user_id FROM slice_source WHERE 1 = 0', 'standard', sealed_empty=True)
+def test_optimized_empty_keeps_standard_read(master):
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE 1 = 0', 'standard', sealed_empty=True)
     assert rows == []
 
 
-def test_fragment_reopens_after_disabling_and_restarting(e2e_command):
-    with cluster(e2e_command, OPTION, 'on') as (instance, children):
+def test_fragment_reopens_after_restart_with_pruning_disabled(e2e_command):
+    with cluster(e2e_command) as (instance, children):
         binary, root, master, python = instance
         request, rows = run_read(instance, SQL, 'fragment')
         assert sorted(rows) == ROWS
@@ -178,7 +179,9 @@ def test_fragment_reopens_after_disabling_and_restarting(e2e_command):
             assert process.wait(timeout=15) == 0
         args = list(coordinator.args[1:])
         args[1] = master
-        args[args.index(OPTION) + 1] = 'off'
+        # Disabling a required optimizer rule makes new requests ineligible.
+        # Previously committed results must remain readable across this change.
+        args.extend(['--query-optimizer-rule', 'unused-columns=off'])
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
             assert start(binary, root, children, 'coordinator', *args) == master
         for worker, address in zip(workers, addresses):

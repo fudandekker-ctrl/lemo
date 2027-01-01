@@ -69,7 +69,6 @@ struct ScopedQueryCompilerOptions {
     std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
         const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
     bool coalesce_fragment_result = false;
-    bool single_table_fragments = false;
 };
 class ScopedQueryCompiler final {
 public:
@@ -82,8 +81,8 @@ public:
         const std::vector<std::string> &rewrite_files, bool master_scan,
         PlanningJobExecutor *jobs = nullptr, bool table_write = false,
         const std::vector<std::string> &import_files = {}, bool preserve_import_file = false) const;
-    // Only the standard Master's ordinary read and EXPLAIN resolvers use
-    // this entry. EXPLAIN has no executor and cannot run preparation Jobs.
+    // Ordinary reads and EXPLAIN prefer an eligible single-table fragment.
+    // EXPLAIN has no executor and cannot run preparation Jobs.
     CompiledQuery compile_master_read(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, bool master_scan, PlanningJobExecutor *jobs = nullptr) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
