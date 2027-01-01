@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**当前在 [EXEC-11](#exec-11)，标准 Master 已接入固定单表片段，默认关闭。** EXEC-00 至 07 的片段实验已随 `2c203a0ae` 合入 main。[统一验证](#execution-acceptance)只覆盖当时的制品。EXEC-08 至 10 完成真实 SQL 交接和单表规划收敛。默认切换、扩大 SQL 范围和旧链移除仍需单独决策。
+**当前在 [EXEC-12](#exec-12) 和 [EXEC-13](#exec-13) 的设计核查。** 标准 Master 已接入固定单表片段，默认关闭。EXEC-00 至 07 随 `2c203a0ae` 进入 main，[统一验证](#execution-acceptance)只覆盖当时的制品。EXEC-08 至 11 已随 `ce005ea0e` 快进到远端 main。当前核查没有删除执行代码、扩大 SQL 范围或变更协议。
 
 <a id="overall-progress"></a>
 ## 整体计划与剩余工作
@@ -16,6 +16,10 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 入口准入和构造 DuckDB 查询仍使用 NativeQuery |
 | [EXEC-11](#exec-11) 标准 Master 试点 | 已接通普通执行与 EXPLAIN，保留原分片和结果归档 | 核对更广的故障与性能边界，再决定是否调整默认路径 |
+| [EXEC-12](#exec-12) 旧链依赖 | 已核对固定读、写入输入、缓存和 AQE 的直接消费者 | 先验证命中单表片段时可跳过标准规划准备 |
+| [EXEC-13](#exec-13) 前端计划交接 | 已定位临时表恢复、字段身份和未接纳路径的约束 | 先在两个独立 DuckDB 实例间验证固定单表，生产协议另议 |
+
+后续顺序建议为分布式优化直接消费 LP、扩大分组和 Join 等标准入口覆盖、收敛 RDD 与执行图、验证结果及恢复并测量成本，最后决定默认切换和逐项移除。前端协议实验不阻塞 Master 内部清理。跨机故障与归档中断仍归 EXEC-11。
 
 **验收口径。** 对片段路径而言，全局 TopN、多表优化、关联子查询和窗口等仍是[设计验证边界](roadmap.md#fragment-design-validation)中的开放问题。[生产切换](#production-admission)和移除旧链均需另行决定。
 
@@ -168,6 +172,71 @@ WHERE amount IS NOT NULL
 | `20270101T062215Z-ceeac1b4` | [前端绑定](../../modules/frontend/duckdb/tests/adapter_test.cpp) 31 项与进程场景 9 项通过。BIGINT 与整数常量比较保留了 `Cast`，该条件的解释与执行均走标准链。双列同时判空命中片段，零行结果仍有 Worker 归档。关闭试点重启后，原请求重新读出七行，新请求恢复标准链 |
 
 **剩余范围。** 默认切换前仍需评估重复查询跳过计划配方的影响，并验证跨机故障、归档异常和资源边界。普通聚合、Join、CTE 和更复杂 SQL 的生产放行分别决策。
+
+<a id="exec-12"></a>
+## EXEC-12 · 哪些中间表示可以退出
+
+**建议先让命中片段的读跳过标准规划对象的构造。** 在 `ce005ea0e` 上，成功的单表片段已经绕过 Catalyst、SparkPlan 和 SQLPlanningRDD。直接删掉这些类不会再缩短这条路径，反而会影响尚未迁移的查询。下面按[信息归属](../design/planning.md#duckdb-plan-ownership)核对可达调用。范围是当前读入口及直接相邻消费者，没有证明全仓任一库已无引用。
+
+| 对象 | 仍在使用它的代码 | 退出条件 |
+|---|---|---|
+| `NativeQueryBlock` 和表达式 | [前端](../../modules/frontend/duckdb/src/service.cpp)从根块返回结果列。[Master](../../modules/query/runtime/master/src/query/query_service.cpp)校验提交、保存请求、解码解释。[PG 计划句柄](../../modules/frontend/postgres/src/pg_plan_handle.hpp)也持有该类型 | 先按 [EXEC-13](#exec-13)证明单表交接。写入、分析、其他客户端和历史协议仍需分别迁移 |
+| `SQLConf`、分区配置回调、计划和会话编号 | [读准备](../../modules/query/integration/src/query_preparation.cpp)在选择片段前调用 [prepare_native_read_query](../../modules/query/integration/src/native_read_planning.cpp)。标准路径随后才用返回值进行独立裁剪、配方复用和编译 | 这是首个可独立拆分点。保留公共校验、请求配置和诊断，仅将标准链专用对象移到需要它们的分支 |
+| Catalyst、SparkPlan、PlanningRDD | [compile_with_recipe](../../modules/query/integration/src/native_read_planning.cpp)在未复用配方时构造 Catalyst 树。常规 [QueryExecution::to_rdd](../../modules/query/execution/src/query_execution.cpp)、AQE 候选和固定终态均有执行消费者。[写入准备](../../modules/query/integration/src/query_write_preparation.cpp)沿用通用编译入口 | 排序、聚合、Join、CTE、写入输入等仍需合法计划。逐类验证可选规则关闭、空输入及结果布局后再退役对应生成器 |
+| Dataset 描述、缓存与读取修订 | [缓存命令](../../modules/query/execution/src/datasources/v2/cache_table_exec.cpp)消费 Session 的 QueryExecution。[读取修订](../../modules/query/integration/src/native_coalesced_revision.cpp)仍读取 Shuffle RDD 血缘 | 未发现单表片段必须经过统一 Dataset 对象的依据。不能把数据集编号、缓存身份和 RDD 依赖一并删除。须验证缓存失效、固定版本重读和丢块补算 |
+| 规划堆、应用上下文和指标 | [显式行数指标](../../modules/query/integration/src/fragment_job.cpp)仍用规划堆绑定。即使不计数，[片段 Job](../../modules/query/integration/src/native_job_compilation.cpp)仍取资源配置、调用位置、局部属性，并为 Hash 写端分配 Shuffle ID | 普通片段读无需执行指标专用绑定。移除整个上下文或 GC 前须另查共享宿主、指标和剩余规划对象的寿命 |
+| EP、Stage、Task 与 Job | [CompiledQuery](../../modules/query/api/execution/include/lemo/query/compiled_query.hpp)继承 [ExecutionPlan](../../modules/query/plan/include/lemo/plan/plan.hpp)。片段展开已直接生成带端口的 Stage 和 Task。[Job 校验](../../modules/query/runtime/master/src/query/native_job.cpp)使用计划证明、父依赖及结果位置 | 当前单表路径没有另一棵逐算子 EP 树可删。保留任务图及执行绑定，避免为同一计算再建关系树 |
+| 分片与 Worker | [两条读取路径](../../modules/query/integration/src/native_read_planning.cpp)共用 `read_split_policy` 和 `split_read_source`。[source_tasks](../../modules/query/native_planning/src/query/fragment_read.cpp)按分片提供者返回值建任务。[Worker](../../modules/cluster/worker/src/fragment_execution.cpp)恢复本次输入，交给 DuckDB 执行 | 保留 getSplit、小文件合并、行组切分和分区覆盖验证。文件、Task 和 Pipeline 的数量没有一一对应关系 |
+
+### 首个可独立交付的改动
+
+建议只改 `query/integration` 的读取准备与对应测试，不修改 Master 协议、分片算法或调度阶段。当前证据为静态调用链，列为未实现目标。先拆出共同校验，再延迟构造标准规划对象。现有准备函数还检查请求、分区数和布局，处理广播阈值并记录策略。直接把整个函数移到分流后会跳过这些行为。
+
+| 请求结果 | 需要证明的调用与结果 |
+|---|---|
+| 开启且命中，包括只规划解释 | 标准规划对象构造零次。保留主体与快照核验、配置和取消检查。执行仍绑定最终读取，解释仍不派发。独立检查结果和 `read_path` |
+| 关闭、规则禁用、待裁剪、有共享宿主或优化为空 | 标准规划准备一次，作用域与来源不变。不能先为已消失的扫描申请分片。原配方的键、命中与失效行为保持 |
+| 快照过期、编译错误、取消或交付失败 | 保持原错误和清理次序，不在另一条链重交。写入、维护和隔离实验保持各自入口 |
+
+在测试侧观察实际构造次数，不能从解释标签推断。扩展 [query_preparation](../../modules/query/integration/tests/query_preparation_test.cpp) 和 [Master 对照](../../modules/query/integration/tests/duckdb_fragment_read.hpp)，复核[规则与裁剪反例](../../modules/query/integration/tests/native_read_comparison_test.cpp)、[配方与映射列](../../modules/query/integration/tests/native_read_planning_test.cpp)及[真实进程回切](../../scripts/e2e_duckdb_fragments.py)。现有通过记录不覆盖这个改动，也没有性能结论。
+
+**机制对照。** Spark 4.0.1 的 [QueryExecution](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L199-L246)在需要时准备执行计划并包装 SQLExecutionRDD。[SPARK-28346](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/QueryExecutionSuite.scala#L169-L212)核对各阶段计划的隔离。这里保留按需构造和阶段隔离，片段直接生成任务图。未运行上游测试。
+
+<a id="exec-13"></a>
+## EXEC-13 · DuckDB 前端绑定结果能否直接交给 Master
+
+**当前结论是保留生产协议，先用独立实例验证绑定后的单表 LP 能否复用。** 目标是省掉计算表达式的往返转换和整段查询的再次绑定。Master 仍须独立授权、固定快照和绑定实际扫描端口。跨实例恢复、入口可信性和合法未接纳时的处理是三个独立问题。
+
+### 一次请求中的两次绑定
+
+1. [前端服务](../../modules/frontend/duckdb/src/service.cpp)检查允许的来源并请求 ReadContext。[prepare_read](../../modules/frontend/duckdb/src/adapter.cpp)按作用域建立空临时表，调用 `Planner::CreatePlan`，经 `Adapter::convert` 生成关系块。前端还会处理重名列并用根块的 Schema 回复调用方。包含子查询的 SQL 不能假定已得到一棵可直接发送的完整 LP。
+2. [客户端](../../modules/cluster/client/src/cluster.cpp)提交版本 1 的结构化计划，解释入口交接编码后的查询。[QueryService](../../modules/query/runtime/master/src/query/query_service.cpp)对执行请求校验主体、计划与大小，再分配请求编号。两种入口都依赖 [NativeQuery](../../modules/query/plan/include/lemo/plan/native_query.hpp)。仅在前端去掉转换会同时破坏执行、解释和结果列交接。
+3. [Master 扫描绑定](../../modules/query/native_planning/src/query/query_sources.cpp)用固定目录复核引用，在当前连接按端口注册来源和统计。[build_fragment_read](../../modules/query/native_planning/src/query/fragment_read.cpp)从关系块[构造 QueryNode](../../modules/query/native_planning/src/query/query.cpp)，再调用 `CreatePlan`、`Optimize` 和 `ResolveOperatorTypes`。这里存在重复计算描述，也引入了前端空表没有的真实来源信息。
+
+### 为什么直接复制临时表计划不够
+
+核对固定 DuckDB v2.0.0。[Planner](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L191-L210)由 Binder 取得逻辑树、名称和类型。[LogicalGet](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp#L343-L445)按表函数恢复绑定数据。普通 [TableScanDeserialize](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/table_scan.cpp#L1149-L1186)在目标 ClientContext 按限定名查目录。目标连接没有此前的临时表，单凭同名同类型的表也无法证明快照和字段 ID 相同。上游[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp#L21-L75)即使附加另一数据库，复制与再优化仍用同一个连接。未执行上游测试。
+
+Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_fragment/src/fragment_sources.cpp)保存端口、身份、列名、类型及切片标记，恢复时与连接注册表核对。[片段输入校验](../../modules/query/native_fragment/src/fragment_restore.cpp)检查实际扫描、列绑定与端口。[现有测试](../../modules/query/native_fragment/tests/input_contract_test.cpp)覆盖过期身份、错误布局和重试时复验。代理自身没有完整的 Catalog 快照、字段 ID、公开可空性及授权证明。现有 [ReadContract](../../modules/query/integration/src/fragment_job.cpp)在编译前从请求独立取得这些信息，不能只从待验 LP 反推期望值。
+
+### 方案取舍与最小实验
+
+| 选择 | 可以验证或获得什么 | 代价与限制 |
+|---|---|---|
+| 继续现行协议 | 保留标准链、错误处理、兼容调用方和已验证的回切 | 仍有关系块转换与 Master 再次绑定。可独立做 EXEC-12 |
+| 在前端绑定时使用受控来源代理，交接优化前的 LP | 最有机会保留 DuckDB 列绑定与表达式，Master 用固定统计做优化 | 推荐只在测试内验证。要证明目标 Binder 编号、函数与语义环境可恢复，且不会带入空表统计。生产入口还涉及协议、模块依赖和未接纳路径 |
+| 把业务 SQL 交给 Master 统一绑定 | 可以集中解析与绑定 | 改变前端权限、作用域、输出 Schema 和提交职责，超出现行[前端合同](../design/frontend.md#duckdb-frontend)，本轮不采用 |
+
+建议扩展查询集成测试，先用 EXEC-11 的重复投影和判空查询。只给测试目标组合现有前端与片段依赖。[前端运行库](../../modules/frontend/duckdb/runtime.cmake)目前不链接片段编译器，不直接新增生产依赖或 RPC 字段。
+
+1. **建立对照。** 用同一份固定来源跑现行绑定。另在实例 A 对同一查询绑定来源代理，保存优化前的受限计算定义及独立来源、输出约定。关闭 A 和连接后再创建实例 B。保留普通临时表计划作为反例。只在测试内使用自有受控输入。
+2. **复原与优化。** B 仅按已核准的引用和快照注册来源，使用 B 的统计。检查恢复是否需要重新构造 QueryNode、整体重绑或依赖 A 的 Binder。验证优化产生的新列编号、类型和输出顺序，按现有分片策略执行。若必须重绑，记录具体失败点，不能把重建查询的结果算作复用成功。
+3. **独立判定。** 对照[七行预期](#exec-11)、两个重复列的位置与别名、NULL、空结果和可空性。覆盖小文件合并、大文件拆分。逐项改变字段 ID、快照、端口、函数环境和输出位置，验证拒绝发生在派发之前。拒绝后用正确输入重试，确认无残留绑定。核对 A 已销毁和 B 未重走整段 Binder 的证据。
+4. **保留反例。** 规则禁用、选择器未决或优化后扫描消失时，现行请求可带原关系块进入标准规划。只发送 LP 后这一条件不再自然成立。需要证明同一请求内有合法处理方式。不可要求客户端重交，也不可长期双传两套可执行表示来掩盖依赖。
+
+**同一布局下的反例。** 保持来源、字段和输出别名不变，只将 `amount IS NOT NULL` 改为 `amount IS NULL`。按[十行输入](../../scripts/spark_sql_cluster_fixture.py)手算，新查询应得到一行 `(2,NULL,NULL)` 和两行 `(3,NULL,NULL)`。即使两份计划的端口与输出类型完全相同，恢复后互换谓词也必须让结果对照失败。把这一对查询与来源身份拒绝分开验证。
+
+**上线前另行决策。** [现有片段载荷](../../modules/query/native_fragment/src/fragment_serialization.cpp)来自受控规划器。不能用反序列化后的检查代替接收前的信任、大小、版本和允许能力约束。两个实例的实验即使成功，也不覆盖公开入口安全、旧客户端、EXPLAIN 一致性或跨版本回切。提交协议、依赖边界和前端职责维持现状，待有实验证据后再决定。
 
 <a id="scope"></a>
 ## 范围与已有交付

@@ -21,7 +21,7 @@ Lemo 面向批处理 OLAP SQL。多个 DuckDB Frontend 副本各自解析和绑�
 
 **`develop-execute` 的设计目标**是由 DuckDB 表达关系计算，Lemo 组织多个 DuckDB 实例协作。master 在[统一的 DuckDB 逻辑计划上决定切分](planning.md#duckdb-distributed-planning)，产出[由单机计算片段与 Exchange 组成的分布式物理计划](physical-plan.md#fragment-dag)。query 按[分区依赖展开任务](planning/compilation.md#fragment-task-mapping)，调度器负责派发与恢复。片段内部可以包含多条 DuckDB Pipeline，Lemo 只在片段边界组织数据和执行。
 
-**当前生产实现**仍按 [C++ Spark 规划框架](planning/spark-framework.md)处理 SELECT 与写入输入查询。新设计尚未接入，不改变现有入口、协议或支持范围。写入仍沿 Worker Writer 和 Catalog/TM 提交。两个规划模型的适用范围见[查询规划总览](planning.md)。
+**当前默认实现**沿用 [C++ Spark 规划框架](planning/spark-framework.md)。标准 Master 可[显式开启单表片段](../reference/configuration.md#single-table-fragments)，普通读与只规划 EXPLAIN 共用准入判断。写入输入仍走标准规划，写入仍沿 Worker Writer 和 Catalog/TM 提交。两条路径的交接边界见[查询规划总览](planning.md#duckdb-fragment-entry)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
