@@ -1606,6 +1606,13 @@ bool NativeReadPlanningApplication::fragment_policy_allows(uint32_t partitions,
         !options.optimizer.disabled(NativeOptimizerRule::UnusedColumns);
 }
 
+bool NativeReadPlanningApplication::admits_bound_projection(const DuckDBProjection &projection,
+        const BoundRelation &source, const LogicalSchema &output, const TableCatalog &fixed, uint32_t partitions,
+        const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
+    return fragment_policy_allows(partitions, options, selectors) &&
+        has_fragment_projection(projection, source, fixed, output);
+}
+
 bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors) const {

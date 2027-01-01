@@ -1,0 +1,111 @@
+#include "lemo/duckdb/projection.hpp"
+#include <duckdb/planner/column_binding_map.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <stdexcept>
+
+namespace lemo {
+namespace {
+namespace d = duckdb;
+using Predicate = DuckDBProjection::Predicate;
+void require(bool condition, const char *message) {
+    if (!condition) throw std::invalid_argument(message);
+}
+
+using ColumnOrigins = d::column_binding_map_t<size_t>;
+
+size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
+    const auto &ref = expr.Cast<d::BoundColumnRefExpression>();
+    const auto found = columns.find(ref.Binding());
+    require(!ref.Depth() && found != columns.end(), "invalid local column binding");
+    return found->second;
+}
+
+void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, Predicate &kind) {
+    using T = d::ExpressionType;
+    using C = d::ExpressionClass;
+    if (kind == Predicate::Other) return;
+    if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
+        column_origin(expr, columns);
+        return;
+    }
+    if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return;
+    // Literal binding can insert a same-type cast or type a NULL. Keep
+    // value-changing casts distinct from those two forms.
+    if (d::BoundCastExpression::IsCast(expr)) {
+        const auto &cast = expr.Cast<d::BoundFunctionExpression>();
+        const auto &child = d::BoundCastExpression::Child(cast);
+        if (d::BoundCastExpression::IsTryCast(cast) || child.GetExpressionClass() != C::BOUND_CONSTANT)
+            kind = Predicate::Other;
+        else if (!child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) &&
+                 !child.Cast<d::BoundConstantExpression>().GetValue().IsNull())
+            kind = Predicate::ConstantCast;
+        return;
+    }
+    switch (expr.GetExpressionType()) {
+    case T::COMPARE_EQUAL:
+    case T::COMPARE_NOTEQUAL:
+    case T::COMPARE_LESSTHAN:
+    case T::COMPARE_GREATERTHAN:
+    case T::COMPARE_LESSTHANOREQUALTO:
+    case T::COMPARE_GREATERTHANOREQUALTO:
+    case T::CONJUNCTION_AND:
+    case T::CONJUNCTION_OR:
+    case T::OPERATOR_IS_NULL:
+    case T::OPERATOR_IS_NOT_NULL:
+        d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
+            inspect_predicate(child, columns, kind);
+        });
+        return;
+    default:
+        kind = Predicate::Other;
+    }
+}
+} // namespace
+
+std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width) {
+    DuckDBProjection result;
+    using Op = d::LogicalOperatorType;
+    if (root.type != Op::LOGICAL_PROJECTION) return std::nullopt;
+    // Follow the source view/subquery through DuckDB's actual bindings.
+    // A projection creates new bindings, a filter preserves its child's.
+    std::vector<d::LogicalOperator *> path;
+    auto *node = &root;
+    while (node->type == Op::LOGICAL_PROJECTION || node->type == Op::LOGICAL_FILTER) {
+        if (node->children.size() != 1) return std::nullopt;
+        path.push_back(node);
+        node = node->children.front().get();
+    }
+    if (node->type != Op::LOGICAL_GET || !node->children.empty()) return std::nullopt;
+    auto &get = node->Cast<d::LogicalGet>();
+    if (get.GetColumnIds().empty()) return std::nullopt;
+    ColumnOrigins columns;
+    for (const auto &binding : get.GetColumnBindings()) {
+        const auto &id = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
+        if (!id.HasPrimaryIndex() || id.IsVirtualColumn() || id.HasChildren()) return std::nullopt;
+        require(id.GetPrimaryIndex() < source_width, "invalid scan column");
+        columns.emplace(binding, id.GetPrimaryIndex());
+    }
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        auto &op = **it;
+        if (op.type == Op::LOGICAL_FILTER) {
+            for (const auto &expr : op.expressions)
+                inspect_predicate(*expr, columns, result.predicate);
+            continue;
+        }
+        const auto bindings = op.GetColumnBindings();
+        ColumnOrigins projected;
+        for (size_t i = 0; i < op.expressions.size(); ++i) {
+            const auto &expr = *op.expressions[i];
+            if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return std::nullopt;
+            projected.emplace(bindings.at(i), column_origin(expr, columns));
+        }
+        columns = std::move(projected);
+    }
+    for (const auto &binding : root.GetColumnBindings()) result.columns.push_back(columns.at(binding));
+    return result;
+}
+} // namespace lemo

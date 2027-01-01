@@ -223,6 +223,33 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
             ++calls;
             return physical::fixed_source_domain_partitions(domain);
         };
+        // The in-process decision must precede wire conversion and agree
+        // with the two independently bound controls below.
+        for (const bool explain : {false, true}) {
+            unsigned resolutions = 0, accepted = 0;
+            const auto wire = duckdb_frontend::bind_read((explain ? "EXPLAIN " : "") + sql,
+                [&](const auto &names) {
+                    ++resolutions;
+                    EXPECT_EQ(names, std::vector<std::string>{"orders"});
+                    return std::vector<SourceBinding>{source_binding("orders", table)};
+                }, [&](const duckdb_frontend::ProjectionBinding &binding) {
+                    EXPECT_EQ(binding.plan.type, duckdb::LogicalOperatorType::LOGICAL_PROJECTION);
+                    EXPECT_EQ(binding.explain, explain);
+                    EXPECT_EQ(binding.output, logical_scalar_schema(expected));
+                    if (!application->admits_bound_projection(binding.projection, binding.source, binding.output,
+                            fixed, 1, {}, {})) return false;
+                    ++accepted;
+                    return true;
+                });
+            EXPECT_EQ(resolutions, 1u);
+            EXPECT_EQ(accepted, unsigned(admitted));
+            ASSERT_EQ(bool(wire), !admitted);
+            if (wire) {
+                EXPECT_EQ(wire->explain, explain);
+                EXPECT_EQ(wire->output, wire->query.native_blocks.at(wire->query.native_root - 1).output_schema);
+                EXPECT_EQ(encode_native_query(wire->query), encode_native_query(frontend(table, sql)));
+            }
+        }
         const auto input = handoff::bind(sql, orders_proxy());
         const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, 1, split);
         EXPECT_EQ(bool(graph), admitted);
@@ -251,6 +278,47 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
     compare("SELECT k, v AS a, v + k AS b FROM orders", false);
     compare(sql + " ORDER BY k LIMIT 1", false);
     compare(sql + " WHERE 1 = 0", true, true);
+}
+
+TEST_F(PlanHandoff, PreSubmissionChecksPolicyMappingAndPinnedIdentityWithoutDispatch) {
+    auto table = orders(false);
+    table.schema.back().nullable = false;
+    TableCatalog fixed{{"orders", table}};
+    unsigned offers = 0, callbacks = 0;
+    const auto choose = [&](const NativePlanningOptions &options, const PartitionFileSelectors &selectors) {
+        return duckdb_frontend::bind_read("SELECT v, k, v AS again FROM orders WHERE 1=0",
+            [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
+            [&](const duckdb_frontend::ProjectionBinding &binding) {
+                ++offers;
+                EXPECT_FALSE(binding.output.at(0).nullable);
+                EXPECT_TRUE(binding.output.at(1).nullable);
+                EXPECT_FALSE(binding.output.at(2).nullable);
+                return application->admits_bound_projection(binding.projection, binding.source, binding.output,
+                    fixed, 1, options, selectors);
+            });
+    };
+    EXPECT_FALSE(choose({}, {}));
+    for (const auto rule : {NativeOptimizerRule::FilterPushdown, NativeOptimizerRule::UnusedColumns}) {
+        NativePlanningOptions disabled;
+        disabled.optimizer.rules[rule] = false;
+        EXPECT_TRUE(choose(disabled, {}));
+    }
+    PartitionFileSelectors pending;
+    pending[{"orders", "k"}] = PartitionFileSelector{11, [&](const auto &) {
+        ++callbacks;
+        return std::set<std::string>{};
+    }, table.snapshot};
+    EXPECT_TRUE(choose({}, pending));
+    EXPECT_EQ(callbacks, 0u);
+    auto &receiver = fixed.at("orders");
+    receiver.parquet_read_schema = scalar_storage_schema(receiver.schema);
+    const auto mapped = choose({}, {});
+    ASSERT_TRUE(mapped);
+    EXPECT_FALSE(mapped->output.at(0).nullable);
+    receiver.parquet_read_schema.clear();
+    ++receiver.snapshot->snapshot_id;
+    EXPECT_THROW(choose({}, {}), NativeQueryPlanningError);
+    EXPECT_EQ(offers, 6u);
 }
 
 TEST_F(PlanHandoff, ReorderedAliasesUseTheOriginalFieldForNullability) {

@@ -13,6 +13,61 @@ std::vector<SourceBinding> orders(const std::vector<std::string> &names) {
     return {table("orders")};
 }
 
+TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAliases) {
+    auto source = table("orders");
+    source.source_schema.back().nullable = false;
+    source.source_schema.back().type = {LogicalTypeId::Integer};
+    unsigned resolutions = 0, offers = 0;
+    const auto resolve = [&](const auto &names) {
+        ++resolutions;
+        EXPECT_EQ(names, std::vector<std::string>{"orders"});
+        return std::vector<SourceBinding>{source};
+    };
+    const LogicalSchema expected{{1, "k", {LogicalTypeId::Integer}, false},
+                                 {2, "k_1", {LogicalTypeId::BigInt}, true},
+                                 {3, "v", {LogicalTypeId::Integer}, false}};
+    const std::string sql = "SELECT o.v AS k, o.k, o.v FROM orders o WHERE o.k IS NOT NULL";
+    for (const bool explain : {false, true}) {
+        const auto text = (explain ? "EXPLAIN " : "") + sql;
+        for (const bool accepted : {false, true}) {
+            const auto read = bind_read(text, resolve, [&](const ProjectionBinding &binding) {
+                ++offers;
+                EXPECT_EQ(binding.output, expected);
+                EXPECT_EQ(binding.source.alias, "o");
+                EXPECT_EQ(binding.source.definition.schema, source.source_schema);
+                EXPECT_EQ(binding.explain, explain);
+                return accepted;
+            });
+            ASSERT_EQ(bool(read), !accepted);
+            if (!read) continue;
+            EXPECT_EQ(read->output, expected);
+            EXPECT_EQ(read->explain, explain);
+            const auto query = decode_native_query(encode_native_query(read->query));
+            const auto &root = query.native_blocks.at(0);
+            EXPECT_EQ(root.output_schema, expected);
+            ASSERT_TRUE(root.filter);
+            ASSERT_EQ(root.projections.size(), 3u);
+            EXPECT_EQ(root.projections[0].expression->column_id, 29u);
+            EXPECT_EQ(root.projections[1].expression->column_id, 11u);
+            EXPECT_EQ(root.projections[2].expression->column_id, 29u);
+        }
+    }
+    EXPECT_EQ(resolutions, 4u);
+    EXPECT_EQ(offers, 4u);
+}
+
+TEST(DuckDBFrontend, BindingFailureAndConsumerFailureNeverRetry) {
+    unsigned calls = 0;
+    const auto fail = [&](const ProjectionBinding &) -> bool {
+        ++calls;
+        throw std::runtime_error("projection consumer failed");
+    };
+    EXPECT_ANY_THROW(bind_read("SELECT missing FROM orders", orders, fail));
+    EXPECT_EQ(calls, 0u);
+    EXPECT_THROW(bind_read("SELECT k FROM orders", orders, fail), std::runtime_error);
+    EXPECT_EQ(calls, 1u);
+}
+
 TEST(DuckDBFrontend, BigIntComparisonPreservesBoundLiteralCast) {
     auto read = prepare_read("SELECT k FROM orders WHERE v = 5", orders);
     auto query = decode_native_query(encode_native_query(read.query));

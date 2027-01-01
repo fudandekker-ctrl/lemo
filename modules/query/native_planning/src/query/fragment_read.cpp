@@ -4,6 +4,7 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/projection.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "../shared/fixed_source.hpp"
@@ -17,12 +18,6 @@
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/binder.hpp>
-#include <duckdb/planner/column_binding_map.hpp>
-#include <duckdb/planner/expression/bound_cast_expression.hpp>
-#include <duckdb/planner/expression/bound_columnref_expression.hpp>
-#include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include <duckdb/planner/expression_iterator.hpp>
-#include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <algorithm>
 #include <set>
@@ -235,14 +230,6 @@ using native_query_detail::fragment::Sharing;
 
 using native_query_detail::fragment::LiteralSource;
 using native_query_detail::fragment::ProjectionRequest;
-using ColumnOrigins = d::column_binding_map_t<size_t>;
-
-size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
-    const auto &ref = expr.Cast<d::BoundColumnRefExpression>();
-    const auto found = columns.find(ref.Binding());
-    require(!ref.Depth() && found != columns.end(), "invalid local column binding");
-    return found->second;
-}
 
 // Compatibility-only calls can have no DuckDB function with that name.
 // Check nested calls before binding. A wire cast also cannot be distinguished
@@ -252,92 +239,18 @@ bool needs_compatibility_binding(const Expression &value) {
         std::any_of(value->children.begin(), value->children.end(), needs_compatibility_binding));
 }
 
-bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns, LiteralSource literals) {
-    using T = d::ExpressionType;
-    using C = d::ExpressionClass;
-    if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
-        column_origin(expr, columns);
-        return true;
-    }
-    if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return true;
-    // DuckDB binds INTEGER_LITERAL and STRING_LITERAL comparisons with a
-    // cast even when the stored value already has the comparison type.
-    // FromValue also reconstructs a small BIGINT as CAST(INTEGER AS BIGINT).
-    // Only the typed request path has already excluded submitted casts.
-    if (d::BoundCastExpression::IsCast(expr)) {
-        const auto &cast = expr.Cast<d::BoundFunctionExpression>();
-        const auto &child = d::BoundCastExpression::Child(cast);
-        return !d::BoundCastExpression::IsTryCast(cast) && child.GetExpressionClass() == C::BOUND_CONSTANT &&
-            (literals == LiteralSource::TypedRequest ||
-             child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) ||
-             child.Cast<d::BoundConstantExpression>().GetValue().IsNull());
-    }
-    switch (expr.GetExpressionType()) {
-    case T::COMPARE_EQUAL:
-    case T::COMPARE_NOTEQUAL:
-    case T::COMPARE_LESSTHAN:
-    case T::COMPARE_GREATERTHAN:
-    case T::COMPARE_LESSTHANOREQUALTO:
-    case T::COMPARE_GREATERTHANOREQUALTO:
-    case T::CONJUNCTION_AND:
-    case T::CONJUNCTION_OR:
-    case T::OPERATOR_IS_NULL:
-    case T::OPERATOR_IS_NOT_NULL: {
-        bool accepted = true;
-        d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
-            accepted = accepted && local_predicate(child, columns, literals);
-        });
-        return accepted;
-    }
-    default:
-        return false;
-    }
-}
-
-bool admits_projection(d::LogicalOperator &root, const ProjectionRequest &request) {
+bool admits_projection(const DuckDBProjection &projection, const ProjectionRequest &request) {
+    using Predicate = DuckDBProjection::Predicate;
     const auto &table = request.table;
     const auto &output = request.output;
-    using Op = d::LogicalOperatorType;
-    if (root.type != Op::LOGICAL_PROJECTION || !table.snapshot) return false;
-    // Follow the source view/subquery through DuckDB's actual bindings.
-    // A projection creates new bindings, a filter preserves its child's.
-    std::vector<d::LogicalOperator *> path;
-    auto *node = &root;
-    while (node->type == Op::LOGICAL_PROJECTION || node->type == Op::LOGICAL_FILTER) {
-        if (node->children.size() != 1) return false;
-        path.push_back(node);
-        node = node->children.front().get();
-    }
-    if (node->type != Op::LOGICAL_GET || !node->children.empty()) return false;
-    auto &get = node->Cast<d::LogicalGet>();
-    if (get.GetColumnIds().empty()) return false;
-    ColumnOrigins columns;
-    for (const auto &binding : get.GetColumnBindings()) {
-        const auto &id = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
-        if (!id.HasPrimaryIndex() || id.IsVirtualColumn() || id.HasChildren()) return false;
-        require(id.GetPrimaryIndex() < table.schema.size(), "invalid scan column");
-        columns.emplace(binding, id.GetPrimaryIndex());
-    }
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-        auto &op = **it;
-        if (op.type == Op::LOGICAL_FILTER) {
-            for (const auto &expr : op.expressions)
-                if (!local_predicate(*expr, columns, request.literals)) return false;
-            continue;
-        }
-        const auto bindings = op.GetColumnBindings();
-        ColumnOrigins projected;
-        for (size_t i = 0; i < op.expressions.size(); ++i) {
-            const auto &expr = *op.expressions[i];
-            if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
-            projected.emplace(bindings.at(i), column_origin(expr, columns));
-        }
-        columns = std::move(projected);
-    }
-    const auto bindings = root.GetColumnBindings();
-    require(output.size() == bindings.size(), "projection width mismatch");
+    if (!table.snapshot || projection.predicate == Predicate::Other) return false;
+    // Only typed requests have already excluded user casts and may
+    // reconstruct a small BIGINT as CAST(INTEGER AS BIGINT).
+    if (projection.predicate == Predicate::ConstantCast && request.literals != LiteralSource::TypedRequest)
+        return false;
+    require(output.size() == projection.columns.size(), "projection width mismatch");
     for (size_t i = 0; i < output.size(); ++i) {
-        const auto &field = table.schema.at(columns.at(bindings[i]));
+        const auto &field = table.schema.at(projection.columns[i]);
         require(output[i].type == field.type, "projection type mismatch");
         // Field-ID mapping alone cannot prove that a file contains the column.
         if (!output[i].nullable && (field.nullable || !table.parquet_read_schema.empty())) return false;
@@ -349,8 +262,10 @@ bool admits_projection(d::LogicalOperator &root, const ProjectionRequest &reques
 
 std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_read(d::Planner &planner,
         std::string environment, std::optional<ProjectionRequest> projection) {
-    if (projection && !admits_projection(*planner.plan, *projection))
-        return std::nullopt;
+    if (projection) {
+        const auto shape = inspect_duckdb_projection(*planner.plan, projection->table.schema.size());
+        if (!shape || !admits_projection(*shape, *projection)) return std::nullopt;
+    }
     planner.Optimize();
     planner.plan->ResolveOperatorTypes();
     OptimizedRead read;
@@ -860,6 +775,12 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
     }
     return expand_fragment_read(connection, read, std::move(sources), fixed, scalar_storage_schema(output),
         distribution, get_splits, cancellation);
+}
+
+bool has_fragment_projection(const DuckDBProjection &projection, const BoundRelation &relation,
+        const TableCatalog &fixed, const LogicalSchema &output) {
+    const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
+    return admits_projection(projection, {table, output});
 }
 
 bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fixed) {

@@ -52,7 +52,7 @@ public:
                                                             encode_native_query(read.query)));
                 return;
             }
-            for (const auto &field : read.query.native_blocks.at(read.query.native_root - 1).output_schema)
+            for (const auto &field : read.output)
                 *reply->add_schema() = protobuf::to_wire(field);
             if (reply->ByteSizeLong() > 512 * 1024) throw std::invalid_argument("result schema too large");
             // Once dispatched there is no safe second Submit. A lost reply is

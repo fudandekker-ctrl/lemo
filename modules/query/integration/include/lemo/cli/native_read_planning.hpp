@@ -30,6 +30,7 @@
 #include "lemo/rdd/native_spark_context.hpp"
 namespace lemo {
 class NativeResultRecipe;
+struct DuckDBProjection;
 namespace native_preparation_detail { class ResultReaderPool; }
 class NativeRDDPlanningServices;
 // Real host adapters for the bounded native entry, not test providers. Catalog
@@ -98,6 +99,10 @@ public:
     // selector or grants admission, authorization or a read lease.
     bool fragment_policy_allows(uint32_t partitions, const NativePlanningOptions &,
         const PartitionFileSelectors &) const;
+    // For an already authorized in-process binding. No file selection,
+    // optimization or dispatch is performed by the decision itself.
+    bool admits_bound_projection(const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
+        const TableCatalog &, uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &) const;
     // Candidate selection checks the request and pins. Only the bound DuckDB
     // plan can admit a single-table projection before optimization. The caller
     // owns authorization, request purpose and the read scope. No Job is run.

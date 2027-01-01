@@ -1,5 +1,6 @@
 #include "adapter.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/projection.hpp"
 
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/common/string_util.hpp>
@@ -387,23 +388,32 @@ void install_schema(d::Connection &connection, const std::string &name, const Lo
     if (created->HasError()) created->ThrowError();
 }
 
+BoundRelation fixed_relation(const InputRef &ref, const Sources &sources, uint32_t id) {
+    const auto &source = sources.at(ref.source);
+    TableDefinition table({}, source.source_schema);
+    table.snapshot = source.snapshot;
+    return {id, ref.source, ref.alias, std::move(table)};
+}
+
+void add_relation(NativeQuery &query, BoundRelation relation) {
+    auto &input = query.native_blocks.back().inputs.emplace_back();
+    input.alias = relation.alias;
+    input.schema = relation.definition.schema;
+    input.source = relation.id;
+    query.relational->relations.push_back(std::move(relation));
+}
+
 void install_input(d::Connection &connection, const InputRef &ref, const Sources &sources,
                    NativeQuery &query, NativeQueryBlock &block) {
-    auto &input = block.inputs.emplace_back();
-    input.alias = ref.alias;
     if (ref.child) {
+        auto &input = block.inputs.emplace_back();
+        input.alias = ref.alias;
         input.query = ref.child;
         input.schema = query.native_blocks.at(ref.child - 1).output_schema;
     } else {
-        const auto &source = sources.at(ref.source);
-        input.schema = source.source_schema;
-        TableDefinition table({}, input.schema);
-        table.snapshot = source.snapshot;
-        auto &relations = query.relational->relations;
-        input.source = static_cast<uint32_t>(relations.size() + 1);
-        relations.push_back({input.source, ref.source, input.alias, std::move(table)});
+        add_relation(query, fixed_relation(ref, sources, static_cast<uint32_t>(query.relational->relations.size() + 1)));
     }
-    install_schema(connection, ref.placeholder, input.schema);
+    install_schema(connection, ref.placeholder, block.inputs.back().schema);
 }
 
 // Keep subquery cardinality and execution with Master. A typed parameter
@@ -536,6 +546,29 @@ Expression operation(E kind, LogicalType type, std::vector<Expression> children,
         std::any_of(children.begin(), children.end(), [](const auto &e) { return e->nullable; });
     return std::make_shared<const BoundExpression>(BoundExpression{
         kind, type, nullable, 0, 0, {}, std::move(name), 0, std::move(children)});
+}
+
+Expression input_column(const NativeQueryInput &input, uint32_t slot, const LogicalField &field, bool extended) {
+    return std::make_shared<const BoundExpression>(BoundExpression{
+        E::Column, field.type, field.nullable || extended, slot + 1, field.id, input.alias, field.name, 0, {}});
+}
+
+// Public output is available before any wire expression is constructed.
+// DuckDB names and types are positional. Nullability belongs to the original
+// catalog field even when an alias hides its name or the field is repeated.
+LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &source,
+                                const DuckDBProjection &projection) {
+    require(planner.names.size() == projection.columns.size() && planner.types.size() == planner.names.size(),
+            "unexpected projection width");
+    LogicalSchema output;
+    output.reserve(planner.names.size());
+    for (size_t i = 0; i < planner.names.size(); ++i) {
+        const auto &field = source.at(projection.columns[i]);
+        const auto type = encode_duckdb_type(planner.types[i]);
+        require(type == field.type, "projection type mismatch");
+        output.push_back({static_cast<uint32_t>(i + 1), planner.names[i].GetIdentifierName(), type, field.nullable});
+    }
+    return output;
 }
 
 // Consume the unoptimized, bound tree while the Binder and its catalog
@@ -882,8 +915,7 @@ private:
         const auto &input = block_.inputs.at(slot);
         const auto &field = input.schema.at(id.GetPrimaryIndex());
         require(ref.GetReturnType() == decode_duckdb_type(field.type), "input type mismatch");
-        return std::make_shared<const BoundExpression>(BoundExpression{
-            E::Column, field.type, field.nullable || it->null_extended, slot + 1, field.id, input.alias, field.name, 0, {}});
+        return input_column(input, slot, field, it->null_extended);
     }
 
     std::vector<Expression> expressions(const d::vector<d::unique_ptr<d::Expression>> &children) const {
@@ -1133,7 +1165,8 @@ void align_set_nulls(NativeQuery &query, SelectScope &scope, const Scopes &tree)
 }
 } // namespace
 
-PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve, const std::string &managed_schema) {
+std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSources &resolve,
+        const ConsumeProjection &consume, const std::string &managed_schema) {
     require(!sql.empty() && sql.size() <= 512 * 1024 && sql.find('\0') == std::string::npos, "invalid SQL size or NUL");
     auto parser = d::Parser::GetBuiltinParser();
     parser.ParseQuery(sql);
@@ -1162,23 +1195,33 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve,
         }
         require(sources.size() == tree.sources.size(), "incomplete Catalog sources");
     }
-    query.relational.emplace();
     d::Connection connection(binding_database());
     for (auto &scope : tree.scopes) {
-        auto &block = query.native_blocks.emplace_back();
-        if (!scope.statement) continue; // Reserved for split_qualify.
-        block.parent = scope.parent;
-        block.ordinary_cte = scope.cte;
-        if (scope.set_operation) {
-            block.left = scope.inputs.at(0).child;
-            block.right = scope.inputs.at(1).child;
-            align_set_nulls(query, scope, tree);
-            for (const auto &branch : scope.inputs)
-                install_schema(connection, branch.placeholder, query.native_blocks.at(branch.child - 1).output_schema);
+        std::optional<BoundRelation> source;
+        SubquerySlots slots;
+        if (tree.scopes.size() == 1 && scope.inputs.size() == 1 && !scope.inputs.front().child) {
+            // Delay creating even the first wire block until the consumer declines.
+            const auto &ref = scope.inputs.front();
+            source = fixed_relation(ref, sources, 1);
+            install_schema(connection, ref.placeholder, source->definition.schema);
         } else {
-            for (const auto &input : scope.inputs) install_input(connection, input, sources, query, block);
+            if (!query.relational) query.relational.emplace();
+            auto &block = query.native_blocks.emplace_back();
+            if (!scope.statement) continue; // Reserved for split_qualify.
+            block.parent = scope.parent;
+            block.ordinary_cte = scope.cte;
+            if (scope.set_operation) {
+                block.left = scope.inputs.at(0).child;
+                block.right = scope.inputs.at(1).child;
+                align_set_nulls(query, scope, tree);
+                for (const auto &branch : scope.inputs)
+                    install_schema(connection, branch.placeholder, query.native_blocks.at(branch.child - 1).output_schema);
+            } else {
+                for (const auto &input : scope.inputs) install_input(connection, input, sources, query, block);
+            }
+            slots = install_subqueries(scope, tree, sources, query, block);
         }
-        auto slots = install_subqueries(scope, tree, sources, query, block);
+        bool consumed = false;
         connection.context->RunFunctionInTransaction([&] {
             d::Planner planner(*connection.context);
             const bool set_branch = !scope.set_operation && !scope.cte && scope.parent &&
@@ -1190,11 +1233,43 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve,
                 for (size_t i = 0; i < planner.types.size(); ++i)
                     if (planner.types[i] == d::LogicalType::SQLNULL) scope.untyped_nulls.insert(i);
             }
-            Adapter adapter(*connection.context, query, scope.inputs, slots);
             // Native result schemas require unique names, including SELECT a.k, b.k.
             require(scope.output_aliases.size() <= planner.names.size(), "too many CTE column aliases");
             std::copy(scope.output_aliases.begin(), scope.output_aliases.end(), planner.names.begin());
             d::QueryResult::DeduplicateColumns(planner.names);
+            std::optional<DuckDBProjection> projection;
+            if (source) {
+                projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
+                if (projection) {
+                    const auto *scan = planner.plan.get();
+                    while (!scan->children.empty()) scan = scan->children.front().get();
+                    const auto table = scan->Cast<d::LogicalGet>().GetTable();
+                    require(table && table->name.GetIdentifierName() == scope.inputs.front().placeholder,
+                            "unexpected projection source");
+                    read.output = projection_output(planner, source->definition.schema, *projection);
+                    if (consume && consume({*planner.plan, *projection, *source, read.output, read.explain})) {
+                        consumed = true;
+                        return;
+                    }
+                }
+                query.relational.emplace();
+                query.native_blocks.emplace_back();
+                add_relation(query, std::move(*source));
+            }
+            auto &block = query.native_blocks.back();
+            Adapter adapter(*connection.context, query, scope.inputs, slots);
+            if (projection) {
+                // The legacy transport still needs column references and a
+                // filter. Do not translate the SELECT list a second time.
+                adapter.convert(*planner.plan->children.front());
+                block.output_schema = read.output;
+                const auto &input = block.inputs.front();
+                for (size_t i = 0; i < read.output.size(); ++i) {
+                    const auto &field = input.schema.at(projection->columns[i]);
+                    block.projections.push_back({read.output[i].name, input_column(input, 0, field, false)});
+                }
+                return;
+            }
             if (scope.set_operation) {
                 const auto &left = query.native_blocks.at(block.left - 1).output_schema;
                 const auto &right = query.native_blocks.at(block.right - 1).output_schema;
@@ -1210,8 +1285,14 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve,
                 if (predicate) split_qualify(query, predicate);
             }
         });
+        if (consumed) return std::nullopt;
     }
     validate_native_query(query);
+    if (read.output.empty()) read.output = query.native_blocks.at(query.native_root - 1).output_schema;
     return read;
+}
+
+PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve, const std::string &managed_schema) {
+    return bind_read(sql, resolve, {}, managed_schema).value();
 }
 } // namespace lemo::duckdb_frontend
