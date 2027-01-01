@@ -19,7 +19,8 @@ public:
 
     // The graph must already have passed plan validation. Returned writers
     // borrow from it and are ordered producer first.
-    std::vector<const PlanStage *> validate(const ExecutionPlan &plan, uint32_t buckets) const;
+    std::vector<const PlanStage *> validate(const ExecutionPlan &plan, uint32_t buckets,
+        const std::optional<NativeTaskSource> &eliminated_scan = {}) const;
 
 private:
     struct Source {

@@ -152,17 +152,28 @@ fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinSt
 
 // A grouped Join can consume the original inputs itself or read a re-keyed intermediate.
 std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
-        const ExecutionPlan &plan, uint32_t buckets) const {
+        const ExecutionPlan &plan, uint32_t buckets, const std::optional<NativeTaskSource> &eliminated_scan) const {
     using Scope = NativePartitionScope;
     const auto &result = fragment_stage(plan, plan.result_stage);
     const bool join = sources_.size() == 2;
     const bool broadcast = broadcast_.has_value();
     const bool hash = !broadcast && plan.stages.size() > 1;
     require_fragment(plan.snapshots.size() == sources_.size() && result.exchanges.empty() && !result.table_output &&
-        result.native_fragment && result.native_variants.empty() && !result.tasks.empty() &&
+        result.native_fragment && result.native_variants.empty() && result.tasks.empty() == bool(eliminated_scan) &&
         result.tasks.size() == plan.partition_count &&
         stage_output_schema(result, plan.result_port) == scalar_storage_schema(output_),
         "fragment Job changed the fixed result contract");
+    if (eliminated_scan) {
+        const auto &fragment = *result.native_fragment;
+        require_fragment(row_local() && plan.stages.size() == 1 && !plan.result_port &&
+            fragment.partitioning.scope == Scope::RowLocal && fragment.sources.empty() &&
+            result.shuffle_reads.empty() && fragment.metrics.empty(), "invalid empty fragment Job");
+        const auto &expected = sources_.front();
+        require_fragment(plan_comparison_detail::Comparison::same(plan.snapshots.front(), expected.snapshot) &&
+            eliminated_scan->port == expected.input.port && eliminated_scan->identity == expected.input.identity &&
+            eliminated_scan->schema == expected.input.schema, "empty fragment Job changed its pinned source");
+        return {};
+    }
     for (const auto &task : result.tasks) {
         require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == plan.result_port &&
             task.output_ports.front().layout == OutputLayout::Single &&
@@ -297,7 +308,7 @@ public:
         if (completion->error) std::rethrow_exception(completion->error);
         const auto &receipt = completion->publication;
         if (!completion->finished || !receipt || !receipt->definition || !receipt->stage_round ||
-            receipt->remote != remote || delivered.sealed_empty || receipt->publication.bytes != delivered.bytes ||
+            receipt->remote != remote || receipt->publication.bytes != delivered.bytes ||
             receipt->publication.sha256 != delivered.sha256)
             throw std::logic_error("fragment action did not observe its published result");
         // Only the observer created above for this execution receives the
@@ -309,6 +320,12 @@ public:
                 stage.shuffle_reads.front().revision != 1 ||
                 stage.tasks.size() >= fragment_stage(snapshot->plan(), *coalesce).tasks.size()))
             throw std::logic_error("fragment action received an unexpected result revision");
+        if (stage.tasks.empty() || delivered.sealed_empty) {
+            if (final != snapshot || !stage.tasks.empty() || !delivered.sealed_empty ||
+                !delivered.artifact.empty() || !delivered.remote_files.empty())
+                throw std::logic_error("fragment empty publication does not match its result stage");
+            return delivered;
+        }
         if (remote) {
             // Coordinator omits empty outputs unless every task was empty.
             // The protected QueryService handoff checks exact winning attempts,
@@ -350,7 +367,7 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
     require_fragment(is_fragment_candidate(query, fixed, partitions, options, {}),
         "fragment Job requires an eligible pinned projection, grouping or equi-join");
     auto job = compile_fragment_candidate(query, fixed, partitions, check, count_output_rows, options);
-    require_fragment(job.has_value(), "fragment Job requires an admitted plan with a surviving scan");
+    require_fragment(job.has_value(), "fragment Job requires an admitted plan");
     return std::move(*job);
 }
 
@@ -379,16 +396,16 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
                 rows = bind_native_output_rows_metric(connection, counter);
             });
         }
-        std::shared_ptr<const ExecutionPlanValidation> validation;
-        auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, validation,
+        FragmentReadProof proof;
+        auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), std::move(rows),
             cancellation, contract.strategy(),
             options.reuse_hash_partitioning);
         if (!plan) return std::nullopt;
         CompiledQuery compiled(std::move(*plan));
-        compiled.validation = std::move(validation);
+        compiled.validation = std::move(proof.validation);
         check();
-        const auto writers = contract.validate(compiled, partitions);
+        const auto writers = contract.validate(compiled, partitions, proof.eliminated_scan);
         const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
         require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == counter->id() :
             markers.empty(), "fragment Job lost its metric binding");

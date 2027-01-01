@@ -410,15 +410,16 @@ TEST_F(NativeReadComparison, FragmentAdmissionRejectsNarrowedDuplicateOutput) {
     ASSERT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
     query.native_blocks.front().output_schema.at(2).nullable = false;
     ASSERT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
-    auto proof = fragment_job(table).validation;
-    ASSERT_TRUE(proof);
+    FragmentReadProof proof{fragment_job(table).validation, {}};
+    ASSERT_TRUE(proof.validation);
     unsigned calls = 0;
     EXPECT_FALSE(try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof,
         [&](physical::SourcePartitionDomain domain) {
             ++calls;
             return physical::fixed_source_domain_partitions(domain);
         }));
-    EXPECT_FALSE(proof);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_FALSE(proof.eliminated_scan);
     EXPECT_EQ(calls, 0u);
 }
 
@@ -482,10 +483,10 @@ TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOn
         EXPECT_EQ(domain.ranges.size(), 3u);
         return std::vector<physical::PhysicalSourcePartition>{{19, {{1, {}}, {0, {}}}}, {7, {{2, {}}}}};
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
     const auto plan = try_compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4, proof, split);
     EXPECT_EQ(calls, 1u);
-    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
     const auto &tasks = plan->stages.at(0).tasks;
     ASSERT_EQ(tasks.size(), 2u);
     EXPECT_EQ(tasks[0].id, 19u);
@@ -512,10 +513,10 @@ TEST_F(NativeReadComparison, FragmentExpansionKeepsBoundProjectionAcrossSplitCal
         ++query.relational->relations.front().definition.snapshot->snapshot_id;
         return physical::fixed_source_domain_partitions(domain);
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
     const auto plan = try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, split);
     ASSERT_EQ(calls, 1u);
-    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
     EXPECT_EQ(result_schema(*plan), expected);
     ASSERT_EQ(plan->snapshots.size(), 1u);
     EXPECT_EQ(plan->snapshots.front().snapshot_id, 11);
@@ -560,10 +561,10 @@ TEST_F(NativeReadComparison, GroupedBucketsUseStableMapDomainWithoutReorderingSp
         ++calls;
         return std::vector<physical::PhysicalSourcePartition>{{19, {{0, {}}}}, {7, {{1, {}}}}};
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
     auto plan = try_compile_fragment_read(grouped(table), {{"t", table}}, *runtime, 4, proof, split);
     EXPECT_EQ(calls, 1u);
-    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
     const auto &maps = plan->stages.at(0).tasks;
     ASSERT_EQ(maps.size(), 2u);
     EXPECT_EQ(maps[0].id, 19u);
@@ -607,12 +608,13 @@ TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeV
         stop.cancel();
         return physical::fixed_source_domain_partitions(domain);
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
     EXPECT_THROW(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split, {}, scope.cancellation()), Cancelled);
     EXPECT_EQ(calls, 1u);
-    EXPECT_FALSE(proof);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_FALSE(proof.eliminated_scan);
     const auto next = try_compile_fragment_read(query, fixed, *runtime, 4, proof, physical::fixed_source_domain_partitions);
-    EXPECT_TRUE(next && execution_plan_matches_validation(*next, proof));
+    EXPECT_TRUE(next && execution_plan_matches_validation(*next, proof.validation));
 }
 
 TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) {
@@ -626,14 +628,15 @@ TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) 
         splits.pop_back();
         return splits;
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
     EXPECT_THROW(try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, incomplete),
         physical::InvalidPhysicalPlan);
     EXPECT_EQ(calls, 1u);
-    EXPECT_FALSE(proof);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_FALSE(proof.eliminated_scan);
 }
 
-TEST_F(NativeReadComparison, OptimizedEmptyProjectionDeclinesBeforeSplitExpansion) {
+TEST_F(NativeReadComparison, OptimizedEmptyProjectionRetainsItsIdentityWithoutSplits) {
     const auto table = pinned_file("/fixed/a.parquet");
     auto query = projection(table);
     query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
@@ -644,9 +647,33 @@ TEST_F(NativeReadComparison, OptimizedEmptyProjectionDeclinesBeforeSplitExpansio
         ++calls;
         return physical::fixed_source_domain_partitions(domain);
     };
-    std::shared_ptr<const ExecutionPlanValidation> proof;
+    FragmentReadProof proof;
+    const auto plan = try_compile_fragment_read(query, fixed, *runtime, 4, proof, split);
+    ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
+    EXPECT_EQ(calls, 0u);
+    ASSERT_TRUE(proof.eliminated_scan);
+    ASSERT_EQ(plan->stages.size(), 1u);
+    EXPECT_EQ(plan->partition_count, 0u);
+    const auto &stage = plan->stages.front();
+    ASSERT_TRUE(stage.native_fragment);
+    EXPECT_TRUE(stage.tasks.empty());
+    EXPECT_TRUE(stage.native_fragment->sources.empty());
+    EXPECT_EQ(result_schema(*plan), expected);
+    const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
+    EXPECT_TRUE(contract.validate(*plan, 4, proof.eliminated_scan).empty());
+    EXPECT_THROW(contract.validate(*plan, 4), std::invalid_argument);
+    auto wrong = *proof.eliminated_scan;
+    ++wrong.schema.front().id;
+    EXPECT_THROW(contract.validate(*plan, 4, wrong), std::invalid_argument);
+    auto stale = *plan;
+    ++stale.snapshots.front().snapshot_id;
+    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scan), std::invalid_argument);
+
+    // A subsequent decline must not inherit the empty result or its proof.
+    test::query_outputs(query, {{"constant", integer_expression(1)}});
     EXPECT_FALSE(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split));
-    EXPECT_FALSE(proof);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_FALSE(proof.eliminated_scan);
     EXPECT_EQ(calls, 0u);
 }
 
@@ -878,9 +905,9 @@ TEST_F(NativeReadComparison, JoinJobUsesIndependentStableMapDomainsAndPairsBucke
             if (domain.ranges.size() == 2) return Parts{{19, {{0, {}}}}, {7, {{1, {}}}}};
             return Parts{{42, {{0, {}}}}, {5, {{1, {}}}}, {11, {{2, {}}}}};
         };
-        std::shared_ptr<const ExecutionPlanValidation> proof;
+        FragmentReadProof proof;
         auto plan = try_compile_fragment_read(query, tables, *runtime, 4, proof, split, {}, {}, strategy);
-        ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof));
+        ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
         EXPECT_EQ(calls, (std::multiset<size_t>{2, 3}));
         auto &tasks = plan->stages.back().tasks;
         const bool broadcast = strategy == JoinStrategy::BroadcastRight;
@@ -3650,11 +3677,10 @@ protected:
             // Return a fully compiled, still-live read *after* cancellation.
             // The service must discard it and finish the scope without dispatch.
             validate_plan(result);
-            // Standard planning may fold this read to a zero-task LocalRelation.
             if (!result.lifecycle || result.stages.size() != 1 ||
-                (!folded && result.stages.front().tasks.size() != 1) || !result.stages.front().exchanges.empty() ||
+                result.stages.front().tasks.size() != (folded ? 0u : 1u) || !result.stages.front().exchanges.empty() ||
                 bool(result.native_job) != (scenario != BeforeDispatch::CancelFragment) ||
-                bool(result.native_job && result.native_job->fragment) != attached)
+                bool(result.native_job && result.native_job->fragment) != (attached || folded))
                 throw std::logic_error("unexpected pre-dispatch read");
             std::promise<void> cancelled;
             auto notification = cancelled.get_future();
@@ -4553,6 +4579,29 @@ TEST_F(NativeFragmentArchive, ExpiryRemovesBothFilesBeforeQueryHistory) {
     archive_fragment(Scenario::Expired, Layout::Pair);
 }
 
+TEST_F(NativeReadExecutionComparison, EmptyFragmentPublishesLocalSchemaReceiptWithoutAttempts) {
+    const auto table = pinned_file(root / "never-opened.parquet");
+    auto query = projection(table);
+    query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
+    const auto compiled = application->compile_fragment_job(query, {{"t", table}}, 4, [] {});
+    ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
+    ASSERT_EQ(compiled.native_job->stages.size(), 1u);
+    EXPECT_TRUE(compiled.native_job->stages.front().parents.empty());
+    EXPECT_FALSE(compiled.native_job->fragment->coalesce_result);
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+    worker.start();
+    test::RegisteredWorkers workers({worker.endpoint()});
+    NetworkCoordinator coordinator(root / "job", NetworkOptions{}, workers.scheduling(), workers.scheduler());
+    const auto result = execute(coordinator, compiled);
+    EXPECT_TRUE(coordinator.attempts().empty());
+    EXPECT_TRUE(result.sealed_empty);
+    EXPECT_TRUE(result.artifact.empty());
+    EXPECT_TRUE(result.remote_files.empty());
+    const auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(expected));
+    EXPECT_EQ(result.bytes, receipt.bytes);
+    EXPECT_EQ(result.sha256, receipt.sha256);
+}
+
 TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobPreservesNullAndDuplicates) {
     compare_fragment_job("(NULL,2),(1,3),(1,3),(4,0)",
         "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
@@ -5069,7 +5118,7 @@ TEST_F(NativeReadExecutionComparison, DisabledColumnPruningReusesScopedReadForSt
     fragment_service_read(PublicationCase::CancelPublished, QueryResultDelivery::LocalFile, true);
 }
 
-TEST_F(NativeReadExecutionComparison, OptimizedEmptyProjectionKeepsTheScopedReadForStandardPlanning) {
+TEST_F(NativeReadExecutionComparison, CancelOptimizedEmptyFragmentReleasesReadWithoutDispatch) {
     expect_before_dispatch(BeforeDispatch::CancelOptimizedEmpty);
 }
 

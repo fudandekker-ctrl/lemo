@@ -186,7 +186,7 @@ protected:
             auto job = compile();
             ++compiled;
             if (!job.lifecycle || !job.native_job || !job.read_published ||
-                bool(job.native_job->fragment) != fragment)
+                bool(job.native_job->fragment) != (fragment || empty))
                 throw std::logic_error("unexpected SQL read route");
             if (fragment || standard) check_splits(job, table, groups);
             if (empty) {
@@ -336,7 +336,7 @@ TEST_F(DuckDBFragmentRead, MasterSplitsAtRowGroupBoundary) {
 TEST_F(DuckDBFragmentRead, MasterDisabledPruningKeepsStandardRead) {
     execute_sql(Case::Disabled, Entry::Master);
 }
-TEST_F(DuckDBFragmentRead, MasterOptimizedEmptyKeepsStandardRead) {
+TEST_F(DuckDBFragmentRead, MasterOptimizedEmptySealsFragmentWithoutDispatch) {
     execute_sql(Case::Empty, Entry::Master);
 }
 TEST_F(DuckDBFragmentRead, MasterDeclinesImplicitCastOnTheSameRequest) {
@@ -358,7 +358,7 @@ TEST_F(DuckDBFragmentRead, FragmentPacksBothSmallFiles) { execute_sql(Case::Pack
 TEST_F(DuckDBFragmentRead, FragmentSplitsOneFileAtRowGroupBoundary) { execute_sql(Case::Groups); }
 TEST_F(DuckDBFragmentRead, OrderedLimitUsesStandardRead) { execute_sql(Case::Ordered); }
 TEST_F(DuckDBFragmentRead, DisabledPruningUsesStandardRead) { execute_sql(Case::Disabled); }
-TEST_F(DuckDBFragmentRead, OptimizedEmptyUsesStandardRead) { execute_sql(Case::Empty); }
+TEST_F(DuckDBFragmentRead, OptimizedEmptyUsesZeroTaskFragment) { execute_sql(Case::Empty); }
 TEST_F(DuckDBFragmentRead, UnauthorizedTableNeverReachesMaster) { execute_sql(Case::Denied); }
 TEST_F(DuckDBFragmentRead, StaleSnapshotAbortsBeforeDispatch) { execute_sql(Case::Stale); }
 TEST_F(DuckDBFragmentRead, CancelAfterSelectionPreventsPublication) { execute_sql(Case::CancelSelected); }

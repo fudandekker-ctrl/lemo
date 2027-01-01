@@ -110,11 +110,12 @@ std::optional<ExecutionPlan> expand(const BoundRead &input, const BoundRelation 
     auto source = native_query_detail::bind_fixed_source(receiver, relation, fixed, false, {});
     auto read = optimize(receiver, input, source, fixed.at(relation.table), output, estimate);
     if (!read) return std::nullopt;
+    FragmentReadProof proof;
     auto graph = native_query_detail::fragment::try_expand(receiver, *read, {std::move(source)}, fixed, schema,
-        {partitions}, split, {}, contract.row_local());
+        {partitions}, split, {}, contract.row_local(), &proof);
     if (graph) {
         validate_plan(*graph);
-        contract.validate(*graph, partitions);
+        contract.validate(*graph, partitions, proof.eliminated_scan);
     }
     return graph;
 }
@@ -215,7 +216,7 @@ protected:
 TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
     const auto table = orders(false);
     const TableCatalog fixed{{"orders", table}};
-    const auto compare = [&](const std::string &sql, bool admitted) {
+    const auto compare = [&](const std::string &sql, bool admitted, bool eliminated = false) {
         SCOPED_TRACE(sql);
         unsigned calls = 0;
         const auto split = [&](physical::SourcePartitionDomain domain) {
@@ -225,16 +226,17 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
         const auto input = handoff::bind(sql, orders_proxy());
         const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, 1, split);
         EXPECT_EQ(bool(graph), admitted);
-        EXPECT_EQ(calls, unsigned(admitted));
+        EXPECT_EQ(calls, unsigned(admitted && !eliminated));
 
         calls = 0;
         const auto query = frontend(table, sql);
-        std::shared_ptr<const ExecutionPlanValidation> proof;
+        FragmentReadProof proof;
         const bool candidate = application->is_fragment_candidate(query, fixed, 1, {}, {});
         const bool submitted = candidate && bool(try_compile_fragment_read(query, fixed, *runtime, 1, proof, split));
         EXPECT_EQ(submitted, admitted);
-        EXPECT_EQ(bool(proof), admitted);
-        EXPECT_EQ(calls, unsigned(admitted));
+        EXPECT_EQ(bool(proof.validation), admitted);
+        EXPECT_EQ(bool(proof.eliminated_scan), eliminated);
+        EXPECT_EQ(calls, unsigned(admitted && !eliminated));
     };
     const std::string sql = projection_sql;
     compare(sql, true);
@@ -248,7 +250,7 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
     compare(sql + " WHERE abs(v) > k", false);
     compare("SELECT k, v AS a, v + k AS b FROM orders", false);
     compare(sql + " ORDER BY k LIMIT 1", false);
-    compare(sql + " WHERE 1 = 0", false);
+    compare(sql + " WHERE 1 = 0", true, true);
 }
 
 TEST_F(PlanHandoff, ReorderedAliasesUseTheOriginalFieldForNullability) {
@@ -353,14 +355,18 @@ TEST_F(PlanHandoff, PolicyDeclinesBeforeTransferAndLeavesPendingPruningUntouched
     ASSERT_NO_FATAL_FAILURE(check_splits(*graph, fixed.at("orders"), false));
 }
 
-TEST_F(PlanHandoff, OptimizedEmptyDeclinesBeforeRequestingSplits) {
+TEST_F(PlanHandoff, OptimizedEmptyKeepsTypedResultWithoutRequestingSplits) {
     const auto input = handoff::bind(std::string(projection_sql) + " WHERE 1 = 0", orders_proxy());
     TableCatalog fixed{{"orders", orders(false)}};
     unsigned transfers = 0, calls = 0;
-    EXPECT_FALSE(try_projection(fixed, 1, {}, {}, [&] {
+    const auto graph = try_projection(fixed, 1, {}, {}, [&] {
         ++transfers;
         return input;
-    }, calls));
+    }, calls);
+    ASSERT_TRUE(graph);
+    ASSERT_EQ(graph->stages.size(), 1u);
+    EXPECT_TRUE(graph->stages.front().tasks.empty());
+    EXPECT_EQ(result_schema(*graph), expected);
     EXPECT_EQ(transfers, 1u);
     EXPECT_EQ(calls, 0u);
 

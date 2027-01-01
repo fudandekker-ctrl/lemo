@@ -14,12 +14,19 @@ bool has_fragment_inputs(const NativeQuery &, const TableCatalog &);
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
     NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy = JoinStrategy::Auto);
 
-// The application supplies the scan policy. It runs once per source while
-// expanding tasks. The Job retains the resulting proof, never the provider.
-// A projection outside the admitted LP subset or an optimized-away scan
-// returns nullopt before splits. Binding and compilation errors propagate.
+// Only the validation handle survives Job construction. An optimized-away
+// scan has no runtime port, so retain its bound identity until the caller
+// has checked it against the independently captured request.
+struct FragmentReadProof {
+    std::shared_ptr<const ExecutionPlanValidation> validation;
+    std::optional<NativeTaskSource> eliminated_scan;
+};
+
+// Call the split provider once per surviving source. A proven empty single-
+// table projection needs no splits. Unsupported plans return nullopt before
+// expansion. Binding and compilation errors propagate.
 std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
-    NativePlanningRuntime &runtime, uint32_t shuffle_buckets, std::shared_ptr<const ExecutionPlanValidation> &validation,
+    NativePlanningRuntime &runtime, uint32_t shuffle_buckets, FragmentReadProof &proof,
     const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows = {},
     const NativePlanningCancellation &cancellation = {}, JoinStrategy strategy = JoinStrategy::Auto,
     bool reuse_hash_partitioning = true);

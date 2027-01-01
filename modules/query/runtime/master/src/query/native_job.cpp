@@ -502,7 +502,15 @@ static void validate_fragment_job(const NativeJobCompilation &job, const Executi
     // same output, but the compiled parent list must still be a set.
     std::set<uint32_t> narrow;
     for (const auto &source : job.stages) {
-        const auto &reader = stage_definition(snapshot, source.execution_stage).tasks.at(0);
+        const auto &stage = stage_definition(snapshot, source.execution_stage);
+        if (stage.tasks.empty()) {
+            require(source.id == job.result_stage && source.parents.empty() && count == 1 &&
+                !binding.coalesce_result && stage.native_fragment->sources.empty() &&
+                stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal,
+                "empty fragment Job must have one source-free Result");
+            continue;
+        }
+        const auto &reader = stage.tasks.front();
         std::set<std::pair<uint32_t, uint32_t>> remaining;
         for (const auto &port : reader.input_ports) {
             if (port.kind == PartitionReadKind::Source) continue;

@@ -41,11 +41,11 @@ struct Distribution {
 };
 
 // Internal continuation for an admitted, optimized read on the same connection.
-// The optimized tree owns computation. An eliminated scan declines before
-// get_splits. Callers must validate the resulting DAG and its request contract.
+// Only an admitted projection Job may seal an eliminated scan. The caller
+// checks the DAG and the eliminated input against its request contract.
 std::optional<ExecutionPlan> try_expand(duckdb::Connection &, OptimizedRead &,
     std::vector<NativeTaskSource>, const TableCatalog &, const LogicalSchema &output,
     const Distribution &, const physical::SourceDomainSplitProvider &, const NativePlanningCancellation &,
-    bool row_local, std::optional<TaskMetricsBinding> output_rows = {});
+    bool row_local, FragmentReadProof *job, std::optional<TaskMetricsBinding> output_rows = {});
 } // namespace fragment
 } // namespace lemo::native_query_detail

@@ -41,7 +41,7 @@ def history(root):
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
 
 
-def submit_once(instance, peers, sql, route):
+def submit_once(instance, peers, sql, route, sealed_empty):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -70,6 +70,11 @@ def submit_once(instance, peers, sql, route):
     assert len(prepared) == (0 if route == 'fragment' else 1), (sql, prepared)
     if route == 'fragment':
         scans = [e for e in records if e.get('event') == 'source_partitions']
+        if sealed_empty:
+            assert not scans, (sql, scans)
+            if sql.startswith('EXPLAIN '):
+                assert list(task_counts('\n'.join(result)).values()) == [0], result
+            return result
         assert len(scans) == 1, (sql, scans)
         scan, = scans
         assert scan['query_source_row_group_splitting_enabled'] == 'on', scan
@@ -92,12 +97,12 @@ def run_read(instance, sql, route, *, sealed_empty=False):
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
     with frontend_pool(instance) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route)
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route)
+        rows = submit_once(instance, peers, sql, route, sealed_empty)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -180,8 +185,8 @@ def test_filtered_fragment_retains_empty_file(master):
     assert rows == []
 
 
-def test_optimized_empty_keeps_standard_read(master):
-    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE 1 = 0', 'standard', sealed_empty=True)
+def test_optimized_empty_seals_fragment_without_scanning(master):
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE 1 = 0', 'fragment', sealed_empty=True)
     assert rows == []
 
 
@@ -190,6 +195,9 @@ def test_fragment_reopens_after_restart_with_pruning_disabled(e2e_command):
         binary, root, master, python = instance
         request, rows = run_read(instance, SQL, 'fragment')
         assert sorted(rows) == ROWS
+
+        empty_request, rows = run_read(instance, SQL + ' AND 1 = 0', 'fragment', sealed_empty=True)
+        assert rows == []
 
         # Restart the same instances with their advertised addresses and storage.
         # Catalog stays up. The query must reopen without a second submission.
@@ -221,5 +229,11 @@ def test_fragment_reopens_after_restart_with_pruning_disabled(e2e_command):
             output], check=True, text=True, capture_output=True, timeout=20)
         assert sorted('\t'.join('\\N' if v is None else str(v) for v in row)
                       for row in json.loads(restored.stdout)) == ROWS
+        empty_output = root / 'empty.parquet'
+        subprocess.run([binary, 'cluster-result', master, empty_request, empty_output], check=True, timeout=30)
+        subprocess.run([python, '-c',
+            'import sys, duckdb; r=duckdb.read_parquet(sys.argv[1]); '
+            'assert r.columns == ["user_id", "a", "b"] and [str(t) for t in r.types] == ["BIGINT"]*3; '
+            'assert r.fetchall() == []', empty_output], check=True, timeout=20)
         _, rows = run_read(instance, SQL, 'standard')
         assert sorted(rows) == ROWS
