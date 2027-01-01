@@ -454,12 +454,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
                     if (!table_write && (delete_equality || !rewrite_files.empty()))
                         throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
-                    auto preparation = [&] {
-                        lemo::StartupTrace timing("master", "query.prepare_native_read");
-                        return lemo::prepare_native_read_query(
-                            plan, partitions, native_options, !table_write && source_aqe_enabled,
-                            !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
-                    }();
+                    native_preparation_detail::check_read_request(plan, partitions, native_options, source_exchange_reuse);
                     auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
                         [&](const std::string &name) {
                             const auto dynamic = managed_target(name);
@@ -487,6 +482,9 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             plan, fixed, partitions, native_options, selectors, check_cancelled);
                         if (fragment) return bind_result(std::move(*fragment));
                     }
+                    auto preparation = native_preparation_detail::prepare_standard_read(
+                        partitions, native_options, !table_write && source_aqe_enabled,
+                        !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
                     const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
                     std::optional<TableCatalog> fallback_sources;
                     if (!table_write && spark_read_application->has_shared_planning_owner())

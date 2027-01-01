@@ -133,6 +133,14 @@ struct NativeReadQueryPreparation {
     physical::PlanIdentity identity;
     physical::SessionId session;
 };
+namespace native_preparation_detail {
+// Both routes validate and trace the same request before metadata Job binding.
+// Only the standard route materializes SQLConf, its callback and planning IDs.
+void check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
+    bool exchange_reuse_enabled);
+NativeReadQueryPreparation prepare_standard_read(uint32_t partitions, const NativePlanningOptions &,
+    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only);
+}
 NativeReadQueryPreparation prepare_native_read_query(
     const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
     bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only = true);

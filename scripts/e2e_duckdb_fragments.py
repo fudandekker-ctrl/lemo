@@ -1,9 +1,12 @@
 """Exercise the Master switch with real frontend, Catalog and Worker processes."""
 from contextlib import contextmanager, ExitStack
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
+from unittest.mock import patch
 
 import pytest
 
@@ -28,13 +31,44 @@ def cluster(e2e_command, *options):
         stack.callback(close_cluster, root, children)
         catalog = start_metastore(metadata, root, children)
         sources = ('--master-internal-table', 'showdb.slice_source=local.default.slice_source_part0')
-        settings = start_cluster(binary, root, children, sources + options, catalog=catalog)
+        with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
+            settings = start_cluster(binary, root, children, sources + options, catalog=catalog)
         yield (binary, root, settings['LEMO_SPARK_SQL_MASTER'], python), children
 
 
 def history(root):
     path = root / 'master/logs/query-history.log'
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
+
+
+def submit_once(instance, peers, sql, route):
+    binary, root, _, _ = instance
+    # This fixture owns the Master and submits one request at a time. Exclude
+    # seed writes, prior reads and the previous process after a restart.
+    log = max(root.glob('coordinator-*.log'), key=lambda path: int(path.stem.split('-')[-1]))
+    offset = log.stat().st_size
+    with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
+        result = execute(binary, peers, sql)
+    # Wait for an event emitted after planning even when no standard
+    # preparation was expected. The process log is asynchronous.
+    deadline = time.monotonic() + 5
+    while True:
+        with log.open('rb') as trace:
+            trace.seek(offset)
+            records = [json.loads(line) for line in trace if line.startswith(b'{') and line.endswith(b'\n')]
+        if sql.startswith('EXPLAIN '):
+            if any(e.get('side') == 'SERVER' and e.get('method', '').endswith('/ExplainPlan') for e in records):
+                break
+        elif any(e.get('phase') == 'query.compile' for e in records):
+            break
+        assert time.monotonic() < deadline, (sql, log.name, [(e.get('event'), e.get('phase')) for e in records][-12:])
+        time.sleep(.05)
+    for event in ('cbo_policy', 'limit_candidates', 'physical_policy'):
+        assert sum(e.get('event') == event for e in records) == 1, (sql, event)
+    prepared = [e for e in records if e.get('event') == 'startup_timing'
+                and e.get('phase') == 'query.prepare_native_read']
+    assert len(prepared) == (0 if route == 'fragment' else 1), (sql, prepared)
+    return result
 
 
 def run_read(instance, sql, route, *, sealed_empty=False):
@@ -45,12 +79,12 @@ def run_read(instance, sql, route, *, sealed_empty=False):
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
     with frontend_pool(instance) as peers:
-        explanation = execute(binary, peers, 'EXPLAIN ' + sql)
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = execute(binary, peers, sql)
+        rows = submit_once(instance, peers, sql, route)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -145,7 +179,8 @@ def test_fragment_reopens_after_disabling_and_restarting(e2e_command):
         args = list(coordinator.args[1:])
         args[1] = master
         args[args.index(OPTION) + 1] = 'off'
-        assert start(binary, root, children, 'coordinator', *args) == master
+        with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
+            assert start(binary, root, children, 'coordinator', *args) == master
         for worker, address in zip(workers, addresses):
             args = list(worker.args[1:])
             args[2] = address

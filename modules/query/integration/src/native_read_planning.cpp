@@ -11,6 +11,7 @@
 #include "native_preparation_result_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/startup_trace.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -1624,14 +1625,65 @@ physical::SourceDomainSplitProvider NativeReadPlanningApplication::fragment_spli
     };
 }
 
-NativeReadQueryPreparation prepare_native_read_query(
-    const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
-    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {
+namespace {
+int64_t initial_broadcast_threshold(const NativePlanningOptions &options) {
+    // SQLConf parses the unsigned magnitude via a signed long. INT64_MIN
+    // has no representable magnitude but still means "disable broadcast".
+    const auto threshold = options.auto_broadcast_threshold_bytes;
+    return options.auto_broadcast && threshold != std::numeric_limits<int64_t>::min()
+        ? threshold : int64_t(-1);
+}
+}
+
+void native_preparation_detail::check_read_request(const NativeQuery &query, uint32_t partitions,
+        const NativePlanningOptions &options, bool exchange_reuse_enabled) {
     if (options.source_layout)
         throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
     validate_native_query(query);
     if (!valid_query_partitions(partitions))
         throw std::invalid_argument(query_partitions_error);
+    using Rule = NativeOptimizerRule;
+    log_planning_decision("planning", "cbo_policy", [&](LogRecord &record) {
+        const bool reorder_allowed = !options.optimizer.disabled(Rule::JoinOrder);
+        record.field("cbo_enabled", options.optimizer.cbo_enabled ? "on" : "off")
+            .field("cbo_join_reorder_enabled", options.optimizer.cbo_join_reorder_enabled ? "on" : "off")
+            .field("join_order", reorder_allowed ? "on" : "off")
+            .field("dp_threshold", uint64_t(sql::internal::SQLConfModule::get().join_reorder_dp_threshold->default_value().value()));
+    });
+    log_planning_decision("planning", "limit_candidates", [&](LogRecord &record) {
+        record.field("window_group_limit", !options.optimizer.disabled(Rule::WindowGroupLimit) ? "on" : "off")
+            .field("distributed_topn", !options.optimizer.disabled(Rule::DistributedTopN) ? "on" : "off");
+    });
+    log_planning_decision("planning", "physical_policy", [&](LogRecord &record) {
+        const char *strategy = "unknown";
+        switch (options.join_strategy) {
+            case JoinStrategy::Auto: strategy = "auto"; break;
+            case JoinStrategy::Shuffle: strategy = "shuffle"; break;
+            case JoinStrategy::BroadcastRight: strategy = "broadcast-right"; break;
+        }
+        record.field("query_join_strategy", strategy)
+            .field("query_auto_broadcast_enabled", options.auto_broadcast ? "on" : "off")
+            .field("query_broadcast_threshold_bytes", std::to_string(options.auto_broadcast_threshold_bytes))
+            .field("initial_threshold_bytes", std::to_string(initial_broadcast_threshold(options)))
+            .field("query_non_equi_broadcast_max_rows", options.non_equi_broadcast_max_rows)
+            .field("query_exchange_reuse_enabled", exchange_reuse_enabled ? "on" : "off")
+            .field("query_hash_partition_reuse_enabled", options.reuse_hash_partitioning ? "on" : "off")
+            .field("query_state_aggregates_enabled", options.state_aggregates ? "on" : "off");
+    });
+}
+
+NativeReadQueryPreparation prepare_native_read_query(
+    const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
+    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {
+    native_preparation_detail::check_read_request(query, partitions, options, exchange_reuse_enabled);
+    return native_preparation_detail::prepare_standard_read(partitions, options, aqe_enabled,
+        coalesce_enabled, exchange_reuse_enabled, dpp_reuse_broadcast_only);
+}
+
+NativeReadQueryPreparation native_preparation_detail::prepare_standard_read(
+        uint32_t partitions, const NativePlanningOptions &options, bool aqe_enabled,
+        bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {
+    StartupTrace timing("master", "query.prepare_native_read");
     auto conf = sql::internal::SQLConf::create_native_safe();
     if (options.optimizer.cbo_enabled) conf->set_conf_string("spark.sql.cbo.enabled", "true");
     if (options.optimizer.cbo_join_reorder_enabled) conf->set_conf_string("spark.sql.cbo.joinReorder.enabled", "true");
@@ -1658,17 +1710,6 @@ NativeReadQueryPreparation prepare_native_read_query(
         excluded += MergeCTEAggregates::name;
     }
     if (!excluded.empty()) conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
-    log_planning_decision("planning", "cbo_policy", [&](LogRecord &record) {
-        const bool reorder_allowed = !options.optimizer.disabled(Rule::JoinOrder);
-        record.field("cbo_enabled", conf->cbo_enabled() ? "on" : "off")
-            .field("cbo_join_reorder_enabled", conf->join_reorder_enabled() ? "on" : "off")
-            .field("join_order", reorder_allowed ? "on" : "off")
-            .field("dp_threshold", uint64_t(conf->join_reorder_dp_threshold()));
-    });
-    log_planning_decision("planning", "limit_candidates", [&](LogRecord &record) {
-        record.field("window_group_limit", !options.optimizer.disabled(Rule::WindowGroupLimit) ? "on" : "off")
-            .field("distributed_topn", !options.optimizer.disabled(Rule::DistributedTopN) ? "on" : "off");
-    });
     // The CLI's initial broadcast policy is independent of adaptive broadcast.
     // Freeze the existing runtime fallback before changing the initial threshold.
     const auto adaptive_broadcast = conf->adaptive_auto_broadcast_join_threshold()
@@ -1676,28 +1717,7 @@ NativeReadQueryPreparation prepare_native_read_query(
     conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold",
         std::to_string(options.adaptive_broadcast ? adaptive_broadcast : int64_t(-1)));
     conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", options.adaptive_skew ? "true" : "false");
-    // SQLConf parses the unsigned magnitude via a signed long. INT64_MIN
-    // has no representable magnitude but still means "disable broadcast".
-    const auto threshold = options.auto_broadcast_threshold_bytes;
-    const auto initial = options.auto_broadcast && threshold != std::numeric_limits<int64_t>::min()
-        ? threshold : int64_t(-1);
-    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", std::to_string(initial));
-    log_planning_decision("planning", "physical_policy", [&](LogRecord &record) {
-        const char *strategy = "unknown";
-        switch (options.join_strategy) {
-            case JoinStrategy::Auto: strategy = "auto"; break;
-            case JoinStrategy::Shuffle: strategy = "shuffle"; break;
-            case JoinStrategy::BroadcastRight: strategy = "broadcast-right"; break;
-        }
-        record.field("query_join_strategy", strategy)
-            .field("query_auto_broadcast_enabled", options.auto_broadcast ? "on" : "off")
-            .field("query_broadcast_threshold_bytes", std::to_string(options.auto_broadcast_threshold_bytes))
-            .field("initial_threshold_bytes", std::to_string(conf->auto_broadcast_join_threshold()))
-            .field("query_non_equi_broadcast_max_rows", options.non_equi_broadcast_max_rows)
-            .field("query_exchange_reuse_enabled", exchange_reuse_enabled ? "on" : "off")
-            .field("query_hash_partition_reuse_enabled", options.reuse_hash_partitioning ? "on" : "off")
-            .field("query_state_aggregates_enabled", options.state_aggregates ? "on" : "off");
-    });
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", std::to_string(initial_broadcast_threshold(options)));
     // Initial requirements and AQE share the frozen query partition budget.
     conf->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
