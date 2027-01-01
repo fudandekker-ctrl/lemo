@@ -33130,15 +33130,15 @@
       {
         "id": "EXEC-12",
         "type": "Task",
-        "title": "核对旧链消费者与可移除的准备步骤",
+        "title": "延迟片段读的标准规划准备",
         "epic": "EPIC-DUCKDB-EXECUTION",
         "component": "基础执行",
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "按实际消费者区分可延迟的规划对象、兼容入口和必要运行状态。",
-        "scope_note": "固定来源读及写入、缓存、AQE 直接消费者。未实现目标，L2 静态取证。",
+        "scope_note": "普通读和只规划解释共用校验与策略记录。仅标准路径构造专用配置、回调和编号。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-12",
@@ -33147,28 +33147,28 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "先对照命中片段与未接纳的读，分别验证标准规划准备零次与一次。",
-        "acceptance": "列出逐项退出条件和最小改动，保留公共校验、配置诊断、原分片、结果及取消行为。",
-        "note": "命中片段已绕过关系规划与 SQLPlanningRDD，仍会提前创建 SQLConf 等对象。",
+        "next": "继续按消费者核对共享宿主、指标、AQE 与写入输入的迁移条件。",
+        "acceptance": "真实进程分别核对解释与执行。命中片段时标准读准备零次，直接进入标准规划时一次。保留校验、诊断、原分片和结果。",
+        "note": "未验证全进程无 SQLConf 分配或性能变化。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ce005ea0e7f9ae3fc7a58c2bddfd4a2f0e6a953b",
-          "method": "核读编译分支、配置、读写消费者、Job 交接及 Spark 4.0.1 QueryExecution 和隔离用例。"
+          "revision": "c205faa6b454bbb5bd4908e94bb15c6f1a63050e",
+          "method": "本地受管测试 20270101T083112Z-9d5ff2c9，11 个入口共 280 项通过。限定范围与原始分步报告见正文。"
         },
-        "delivery": "已完成静态核查和验收设计，未改代码或验证延迟构造。"
+        "delivery": "0c49085d6 将标准读准备移到未接纳分支，9 项进程对照通过。"
       },
       {
         "id": "EXEC-13",
         "type": "Task",
-        "title": "设计 DuckDB 前端 LP 的跨实例验证",
+        "title": "验证固定单表 LP 的跨实例恢复",
         "epic": "EPIC-DUCKDB-EXECUTION",
         "component": "基础执行",
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "判定固定单表能否保留原生计算表达式并在 Master 绑定真实输入。",
-        "scope_note": "限定两实例实验设计。跨实例恢复为 L2 证据缺口，生产协议及职责变更留待 L3 决策。",
+        "scope_note": "两个独立 DuckDB 实例，测试内代理扫描与现有 Worker。未改变生产协议或默认路径。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-13",
@@ -33177,15 +33177,15 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "用来源代理与临时表对照，销毁实例 A 后在实例 B 恢复、优化，核验身份与输出。",
-        "acceptance": "区分计划复制、跨实例恢复和生产准入，列出不可恢复、错误身份、优化为空及旧客户端的处理条件。",
-        "note": "前端临时表按名恢复，来源代理也不能独立证明授权、字段 ID 和快照。与 EXEC-12 的内部清理可分开推进。",
+        "next": "直接从授权来源和恢复 LP 展开任务，验证优化后扫描消失的处理，再讨论未接纳与入口协议。",
+        "acceptance": "A 销毁后 B 在不接收业务 SQL 的条件下恢复并优化。核对两种分片、相反谓词、快照与字段身份、输出及语义环境。",
+        "note": "已有无过滤扫描提供任务布局，提交和身份核对仍依赖原请求。公共协议和信任边界另议。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "ce005ea0e7f9ae3fc7a58c2bddfd4a2f0e6a953b",
-          "method": "对照前端、Master 和片段恢复源码与测试，核读 DuckDB v2.0.0 Planner、LogicalGet、TableScanDeserialize 和计划复制用例。"
+          "revision": "5cef9201be3425ce8094ae9966ebcbe1e3c72ddd",
+          "method": "本地受管测试 20270101T083950Z-3d9096f1，4 个入口共 197 项通过。执行对照 128 项，含 7 项 PlanHandoff。范围与分步报告见正文。"
         },
-        "delivery": "已形成验证方案，未执行跨实例实验，未更改提交协议。"
+        "delivery": "5cef9201b 的 7 个 PlanHandoff 用例均通过，含跨实例零行文件交付和同一 LP 随接收端统计改变扫描估计。"
       }
     ],
     "legacy_entries": [
