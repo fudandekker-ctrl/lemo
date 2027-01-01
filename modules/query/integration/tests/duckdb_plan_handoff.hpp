@@ -3,6 +3,7 @@
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/table/scan.hpp"
+#include <duckdb/common/error_data.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
@@ -45,7 +46,8 @@ BoundRead bind(const std::string &sql, const NativeFragmentSource &source, bool 
 }
 
 NativeTaskFragment optimize(d::Connection &connection, const BoundRead &input,
-        const NativeTaskSource &source, const StorageSchema &output) {
+        const NativeTaskSource &source, const StorageSchema &output,
+        std::optional<uint64_t> expected_estimate = {}) {
     validate_native_binding_environment(connection, input.environment);
     if (input.names.size() != output.size()) throw std::invalid_argument("output width");
     NativeLogicalPlan plan;
@@ -73,6 +75,15 @@ NativeTaskFragment optimize(d::Connection &connection, const BoundRead &input,
         d::Optimizer optimizer(*binder, *connection.context);
         local.root = optimizer.Optimize(std::move(local.root));
         local.root->ResolveOperatorTypes();
+        if (expected_estimate) {
+            // Inspect the optimizer's actual annotation before any call to
+            // EstimateCardinality could recompute it from the live registry.
+            const auto *scan = local.root.get();
+            while (scan->children.size() == 1) scan = scan->children.front().get();
+            EXPECT_EQ(scan->type, d::LogicalOperatorType::LOGICAL_GET);
+            EXPECT_TRUE(scan->has_estimated_cardinality);
+            if (scan->has_estimated_cardinality) EXPECT_EQ(scan->estimated_cardinality, *expected_estimate);
+        }
         plan = std::move(local);
     });
     validate_native_fragment_inputs(connection, plan, {proxy});
@@ -91,7 +102,7 @@ protected:
         }).query;
     }
 
-    void compare(bool groups, bool nulls) {
+    void compare(bool groups, const std::string &predicate, const std::string &expected_rows) {
         auto table = groups ? orders(true) : orders_definition();
         if (!groups) {
             table.files = {root / "left.parquet", root / "right.parquet"};
@@ -120,14 +131,11 @@ protected:
             ASSERT_EQ(fixed.at("orders").file_row_groups.at(file).size(), 2u);
             ASSERT_EQ(fixed.at("orders").file_statistics.at(file).rows, 4096u);
         }
-        const auto sql = std::string(projection_sql) + (nulls ? " WHERE v IS NULL" : " WHERE v IS NOT NULL");
+        const auto sql = std::string(projection_sql) + " WHERE " + predicate;
         const auto query = frontend(table, sql);
         ASSERT_NO_FATAL_FAILURE(check_binding(query));
         const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
         const auto control = application->compile_fragment_job(query, fixed, partitions, [] {}, false, options);
-        const std::string expected_rows = groups ? "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)"
-            : nulls ? "SELECT * FROM (VALUES (2,NULL,NULL),(3,NULL,NULL),(3,NULL,NULL)) t(k,a,b)"
-            : "SELECT * FROM (VALUES (1,4,4),(1,6,6),(2,10,10),(4,12,12),(4,-1,-1),(NULL,7,7),(0,50,50)) t(k,a,b)";
         ASSERT_NO_FATAL_FAILURE(expect_local_delivery("control", control, expected_rows));
 
         // Use only the existing split layout of an unfiltered scan. Do not
@@ -166,9 +174,37 @@ protected:
     }
 };
 
-TEST_F(PlanHandoff, PackedFilesKeepNonNullRows) { compare(false, false); }
-TEST_F(PlanHandoff, SameLayoutKeepsOppositePredicateAndDuplicates) { compare(false, true); }
-TEST_F(PlanHandoff, SplitRowGroupsUseOneRestoredComputation) { compare(true, false); }
+TEST_F(PlanHandoff, PackedFilesKeepNonNullRows) {
+    compare(false, "v IS NOT NULL",
+        "SELECT * FROM (VALUES (1,4,4),(1,6,6),(2,10,10),(4,12,12),(4,-1,-1),(NULL,7,7),(0,50,50)) t(k,a,b)");
+}
+
+TEST_F(PlanHandoff, SameLayoutKeepsOppositePredicateAndDuplicates) {
+    compare(false, "v IS NULL", "SELECT * FROM (VALUES (2,NULL,NULL),(3,NULL,NULL),(3,NULL,NULL)) t(k,a,b)");
+}
+
+TEST_F(PlanHandoff, NoMatchingRowsStillDeliverAnEmptyFile) {
+    // Both columns contain NULL, never in the same row. Neither predicate
+    // alone is empty, and the scan must still run with its original inputs.
+    compare(false, "k IS NULL AND v IS NULL", "SELECT 1::BIGINT k, 2::BIGINT a, 2::BIGINT b WHERE FALSE");
+}
+
+TEST_F(PlanHandoff, SplitRowGroupsUseOneRestoredComputation) {
+    compare(true, "v IS NOT NULL", "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3)) t(k,a,b)");
+}
+
+TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
+    const NativeTaskSource source{1, "orders", scalar_storage_schema(orders_definition().schema)};
+    const auto proxy = native_source_definition(source);
+    const auto input = handoff::bind(projection_sql, proxy);
+    for (uint64_t rows : {10u, 4096u}) {
+        SCOPED_TRACE(rows);
+        duckdb::DuckDB database(nullptr);
+        duckdb::Connection receiver(database);
+        register_native_fragment_source(receiver, proxy, rows);
+        EXPECT_NO_THROW(handoff::optimize(receiver, input, source, expected, rows));
+    }
+}
 
 TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {
     const NativeTaskSource source{1, "orders", scalar_storage_schema(orders_definition().schema)};
@@ -178,7 +214,15 @@ TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {
     duckdb::DuckDB database(nullptr);
     duckdb::Connection receiver(database);
     register_native_fragment_source(receiver, proxy);
-    EXPECT_THROW(handoff::optimize(receiver, temporary, source, expected), duckdb::Exception);
+    try {
+        handoff::optimize(receiver, temporary, source, expected);
+        FAIL() << "A's temporary table unexpectedly resolved in B";
+    } catch (const duckdb::Exception &error) {
+        const duckdb::ErrorData data(error);
+        ASSERT_EQ(data.Type(), duckdb::ExceptionType::CATALOG) << error.what();
+        EXPECT_EQ(data.ExtraInfo().at("error_subtype"), "MISSING_ENTRY");
+        EXPECT_EQ(data.ExtraInfo().at("name"), "orders");
+    }
     auto wrong = good;
     std::swap(wrong.names[1], wrong.names[2]);
     EXPECT_THROW(handoff::optimize(receiver, wrong, source, expected), std::invalid_argument);
