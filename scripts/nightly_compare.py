@@ -123,6 +123,17 @@ def historical_match(comparisons, field):
     return all(result[field]['comparison_ok'] for result in comparisons)
 
 
+def check_duckdb_binding(timing, types):
+    # An empty result still needs the original width and DOUBLE evidence.
+    bound = timing.get('types')
+    if (timing.get('frontend') != 'duckdb' or not timing.get('query_id') or
+            not isinstance(bound, list) or len(bound) != len(types) or
+            not all(isinstance(t, str) and t for t in bound)):
+        raise ValueError('missing or invalid DuckDB Frontend binding')
+    if any(kind.upper() == 'DOUBLE' and t != 'DOUBLE' for t, kind in zip(bound, types)):
+        raise ValueError('DuckDB Frontend DOUBLE type mismatch')
+
+
 def assemble(directory, config):
     directory = Path(directory)
     read = lambda p: json.loads(p.read_text())
@@ -149,7 +160,9 @@ def assemble(directory, config):
                     try:
                         check.update(compare(normalize(actual,types,field!='checks'),normalize(expected,types,field!='checks'),ordered,keys,types))
                         check['status']='compared'
-                        if field=='oracle_checks':
+                        if not actual_engine and config.get('nightly', {}).get('frontend') == 'duckdb':
+                            check_duckdb_binding(timings[0], types)
+                        elif field=='oracle_checks':
                             # Require the PG Describe evidence; a DOUBLE must remain DOUBLE.
                             payload=bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
                             offset=2;oids=[]
@@ -188,13 +201,16 @@ def assemble_lemo_once(directory, config, *, render_preview=True):
                     check.update(compare(normalize(actual, types, True),
                         normalize(reference['rows'], types, True),
                         reference.get('ordered', True), reference.get('order_keys'), types))
-                    payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
-                    offset, oids = 2, []
-                    for _ in range(struct.unpack_from('!H', payload)[0]):
-                        offset = payload.index(b'\0', offset) + 1
-                        oids.append(struct.unpack_from('!I', payload, offset+6)[0])
-                        offset += 18
-                    check['comparison_ok'] &= len(oids) == len(types) and all(t != 'DOUBLE' or oid == 701 for t, oid in zip(types, oids))
+                    if config.get('nightly', {}).get('frontend') == 'duckdb':
+                        check_duckdb_binding(timing, types)
+                    else:
+                        payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
+                        offset, oids = 2, []
+                        for _ in range(struct.unpack_from('!H', payload)[0]):
+                            offset = payload.index(b'\0', offset) + 1
+                            oids.append(struct.unpack_from('!I', payload, offset+6)[0])
+                            offset += 18
+                        check['comparison_ok'] &= len(oids) == len(types) and all(t != 'DOUBLE' or oid == 701 for t, oid in zip(types, oids))
                     check['status'] = 'compared'
                     if not check['comparison_ok']:
                         check['first_rows'] = {'actual': actual[:3], 'reference': reference['rows'][:3]}

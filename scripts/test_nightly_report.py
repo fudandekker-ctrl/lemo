@@ -542,6 +542,22 @@ class NightlyReport(unittest.TestCase):
                 self.assertFalse(check['strict_comparison_ok'])
                 self.assertEqual(check['comparison_ok'], oid == 701)
 
+    def test_single_round_duckdb_validates_empty_result_without_pg_describe(self):
+        from nightly_compare import assemble_lemo_once
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            for folder in ('oracle', 'results'):
+                (directory / folder).mkdir()
+            write(directory/'oracle/q1.json', dict(status='succeeded', types=['DOUBLE'], rows=[]))
+            write(directory/'results/q1-r0-actual.json', [])
+            config = dict(queries=[1], main_commit='fixture', source_sha256='fixture',
+                          nightly=dict(frontend='duckdb'), mode='lemo-single-round')
+            for kind in ('DOUBLE', 'FLOAT'):
+                write(directory/'results/q1-r0-timing.json',
+                      dict(status='succeeded', query_id='q1', frontend='duckdb', types=[kind]))
+                report = assemble_lemo_once(directory, config, render_preview=False)
+                self.assertEqual(report['oracle_matched'], int(kind == 'DOUBLE'))
+
     def test_temporary_auth_is_not_in_command_arguments(self):
         from unittest.mock import patch
         from nightly_remote import Remote
@@ -1432,6 +1448,41 @@ class NightlyReport(unittest.TestCase):
                     idle()
                     self.assertEqual(command.call_count, 2)
 
+    def test_nightly_duckdb_cli_preserves_empty_rows_nulls_and_escapes(self):
+        from nightly.duckdb_sql import decode_rows
+        self.assertEqual(decode_rows(b'', 1), [])
+        self.assertEqual(decode_rows(b'\n', 1), [['']])
+        self.assertEqual(decode_rows(b'\\N\t\\\\N\t\\t\\n\\r\\0\t\n', 4), [[None, r'\N', '\t\n\r\0', '']])
+        for output in (b'a\n', b'a\tb'):
+            with self.assertRaises(ValueError):
+                decode_rows(output, 2)
+
+    def test_nightly_duckdb_timeout_cancels_without_resubmitting(self):
+        from nightly.duckdb_sql import execute
+        from unittest.mock import patch
+        import subprocess
+        with patch('subprocess.Popen') as launch:
+            client = launch.return_value.__enter__.return_value
+            client.communicate.side_effect = [subprocess.TimeoutExpired('frontend', 3), (b'partial', b'')]
+            rows, errors, evidence = execute('lemo', 'localhost:1234', 'SELECT 1', 3)
+            self.assertEqual((rows, errors[0]['C'], evidence), ([], '57014', None))
+            launch.assert_called_once()
+            client.terminate.assert_called_once()
+            self.assertEqual([c.kwargs['timeout'] for c in client.communicate.call_args_list], [3, 60])
+
+    def test_nightly_duckdb_requires_binding_even_on_empty_results(self):
+        from nightly_compare import check_duckdb_binding
+        from nightly.duckdb_sql import binding
+        raw = b'{"event":"duckdb_query_bound","types":"DOUBLE|DECIMAL(18,2)","query_id":"q1"}\n'
+        sample = dict(frontend='duckdb', **binding(raw))
+        check_duckdb_binding(sample, ['double', 'decimal(18,2)'])
+        for bad in (dict(sample, frontend='pg'), dict(sample, query_id=''), dict(sample, types=[]),
+                    dict(sample, types=['FLOAT', 'DECIMAL(18,2)'])):
+            with self.assertRaises(ValueError):
+                check_duckdb_binding(bad, ['DOUBLE', 'DECIMAL(18,2)'])
+        with self.assertRaises(ValueError):
+            binding(raw + raw)
+
     def test_nightly_binds_external_source_and_commits_managed_table_by_sql(self):
         from nightly.iceberg_sql import initialize
         from unittest.mock import Mock
@@ -1677,6 +1728,25 @@ class DynamicResources(unittest.TestCase):
             self.assertEqual(foreign_containers(inactive),['lemo-stopped'])
         with patch('nightly_resources.containers',return_value=names), patch('nightly_resources.subprocess.check_output',side_effect=RuntimeError('Docker unavailable')):
             with self.assertRaisesRegex(RuntimeError,'Docker unavailable'):foreign_containers(request)
+
+    def test_sequential_budget_matches_peak_and_reports_admission_reason(self):
+        from nightly_remote import ResourceLease, site_config
+        from nightly_resources import choose
+        site = site_config()
+        gib = 1024**3
+        for once, sequential, required in ((True, False, 72), (False, False, 128), (False, True, 72)):
+            request = ResourceLease(None, site, Path('/fixture'), 'run', False, once, False,
+                                    sequential=sequential).request
+            self.assertEqual(request['memory'] + request['host_reserve'], required*gib)
+            self.assertEqual('spark_master' in request['port_names'], not once)
+            reasons = []
+            self.assertIsNone(choose(request, [], list(range(20)), 256*gib, (required-1)*gib,
+                                     200*gib, [], reasons=reasons))
+            self.assertIn(f'available memory {required-1}.00 GiB, need {required}.00 GiB', reasons)
+            self.assertIsNotNone(choose(request, [], list(range(20)), 256*gib, required*gib, 200*gib, []))
+        site['resources']['spark_worker_memory'] = '64g'
+        larger = ResourceLease(None, site, Path('/fixture'), 'run', False, False, False, sequential=True)
+        self.assertEqual(larger.request['memory'], 72*gib)
 
     def test_request_budgets_and_explicit_flag(self):
         from unittest.mock import Mock

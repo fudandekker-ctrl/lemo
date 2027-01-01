@@ -586,7 +586,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 <a id="tpcds-result-comparison"></a>
 **TPC-DS 结果比较**
 
-本地和 nightly 的 `strict_comparison_ok` 记录按原规则比较归一化值的结果。有顶层 `ORDER BY` 时逐行比较，其余按整行及其出现次数比较。`comparison_ok` 还考虑以下两种情况。Lemo 与 DuckDB 参考结果对照时仍校验列数和 `DOUBLE` 列的 PG 类型（OID 701）。
+本地和 nightly 的 `strict_comparison_ok` 记录按原规则比较归一化值的结果。有顶层 `ORDER BY` 时逐行比较，其余按整行及其出现次数比较。`comparison_ok` 还考虑以下两种情况。Lemo 与 DuckDB 参考结果对照时仍校验列数和 DOUBLE 类型。DuckDB Frontend 采用与结果描述核对过的绑定类型，PG 使用 OID 701。空结果也必须提供类型证据。
 
 - 只有所有排序键都能唯一定位到输出列时，才允许键值完全相同的行互换位置。每组内整行必须一一匹配，不能遗漏或增加重复行。仅因并列换序通过时记录 `tie_order_equivalent`。排序键无法定位时保持严格逐行比较。
 - 仅声明为 `DOUBLE` 的列允许同号、非零、有限的值相差至多 4 个双精度表示间隔（ULP）。用到容差时记录 `double_tolerance_used`。容差不能合并或拆分并列组，也不能颠倒不同排序键的先后。其他类型和 NULL 沿用原比较规则。
@@ -759,11 +759,13 @@ python3 scripts/run_nightly.py --nightly-prepared /absolute/PACKAGE --tpcds-trac
 | 阶段 / 脚本 | 输入与参数 | 成功交付 |
 |---|---|---|
 | 编译打包：`python3 scripts/build_package.py` | 当前源码；`--build-type Debug\|Release\|RelWithDebInfo`、`--optimization O0\|O1\|O2\|O3\|Og\|Os`、`--build-jobs`、`--compiler-cache auto\|off\|ccache`、`--dependency-reuse auto\|off`、`--dependency-cache`、`--cppgc-dependency-cache`、`--metadata-dependency-cache`、`--build-keep-going`、`--prepare-timeout` | 基础包和来源/文件回执；输出 `Package:` 目录并登记 `runs/nightly/prepared.json`。不部署，不运行 SQL，也不校验 SF10 数据环境 |
-| 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
+| 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、SQL 前端及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
 | 提交测试 `python3 scripts/submit_tests.py` | `--nightly-deployment <部署目录>`，测试模式与安装一致 | 只执行已有部署的测试、比较和报告。成功后保留部署登记，输出 `Report:` 路径 |
 | 清理环境 `python3 scripts/cleanup_deployment.py` | `--nightly-deployment <部署目录>` | 释放该部署的容器和资源登记。可取消未提交的部署，不执行 SQL |
 
 nightly 基础包包含独立 metastore 制品及运行库，编译准备沿 `prepare_dev.py --with-metadata`。安装阶段的 control 容器仍使用原 CPU/内存预算，由正式 `start_role.py common` 监督两个独立的 metastore/Master 进程；一个退出即停止另一个，正常停止先退出 Master 再退出 metastore。这是 common 的进程部署，不是 standalone 同进程模式。安装客户端在宣布 `lemo.ready` 前挂载[只读 Iceberg 目录](../guides/tables/external-catalog.md)，用 PG 映射 `external_tpcds`、创建 `business` 内表，逐表执行 `INSERT INTO business."表名" SELECT * FROM external_tpcds."表名"`，检查写入行数与提交后行数。失败或未知结果终止该次部署。测试阶段不再初始化，数据量、SQL、轮次和 Worker 预算保持。
+
+完整 nightly 和 Lemo 单轮在导入后关闭 PG，启动独立 DuckDB Frontend，用 business 下的 date_dim 行数核对读取路径，成功后才宣布就绪。每轮的原始 SQL 经产品 CLI 送到该服务，计时包含 CLI 启动、提交、收完结果、退出和客户端解码，排除服务启动、空闲等待、对照及写报告。每次保存查询编号和绑定列类型，提交状态未知时不重放。独立 DuckDB oracle 沿用 DuckDB 默认的 NULLS_LAST。报告系列带有 -duckdb-frontend 标记。历史 PG 报告和 trace 专项仍按 PG 口径处理。
 
 默认站点沿用现有 HA 名称 `cspark-hdfs3` 和 Spark 安装目录，PG 17.4 源包从站点共享材料目录的 `postgresql/` 读取。站点使用 `hdfs_dataset.prefix` 下的 `iceberg/` 作为一次性发布的固定仓库。安装阶段先检查站点已有的固定数据，在服务启动前准备该目录。首次缺少目录时，控制端通过已有 Remote 传输固定 Parquet 副本，复用 runner 的 CPython 3.12 与离线 PyIceberg/PyArrow 环境运行 `scripts/nightly/publish_iceberg.py`。每批校验原始输入摘要和写回值，每表提交一个快照，核对文件集合和总行数，在独立临时目录上传并核对归档 SHA-256 后以 HDFS rename 发布。首次准备需要控制端容纳源副本、输出和归档，站点需有创建固定目录的权限。发布后目录由站点长期保留，部署清理不删除它。后续直接验证 publication.json 的来源、仓库位置和所列文件 SHA-256，缺失或冲突即失败。版本变动需发布到新的数据集前缀。Spark 和 oracle 继续使用原 Parquet，Lemo 用新系列标记记录初始化方式。
 
@@ -812,7 +814,9 @@ python3 scripts/cleanup_deployment.py --nightly-deployment "$DEPLOYMENT"
 
 普通部署安装时固定模式、Worker 数、SQL 选择和基线。需要独占运行资源时，在安装命令上加 `--nightly-exclusive`。打包阶段的独占申请只覆盖打包，执行时无法把共享部署改为独占。执行命令必须选择相同模式，trace 还须按原顺序给出同一组 SQL。更换配置前先释放旧部署，再用匹配的包重新安装。
 
-完整 Nightly 固定 SF10、99 SQL 和双引擎。R0 预热，R1–R3 正式计时。偶数轮 Lemo 先执行，奇数轮 Spark 先执行。全部计时轮结束后再运行同文件 DuckDB oracle。单轮和 trace 的边界见下文。不得通过降低数据规模、放宽超时或改变比较规则换取通过。
+完整 Nightly 固定 SF10、99 SQL 和双引擎。R0 预热，R1–R3 正式计时。默认偶数轮 Lemo 先执行，奇数轮 Spark 先执行。全部计时轮结束后再运行同文件 DuckDB oracle。单轮和 trace 的边界见下文。不得通过降低数据规模、放宽超时或改变比较规则换取通过。
+
+完整双引擎可以在安装时给 `install_deploy.py` 加 `--nightly-sequential-engines`，执行仍使用 `run_tests.py --nightly --nightly-deployment <部署目录>`。安装阶段启动 Lemo，并创建尚未启动的 Spark 容器。Lemo 依次完成 R0–R3 后，执行端等待客户端退出，停止并核对所有 Lemo 服务，再在同一租约内启动已安装的 Spark 容器，等待两个 Executor 就绪，依次执行 Spark R0–R3。交接失败即终止并按原规则清理。分批模式保留各自的资源上限，内存按 Lemo、Spark、oracle 三者最大值申请。报告系列增加 `-sequential-lemo-spark`，不与默认交替模式混合比较。
 
 nightly 的结果判定沿用[本地 TPC-DS 结果比较规则](#tpcds-result-comparison)。复用历史 Spark 时，单轮预览的每条查询及受管分区单轮报告的 `historical_spark` 对象均在 `spark_comparisons` 中按 R1–R3 保留 Lemo 对 Spark、Spark 对 DuckDB 的比较明细。未比较的项记为 `null`。
 
@@ -834,7 +838,7 @@ HDFS 站点可用 `hdfs_writer_root` 指向远端完整的只读写入器安装�
 
 安装阶段等待 `lemo.ready` 包含 PG 外表注册、受管表建表与 SQL 写入及行数核对。站点的 `lemo_ready_timeout_seconds` 默认为 180 秒，设为 0 时仅取消这段等待的总时限。客户端报错、容器退出或 OOM 仍会终止安装，Spark 就绪和各条 SQL 执行的超时不变。
 
-完整 nightly 的单条 SQL 等待由站点 `nightly_query_timeout_seconds` 在安装时固定，默认 300 秒，支持 1–3540 秒。该值统一用于 PG 语句、Task 执行与准入、Spark 作业组取消和 DuckDB 中断。PG 客户端与 RPC 额外保留 60 秒，整轮等待按 SQL 数量和单条预算留出余量。预算超过 300 秒时，计时外的 Worker 空闲等待也使用该预算，否则仍为 60 秒。非默认值单列报告系列。单轮和 trace 不使用该覆盖。
+完整 nightly 的单条 SQL 等待由站点 `nightly_query_timeout_seconds` 在安装时固定，默认 300 秒，支持 1–3540 秒。该值统一用于导入时的 PG 语句、DuckDB 前端 CLI、Task 执行与准入、Spark 作业组取消和 DuckDB oracle 中断。CLI 到期后请求取消，另留 60 秒完成清理。PG 客户端与 RPC 额外保留 60 秒，整轮等待按 SQL 数量和单条预算留出余量。预算超过 300 秒时，计时外的 Worker 空闲等待也使用该预算，否则仍为 60 秒。非默认值单列报告系列。单轮和 trace 不使用该覆盖。
 
 构建机不能稳定访问 Python 包源时，站点可选 `"stage_pytest_wheels": true`，默认关闭。打包入口用本机 Python 的 pip 按 `scripts/e2e-pytest-requirements.txt` 下载固定的通用 wheel，核对 SHA-256 后上传到本次构建目录。远端再次核对摘要，按需创建 pytest 环境时仅使用这些文件和原有哈希锁。校验失败即终止打包。成功传输的文件摘要记录在 `pytest-wheels.json`，不更改共享依赖目录。
 
@@ -862,7 +866,7 @@ python3 scripts/install_deploy.py --tpcds-lemo-once --nightly-prepared /absolute
 python3 scripts/run_tests.py --tpcds-lemo-once --nightly-deployment /absolute/DEPLOYMENT
 ```
 
-安装按指定规模启动 Lemo 服务，沿用 SF10 数据和资源管理规则，不启动 Spark。99 条 SQL 各运行一次，记为 R0，无独立预热。默认随后运行同文件 DuckDB oracle。HDFS 站点需匹配同一数据集的 Spark 基线，本地文件基线需配合对应的本地文件站点。
+安装按指定规模启动 Lemo 服务，沿用 SF10 数据和资源管理规则，不启动 Spark，也不占用 Spark 服务端口。99 条 SQL 各运行一次，记为 R0，无独立预热。默认随后运行同文件 DuckDB oracle。HDFS 站点需匹配同一数据集的 Spark 基线，本地文件基线需配合对应的本地文件站点。
 
 `lemo-single-round.json` 保存本轮结果。生成报告时核对数据、固定集合、资源、主机、镜像和 SQL 清单，读取 Spark R1–R3 的计时以及成功轮的结果和 schema。复用证据写入 `spark-reuse/`，`manifest.json` 记录来源和逐文件摘要。使用本轮 oracle 时重新计算比较，旧报告的汇总值不参与判定。
 
@@ -991,7 +995,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 申请量从现有配置计算：准备使用独立的 `build_cpus`、`build_memory` 和 `build_jobs`；默认远端环境固定为 **16 个逻辑 CPU、48 GiB、16 并发**，持久配置位于 `scripts/nightly/site.json`。资源登记和构建容器使用同一独立 CPU 配额与动态分配的 CPU 编号，不借用或改写查询阶段的 control/worker 配置。未显式传 `--build-jobs` 时，内置 nightly 的预览和执行均读取站点 `build_jobs`；显式参数只覆盖编译并发，不扩大 CPU/内存配额。日常本地准备继续使用原自动预算。旧自定义站点未指定 `build_cpus` 时兼容原 control CPU 数，未指定 `build_jobs` 时使用 4 并发；该兼容回退不改变本环境的固定默认值。完整运行覆盖 lemo 与 Spark 同时驻留的容器上限及随后 oracle 的最大值；单轮和普通 trace 覆盖 lemo 与 oracle 的最大值。[复用部署的 trace](#反复调试选定-sql) 在校验期间保留计算服务，因此额外为启用的 Oracle 预留 48 GiB 内存。CPU 数保持原配置，具体编号动态分配（包含超线程，不保证不同物理核或 NUMA 隔离）。站点 `host_memory_reserve` 默认 16 GiB、`minimum_run_disk` 默认每次 32 GiB；同时检查总量预留、当时可用内存和磁盘。预留不等于给磁盘设置硬配额；其他未登记任务仍可能消耗共享资源。非独占运行不以整机负载拒绝其他合法测试。
 
-打包和部署分别申请资源。安装阶段在分配后核对服务端口。`resource-allocation.json` 记录 CPU、端口、预算及领取时的并发任务。执行阶段沿用安装时的资源分配。共享环境耗时仅供参考，动态配置使用单独报告系列。独占模式约束参与资源协议的测试，并检查已有的其他 Lemo 容器，无法阻止宿主服务或协议外任务影响测量。
+打包和部署分别申请资源。默认站点双 Worker 的 Lemo 单轮和双引擎分批模式各申请 56 GiB，交替模式申请 112 GiB。另保留 16 GiB 主机内存，等待信息显示资源不足的项目和实际容量。安装阶段在分配后核对服务端口。`resource-allocation.json` 记录 CPU、端口、预算及领取时的并发任务。执行阶段沿用安装时的资源分配。共享环境耗时仅供参考，动态配置使用单独报告系列。独占模式约束参与资源协议的测试，并检查已有的其他 Lemo 容器，无法阻止宿主服务或协议外任务影响测量。
 
 租约通过远端会话保持，容器创建在登记锁内校验租约活性；取消或异常先清理自有容器再关闭会话。连接断开但仍有任何带本次标签的容器时保留资源预留；之后的申请仅在原持有进程已退出且所属容器全部消失时回收。不按 PID 单独判断（核对启动时间与 boot ID），不因超时删除别人的容器；Docker/登记状态无法确认时拒绝分配。遗留容器需按原 run 的所有权清理流程处理。
 

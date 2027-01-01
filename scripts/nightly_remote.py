@@ -685,7 +685,7 @@ def snapshot(root,directory,previous=None,include_bundle=True):
     return after
 
 
-def make_config(root,site,directory,run_id,source_sha,facts):
+def make_config(root,site,directory,run_id,source_sha,facts, *, frontend="duckdb"):
     manifest=read(root/'scripts/nightly/dataset.json')
     query_timeout = site.get('nightly_query_timeout_seconds', 300)
     metadata={'time':facts['time'],'series':'sf10-single-host-dynamic-resources-v2',
@@ -701,9 +701,10 @@ def make_config(root,site,directory,run_id,source_sha,facts):
               'procedure':['use the installed package snapshot including its recorded local changes; no build or deployment during tests',
                            'same read-only SF10 Parquet; repository SQL hashes verified',
                            'alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing',
-                           'lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded',
-                           f'AQE on; 16 partitions; {query_timeout}s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
-                           'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
+                           ('lemo DuckDB Frontend CLI launch through full receipt and exit vs Spark spark.sql.collect; service startup excluded'
+                            if frontend == 'duckdb' else 'lemo PG request through full receipt; startup excluded'),
+                           f'AQE on; 16 partitions; {query_timeout}s query/task budget; duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
+                           'DuckDB 2.0.0 same-file oracle; exact except DOUBLE up to 4 ULP; failed attempts explicitly counted'],
               'cohorts':read(root/'scripts/nightly/cohorts.json'),
               'planning_engine':'spark'}
     if site.get('hdfs_dataset'):
@@ -714,6 +715,10 @@ def make_config(root,site,directory,run_id,source_sha,facts):
     metadata['procedure'][1] = ('lemo initializes managed tables by SQL from the published SF10 Iceberg catalog; '
                                 'Spark and oracle use the pinned source Parquet; SQL hashes verified')
     metadata['series'] += '-spark-planning-iceberg-sql'
+    metadata['frontend'] = frontend
+    if frontend == 'duckdb':
+        metadata['series'] += '-duckdb-frontend'
+        metadata['procedure'].append('PG setup only; DuckDB Frontend and oracle use NULLS_LAST')
     if query_timeout != 300:
         metadata['series'] += f'-timeout-{query_timeout}s'
     if query_timeout > 300:
@@ -740,10 +745,11 @@ class Deployment:
             return self.remote.run(['sh','-c',shlex.join(['docker',*args])+' 2>&1'],timeout=timeout)
         return self.remote.run(['docker',*args],timeout=timeout)
 
-    def launch(self,role,image,args,cpus,memory,mounts,env=None,user=None,network='host'):
+    def launch(self,role,image,args,cpus,memory,mounts,env=None,user=None,network='host', *, create_only=False):
         name='lemo-nightly-'+self.run_id+'-'+role
         count=len(cpu_list(cpus))
-        command=['run','-d','--name',name,'--label','lemo.nightly='+self.run_id,
+        command=['create'] if create_only else ['run','-d']
+        command+=['--name',name,'--label','lemo.nightly='+self.run_id,
                  '--network',network,'--cpuset-cpus',cpus,'--cpus',str(count),
                  '--memory',memory,'--memory-swap',memory,'--pids-limit','2048',
                  '--log-opt','max-size=20m','--log-opt','max-file=2']
@@ -753,14 +759,17 @@ class Deployment:
         if user:command+=['--user',str(user)]
         self.owned.append(name)
         write(self.directory/'owned.json',self.owned)
+        self.guarded_command([*command, image, *args])
+        return name
+
+    def guarded_command(self, command):
         if self.site.get('_allocation'):
             source=(Path(__file__).parent/'nightly_resources.py').read_text()
             request={'action':'launch','remote_parent':self.site['remote_parent'],
-                     'run_id':self.run_id,'command':[*command,image,*args]}
+                     'run_id':self.run_id,'command':command}
             self.remote.run(resource_helper(self.site,source,request),timeout=120)
         else:
-            self.docker(*command,image,*args)
-        return name
+            self.docker(*command)
 
     def wait(self,filename,seconds,containers):
         if getattr(self, 'progress', None):
@@ -1227,22 +1236,65 @@ exit "$result"
                     'sh','-c',client)
         self.wait('lemo.ready', s.get('lemo_ready_timeout_seconds', 180) or None, workload)
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
+        self.runtime = {'workload': workload, 'mounts': mounts}
         if not once:
+            sequential = config.get('sequential_engines', False)
             sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
             se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
             endpoint='spark://'+s['host']+':'+str(s['ports']['spark_master'])
-            sc=self.launch('spark-control',s['images']['spark'],['/java/bin/java','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.master.Master','--host',s['host'],'--port',str(s['ports']['spark_master']),'--webui-port',str(s['ports']['spark_master_ui'])],r['control_cpus'],r['control_memory'],sm,se)
-            sw=self.launch('spark-worker',s['images']['spark'],['/java/bin/java','-Dspark.home=/spark','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.worker.Worker','--host',s['host'],'--port',str(s['ports']['spark_worker']),'--webui-port',str(s['ports']['spark_worker_ui']),'--cores','16','--memory','32g','--work-dir',b+'/spark-work',endpoint],r['spark_worker_cpus'],r['spark_worker_memory'],sm,se)
+            sc=self.launch('spark-control',s['images']['spark'],['/java/bin/java','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.master.Master','--host',s['host'],'--port',str(s['ports']['spark_master']),'--webui-port',str(s['ports']['spark_master_ui'])],r['control_cpus'],r['control_memory'],sm,se,create_only=sequential)
+            sw=self.launch('spark-worker',s['images']['spark'],['/java/bin/java','-Dspark.home=/spark','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.worker.Worker','--host',s['host'],'--port',str(s['ports']['spark_worker']),'--webui-port',str(s['ports']['spark_worker_ui']),'--cores','16','--memory','32g','--work-dir',b+'/spark-work',endpoint],r['spark_worker_cpus'],r['spark_worker_memory'],sm,se,create_only=sequential)
             submit=['/spark/bin/spark-submit','--master',endpoint,'--class','FullRunner','--driver-memory',r['driver_memory']]
             conf={'spark.executor.memory':r['executor_memory'],'spark.executor.cores':'8','spark.executor.instances':'2','spark.cores.max':'16','spark.default.parallelism':'16','spark.sql.shuffle.partitions':'16','spark.sql.files.minPartitionNum':'16','spark.sql.adaptive.enabled':'true','spark.sql.ansi.enabled':'false','spark.sql.session.timeZone':'UTC','spark.driver.host':s['host'],'spark.driver.bindAddress':s['host'],'spark.ui.port':str(s['ports']['spark_driver_ui']),'spark.eventLog.enabled':'true','spark.eventLog.dir':'file://'+b+'/events','spark.sql.warehouse.dir':'file://'+b+'/warehouse','spark.hadoop.fs.defaultFS':'file:///','spark.executor.extraJavaOptions':'-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2'}
             for k,v in conf.items():submit+=['--conf',k+'='+v]
             submit+=['--driver-java-options','-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2',b+'/full-runner.jar',b]
             write(self.directory/'spark-command.json',submit)
-            self.docker('exec','-d',sc,'sh','-c','exec '+shlex.join(submit)+' > '+b+'/logs/spark.log 2>&1')
-            self.wait('spark.ready',180,[sc,sw])
-            workload += [sc,sw]
-        self.runtime = {'workload': workload, 'mounts': mounts}
+            if sequential:
+                self.runtime['pending_spark'] = {'containers': [sc, sw], 'submit': submit}
+            else:
+                self.submit_spark([sc, sw], submit)
+                workload += [sc,sw]
         return self.runtime
+
+    def submit_spark(self, containers, submit):
+        self.docker('exec','-d',containers[0],'sh','-c',
+                    'exec '+shlex.join(submit)+' > '+self.base+'/logs/spark.log 2>&1')
+        self.wait('spark.ready',180,containers)
+
+    def switch_to_spark(self, workload, pending):
+        # Keep the original lease. Do not start even the first Spark process
+        # until every Lemo container has stopped and released its memory.
+        self.wait('lemo-client-exited', 90, workload)
+        for name in workload:
+            self.docker('stop', '--time', '30', name)
+        for name in workload:
+            if self.docker('inspect', '--format', '{{.State.Status}} {{.State.OOMKilled}}', name).strip() != 'exited false':
+                raise RuntimeError('Lemo shutdown not confirmed: ' + name)
+        containers = pending['containers']
+        for name in containers:
+            self.guarded_command(['start', name])
+        self.submit_spark(containers, pending['submit'])
+        return containers
+
+    def run_rounds(self, config, workload, round_seconds):
+        def run(engine, round_id, active):
+            print('Nightly %s R%d' % (engine, round_id), flush=True)
+            self.remote.run(['touch', self.base + '/turn-' + engine + '-' + str(round_id)])
+            self.wait(engine + '-round' + str(round_id) + '.done', round_seconds, active)
+
+        if config.get('sequential_engines'):
+            for round_id in config['rounds']:
+                run('lemo', round_id, workload)
+            workload = self.switch_to_spark(workload, self.runtime['pending_spark'])
+            for round_id in config['rounds']:
+                run('spark', round_id, workload)
+        else:
+            once = config.get('mode') in ('lemo-single-round', 'lemo-trace')
+            for round_id in config['rounds']:
+                engines = ['lemo'] if once else ['lemo','spark'] if round_id % 2 == 0 else ['spark','lemo']
+                for engine in engines:
+                    run(engine, round_id, workload)
+        return workload
 
     def wait_result_cleanup(self, failed=False, *, persistent_root=None):
         # Catalog holds the durable Master and Worker journals for this deployment.
@@ -1306,11 +1358,8 @@ exit "$result"
                 if persistent_root:
                     self.docker('exec', workload[0], 'python3', '/work/source/scripts/nightly/lemo_client.py',
                                 self.directory.name, timeout=round_seconds * len(config['rounds']))
-                for round_id in ([] if persistent_root else config['rounds']):
-                    for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
-                        print('Nightly %s R%d'%(engine,round_id),flush=True)
-                        self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
-                        self.wait(engine+'-round'+str(round_id)+'.done',round_seconds,workload)
+                else:
+                    workload = self.run_rounds(config, workload, round_seconds)
         except BaseException:
             if config.get('native_hdfs_results'):
                 try:
@@ -1405,7 +1454,7 @@ class Progress:
 
 
 class ResourceLease:
-    def __init__(self,remote,site,root,run_id,prepare,once,exclusive):
+    def __init__(self,remote,site,root,run_id,prepare,once,exclusive, *, sequential=False):
         self.remote=remote
         self.site=copy.deepcopy(site)
         self.process=None
@@ -1413,17 +1462,21 @@ class ResourceLease:
         control=len(cpu_list(r['control_cpus']))
         workers=[len(cpu_list(c)) for c in r['worker_cpus']]
         execution=max(sum(workers),len(cpu_list(r['spark_worker_cpus'])))
-        memory=(memory_bytes(site['build_memory']) if prepare else
-                max(sum(memory_bytes(r['worker_memory']) for _ in workers)+memory_bytes(r['control_memory'])
-                    +(0 if once else memory_bytes(r['spark_worker_memory'])+memory_bytes(r['control_memory'])),
-                    memory_bytes('48g')))
+        if prepare:
+            memory = memory_bytes(site['build_memory'])
+        else:
+            lemo = len(workers) * memory_bytes(r['worker_memory']) + memory_bytes(r['control_memory'])
+            spark = 0 if once else memory_bytes(r['spark_worker_memory']) + memory_bytes(r['control_memory'])
+            # Oracle runs after all engines stop. Alternating engines remain resident together.
+            memory = max(memory_bytes('48g'), max(lemo, spark) if sequential else lemo + spark)
         self.control=control
         self.workers=workers
         self.request={'run_id':run_id,'host':site['host'],'remote_parent':site['remote_parent'],
                       'exclusive':exclusive,'cpu_count':site.get('build_cpus', control) if prepare else control+execution,
                       'memory':memory,'disk':memory_bytes(site.get('minimum_run_disk','32g')),
                       'host_reserve':memory_bytes(site.get('host_memory_reserve','16g')),
-                      'port_names':list(site['ports']), 'wait_seconds':site.get('resource_wait_seconds',600),
+                      'port_names':[k for k in site['ports'] if prepare or not once or not k.startswith('spark_')],
+                      'wait_seconds':site.get('resource_wait_seconds',600),
                       'service_containers':site.get('service_containers',{}),
                       'build_key':hashlib.sha256(str(root).encode()).hexdigest() if prepare else None}
 

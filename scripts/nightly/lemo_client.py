@@ -1,4 +1,4 @@
-"""Container-local PG client for the fixed nightly workload."""
+"""Container-local SQL clients for the fixed nightly workload."""
 import json
 import os
 from pathlib import Path
@@ -54,7 +54,7 @@ def collect_explain(client, sql):
     return {'status': 'failed', 'errors': errors} if errors else rows
 
 
-def run_queries(client, query, base, queries):
+def run_queries(client, query, base, queries, *, duckdb=None):
     for round_id in CONFIG.get('rounds', range(4)):
         while base == P and not (base / ('turn-lemo-%d' % round_id)).exists():
             time.sleep(.25)
@@ -64,7 +64,11 @@ def run_queries(client, query, base, queries):
             before = time.time()
             profile_begin = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
             start = time.perf_counter()
-            rows, errors, description, _ = client.query(sql)
+            description = binding = None
+            if duckdb:
+                rows, errors, binding = duckdb(sql)
+            else:
+                rows, errors, description, _ = client.query(sql)
             elapsed = time.perf_counter() - start
             profile_end = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
             status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
@@ -72,7 +76,9 @@ def run_queries(client, query, base, queries):
             write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
                   'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
                   'profile_begin_ns': profile_begin, 'profile_end_ns': profile_end,
-                  'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None})
+                  'frontend': 'duckdb' if duckdb else 'pg',
+                  'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None,
+                  **(binding or {})})
             write(Path(str(prefix) + '-actual.json'), rows)
             if description:
                 Path(str(prefix) + '-description.hex').write_text(description.hex())
@@ -153,6 +159,17 @@ def main():
         command([BINARY, 'metadata-namespace', catalog, 'create', 'local', 'nightly', 'nightly-namespace'])
         client, query = connect()
         initialize(client, CONFIG['manifest']['tables'])
+        if CONFIG.get('frontend') == 'duckdb':
+            from nightly.duckdb_sql import frontend
+            client.close()
+            command(['python3', script, 'stop', front])
+            started = False
+            idle()
+            with frontend(BINARY, P, CONFIG) as submit:
+                idle()
+                (P / 'lemo.ready').write_text('duckdb')
+                run_queries(None, None, P, CONFIG['queries'], duckdb=submit)
+            return
         if CONFIG.get('trace'):
             query('SET trace = on')
         idle()

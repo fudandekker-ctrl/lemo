@@ -70,6 +70,14 @@ def execute(binary, peers, sql, *, explicit=False, error=None):
     return result.stdout.splitlines()
 
 
+def test_nightly_cli_reports_types_for_an_empty_result(cluster, replicas):
+    from nightly.duckdb_sql import execute as submit
+    rows, errors, binding = submit(cluster[0], next(iter(replicas)),
+                                   'SELECT CAST(user_id AS DOUBLE) FROM slice_source WHERE user_id > 100', 40)
+    assert not rows and not errors
+    assert binding['query_id'] and binding['types'] == ['DOUBLE']
+
+
 @pytest.mark.parametrize('sql', [
     'SELECT 42 AS answer, NULL::BIGINT AS missing',
     'SELECT 1 + 2 AS x, 7 / 2 AS y',

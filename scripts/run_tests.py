@@ -492,6 +492,8 @@ def parser():
     result.add_argument('--tpcds-lemo-once', dest='tpcds_lemo_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
+    result.add_argument('--nightly-sequential-engines', action='store_true',
+                        help='Install a distinct full benchmark running all Lemo rounds before starting Spark')
     result.add_argument('--nightly-cbo-join-reorder', choices=['on', 'off'],
                         help='Set Master cost-based join reordering when installing a full nightly deployment')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
@@ -1422,7 +1424,7 @@ def _main(args):
         return 2
     if args.update_deployment and (not args.deploy_only or not args.nightly_prepared or not args.nightly
             or args.nightly_pipeline or args.nightly_site or args.worker_count or args.nightly_exclusive
-            or args.nightly_check_tests or args.nightly_cbo_join_reorder or args.duckdb_parquet_diagnostics
+            or args.nightly_check_tests or args.nightly_sequential_engines or args.nightly_cbo_join_reorder or args.duckdb_parquet_diagnostics
             or args.tpcds_trace or args.tpcds_lemo_once or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('--update-deployment requires install_deploy.py --nightly-prepared and the original deployment settings', file=sys.stderr)
         return 2
@@ -1451,6 +1453,10 @@ def _main(args):
     if (args.nightly_site or args.nightly_deployment or args.worker_count) and not (
             args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('nightly site/deployment/planning/worker options require a built-in SQL workflow', file=sys.stderr)
+        return 2
+    if args.nightly_sequential_engines and not (args.deploy_only and args.nightly and
+            not args.tpcds_lemo_once and not args.tpcds_trace):
+        print('--nightly-sequential-engines is only for full nightly installation', file=sys.stderr)
         return 2
     if args.nightly_cbo_join_reorder and not (args.deploy_only and args.nightly and
             not args.tpcds_lemo_once and not args.tpcds_trace):

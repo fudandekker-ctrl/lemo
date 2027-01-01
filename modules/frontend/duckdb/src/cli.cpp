@@ -3,6 +3,7 @@
 #include "client.hpp"
 #include "lemo/common/query_partitions.h"
 #include "lemo/common/environment.hpp"
+#include "lemo/common/log_record.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/transport/grpc.hpp"
@@ -191,6 +192,18 @@ void consume(Replicas &replicas, const wire::DuckDBRead &read, std::ostream &out
         LogicalSchema bound;
         for (const auto &field : read.schema()) bound.push_back(protobuf::from_wire(field));
         validate_schema(bound);
+        // Retain the query identity and bound types even for empty results.
+        // The result descriptor is checked against this binding before any output.
+        capture_log([&] {
+            std::string types;
+            for (const auto &field : bound) {
+                if (!types.empty()) types += '|';
+                types += type_sql(field.type);
+            }
+            LogRecord record("client", "duckdb", "INFO", "duckdb_query_bound");
+            record.field("query_id", read.query_id()).field("types", types);
+            emit_log(std::clog, std::move(record));
+        });
         for (;;) {
             check_interrupt();
             const auto status = wait_status();

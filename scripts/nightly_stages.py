@@ -170,12 +170,14 @@ def workload_config(root, site, directory, run_id, package, args, facts):
     if args.tpcds_lemo_once or args.tpcds_trace:
         site = dict(site, nightly_query_timeout_seconds=300)
     config = make_config(root, site, directory, run_id,
-                         read(package / 'nightly-config.json')['source_sha256'], facts)
+                         read(package / 'nightly-config.json')['source_sha256'], facts,
+                         frontend='pg' if args.tpcds_trace else 'duckdb')
     if args.tpcds_lemo_once:
         if not args.spark_baseline:
             raise ValueError('single-round testing requires --spark-baseline; Spark will not be restarted')
         config.update(mode='lemo-single-round', engines=['lemo'], rounds=[0],
                       spark_baseline=str(args.spark_baseline.resolve()))
+        config['nightly']['procedure'][2] = 'Lemo R0 only, no warmup; historical Spark R1–R3'
         config['skip_oracle'] = args.skip_oracle
         for suffix in ('build_image_difference', 'cpu_affinity_difference'):
             key = 'spark_baseline_allow_' + suffix
@@ -201,6 +203,11 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             config['trace_cbo'] = args.trace_cbo
             config['nightly']['series'] += '-trace-cbo-' + args.trace_cbo
             config['nightly']['procedure'].append('Master base CBO ' + args.trace_cbo)
+    if args.nightly_sequential_engines:
+        config['sequential_engines'] = True
+        config['nightly']['sequential_engines'] = True
+        config['nightly']['series'] += '-sequential-lemo-spark'
+        config['nightly']['procedure'][2] = 'Lemo R0–R3 then Spark R0–R3 after Lemo shutdown; R0 warmup; no cache clearing'
     if args.nightly_cbo_join_reorder:
         reorder = args.nightly_cbo_join_reorder
         config['cbo_join_reorder'] = reorder
@@ -288,7 +295,8 @@ def install_deploy(root, args):
     run_id, directory = new_directory(root)
     deployment = Deployment(site, directory, run_id)
     lease = ResourceLease(deployment.remote, site, root, run_id, False,
-                          bool(args.tpcds_lemo_once or args.tpcds_trace), args.nightly_exclusive)
+                          bool(args.tpcds_lemo_once or args.tpcds_trace), args.nightly_exclusive,
+                          sequential=args.nightly_sequential_engines)
     if args.reuse_deployment and not args.trace_skip_oracle:
         # The timed workload is idle, but its memory is still reserved.
         lease.request['memory'] += 48 * 1024**3
@@ -326,6 +334,7 @@ def install_deploy(root, args):
                    'oracle_module_sha256': site['oracle_module_sha256'], 'rounds': config['rounds'],
                    'query_timeout_seconds': config['query_timeout_seconds'],
                    'queries': config['queries'], 'trace': bool(args.tpcds_trace),
+                   'frontend': config['nightly']['frontend'],
                    'cpu_profile': bool(args.trace_cpu_profile),
                    'worker_count': len(site['resources']['worker_cpus'])}
             if args.reuse_deployment:
@@ -336,10 +345,7 @@ def install_deploy(root, args):
             write(directory / 'run.json', run)
             remote.upload(directory / 'run.json', base + '/run.json')
             runtime = deployment.install(config)
-            for name in deployment.owned:
-                info = read_container(deployment, name)
-                if not info['State']['Running']:
-                    raise RuntimeError('service exited before deployment completed: ' + name)
+            verify_services(deployment, config, runtime)
             write(directory / 'deployment.json', {'version': 1, 'status': 'installed', 'root': str(root),
                   'run_id': run_id, 'site': site, 'package': str(package), 'prepared_base': state['remote'],
                   'runtime': runtime, 'owned': deployment.owned, 'request': lease.request})
@@ -370,6 +376,23 @@ def deployment_lock(directory):
         except BlockingIOError:
             raise ValueError('another command is using this deployment') from None
         yield
+
+
+def verify_services(deployment, config, runtime):
+    pending = runtime.get('pending_spark')
+    if bool(pending) != bool(config.get('sequential_engines')):
+        raise ValueError('installed Spark lifecycle differs from workload')
+    deferred = pending['containers'] if pending else []
+    if pending and (len(set(deferred)) != 2 or set(deferred) & set(runtime['workload']) or
+                    set(deferred + runtime['workload']) != set(deployment.owned)):
+        raise ValueError('invalid sequential engine ownership')
+    for name in deployment.owned:
+        state = read_container(deployment, name)['State']
+        if name in deferred:
+            if state.get('Status') != 'created' or state['Running']:
+                raise RuntimeError('Spark must remain stopped before its turn: ' + name)
+        elif not state['Running']:
+            raise RuntimeError('deployed service is no longer running: ' + name)
 
 
 def read_container(deployment, name):
@@ -516,12 +539,8 @@ def test_deployment(root, args):
                 saved['status'] = 'testing'
                 write(directory / 'deployment.json', saved)
                 progress.update('执行测试；不编译、不部署、不单独预检')
-                for name in deployment.owned:
-                    if args.cleanup_deployment:
-                        continue  # cleanup verifies ownership and tolerates already removed containers.
-                    info = read_container(deployment, name)
-                    if not info['State']['Running']:
-                        raise RuntimeError('deployed service is no longer running: ' + name)
+                if not args.cleanup_deployment:
+                    verify_services(deployment, config, deployment.runtime)
                 if args.cleanup_deployment:
                     saved['status'] = 'released'
                 elif config.get('mode') == 'lemo-trace':

@@ -33,6 +33,9 @@ class StageContracts(unittest.TestCase):
             for timeout in (300, 1800, 3540):
                 write(path, dict(site, nightly_query_timeout_seconds=timeout))
                 config = make_config(ROOT, site_config(path), ROOT / 'runs/fixture', 'test', 'source', facts)
+                self.assertEqual(config['nightly']['frontend'], 'duckdb')
+                self.assertIn('-duckdb-frontend', config['nightly']['series'])
+                self.assertIn('DuckDB Frontend CLI', ' '.join(config['nightly']['procedure']))
                 self.assertEqual(config['query_timeout_seconds'], timeout)
                 self.assertIn(f'{timeout}s query/task budget', ' '.join(config['nightly']['procedure']))
                 self.assertEqual('-timeout-' in config['nightly']['series'], timeout != 300)
@@ -84,6 +87,72 @@ class StageContracts(unittest.TestCase):
                     stage_pytest_wheels(root, root, remote, '/run', {'stage_pytest_wheels': True})
                 self.assertEqual(remote.upload.call_count, int(corrupted == 'remote'))
                 self.assertFalse((root / 'pytest-wheels.json').exists())
+
+    def test_sequential_mode_is_fixed_only_at_full_install(self):
+        from run_tests import main
+        for options in (['--tpcds-lemo-once', '--deploy-only'], ['--tpcds-trace', '2', '--deploy-only'],
+                        ['--nightly', '--prepare-only'], ['--nightly', '--nightly-deployment', 'fixture']):
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main([*options, '--nightly-sequential-engines']), 2)
+                self.assertIn('--nightly-sequential-engines', errors.getvalue())
+        from nightly_remote import ROOT, site_config
+        facts = {'hardware':'Model name: fixture\nCPU(s): 20', 'time':'test', 'memory':'MemTotal: 128',
+                 'os_release':'fixture', 'hdfs_rpc_endpoint':'host:1', 'hdfs_web_endpoint':'http://host:2'}
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            write(package/'nightly-config.json', dict(source_sha256='source', build_type='Release'))
+            write(package/'build-workspace.json', dict(image='image'))
+            for options in (['--nightly'], ['--nightly', '--nightly-sequential-engines'],
+                            ['--tpcds-lemo-once', '--spark-baseline', 'fixture']):
+                args = parser().parse_args(['--deploy-only', *options])
+                site = dict(site_config(), _allocation={})
+                config = stages.workload_config(ROOT, site, ROOT/'runs/fixture', 'fixture', package, args, facts)
+                self.assertEqual(config['nightly']['frontend'], 'duckdb')
+                self.assertEqual('sequential' in config['nightly']['series'], args.nightly_sequential_engines)
+                self.assertEqual(config['rounds'], [0] if args.tpcds_lemo_once else [0,1,2,3])
+
+    def test_sequential_turns_never_overlap_and_keep_warmup(self):
+        deployment = object.__new__(stages.Deployment)
+        deployment.base, deployment.remote = '/work', Mock()
+        deployment.site = {}
+        spark = ['spark-control', 'spark-worker']
+        lemo = ['control', 'worker']
+        deployment.runtime = dict(pending_spark=dict(containers=spark, submit=['submit']))
+        deployment.wait, deployment.docker = Mock(), Mock(return_value='exited false')
+        result = deployment.run_rounds(dict(rounds=[0,1,2,3], sequential_engines=True), lemo, 45)
+        self.assertEqual(result, spark)
+        markers = [c.args[0][-1] for c in deployment.remote.run.call_args_list]
+        self.assertEqual(markers, [f'/work/turn-{e}-{r}' for e in ['lemo','spark'] for r in range(4)])
+        self.assertEqual([c.args[0] for c in deployment.docker.call_args_list],
+                         ['stop', 'stop', 'inspect', 'inspect', 'start', 'start', 'exec'])
+        self.assertEqual([c.args[2] for c in deployment.wait.call_args_list], [lemo]*5 + [spark]*5)
+        deployment.remote.reset_mock()
+        deployment.run_rounds(dict(rounds=[0,1,2,3]), lemo + spark, 45)
+        self.assertEqual([c.args[0][-1].split('-')[1] for c in deployment.remote.run.call_args_list],
+                         ['lemo','spark','spark','lemo','lemo','spark','spark','lemo'])
+
+    def test_sequential_shutdown_error_blocks_spark(self):
+        deployment = object.__new__(stages.Deployment)
+        deployment.wait, deployment.docker, deployment.guarded_command = Mock(), Mock(), Mock()
+        for state in ('running false','exited true'):
+            deployment.docker.return_value = state
+            with self.assertRaisesRegex(RuntimeError, 'shutdown not confirmed'):
+                deployment.switch_to_spark(['control'], dict(containers=['spark'], submit=['submit']))
+            deployment.guarded_command.assert_not_called()
+
+    def test_deferred_spark_requires_owned_created_containers(self):
+        deployment = Mock(owned=['control','spark1','spark2'])
+        runtime = dict(workload=['control'], pending_spark=dict(containers=['spark1','spark2']))
+        config = dict(sequential_engines=True)
+        states = {'control':dict(Running=True), 'spark1':dict(Running=False, Status='created'),
+                  'spark2':dict(Running=False, Status='created')}
+        with patch.object(stages, 'read_container', side_effect=lambda d,n: dict(State=states[n])):
+            stages.verify_services(deployment, config, runtime)
+            states['spark2']['Running'] = True
+            with self.assertRaisesRegex(RuntimeError, 'remain stopped'):
+                stages.verify_services(deployment, config, runtime)
+            with self.assertRaisesRegex(ValueError, 'lifecycle'):
+                stages.verify_services(deployment, {}, runtime)
 
     def test_join_reorder_is_only_selected_at_full_nightly_installation(self):
         from run_tests import main

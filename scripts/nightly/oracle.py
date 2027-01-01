@@ -18,7 +18,9 @@ def main():
     assert duckdb.__version__ == '2.0.0'
     assert hashlib.sha256(Path(_duckdb.__file__).read_bytes()).hexdigest() == config['oracle_module_sha256']
     connection = duckdb.connect()
-    connection.execute("SET threads=16; SET memory_limit='32GB'; SET default_null_order='NULLS_LAST_ON_ASC_FIRST_ON_DESC'; SET temp_directory='/work/oracle/temp'")
+    connection.execute("SET threads=16; SET memory_limit='32GB'; SET temp_directory='/work/oracle/temp'")
+    if config.get('frontend') != 'duckdb':
+        connection.execute("SET default_null_order='NULLS_LAST_ON_ASC_FIRST_ON_DESC'")
     literal = lambda v: "'" + str(v).replace("'", "''") + "'"
     for table in config['manifest']['tables']:
         paths = [str(P / 'dataset' / f['file']) for f in table['files']]

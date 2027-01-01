@@ -155,12 +155,16 @@ def render_run_info(report):
     workers = resources.get('worker_cpus')
     allocation = resources.get('allocation')
     mode = 'Lemo 单轮 · 复用 Spark' if report.get('spark_reused') else '双引擎 · R0–R3'
+    if metadata.get('sequential_engines'):
+        mode = '双引擎分批 · Lemo R0–R3 后运行 Spark R0–R3'
     fields = [
         ('编译方式', build.get('build_type') or '未记录'),
         ('优化等级', (build['optimization'] or '默认') if 'optimization' in build else '未记录'),
         ('测试模式', mode),
         ('资源模式', ('独占' if allocation['exclusive'] else '共享') if allocation else '未记录'),
     ]
+    if metadata.get('frontend') == 'duckdb':
+        fields.append(('Lemo 前端', 'DuckDB Frontend'))
     window = sql_time_window(report)
     start, end, elapsed = window or ('未记录',) * 3
     worker_info = f'{len(workers)} 个' if workers else '未记录'
@@ -472,7 +476,7 @@ def retain(root, directory):
 
 def preview_lemo_once(directory, baseline):
     """Use the shared presentation with actual single-round and reused Spark evidence."""
-    from nightly_compare import compare, historical_match, normalize
+    from nightly_compare import check_duckdb_binding, compare, historical_match, normalize
     directory, baseline = Path(directory).resolve(), Path(baseline).resolve()
     config = read(directory/'nightly-config.json')
     single = read(directory/'lemo-single-round.json')
@@ -545,8 +549,13 @@ def preview_lemo_once(directory, baseline):
                 schema = reuse(Path('spark-results')/(prefix+'-schema.json'))
                 if item['lemo']['status'] == 'succeeded' and ref['status'] == 'succeeded':
                     types = [v['type'] for v in schema['fields']]
-                    paired = compare(normalize(actual, types), normalize(spark_actual, types),
-                        ref.get('ordered', True), ref.get('order_keys'), types)
+                    try:
+                        if config['nightly'].get('frontend') == 'duckdb':
+                            check_duckdb_binding(item['lemo'], types)
+                        paired = compare(normalize(actual, types), normalize(spark_actual, types),
+                            ref.get('ordered', True), ref.get('order_keys'), types)
+                    except (ValueError, ArithmeticError) as error:
+                        paired = dict(comparison_ok=False, status='comparison_error', error=str(error))
                 if ref['status'] == 'succeeded':
                     oracle_check = compare(normalize(spark_actual, ref['types'], True),
                         normalize(ref['rows'], ref['types'], True), ref.get('ordered', True),

@@ -38,25 +38,37 @@ def memory_bytes(value):
     return int(match[1]) * (1024 ** ('kmg'.find(match[2].lower()) + 1) if match[2] else 1)
 
 
-def choose(request, records, cpus, total, available, disk_free, occupied_ports):
+def choose(request, records, cpus, total, available, disk_free, occupied_ports, *, reasons=None):
     """Pure admission policy; caller serializes observation, choice and publication."""
+    def wait(reason):
+        if reasons is not None:
+            reasons.append(reason)
+        return None
+
+    def capacity(resource, free, required):
+        return wait(f'{resource} {free / 2**30:.2f} GiB, need {required / 2**30:.2f} GiB')
+
     if request['exclusive'] and records or any(r['exclusive'] for r in records):
-        return None
+        return wait('exclusive reservation conflict')
     if request.get('build_key') and any(r.get('build_key') == request['build_key'] for r in records):
-        return None
+        return wait('build workspace in use')
     reserved = sum(r['memory'] for r in records)
-    if (request['memory'] + reserved + request['host_reserve'] > total
-            or request['memory'] + request['host_reserve'] > available
-            or request['disk'] + sum(r['disk'] for r in records) > disk_free):
-        return None
+    needed = request['memory'] + request['host_reserve']
+    if needed + reserved > total:
+        return capacity('unreserved memory', total - reserved, needed)
+    if needed > available:
+        return capacity('available memory', available, needed)
+    disk = disk_free - sum(r['disk'] for r in records)
+    if request['disk'] > disk:
+        return capacity('unreserved disk', disk, request['disk'])
     used = {c for r in records for c in r['cpus']}
     free = [c for c in cpus if c not in used]
     if len(free) < request['cpu_count']:
-        return None
+        return wait(f"free CPUs {len(free)}, need {request['cpu_count']}")
     used_ports = set(occupied_ports) | {p for r in records for p in r['ports'].values()}
     ports = [p for p in range(32000, 61000) if p not in used_ports][:len(request['port_names'])]
     if len(ports) != len(request['port_names']):
-        return None
+        return wait('not enough free ports')
     return dict(request, cpus=free[:request['cpu_count']],
                 ports=dict(zip(request['port_names'], ports)))
 
@@ -176,6 +188,7 @@ def serve(request):
     host_lock = Path(request['remote_parent']) / ('lemo-nightly-' + request['host'] + '.lock')
     deadline = time.monotonic() + request.get('wait_seconds', 600)
     lease = None
+    reason = 'admission deadline reached'
     with host_lock.open('a') as gate:
         operation = fcntl.LOCK_EX if request['exclusive'] else fcntl.LOCK_SH
         while time.monotonic() < deadline:
@@ -184,6 +197,7 @@ def serve(request):
                 gate_ready = True
             except BlockingIOError:
                 gate_ready = False
+            reasons = []
             if gate_ready:
                 with registry(base) as records:
                     prune(records)
@@ -203,7 +217,9 @@ def serve(request):
                     # test harnesses that do not participate in this registry.
                     foreign = foreign_containers(request) if request['exclusive'] else []
                     if not (request['exclusive'] and foreign):
-                        lease = choose(request, records, *observe(request))
+                        lease = choose(request, records, *observe(request), reasons=reasons)
+                    else:
+                        reasons.append('foreign containers block exclusive reservation')
                     if lease:
                         lease.update(pid=os.getpid(), process_identity=identity(os.getpid()),
                                      concurrent_runs_at_admission=[r['run_id'] for r in records])
@@ -211,13 +227,14 @@ def serve(request):
                 if lease:
                     break
                 fcntl.flock(gate, fcntl.LOCK_UN)
-            print(json.dumps({'waiting': 'legacy lock, capacity, build owner or exclusive owner', 'run_id': request['run_id']}), flush=True)
+            reason = reasons[0] if reasons else 'host lock in use'
+            print(json.dumps({'waiting': reason, 'run_id': request['run_id']}), flush=True)
             # EOF during admission cancels without leaving a reservation.
             readable, _, _ = select.select([sys.stdin], [], [], 5)
             if readable:
                 return
         if not lease:
-            raise TimeoutError('remote resources unavailable within admission deadline')
+            raise TimeoutError('remote resources unavailable within admission deadline: ' + reason)
         try:
             print(json.dumps({'allocated': lease}), flush=True)
             instruction = sys.stdin.readline()
