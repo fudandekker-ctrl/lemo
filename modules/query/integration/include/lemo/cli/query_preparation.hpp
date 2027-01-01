@@ -10,9 +10,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
+namespace duckdb { class LogicalOperator; }
 namespace lemo {
+struct DuckDBProjection;
+struct NativePlanningOptions;
 class FixedSourceResolver;
 class MetadataReadScope;
 class MetadataReadManager;
@@ -40,7 +44,9 @@ public:
         PartitionFileSelectors *selectors = nullptr,
         std::map<std::string, MetadataRead> *observed = nullptr) const;
 private:
-    using Resolve = std::function<TableCatalog(const NativeQuery &, const std::string &, SourceAccess,
+    friend class ScopedQueryCompiler;
+    using Input = std::variant<std::reference_wrapper<const NativeQuery>, std::reference_wrapper<const BoundRelation>>;
+    using Resolve = std::function<TableCatalog(Input, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
         std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
     Resolve resolve_;
@@ -70,6 +76,21 @@ struct ScopedQueryCompilerOptions {
         const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
     bool coalesce_fragment_result = false;
 };
+// A trusted, in-process handoff. The lease is aborted on abandonment or
+// failure, and transfers to exactly one compiled Job (including EXPLAIN).
+class ScopedProjectionRead final {
+public:
+    ~ScopedProjectionRead();
+    ScopedProjectionRead(const ScopedProjectionRead &) = delete;
+    ScopedProjectionRead &operator=(const ScopedProjectionRead &) = delete;
+    CompiledQuery compile(const PlanningCheck &);
+private:
+    friend class ScopedQueryCompiler;
+    struct State;
+    explicit ScopedProjectionRead(std::unique_ptr<State>);
+    std::unique_ptr<State> state_;
+};
+
 class ScopedQueryCompiler final {
 public:
     using ManagedTarget = std::function<std::optional<std::string>(const std::string &)>;
@@ -85,14 +106,29 @@ public:
     // EXPLAIN has no executor and cannot run preparation Jobs.
     CompiledQuery compile_master_read(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, bool master_scan, PlanningJobExecutor *jobs = nullptr) const;
+    // Synchronous with binding. A null result leaves the original binding
+    // available for compatibility encoding. Compile only after leaving Binder.
+    std::unique_ptr<ScopedProjectionRead> try_prepare_master_projection(
+        duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
+        const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
+        const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
     CompiledQuery compile_isolated_read(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, PlanningJobExecutor &, bool master_scan) const;
 private:
     enum class Route { Standard, MasterRead, IsolatedRead };
-    using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
+    CompiledQuery compile(const NativeQuery &, uint32_t, const std::string &,
         const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
-        bool, PlanningJobExecutor *, bool, const std::vector<std::string> &, bool, Route)>;
-    Compile compile_;
+        bool, PlanningJobExecutor *, bool, const std::vector<std::string> &, bool, Route) const;
+    class ReadPlans;
+    std::shared_ptr<ReadPlans> read_plans_;
+    std::shared_ptr<MetadataReadManager> read_manager_;
+    std::map<std::string, std::string> catalog_tables_;
+    ManagedTarget managed_target_;
+    std::shared_ptr<NativeReadPlanningApplication> application_;
+    FixedQuerySources fixed_sources_;
+    ScopedQueryCompilerOptions options_;
+    std::shared_ptr<NativePlanningRuntime> runtime_;
+    NativePlanningOptions planning_options() const;
 };
 } // namespace lemo

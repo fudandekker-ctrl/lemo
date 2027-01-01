@@ -163,7 +163,9 @@ struct ReadKey {
     }
 };
 
-class ReadPlans {
+} // namespace
+
+class ScopedQueryCompiler::ReadPlans {
     struct Entry { ReadKey key; std::shared_ptr<const NativeResultRecipe> recipe; };
     static constexpr size_t capacity = 16;
     std::mutex mutex_;
@@ -188,12 +190,8 @@ public:
         entries_.push_back(std::move(next));
     }
 };
-std::shared_ptr<ReadPlans> make_read_plans() {
-    const auto setting = get_environment("LEMO_MASTER_READ_PLAN_REUSE_ENABLED");
-    if (setting && std::string_view(setting) == "0") return {};
-    return std::make_shared<ReadPlans>();
-}
 
+namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
@@ -305,13 +303,28 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
     bool iceberg_partition_pruning, bool iceberg_join_partition_pruning)
     : resolve_([resolve = std::move(resolve), authorize = std::move(authorize),
             iceberg_partition_pruning, iceberg_join_partition_pruning]
-        (const lemo::NativeQuery &plan, const std::string &principal, lemo::SourceAccess access,
+        (Input input, const std::string &principal, lemo::SourceAccess access,
          const lemo::PlanningCheck &check_cancelled, const std::shared_ptr<lemo::MetadataReadScope> &scope,
          std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors,
          std::map<std::string, MetadataRead> *observed) {
 
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
+                if (const auto *projection = std::get_if<std::reference_wrapper<const BoundRelation>>(&input)) {
+                    if (!resolve.uses_metadata_reads()) return TableCatalog{};
+                    const auto &source = projection->get();
+                    // No typed predicate tree. Let DuckDB apply the bound filter
+                    // and keep the entire pinned file bag for the split provider.
+                    require(bool(scope) && source.definition.snapshot.has_value(), "projection requires a pinned source");
+                    auto table = resolve(source.table, source.definition.snapshot, SourceAccess::Read, scope, {},
+                        master_scan, {}, master_scan && iceberg_partition_pruning && iceberg_join_partition_pruning
+                            ? selectors : nullptr, check_cancelled);
+                    if (check_cancelled) check_cancelled();
+                    TableCatalog fixed;
+                    fixed.emplace(source.table, std::move(table));
+                    return fixed;
+                }
+                const auto &plan = std::get<std::reference_wrapper<const NativeQuery>>(input).get();
                 auto equality = delete_equality;
                 const auto per_source = master_scan && iceberg_partition_pruning ? lemo::scan_partition_domains(plan,iceberg_join_partition_pruning) :
                     lemo::ScanDomains{};
@@ -338,7 +351,7 @@ TableCatalog FixedQuerySources::operator()(const NativeQuery &plan, const std::s
     SourceAccess access, const PlanningCheck &check_cancelled, const std::shared_ptr<MetadataReadScope> &scope,
     std::optional<MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors,
     std::map<std::string, MetadataRead> *observed) const {
-    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan, selectors, observed);
+    return resolve_(std::cref(plan), principal, access, check_cancelled, scope, delete_equality, master_scan, selectors, observed);
 }
 
 ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> read_manager,
@@ -346,233 +359,299 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
     std::shared_ptr<NativePlanningRuntime> planning_runtime,
     std::shared_ptr<NativeReadPlanningApplication> spark_read_application,
     FixedQuerySources fixed_sources, ScopedQueryCompilerOptions options)
-    : compile_([read_plans = make_read_plans(), read_manager = std::move(read_manager), catalog_tables = std::move(catalog_tables),
-            managed_target = std::move(managed_target), planning_runtime = std::move(planning_runtime),
-            spark_read_application = std::move(spark_read_application), fixed_sources = std::move(fixed_sources),
-            strategy = options.strategy, native_optimizer = std::move(options.native_optimizer),
-            source_options = options.source, auto_broadcast = options.auto_broadcast,
-            adaptive_broadcast = options.adaptive_broadcast, adaptive_skew = options.adaptive_skew,
-            auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes,
-            non_equi_broadcast_max_rows = options.non_equi_broadcast_max_rows,
-            coalesce_fragment_result = options.coalesce_fragment_result,
-            adaptive_coalesce = options.adaptive_coalesce, source_aqe_enabled = options.source_aqe_enabled,
-            source_coalesce_enabled = options.source_coalesce_enabled,
-            source_exchange_reuse = options.source_exchange_reuse,
-            reuse_hash_partitioning = options.reuse_hash_partitioning, exchange_reuse = options.exchange_reuse,
-            state_aggregates = options.state_aggregates,
-            observe = std::move(options.observe), lookup_stats = std::move(options.lookup_stats),
-            dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
-        (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
-         const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
-         const std::vector<std::string> &rewrite_files, bool master_scan,
-         lemo::PlanningJobExecutor *jobs, bool table_write, const std::vector<std::string> &import_files,
-         bool preserve_import_file, Route route) {
+    : read_manager_(std::move(read_manager)), catalog_tables_(std::move(catalog_tables)),
+      managed_target_(std::move(managed_target)), application_(std::move(spark_read_application)),
+      fixed_sources_(std::move(fixed_sources)), options_(std::move(options)), runtime_(std::move(planning_runtime)) {
+    const auto setting = get_environment("LEMO_MASTER_READ_PLAN_REUSE_ENABLED");
+    if (!setting || std::string_view(setting) != "0") read_plans_ = std::make_shared<ReadPlans>();
+}
 
-                const auto scope = [&] {
-                    lemo::StartupTrace timing("master", "query.read_scope_create");
-                    return read_manager ? read_manager->create() : std::shared_ptr<lemo::MetadataReadScope>{};
-                }();
-                try {
-                PartitionFileSelectors selectors;
-                std::map<std::string, MetadataRead> reads;
-                // EXPLAIN receives the same pinned manifest as execution, without
-                // a job executor. Only execution may request additional NDV data.
-                const bool read_query = !table_write && !plan.native_analysis_only;
-                const bool use_manifest = read_query && native_optimizer.cbo_enabled;
-                const bool lookup_ndv = read_query && jobs && lookup_stats;
-                auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
-                    if (!import_files.empty()) {
-                        require(table_write && !delete_equality && rewrite_files.empty() &&
-                            plan.relational && plan.relational->relations.size() == 1 &&
-                            plan.relational->relations.front().table == "__lemo_file_import" &&
-                            !plan.relational->relations.front().definition.snapshot,
-                            "invalid job-owned import source");
-                        TableDefinition input;
-                        input.schema = plan.relational->relations.front().definition.schema;
-                        if (preserve_import_file) {
-                            require(import_files.size() == 1,"preserved import requires one file");
-                            input.parquet_read_schema=plan.relational->relations.front().definition.parquet_read_schema;
-                        }
-                        const bool remote = import_files.front().rfind("hdfs://", 0) == 0 || import_files.front().rfind("s3://",0)==0;
-                        const auto scheme=remote?import_files.front().substr(0,import_files.front().find("://")):std::string{};
-                        for (const auto &file : import_files) {
-                            require(remote ? file.rfind(scheme+"://",0)==0 : file.find("://")==std::string::npos || file.rfind("file:///",0)==0,
-                                "file import cannot mix storage schemes");
-                            if (remote) input.object_uris.push_back(file);
-                            else input.files.emplace_back(file.rfind("file://", 0) == 0 ? file.substr(7) : file);
-                        }
-                        return TableCatalog{{"__lemo_file_import", std::move(input)}};
-                    }
-                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
-                        !table_write && source_aqe_enabled ? &selectors : nullptr,
-                        (use_manifest || lookup_ndv) ? &reads : nullptr); }();
-                if (scope && source_options.row_group_splitting && !table_write && !plan.native_analysis_only &&
-                    import_files.empty() && rewrite_files.empty() && !delete_equality)
-                    collect_managed_row_groups(fixed, source_options.partition_bytes, check_cancelled);
-                std::map<std::string, FileGroupObservation> file_groups;
-                FixedCostCatalog costs;
-                if (lookup_ndv) {
-                    check_cancelled();
-                    try {
-                        file_groups = lookup_stats(plan, fixed, reads, check_cancelled,
-                            native_optimizer.cbo_enabled ? &costs : nullptr);
-                    } catch (...) {
-                        check_cancelled();
-                        costs.clear();
-                    }
+NativePlanningOptions ScopedQueryCompiler::planning_options() const {
+    auto result = native_entry_options(options_.strategy, options_.native_optimizer);
+    result.runtime = runtime_;
+    result.source_row_group_splitting = options_.source.row_group_splitting;
+    result.source_small_file_packing = options_.source.small_file_packing;
+    result.source_partition_bytes = options_.source.partition_bytes;
+    result.source_file_open_cost_bytes = options_.source.file_open_cost_bytes;
+    result.auto_broadcast = options_.auto_broadcast;
+    result.adaptive_broadcast = options_.adaptive_broadcast;
+    result.adaptive_skew = options_.adaptive_skew;
+    result.state_aggregates = options_.state_aggregates;
+    result.reuse_hash_partitioning = options_.reuse_hash_partitioning;
+    result.exchange_reuse = options_.exchange_reuse;
+    result.adaptive_coalesce = options_.adaptive_coalesce;
+    result.auto_broadcast_threshold_bytes = options_.auto_broadcast_threshold_bytes;
+    result.non_equi_broadcast_max_rows = options_.non_equi_broadcast_max_rows;
+    return result;
+}
+
+struct ScopedProjectionRead::State {
+    std::shared_ptr<MetadataReadManager> manager;
+    std::shared_ptr<MetadataReadScope> scope;
+    std::shared_ptr<NativeReadPlanningApplication> application;
+    std::shared_ptr<const BoundProjectionRead> input;
+    TableCatalog fixed;
+    NativePlanningOptions options;
+    uint32_t partitions;
+
+    ~State() {
+        if (scope) scope->finish(false);
+    }
+};
+
+ScopedProjectionRead::ScopedProjectionRead(std::unique_ptr<State> state) : state_(std::move(state)) {}
+ScopedProjectionRead::~ScopedProjectionRead() = default;
+
+std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_projection(
+        duckdb::LogicalOperator &plan, const std::string &environment, const DuckDBProjection &projection,
+        const BoundRelation &source, const LogicalSchema &output, uint32_t partitions, const std::string &principal,
+        const PlanningCheck &check, bool master_scan) const {
+    check();
+    if (!read_manager_ || !application_ || !source.definition.snapshot) return {};
+    auto options = planning_options();
+    if (!application_->fragment_policy_allows(partitions, options, {})) return {};
+    auto state = std::make_unique<ScopedProjectionRead::State>();
+    state->manager = read_manager_;
+    state->application = application_;
+    state->options = std::move(options);
+    state->options.coalesce_fragment_result = options_.coalesce_fragment_result;
+    state->partitions = partitions;
+    state->scope = read_manager_->create();
+    PartitionFileSelectors selectors;
+    state->fixed = fixed_sources_.resolve_(std::cref(source), principal, SourceAccess::Read, check, state->scope,
+        {}, master_scan, options_.source_aqe_enabled ? &selectors : nullptr, nullptr);
+    if (state->fixed.empty()) return {};
+    state->input = application_->try_capture_projection(plan, environment, projection, source, output,
+        state->fixed, partitions, state->options, selectors);
+    check();
+    if (!state->input) return {};
+    return std::unique_ptr<ScopedProjectionRead>(new ScopedProjectionRead(std::move(state)));
+}
+
+CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check) {
+    // Consume even on cancellation. Once accepted, a native failure must
+    // never trigger a second submission or reopen a different snapshot.
+    auto state = std::move(state_);
+    if (!state) throw std::logic_error("projection read already consumed");
+    check();
+    if (state->options.source_row_group_splitting)
+        collect_managed_row_groups(state->fixed, state->options.source_partition_bytes, check);
+    auto job = state->application->compile_projection_job(*state->input, state->fixed, state->partitions,
+        check, state->options);
+    check();
+    // No preparation Jobs borrow this lease. The result is the sole final
+    // read, just as in MetadataReadPlanningJobs::bind_final_read.
+    require(!job.lifecycle, "projection Job already owns a read lifecycle");
+    job.lifecycle = std::move(state->scope);
+    return job;
+}
+
+CompiledQuery ScopedQueryCompiler::compile(const NativeQuery &plan, uint32_t partitions, const std::string &principal,
+        const PlanningCheck &check_cancelled, std::optional<MetadataIntegerEquality> delete_equality,
+        const std::vector<std::string> &rewrite_files, bool master_scan, PlanningJobExecutor *jobs,
+        bool table_write, const std::vector<std::string> &import_files, bool preserve_import_file, Route route) const {
+    const auto &read_manager = read_manager_;
+    const auto &spark_read_application = application_;
+    const auto &source_options = options_.source;
+    const auto &native_optimizer = options_.native_optimizer;
+    const bool source_aqe_enabled = options_.source_aqe_enabled;
+    const bool source_coalesce_enabled = options_.source_coalesce_enabled;
+    const bool source_exchange_reuse = options_.source_exchange_reuse;
+    const bool dpp_reuse_broadcast_only = options_.dpp_reuse_broadcast_only;
+    const auto scope = [&] {
+        lemo::StartupTrace timing("master", "query.read_scope_create");
+        return read_manager ? read_manager->create() : std::shared_ptr<lemo::MetadataReadScope>{};
+    }();
+    try {
+        PartitionFileSelectors selectors;
+        std::map<std::string, MetadataRead> reads;
+        // EXPLAIN receives the same pinned manifest as execution, without
+        // a job executor. Only execution may request additional NDV data.
+        const bool read_query = !table_write && !plan.native_analysis_only;
+        const bool use_manifest = read_query && native_optimizer.cbo_enabled;
+        const bool lookup_ndv = read_query && jobs && options_.lookup_stats;
+        auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
+            if (!import_files.empty()) {
+                require(table_write && !delete_equality && rewrite_files.empty() &&
+                    plan.relational && plan.relational->relations.size() == 1 &&
+                    plan.relational->relations.front().table == "__lemo_file_import" &&
+                    !plan.relational->relations.front().definition.snapshot,
+                    "invalid job-owned import source");
+                TableDefinition input;
+                input.schema = plan.relational->relations.front().definition.schema;
+                if (preserve_import_file) {
+                    require(import_files.size() == 1,"preserved import requires one file");
+                    input.parquet_read_schema=plan.relational->relations.front().definition.parquet_read_schema;
                 }
-                if (use_manifest) attach_manifest_costs(reads, fixed, costs);
-                reads.clear();
-                if (lookup_ndv || use_manifest) check_cancelled();
-                if (!rewrite_files.empty())
-                    lemo::restrict_rewrite_sources(fixed, rewrite_files);
-                std::function<void()> published;
-                if (observe && !table_write && jobs) {
-                    try { published = observe(plan, fixed, principal); }
-                    catch (...) {} // Optional statistics cannot fail planning.
+                const bool remote = import_files.front().rfind("hdfs://", 0) == 0 || import_files.front().rfind("s3://",0)==0;
+                const auto scheme=remote?import_files.front().substr(0,import_files.front().find("://")):std::string{};
+                for (const auto &file : import_files) {
+                    require(remote ? file.rfind(scheme+"://",0)==0 : file.find("://")==std::string::npos || file.rfind("file:///",0)==0,
+                        "file import cannot mix storage schemes");
+                    if (remote) input.object_uris.push_back(file);
+                    else input.files.emplace_back(file.rfind("file://", 0) == 0 ? file.substr(7) : file);
                 }
-                auto native_options=lemo::native_entry_options(strategy,native_optimizer);
-                native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
-                native_options.runtime=planning_runtime;
-                native_options.source_row_group_splitting = source_options.row_group_splitting;
-                native_options.source_small_file_packing = source_options.small_file_packing;
-                native_options.source_partition_bytes = source_options.partition_bytes;
-                native_options.source_file_open_cost_bytes = source_options.file_open_cost_bytes;
-                native_options.auto_broadcast=auto_broadcast;
-                native_options.adaptive_broadcast = adaptive_broadcast;
-                native_options.adaptive_skew = adaptive_skew;
-                native_options.state_aggregates=state_aggregates;
-                native_options.reuse_hash_partitioning=reuse_hash_partitioning;
-                native_options.exchange_reuse=exchange_reuse;
-                native_options.adaptive_coalesce=adaptive_coalesce;
-                native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
-                native_options.non_equi_broadcast_max_rows=non_equi_broadcast_max_rows;
+                return TableCatalog{{"__lemo_file_import", std::move(input)}};
+            }
+            return fixed_sources_(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
+                !table_write && source_aqe_enabled ? &selectors : nullptr,
+                (use_manifest || lookup_ndv) ? &reads : nullptr); }();
+        if (scope && source_options.row_group_splitting && !table_write && !plan.native_analysis_only &&
+            import_files.empty() && rewrite_files.empty() && !delete_equality)
+            collect_managed_row_groups(fixed, source_options.partition_bytes, check_cancelled);
+        std::map<std::string, FileGroupObservation> file_groups;
+        FixedCostCatalog costs;
+        if (lookup_ndv) {
+            check_cancelled();
+            try {
+                file_groups = options_.lookup_stats(plan, fixed, reads, check_cancelled,
+                    native_optimizer.cbo_enabled ? &costs : nullptr);
+            } catch (...) {
                 check_cancelled();
-                auto compiled = [&]() -> lemo::CompiledQuery {
-                    if (!spark_read_application)
-                        throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
-                    if (!table_write && (delete_equality || !rewrite_files.empty()))
-                        throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
-                    native_preparation_detail::check_read_request(plan, partitions, native_options, source_exchange_reuse);
-                    auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
-                        [&](const std::string &name) {
-                            const auto dynamic = managed_target(name);
-                            const auto named = catalog_tables.find(name);
-                            require(dynamic || named != catalog_tables.end(),
-                                "fixed read has no registered metadata table binding");
-                            return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
-                        },check_cancelled, table_write ? nullptr : scope);
-                    const auto bind_result = [&](CompiledQuery job) {
-                        if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(job));
-                        return job;
-                    };
-                    // Decide while both paths can still borrow the same authorized
-                    // snapshot. Never retry a failed fragment via recipe planning.
-                    // Master reads and EXPLAIN share projection admission. Only the
-                    // isolated resolver may also admit multi-stage experiments.
-                    const bool master_projection = route == Route::MasterRead &&
-                        plan.relational && plan.relational->relations.size() == 1 && plan.native_blocks.size() == 1 &&
-                        !plan.native_blocks.front().aggregation && !plan.native_blocks.front().materialized;
-                    const bool explain = route == Route::MasterRead && !jobs;
-                    if (read_query && scope && (fixed_jobs || explain) &&
-                            (master_projection || route == Route::IsolatedRead)) {
-                        native_options.coalesce_fragment_result = coalesce_fragment_result;
-                        auto fragment = spark_read_application->try_compile_scoped_fragment(
-                            plan, fixed, partitions, native_options, selectors, check_cancelled);
-                        if (fragment) return bind_result(std::move(*fragment));
-                    }
-                    auto preparation = native_preparation_detail::prepare_standard_read(
-                        partitions, native_options, !table_write && source_aqe_enabled,
-                        !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
-                    const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
-                    std::optional<TableCatalog> fallback_sources;
-                    if (!table_write && spark_read_application->has_shared_planning_owner())
-                        fallback_sources = fixed;
-                    bind_independent_partition_pruning(preparation, fixed, selectors);
-                    std::optional<ReadKey> key;
-                    std::shared_ptr<const NativeResultRecipe> recipe;
-                    const auto conf = preparation.conf;
-                    // Only stable manifest summaries participate in the key.
-                    // A published NDV can change independently of the snapshot.
-                    const bool use_costs = !costs.empty() && conf->cbo_enabled();
-                    if (read_plans && !table_write && !master_scan && !delete_equality &&
-                            rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
-                            !fallback_sources && fixed_jobs && scope && selectors.empty()) {
-                        key = ReadKey::capture(plan, fixed, principal, partitions, *conf, costs);
-                        if (key) recipe = read_plans->find(*key);
-                        check_cancelled();
-                    }
-                    if (use_costs) {
-                        preparation.configure = [configure = std::move(preparation.configure),
-                                costs = std::move(costs)](execution::PlanningOwnerAccess &access) mutable {
-                            auto configuration = configure(access);
-                            configuration.fixed_costs = std::move(costs);
-                            return configuration;
-                        };
-                    }
-                    // These single-source diagnostics must not enter the reusable read key.
-                    if (!file_groups.empty() && fixed.size() == 1)
-                        fixed.begin()->second.observed_file_groups = std::move(file_groups);
-                    auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
-                        std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
-                        preparation.session, check_cancelled, scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema),
-                        fixed_jobs ? &*fixed_jobs : nullptr, table_write, false, recipe.get());
-                    if (key && !recipe && key->settings == conf->get_all_confs()) {
-                        auto issued = capture_result_recipe(lowered, conf);
-                        if (issued) read_plans->insert(std::move(*key), std::move(issued));
-                        check_cancelled();
-                    }
-                    if (!lowered.query.cache_generations.empty()) {
-                        require(fallback_sources.has_value(), "cache read requires fixed fallback sources");
-                        std::vector<SourceSnapshot> snapshots;
-                        for (const auto &entry : *fallback_sources)
-                            if (entry.second.snapshot) snapshots.push_back(*entry.second.snapshot);
-                        auto versions = fixed_jobs ? fixed_jobs->fixed_versions() : std::vector<MetadataReadJobVersion>{};
-                        lowered.query.cache_read_fallback = std::make_shared<FixedCacheReadFallback>(
-                            std::move(snapshots),
-                            [plan, fixed = std::move(*fallback_sources), native_options, partitions,
-                             source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only,
-                             read_manager, spark_read_application, selectors, versions = std::move(versions)]
-                            (const PlanningCheck &check, PlanningJobExecutor &jobs) {
-                                MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
-                                auto retry = prepare_native_read_query(plan, partitions, native_options,
-                                    source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
-                                const bool dynamic_pruning = retry.conf->dynamic_partition_pruning_enabled();
-                                bind_independent_partition_pruning(retry, fixed, selectors);
-                                auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
-                                    std::move(retry.configure), retry.identity, retry.session, check,
-                                    scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema), &retry_jobs, false, true);
-                                bind_broadcast_scan_preparation(original, selectors, dynamic_pruning, native_options.optimizer);
-                                return retry_jobs.bind_fixed_read(std::move(original.query));
-                            });
-                    }
-                    if (!table_write) bind_broadcast_scan_preparation(lowered, selectors, dynamic_pruning, native_options.optimizer);
-                    return bind_result(std::move(lowered.query));
-                }();
-                compiled.read_published = std::move(published);
-                if (!compiled.lifecycle) compiled.lifecycle = scope;
-                return compiled;
-                } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
-        }) {}
+                costs.clear();
+            }
+        }
+        if (use_manifest) attach_manifest_costs(reads, fixed, costs);
+        reads.clear();
+        if (lookup_ndv || use_manifest) check_cancelled();
+        if (!rewrite_files.empty())
+            lemo::restrict_rewrite_sources(fixed, rewrite_files);
+        std::function<void()> published;
+        if (options_.observe && !table_write && jobs) {
+            try { published = options_.observe(plan, fixed, principal); }
+            catch (...) {} // Optional statistics cannot fail planning.
+        }
+        auto native_options = planning_options();
+        native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
+        check_cancelled();
+        auto compiled = [&]() -> lemo::CompiledQuery {
+            if (!spark_read_application)
+                throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
+            if (!table_write && (delete_equality || !rewrite_files.empty()))
+                throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
+            native_preparation_detail::check_read_request(plan, partitions, native_options, source_exchange_reuse);
+            auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
+                [&](const std::string &name) {
+                    const auto dynamic = managed_target_(name);
+                    const auto named = catalog_tables_.find(name);
+                    require(dynamic || named != catalog_tables_.end(),
+                        "fixed read has no registered metadata table binding");
+                    return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
+                },check_cancelled, table_write ? nullptr : scope);
+            const auto bind_result = [&](CompiledQuery job) {
+                if (fixed_jobs && !table_write) return fixed_jobs->bind_final_read(std::move(job));
+                return job;
+            };
+            // Decide while both paths can still borrow the same authorized
+            // snapshot. Never retry a failed fragment via recipe planning.
+            // Master reads and EXPLAIN share projection admission. Only the
+            // isolated resolver may also admit multi-stage experiments.
+            const bool master_projection = route == Route::MasterRead &&
+                plan.relational && plan.relational->relations.size() == 1 && plan.native_blocks.size() == 1 &&
+                !plan.native_blocks.front().aggregation && !plan.native_blocks.front().materialized;
+            const bool explain = route == Route::MasterRead && !jobs;
+            if (read_query && scope && (fixed_jobs || explain) &&
+                    (master_projection || route == Route::IsolatedRead)) {
+                native_options.coalesce_fragment_result = options_.coalesce_fragment_result;
+                auto fragment = spark_read_application->try_compile_scoped_fragment(
+                    plan, fixed, partitions, native_options, selectors, check_cancelled);
+                if (fragment) return bind_result(std::move(*fragment));
+            }
+            auto preparation = native_preparation_detail::prepare_standard_read(
+                partitions, native_options, !table_write && source_aqe_enabled,
+                !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
+            const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
+            std::optional<TableCatalog> fallback_sources;
+            if (!table_write && spark_read_application->has_shared_planning_owner())
+                fallback_sources = fixed;
+            bind_independent_partition_pruning(preparation, fixed, selectors);
+            std::optional<ReadKey> key;
+            std::shared_ptr<const NativeResultRecipe> recipe;
+            const auto conf = preparation.conf;
+            // Only stable manifest summaries participate in the key.
+            // A published NDV can change independently of the snapshot.
+            const bool use_costs = !costs.empty() && conf->cbo_enabled();
+            if (read_plans_ && !table_write && !master_scan && !delete_equality &&
+                    rewrite_files.empty() && import_files.empty() && !preserve_import_file &&
+                    !fallback_sources && fixed_jobs && scope && selectors.empty()) {
+                key = ReadKey::capture(plan, fixed, principal, partitions, *conf, costs);
+                if (key) recipe = read_plans_->find(*key);
+                check_cancelled();
+            }
+            if (use_costs) {
+                preparation.configure = [configure = std::move(preparation.configure),
+                        costs = std::move(costs)](execution::PlanningOwnerAccess &access) mutable {
+                    auto configuration = configure(access);
+                    configuration.fixed_costs = std::move(costs);
+                    return configuration;
+                };
+            }
+            // These single-source diagnostics must not enter the reusable read key.
+            if (!file_groups.empty() && fixed.size() == 1)
+                fixed.begin()->second.observed_file_groups = std::move(file_groups);
+            auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
+                std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
+                preparation.session, check_cancelled, scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema),
+                fixed_jobs ? &*fixed_jobs : nullptr, table_write, false, recipe.get());
+            if (key && !recipe && key->settings == conf->get_all_confs()) {
+                auto issued = capture_result_recipe(lowered, conf);
+                if (issued) read_plans_->insert(std::move(*key), std::move(issued));
+                check_cancelled();
+            }
+            if (!lowered.query.cache_generations.empty()) {
+                require(fallback_sources.has_value(), "cache read requires fixed fallback sources");
+                std::vector<SourceSnapshot> snapshots;
+                for (const auto &entry : *fallback_sources)
+                    if (entry.second.snapshot) snapshots.push_back(*entry.second.snapshot);
+                auto versions = fixed_jobs ? fixed_jobs->fixed_versions() : std::vector<MetadataReadJobVersion>{};
+                lowered.query.cache_read_fallback = std::make_shared<FixedCacheReadFallback>(
+                    std::move(snapshots),
+                    [plan, fixed = std::move(*fallback_sources), native_options, partitions,
+                     source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only,
+                     read_manager, spark_read_application, selectors, versions = std::move(versions)]
+                    (const PlanningCheck &check, PlanningJobExecutor &jobs) {
+                        MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
+                        auto retry = prepare_native_read_query(plan, partitions, native_options,
+                            source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
+                        const bool dynamic_pruning = retry.conf->dynamic_partition_pruning_enabled();
+                        bind_independent_partition_pruning(retry, fixed, selectors);
+                        auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
+                            std::move(retry.configure), retry.identity, retry.session, check,
+                            scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema), &retry_jobs, false, true);
+                        bind_broadcast_scan_preparation(original, selectors, dynamic_pruning, native_options.optimizer);
+                        return retry_jobs.bind_fixed_read(std::move(original.query));
+                    });
+            }
+            if (!table_write) bind_broadcast_scan_preparation(lowered, selectors, dynamic_pruning, native_options.optimizer);
+            return bind_result(std::move(lowered.query));
+        }();
+        compiled.read_published = std::move(published);
+        if (!compiled.lifecycle) compiled.lifecycle = scope;
+        return compiled;
+    } catch (...) {
+        if (scope) scope->finish(false);
+        throw;
+    }
+}
 
 CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t partitions,
     const std::string &principal, const PlanningCheck &check_cancelled,
     std::optional<MetadataIntegerEquality> delete_equality, const std::vector<std::string> &rewrite_files,
     bool master_scan, PlanningJobExecutor *jobs, bool table_write,
     const std::vector<std::string> &import_files, bool preserve_import_file) const {
-    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan,
+    return compile(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan,
         jobs, table_write, import_files, preserve_import_file, Route::Standard);
 }
 
 CompiledQuery ScopedQueryCompiler::compile_master_read(const NativeQuery &plan, uint32_t partitions,
         const std::string &principal, const PlanningCheck &check, bool master_scan, PlanningJobExecutor *jobs) const {
-    return compile_(plan, partitions, principal, check, {}, {}, master_scan, jobs, false, {}, false,
+    return compile(plan, partitions, principal, check, {}, {}, master_scan, jobs, false, {}, false,
         Route::MasterRead);
 }
 
 CompiledQuery ScopedQueryCompiler::compile_isolated_read(const NativeQuery &plan, uint32_t partitions,
         const std::string &principal, const PlanningCheck &check, PlanningJobExecutor &jobs, bool master_scan) const {
-    return compile_(plan, partitions, principal, check, {}, {}, master_scan, &jobs, false, {}, false,
+    return compile(plan, partitions, principal, check, {}, {}, master_scan, &jobs, false, {}, false,
         Route::IsolatedRead);
 }
 } // namespace lemo

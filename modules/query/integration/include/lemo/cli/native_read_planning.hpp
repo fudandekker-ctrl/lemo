@@ -105,7 +105,7 @@ public:
         const PartitionFileSelectors &) const;
     // Controlled same-build handoff only. The caller owns the authorized
     // read throughout. Only a pre-capture decline can use the wire adapter.
-    std::unique_ptr<BoundProjectionRead> try_capture_projection(duckdb::LogicalOperator &, const std::string &environment,
+    std::shared_ptr<const BoundProjectionRead> try_capture_projection(duckdb::LogicalOperator &, const std::string &environment,
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
         const TableCatalog &, uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &) const;
     CompiledQuery compile_projection_job(const BoundProjectionRead &, const TableCatalog &, uint32_t partitions,

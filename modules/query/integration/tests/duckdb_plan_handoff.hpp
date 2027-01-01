@@ -20,10 +20,10 @@ protected:
 
     // Only the owned projection survives frontend connection destruction.
     // Capture and compatibility encoding are mutually exclusive.
-    std::unique_ptr<BoundProjectionRead> capture(const std::string &sql, const TableCatalog &fixed,
+    std::shared_ptr<const BoundProjectionRead> capture(const std::string &sql, const TableCatalog &fixed,
             uint32_t partitions = 1, const NativePlanningOptions &options = {},
             const PartitionFileSelectors &selectors = {}) {
-        std::unique_ptr<BoundProjectionRead> result;
+        std::shared_ptr<const BoundProjectionRead> result;
         unsigned resolutions = 0;
         const auto wire = duckdb_frontend::bind_read(sql, [&](const auto &names) {
             ++resolutions;
@@ -38,6 +38,84 @@ protected:
         EXPECT_EQ(resolutions, 1u);
         EXPECT_NE(bool(result), bool(wire));
         return result;
+    }
+
+    enum class ScopedCase { Packed, ExplainGroups, Denied, Stale, Disabled, Mapped, Cancel, Abandon };
+
+    void scoped_projection(ScopedCase scenario) {
+        const bool groups = scenario == ScopedCase::ExplainGroups;
+        auto table = orders(groups);
+        if (scenario == ScopedCase::Mapped) table.schema.front().nullable = false;
+        const auto binding = source_binding("orders", table);
+        if (scenario == ScopedCase::Stale) ++table.snapshot->snapshot_id;
+        FixedReadPeer peer(root / "projection-journal", {{"orders", table}});
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        manager->activate([](const auto &, const auto &, auto) {
+            throw std::logic_error("planning must not register a Worker");
+        }, peer.endpoint.str());
+        ReadTrace reads;
+        auto trace = std::make_shared<PublicationTrace>();
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads, trace,
+            scenario == ScopedCase::Disabled, JoinStrategy::Auto, peer.catalog(), false,
+            {true, true, groups ? 1ULL : 128ULL << 20, 4ULL << 20});
+        std::unique_ptr<ScopedProjectionRead> pending;
+        unsigned resolutions = 0, offers = 0;
+        const auto prepare = [&] {
+            auto sql = std::string(groups ? "EXPLAIN " : "") + projection_sql + " WHERE v IS NOT NULL";
+            return duckdb_frontend::bind_read(sql, [&](const auto &names) {
+                ++resolutions;
+                EXPECT_EQ(names, std::vector<std::string>{"orders"});
+                return std::vector<SourceBinding>{binding};
+            }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+                ++offers;
+                EXPECT_EQ(offer.explain, groups);
+                pending = compiler.try_prepare_master_projection(offer.plan, offer.environment, offer.projection,
+                    offer.source, offer.output, groups ? 4 : 1,
+                    scenario == ScopedCase::Denied ? "other" : "reader", {}, false);
+                return bool(pending);
+            });
+        };
+        if (scenario == ScopedCase::Denied) {
+            EXPECT_THROW(prepare(), ClusterQueryError);
+            peer.expect_no_read();
+        } else if (scenario == ScopedCase::Stale) {
+            EXPECT_THROW(prepare(), std::invalid_argument);
+            peer.expect_released();
+        } else if (scenario == ScopedCase::Disabled || scenario == ScopedCase::Mapped) {
+            const auto wire = prepare();
+            ASSERT_TRUE(wire);
+            ASSERT_FALSE(pending);
+            EXPECT_EQ(wire->output.front().nullable, scenario != ScopedCase::Mapped);
+            if (scenario == ScopedCase::Disabled) peer.expect_no_read();
+            else peer.expect_released();
+        } else {
+            ASSERT_FALSE(prepare());
+            ASSERT_TRUE(pending);
+            peer.expect_held();
+            if (scenario == ScopedCase::Abandon) {
+                pending.reset();
+            } else if (scenario == ScopedCase::Cancel) {
+                CancellationSource cancelled;
+                cancelled.cancel();
+                EXPECT_THROW(pending->compile(CancellationContext{}.with(cancelled.token())), Cancelled);
+                EXPECT_THROW(pending->compile({}), std::logic_error);
+            } else {
+                auto job = pending->compile({});
+                ASSERT_TRUE(job.lifecycle);
+                EXPECT_THROW(pending->compile({}), std::logic_error);
+                pending.reset();
+                peer.expect_held();
+                // This fixture stops before dispatch, including for EXPLAIN.
+                job.lifecycle->finish(false);
+                ASSERT_TRUE(job.native_job && job.native_job->fragment && job.result_action_factory);
+                ASSERT_NO_FATAL_FAILURE(check_splits(job, table, groups));
+            }
+            peer.expect_released();
+        }
+        EXPECT_EQ(offers, 1u);
+        EXPECT_EQ(resolutions, 1u);
+        EXPECT_EQ(reads.authorizations.load(), scenario == ScopedCase::Disabled ? 0u : 1u);
+        EXPECT_EQ(reads.observations.load(), 0u);
     }
 
     void compare(bool groups, const std::string &predicate, const std::string &expected_rows) {
@@ -100,6 +178,38 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, ScopedReadPinsOnceAndPacksBothFiles) {
+    scoped_projection(ScopedCase::Packed);
+}
+
+TEST_F(PlanHandoff, ScopedExplainRestoresAfterBindingAndSplitsRowGroups) {
+    scoped_projection(ScopedCase::ExplainGroups);
+}
+
+TEST_F(PlanHandoff, ScopedDenialDoesNotAcquireOrRetry) {
+    scoped_projection(ScopedCase::Denied);
+}
+
+TEST_F(PlanHandoff, ScopedStaleSnapshotAbortsWithoutRetry) {
+    scoped_projection(ScopedCase::Stale);
+}
+
+TEST_F(PlanHandoff, DisabledRuleDeclinesBeforeAcquisition) {
+    scoped_projection(ScopedCase::Disabled);
+}
+
+TEST_F(PlanHandoff, MappedRequiredFieldDeclinesAndReleases) {
+    scoped_projection(ScopedCase::Mapped);
+}
+
+TEST_F(PlanHandoff, CancellationConsumesAndReleasesCapturedRead) {
+    scoped_projection(ScopedCase::Cancel);
+}
+
+TEST_F(PlanHandoff, AbandonedCaptureReleasesWithoutCompilation) {
+    scoped_projection(ScopedCase::Abandon);
+}
+
 TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
     const auto table = orders(false);
     const TableCatalog fixed{{"orders", table}};
@@ -114,7 +224,7 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
         // structured control below performs an independent SQL binding.
         for (const bool explain : {false, true}) {
             unsigned resolutions = 0;
-            std::unique_ptr<BoundProjectionRead> input;
+            std::shared_ptr<const BoundProjectionRead> input;
             const auto wire = duckdb_frontend::bind_read((explain ? "EXPLAIN " : "") + sql,
                 [&](const auto &names) {
                     ++resolutions;

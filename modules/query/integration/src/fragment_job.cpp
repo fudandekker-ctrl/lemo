@@ -360,7 +360,7 @@ private:
 };
 } // namespace
 
-std::unique_ptr<BoundProjectionRead> NativeReadPlanningApplication::try_capture_projection(
+std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::try_capture_projection(
         duckdb::LogicalOperator &root, const std::string &environment, const DuckDBProjection &projection,
         const BoundRelation &source, const LogicalSchema &output, const TableCatalog &fixed, uint32_t partitions,
         const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {

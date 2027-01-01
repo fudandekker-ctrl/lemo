@@ -20,6 +20,7 @@ public:
         std::filesystem::path extensions, bool iceberg_metadata,
         ManagedTarget);
 
+    bool uses_metadata_reads() const { return iceberg_metadata_; }
     TableDefinition operator()(const std::string &name, const std::optional<SourceSnapshot> &snapshot,
         SourceAccess, const std::shared_ptr<MetadataReadScope> &scope = {},
         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
