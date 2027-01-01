@@ -563,6 +563,14 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 本地 TPC-DS 功能观测
 
+### DuckDB Frontend
+
+`python3 scripts/run_tests.py --tests duckdb_frontend_tpcds_local` 仅显式选择时运行。在本机用独立 Catalog、Master、两个 Worker 和一个 DuckDB Frontend 对照固定的 99 条 SQL。使用 SF 0.01、AQE 开启、16 个查询分区和模拟 WebHDFS。可用 `LEMO_TPCDS_DATASET` 只读复用符合清单的数据集，或在生成数据时用 `LEMO_TPCDS_QUERIES` 指定原文目录。沿用下述 24 张表和 99 条 SQL 的摘要校验。参考端使用 DuckDB 2.0.0 默认 NULL 排序。
+
+先通过前端读取 date_dim 并核对行数，再经 DuckDBFrontend.Execute 原样提交每条 SQL 一次。按查询编号等待、读取完整结果并释放。默认通过表示控制查询正确、99 条均已观测且参考查询成功。设置 `LEMO_TPCDS_REQUIRE_MATCH=1` 才要求全部结果匹配。查看 `runs/tpcds-duckdb-*/report.json` 的 `stage_counts` 和 `queries` 了解实际覆盖率。只有错误能明确定位时才归为解析、绑定或前端拒绝，其他明确拒绝保留在 submit。提交状态未知时不重放，观测失败。首个拒绝可能掩盖后续问题，`syntax_inventory` 仅说明原文含有哪些语法。运行目录保留报告和服务日志，临时仓库及参考结果在退出时清理。
+
+### PG 兼容入口
+
 `python3 scripts/run_tests.py --tests pg_resident_tpcds_local` 仅显式选择时运行，不随 all/e2e 自动执行。它使用当前构建、固定 DuckDB 2.0.0 数据生成器与 oracle，运行仓库固定的 99 条原始 TPC-DS SQL（默认 SF 0.01、单机双 Worker、AQE 默认开启，输入、仓库和结果使用本次运行独占的模拟 WebHDFS）。对照时可设置 `LEMO_TPCDS_AQE=off`。`LEMO_TPCDS_QUERY_IDS=96,19,12` 可选择子集，`LEMO_TPCDS_TELEMETRY=1` 开启 RPC trace；子集观测不代表 99 条全部通过。`LEMO_TPCDS_QUERIES` 可指定只读的原版 SQL 目录，全部 99 条摘要须匹配仓库固定清单；未指定时使用扩展提供的 SQL。显式子集逐条核对所选原文摘要，完整运行核对全部 99 条；两者均校验完整源表类型和数据文件摘要。需本机已有可加载的签名 `tpcds` 扩展；此入口不会向其他安装目录下载或写入扩展。数据与逐查询错误、结果比较保留在本 checkout 的 `runs/tpcds-local-*/`。
 
 本地 `LEMO_TPCDS_SCALE` 接受 `0.01`（默认）或 `10`。SF10 默认沿用大规模查询的 300 秒语句、任务执行及接纳预算和 360 秒前端 RPC 预算，记录为扩展超时诊断，不作为 60 秒基线。规模记录在观测报告和数据清单中。若 DuckDB 扩展的原版 SQL 摘要与仓库固定清单不一致，生成数据时通过 `LEMO_TPCDS_QUERIES` 指向已验证的全套 99 条原文。在同一规模下复用首轮数据目录以比较开关。本机每张源表使用一个输入 Parquet 文件，导入受管表时指定 16 个分区。单机双 Worker 的观测不代表远端 HDFS nightly。

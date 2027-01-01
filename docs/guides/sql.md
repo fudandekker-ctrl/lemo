@@ -30,6 +30,15 @@ ORDER BY user_id;
 
 若要找出没有匹配记录的行，可使用带关联条件的 `NOT EXISTS`。`NOT IN` 的子查询包含 NULL 时，未匹配的比较可能得到 UNKNOWN，WHERE 会过滤该行。
 
+按用户统计订单并保留总计时，用 `GROUPING` 区分汇总行和原始数据里用户编号为空的行。下面的 `is_total` 只在总计行取 1。
+
+```sql
+SELECT user_id, grouping(user_id) AS is_total, count(*) AS orders_count
+FROM orders
+GROUP BY ROLLUP(user_id)
+ORDER BY is_total, user_id;
+```
+
 ## PG 客户端
 
 先按[部署指南](deployment/frontend.md#一次部署常驻运行)启动 PG 服务、绑定来源，并确认查询表名与 Foreign Table 映射一致。示例使用部署时的本地 socket 和端口。将 `ROLE` 换成部署用的 PG 用户，并按提示输入密码。

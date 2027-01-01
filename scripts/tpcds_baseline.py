@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned DuckDB 1.4.3 TPC-DS queries through the resident PG frontend (DuckDB 2.0.0 data/oracle).
+"""Pinned DuckDB 1.4.3 TPC-DS queries through the local frontends (DuckDB 2.0.0 data/oracle).
 
 This is a compatibility baseline, not an audited TPC-DS performance result.
 """
@@ -53,10 +53,11 @@ def cell(value):
     return str(value)
 
 
-def oracle(database, sql_path, output):
+def oracle(database, sql_path, output, *, duckdb_frontend=False):
     manifest = json.loads((database.parent / 'manifest.json').read_text())
     with duckdb.connect() as db:
-        db.execute("SET default_null_order='NULLS_LAST_ON_ASC_FIRST_ON_DESC'")
+        if not duckdb_frontend:
+            db.execute("SET default_null_order='NULLS_LAST_ON_ASC_FIRST_ON_DESC'")
         for table in manifest['tables']:
             db.execute('CREATE VIEW ' + identifier(table['name']) + ' AS SELECT * FROM read_parquet(' + literal(database.parent / table['file']) + ')')
         sql = sql_path.read_text()
@@ -75,7 +76,7 @@ def oracle(database, sql_path, output):
                                  'source': 'same-file-parquet', 'threads': threads}, ensure_ascii=False) + '\n')
 
 
-def inventory(dataset):
+def inventory(dataset, *, duckdb_frontend=False):
     """Independent syntax inventory; never an execution/support claim."""
     result = {}
     with duckdb.connect() as db:
@@ -99,6 +100,15 @@ def inventory(dataset):
                 if not isinstance(node, dict):
                     return
                 kind = node.get('type')
+                if duckdb_frontend:
+                    if kind == 'JOIN' and node.get('ref_type') == 'CROSS':
+                        features.add('comma_join' if node.get('is_implicit', True) else 'cross_join')
+                    if node.get('class') == 'BETWEEN':
+                        features.add('between')
+                    if node.get('class') == 'OPERATOR' and kind in ('COMPARE_IN', 'COMPARE_NOT_IN'):
+                        features.add('in_list')
+                    if node.get('class') == 'FUNCTION' and node.get('function_name'):
+                        features.add('function:' + node['function_name'].lower())
                 if kind == 'SELECT_NODE':
                     if node.get('cte_map', {}).get('map'):
                         features.add('cte')
@@ -228,6 +238,7 @@ def prepare_ndv(tables, query, log, collect, timeout, progress):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--duckdb-frontend', action='store_true')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--dataset', required=True, type=Path, help='create if absent; reuse checked manifest otherwise')
     parser.add_argument('--queries-dir', type=Path, help='read-only original SQL directory; all 99 hashes must match the repository pin')
@@ -249,6 +260,8 @@ def main():
                         help='test task and admission timeouts in milliseconds')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
+    if args.duckdb_frontend and (args.ndv_warmup != 'off' or args.telemetry):
+        parser.error('PG warmup and telemetry are unavailable for the DuckDB frontend')
     assert duckdb.__version__ == '2.0.0', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
     assert 0 < args.frontend_rpc_timeout_ms <= 3600000
@@ -274,20 +287,27 @@ def main():
               'scale': manifest['scale'],
               'oracle_profile': {'default_null_order': 'NULLS_LAST_ON_ASC_FIRST_ON_DESC', 'collation': 'binary/C'},
               'dataset': str(dataset), 'manifest_sha256': digest(dataset / 'manifest.json'),
-              'binary_sha256': digest(binary), 'module_sha256': digest(module),
+              'binary_sha256': digest(binary), 'module_sha256': None if args.duckdb_frontend else digest(module),
               'baseline': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-              'runner_sha256': digest(Path(__file__)), 'syntax_inventory': inventory(dataset),
-              'source_mapping': [], 'queries': [], 'limitations': [
+              'runner_sha256': digest(Path(__file__)), 'syntax_inventory': inventory(dataset, duckdb_frontend=args.duckdb_frontend),
+              'queries': [], 'limitations': [
                   'Not a performance benchmark; small scale may produce empty answers.',
-                  'First rejection masks deeper unsupported features.',
-                  'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
-                  'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
+                  'First rejection masks deeper unsupported features.']}
+    if args.duckdb_frontend:
+        report['frontend'] = 'duckdb'
+        report['oracle_profile']['default_null_order'] = 'NULLS_LAST'
+        report['observer_sha256'] = digest(Path(__file__).with_name('tpcds_duckdb.py'))
+    else:
+        report['source_mapping'] = []
+        report['limitations'] += [
+            'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
+            'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']
     report['statement_timeout_seconds'] = args.timeout
     extended_timeout = (args.timeout > DEFAULT_TIMEOUT_SECONDS
                         or args.coordinator_timeout_ms > DEFAULT_TIMEOUT_SECONDS * 1000)
     report['run_purpose'] = 'extended_timeout_diagnostic' if extended_timeout else 'compatibility_observation'
     report['baseline_statement_timeout_seconds'] = DEFAULT_TIMEOUT_SECONDS
-    report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
+    report['frontend_rpc_timeout_ms'] = 15000 if args.duckdb_frontend else args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['cbo'] = args.cbo or 'master_default'
     report['cbo_join_reorder'] = args.cbo_join_reorder or 'master_default'
@@ -299,7 +319,7 @@ def main():
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
-    sockets = Path(tempfile.mkdtemp(prefix='lemo-tpcds-'))
+    sockets = None if args.duckdb_frontend else Path(tempfile.mkdtemp(prefix='lemo-tpcds-'))
     hdfs = HdfsFixture(output / 'hdfs')
     storage = dict(os.environ, **hdfs.storage_environment())
     storage.pop('LEMO_STORAGE_RESULT_ROOT_URI', None)
@@ -317,7 +337,7 @@ def main():
             raise RuntimeError(result.stdout + result.stderr)
         return result.stdout
 
-    def start(argv, label):
+    def start(argv, label, banner=None):
         path = output / (label + '.log')
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
@@ -328,7 +348,7 @@ def main():
         while time.monotonic() < deadline:
             assert process.poll() is None, path.read_text()
             for line in path.read_text().splitlines():
-                if line.startswith(label.split('-')[0] + '='):
+                if line.startswith((banner or label.split('-')[0]) + '='):
                     return line.split()[0].split('=', 1)[1]
             time.sleep(.02)
         raise RuntimeError('startup deadline: ' + label)
@@ -384,6 +404,17 @@ def main():
             initialize_parquet_table(binary,catalog,endpoint,getpass.getuser(),'managed:business:'+table['name'],
                 'local.baseline.'+table['name'],'baseline-seed-'+table['name'],[hdfs.stage(dataset/table['file'])],
                 [(field['name'],field['type'],True) for field in table['fields']],output,partitions=16,timeout=1800)
+        if args.duckdb_frontend:
+            from tpcds_duckdb import observe
+            os.environ['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(binary.parent / 'generated')
+            peer = start([binary, 'frontend', 'serve', '127.0.0.1:0', frontend,
+                          '--frontend-duckdb-master-endpoint', endpoint,
+                          '--frontend-duckdb-role', getpass.getuser(),
+                          '--frontend-duckdb-managed-schema', 'business'], 'duckdb-frontend', 'duckdb-frontend')
+            observe(peer, manifest, dataset, output, report, save, args.query or range(1, 100), args.timeout)
+            report['worker_stats'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+            report['status'] = 'completed'
+            return
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--frontend-pg-dependency-directory', args.deps,
              '--frontend-pg-module-path', module, '--frontend-pg-master-endpoint', endpoint, '--frontend-pg-socket-directory', sockets, '--frontend-pg-port', '55443',
@@ -520,13 +551,14 @@ def main():
                 hdfs.close()
                 for log in logs:
                     log.close()
-                sockets.rmdir()
+                if sockets is not None:
+                    sockets.rmdir()
                 save()
     print('report=' + str(output / 'report.json'))
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 5 and sys.argv[1] == '--oracle':
-        oracle(*map(Path, sys.argv[2:]))
+    if len(sys.argv) == 5 and sys.argv[1] in ('--oracle', '--duckdb-oracle'):
+        oracle(*map(Path, sys.argv[2:]), duckdb_frontend=sys.argv[1] == '--duckdb-oracle')
     else:
         main()

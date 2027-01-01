@@ -128,6 +128,72 @@ TEST(DuckDBFrontend, DerivedSelfJoinPreservesScopesAndOnFilter) {
     EXPECT_EQ(root.filter->kind, ExpressionKind::IsNotNull);
 }
 
+TEST(DuckDBFrontend, CrossProductsPreserveWhereAndInputIdentity) {
+    auto read = prepare_read("SELECT c.v, b.k FROM orders a, orders b CROSS JOIN orders c "
+                             "WHERE a.k = b.k AND b.v = c.v", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    ASSERT_EQ(block.joins.size(), 5U);
+    EXPECT_EQ(block.join_root, 5U);
+    for (const auto &join : block.joins) {
+        EXPECT_EQ(join.kind, NativeJoinKind::Inner);
+        if (join.source) {
+            EXPECT_FALSE(join.condition);
+        } else {
+            ASSERT_TRUE(join.condition);
+            EXPECT_EQ(join.condition->kind, ExpressionKind::BooleanLiteral);
+            EXPECT_EQ(join.condition->integer, 1);
+        }
+    }
+    ASSERT_TRUE(block.filter);
+    EXPECT_EQ(block.filter->kind, ExpressionKind::And);
+    EXPECT_EQ(block.projections.at(0).expression->relation_id, 3U);
+    EXPECT_EQ(block.projections.at(1).expression->relation_id, 2U);
+    EXPECT_THROW(prepare_read("SELECT k FROM orders a, orders b", orders), std::exception);
+}
+
+TEST(DuckDBFrontend, BetweenAndConstantListsRetainThreeValuedLogic) {
+    auto read = prepare_read("SELECT k BETWEEN 1 AND 3, k IN (1, NULL, 2), v NOT IN (4, 5) "
+                             "FROM orders WHERE k NOT BETWEEN 4 AND 6", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    const auto &range = block.projections.at(0).expression;
+    EXPECT_EQ(range->kind, ExpressionKind::And);
+    EXPECT_EQ(range->children.at(0)->name, ">=");
+    EXPECT_EQ(range->children.at(1)->name, "<=");
+    const auto &list = block.projections.at(1).expression;
+    EXPECT_EQ(list->name, "in");
+    EXPECT_TRUE(list->nullable);
+    EXPECT_EQ(list->children.size(), 4U);
+    EXPECT_TRUE(block.subqueries.empty());
+    EXPECT_THROW(prepare_read("SELECT k IN (1, v) FROM orders", orders), std::invalid_argument);
+}
+
+TEST(DuckDBFrontend, NumericAndTextFunctionsUseBoundSignatures) {
+    auto read = prepare_read("SELECT abs(k), round(v::DOUBLE, 2), substring('abc', 1, 2), "
+                             "concat(NULL, upper('a'), lower('B')) FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &items = query.native_blocks.back().projections;
+    EXPECT_EQ(items.at(0).expression->name, "abs");
+    EXPECT_EQ(items.at(1).expression->name, "round");
+    EXPECT_EQ(items.at(2).expression->name, "substring");
+    EXPECT_EQ(items.at(3).expression->name, "concat");
+    EXPECT_FALSE(items.at(3).expression->nullable);
+}
+
+TEST(DuckDBFrontend, LikeHasNoImplicitEscapeAndSampleDeviationReturnsDouble) {
+    auto read = prepare_read("SELECT stddev_samp(v) FROM orders WHERE k::VARCHAR LIKE '1%'", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    EXPECT_EQ(block.aggregates.at(0).function, "stddev_samp");
+    EXPECT_EQ(block.output_schema.at(0).type.kind, LogicalTypeId::Double);
+    ASSERT_TRUE(block.filter);
+    EXPECT_EQ(block.filter->name, "like");
+    const auto &escape = block.filter->children.at(2);
+    EXPECT_EQ(escape->kind, ExpressionKind::TextLiteral);
+    EXPECT_TRUE(escape->name.empty());
+}
+
 TEST(DuckDBFrontend, RejectsAmbiguityCorrelationAndIncompleteCatalog) {
     EXPECT_THROW(prepare_read("SELECT k FROM orders a JOIN orders b ON a.k = b.k", orders), std::exception);
     EXPECT_THROW(prepare_read("SELECT * FROM orders a JOIN (SELECT a.k AS x) d ON a.k = d.x", orders),
@@ -283,6 +349,56 @@ TEST(DuckDBFrontend, WindowRetainsSortFrameAndArgumentBindings) {
                  std::invalid_argument);
 }
 
+TEST(DuckDBFrontend, RollupRetainsEmptyDuplicateSetsAndGroupingBitOrder) {
+    auto read = prepare_read("SELECT k, v, grouping(v,k) AS flags, count(*) FROM orders "
+                             "GROUP BY GROUPING SETS ((k,v),(k),(k),())", [](const auto &names) {
+        auto input = orders(names);
+        input.front().source_schema.front().nullable = false;
+        return input;
+    });
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &block = query.native_blocks.back();
+    EXPECT_EQ(block.grouping_sets, (std::vector<std::vector<uint32_t>>{{0,1},{0},{0},{}}));
+    EXPECT_TRUE(block.output_schema.at(0).nullable);
+    EXPECT_FALSE(block.inputs.at(0).schema.at(0).nullable);
+    const auto &flags = block.projections.at(2).expression;
+    EXPECT_EQ(flags->type.kind, LogicalTypeId::BigInt);
+    EXPECT_FALSE(flags->nullable);
+    const auto &marker = flags->children.at(0);
+    EXPECT_EQ(marker->name, "__lemo_native_grouping");
+    EXPECT_EQ(marker->children.at(0)->column_id, 29U);
+    EXPECT_EQ(marker->children.at(1)->column_id, 11U);
+    EXPECT_THROW(prepare_read("SELECT grouping(v) FROM orders GROUP BY k", orders), std::exception);
+}
+
+TEST(DuckDBFrontend, DecimalOperandsKeepSqlWidthsAndExplicitCasts) {
+    auto read = prepare_read("SELECT k::DECIMAL(7,2) + v::DECIMAL(9,2), "
+                             "k::DECIMAL(7,0) * v::DECIMAL(19,2) FROM orders", orders);
+    auto query = decode_native_query(encode_native_query(read.query));
+    const auto &columns = query.native_blocks.back().projections;
+    const auto &sum = columns.at(0).expression;
+    EXPECT_EQ(sum->type, (LogicalType{LogicalTypeId::Decimal, 10, 2}));
+    EXPECT_EQ(sum->children.at(0)->type, (LogicalType{LogicalTypeId::Decimal, 7, 2}));
+    EXPECT_EQ(sum->children.at(1)->type, (LogicalType{LogicalTypeId::Decimal, 9, 2}));
+    const auto &product = columns.at(1).expression;
+    EXPECT_EQ(product->type, (LogicalType{LogicalTypeId::Decimal, 26, 2}));
+    EXPECT_EQ(product->children.at(0)->type, (LogicalType{LogicalTypeId::Decimal, 7, 0}));
+    EXPECT_EQ(product->children.at(1)->type, (LogicalType{LogicalTypeId::Decimal, 19, 2}));
+}
+
+TEST(DuckDBFrontend, BareNullTakesPeerTypeAcrossNestedSetBranches) {
+    auto read = prepare_read("SELECT NULL AS a, 'x' AS b UNION ALL SELECT NULL, NULL "
+                             "UNION ALL SELECT 'y', NULL ORDER BY 1", {});
+    auto query = decode_native_query(encode_native_query(read.query));
+    for (const auto &block : query.native_blocks) {
+        for (const auto &field : block.output_schema) EXPECT_EQ(field.type.kind, LogicalTypeId::Varchar);
+    }
+    auto all_null = prepare_read("SELECT NULL AS x UNION SELECT NULL", {});
+    EXPECT_EQ(all_null.query.native_blocks.back().output_schema.at(0).type.kind, LogicalTypeId::Integer);
+    auto typed = prepare_read("SELECT NULL::BIGINT AS x UNION ALL SELECT 1", {});
+    EXPECT_EQ(typed.query.native_blocks.back().output_schema.at(0).type.kind, LogicalTypeId::BigInt);
+}
+
 TEST(DuckDBFrontend, SetBranchesKeepWidthTypesAndOrdering) {
     auto read = prepare_read("SELECT 1 AS x UNION ALL SELECT k FROM orders UNION ALL SELECT NULL::BIGINT "
                              "ORDER BY x DESC NULLS FIRST LIMIT 4", orders);
@@ -390,6 +506,10 @@ TEST(DuckDBFrontend, RejectsExternalAccessBeforeResolution) {
                             "SELECT $1 FROM orders", "SELECT $__lemo_subquery_1, (SELECT 1) FROM orders",
                             "SELECT * FROM orders WHERE k IN (SELECT k FROM read_csv('secret'))",
                             "SELECT read_blob('secret') IN (SELECT k FROM orders)",
+                            "SELECT k IN (1, read_blob('secret')) FROM orders",
+                            "SELECT k BETWEEN 0 AND read_blob('secret') FROM orders",
+                            "SELECT concat('x', read_blob('secret')) FROM orders",
+                            "SELECT * FROM orders CROSS JOIN read_csv('secret')",
                             "WITH secret AS (SELECT * FROM read_csv('secret')) SELECT * FROM orders",
                             "WITH q AS (SELECT read_blob('secret')) SELECT * FROM q",
                             "SELECT k FROM orders UNION ALL SELECT * FROM read_parquet('secret')",

@@ -12,9 +12,12 @@
    - 按子块在前的顺序绑定。普通 CTE 按声明顺序进入作用域，引用共享定义块，内层同名定义遮蔽外层定义。带 schema 的表仍走来源授权。派生表只暴露子块的输出。结果列名由 `QueryResult::DeduplicateColumns` 去重。
    - 标量、EXISTS 和 IN 子查询用 `NativeQuerySubquery` 交接。关联列保留词法深度、输入位置和字段 ID，只在表达式子查询中向外查找。父子块分别绑定时用内部类型参数表示对另一作用域的引用，客户端不能传入参数。IN 左值在绑定时保留原始类型，再按 DuckDB 的 ANY 规则用 `TryGetMaxLogicalType` 确定比较类型。Master 收到完整的比较谓词及外层 NOT，保留空集、NULL 和重复值语义。非关联标量子查询多行时由执行层返回 `21000: SCALAR_SUBQUERY_TOO_MANY_ROWS`。
    - USING 和 NATURAL JOIN 采用 DuckDB `bind_joinref.cpp` 生成的等值条件和合并键，保留 FULL JOIN 两侧键的 COALESCE。WHERE 和 HAVING 分别作用于聚合前后，FILTER 只附在所属聚合或窗口调用上。
+   - 逗号连接和 CROSS JOIN 经 `plan_joinref.cpp` 绑定为交叉积。NativeQuery 要求非叶连接含有条件，因此用 INNER JOIN ON TRUE 表达交叉积，原 WHERE 留在所属查询块。普通 BETWEEN 沿用 `bind_between_expression.cpp` 生成的两次含端点比较，不自行复制需要单次求值的输入。常量 IN 列表沿用 `bind_operator_expression.cpp` 的公共类型和转换。DuckDB 的 LIKE 默认无转义字符，交接时显式传入空转义串。
    - 窗口保留分区键、排序键、NULL 位置、帧和排除规则。数值 RANGE 按 `bind_window_expression.cpp` 记录的排序方向和转换匹配原始偏移量，避免再次对已计算的端点加减。NTILE 沿用现有 INTEGER 桶数和槽位，在引用处转回 DuckDB 的 BIGINT。
    - 按 `plan_select_node.cpp` 的顺序，将含 QUALIFY 的 SELECT 表达为两个既有查询块。内层计算窗口和过滤条件，外层过滤后再计算最终投影、去重、排序和分页。DISTINCT ON 使用绑定的目标表达式和同一组排序键，避免重复使用 `plan_query_node.cpp` 复制到去重算子的排序。
-   - 集合分支先独立绑定，再由 DuckDB 根据分支输出结构确定公共类型和排序列。连续 UNION 按顺序组成二元块，外层排序与分页保留在集合根块。
+   - 按 `plan_select_node.cpp` 和 `base_select_binder.cpp` 的分组键位置交接分组集，保留集合顺序、重复项、空集合及省略键产生的 NULL。GROUPING 的参数顺序决定掩码位序。现有 INTEGER 掩码最多使用 31 位，在引用处恢复 DuckDB 的 BIGINT 结果。
+   - DuckDB 的 `arithmetic.cpp` 会按物理存储宽度和小数位数调整 DECIMAL 操作数。Master 重新绑定加、减、乘时需要原始逻辑类型。前端对照 `GetLogicalArguments()` 仅移除绑定器添加的外层转换，保留用户显式转换和原结果类型。
+   - 集合分支先独立绑定，再由 DuckDB 根据分支输出结构确定公共类型和排序列。按 `bind_setop_node.cpp` 保留分支的无类型 NULL，遇到同位置有类型的列时向下补齐类型，所有分支均为裸 NULL 时沿用 DuckDB 的 INTEGER 默认值。连续 UNION 按顺序组成二元块，外层排序与分页保留在集合根块。
 4. Master 复核角色、来源和快照，沿现有生产链规划和执行。客户端保存查询编号、游标和下一批序号，Master 持有查询与游标状态。副本失效时通过其他副本继续消费，同一提交不能因断线而重复执行。详见[前端接口](../reference/protocols/frontend-master.md#duckdb-client)。
 
 上游依据为 DuckDB v2.0.0 的 `src/parser/parser.cpp`、`src/main/client_context.cpp`、`src/planner/planner.cpp`、`src/planner/binder/tableref/bind_basetableref.cpp` 和 `test/common/test_parser_statement.cpp`、`test/api/test_bind_statement.cpp`。使用底层 Planner 保留列绑定和表达式树，避免仅凭结果签名推导计划。只允许固定来源，不触发文件替代扫描。查询转换对照同一版本 Binder 的 `bind_cte_node.cpp`、`bind_columnref_expression.cpp`、`bind_subquery_expression.cpp`、`plan_select_node.cpp`、`bind_window_expression.cpp` 和 `bind_setop_node.cpp`。前端保留作用域与子查询描述，把去关联和物理计划选择留给后端。

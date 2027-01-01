@@ -15,17 +15,19 @@ Python/Arrow UDTF 的分析回调、逻辑/物理 Eval 和执行后端接缝已�
 <a id="duckdb-frontend"></a>
 ## DuckDB Frontend 默认读入口
 
-支持单条 SELECT（含 WITH）或普通 EXPLAIN SELECT。来源为已注册或属于授权 schema 的固定快照表。类型受[公共标量映射](../design/types.md)及后端绑定约束。重复的输出列名按 DuckDB 规则添加 `_1`、`_2` 等后缀。
+支持单条 SELECT（含 WITH）或普通 EXPLAIN SELECT。来源为已注册或属于授权 schema 的固定快照表。类型受[公共标量映射](../design/types.md)及后端绑定约束。重复的输出列名按 DuckDB 规则添加 `_1`、`_2` 等后缀。含非 ASCII 字符的自动列名可能触发[后端别名解析限制](../reference/catalyst-rules.md)，可为表达式指定 ASCII 别名，例如 `upper(substring('aβCd', 2, 2)) AS part`。
 
 | 查询 | DuckDB Frontend 范围 |
 |---|---|
-| 投影和过滤 | 字面量、显式类型转换、基础算术、列别名、星号、比较、NULL 判断、布尔组合、CASE、COALESCE、ORDER BY 和常量 LIMIT/OFFSET |
-| 连接 | INNER、LEFT、RIGHT 和 FULL JOIN，含 ON、USING、NATURAL JOIN、自连接、多表连接和带表别名的非关联 FROM 子查询 |
+| 投影和过滤 | 字面量、显式类型转换、基础算术、列别名、星号、比较、NULL 判断、布尔组合、CASE、COALESCE、ORDER BY 和常量 LIMIT/OFFSET。支持普通 BETWEEN、常量列表 IN 和无显式 ESCAPE 的 LIKE，含否定形式 |
+| 常用函数 | ABS、ROUND、SUBSTRING（含 SUBSTR）、CONCAT、UPPER、LOWER。CONCAT 跳过 NULL，LIKE 默认无转义字符 |
+| 连接 | 逗号连接、CROSS JOIN、INNER、LEFT、RIGHT 和 FULL JOIN，含 ON、USING、NATURAL JOIN、自连接、多表连接和带表别名的非关联 FROM 子查询 |
 | CTE 和表达式子查询 | 普通非递归 CTE，支持列别名、链式引用、复用和内层同名定义。标量、EXISTS、IN、NOT EXISTS、NOT IN 子查询支持引用外层输入列。IN 和标量子查询只输出一列。标量子查询零行返回 NULL，多行报错 |
-| 聚合和去重 | GROUP BY、HAVING、COUNT、SUM、MIN、MAX、AVG、聚合 FILTER、聚合 DISTINCT、SELECT DISTINCT 和 DISTINCT ON。整数 SUM 在公开边界使用 DECIMAL(38,0) |
-| 窗口函数 | ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE、LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE 和上述普通聚合，窗口聚合可带 FILTER。NTILE 的桶数及 LAG、LEAD、NTH_VALUE 的位置参数限 INTEGER 或可无损表示为 INTEGER 的常量。NTILE 返回 BIGINT |
+| 聚合和去重 | GROUP BY、HAVING、COUNT、SUM、MIN、MAX、AVG、STDDEV_SAMP、聚合 FILTER、聚合 DISTINCT、SELECT DISTINCT 和 DISTINCT ON。整数 SUM 在公开边界使用 DECIMAL(38,0) |
+| 分组集 | ROLLUP、CUBE 和 GROUPING SETS，保留重复集合和空集合。GROUPING 按参数顺序生成位掩码，支持 1 至 31 个分组键，返回 BIGINT。分组组合仍须通过后端准入检查 |
+| 窗口函数 | ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE、LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE 和 COUNT、SUM、MIN、MAX、AVG，窗口聚合可带 FILTER。NTILE 的桶数及 LAG、LEAD、NTH_VALUE 的位置参数限 INTEGER 或可无损表示为 INTEGER 的常量。NTILE 返回 BIGINT |
 | 窗口帧和过滤 | 分区、排序、默认帧、ROWS、带排序的 GROUPS、RANGE、EXCLUDE CURRENT ROW / GROUP / TIES 和 QUALIFY。带偏移量的 RANGE 限单个数值排序键和可折叠的数值常量，帧组合仍受后端校验约束 |
-| 集合运算 | 按位置对齐的 UNION、INTERSECT 和 EXCEPT，含 ALL，支持分支及结果排序、分页 |
+| 集合运算 | 按位置对齐的 UNION、INTERSECT 和 EXCEPT，含 ALL，支持分支及结果排序、分页。裸 NULL 取同位置已知列的类型，所有分支均为裸 NULL 时使用 INTEGER |
 
 递归或显式指定物化策略的 CTE、LATERAL、窗口 DISTINCT、IGNORE NULLS、窗口函数参数内排序、UNION BY NAME、文件和表函数、扩展、写入、DDL、多语句和持久客户端会话不在此入口范围。其他前端的支持项不能直接推定为 DuckDB Frontend 支持。独立副本可分担请求并在客户端存活时接续同一 Master 查询，限制见[协议](../reference/protocols/frontend-master.md#duckdb-client)。
 

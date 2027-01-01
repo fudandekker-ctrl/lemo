@@ -162,6 +162,65 @@ class TestAnalytics:
             yield peers
 
     @pytest.mark.parametrize('sql', [
+        pytest.param('SELECT user_id, amount, grouping(amount, user_id) AS bits, count(*) AS n '
+                     'FROM slice_source GROUP BY ROLLUP(user_id, amount) ORDER BY 3, 1, 2',
+                     id='rollup_grouping_bit_order_and_real_nulls'),
+        pytest.param('SELECT user_id, grouping(user_id) AS g, count(*) AS n FROM slice_source '
+                     'GROUP BY GROUPING SETS ((user_id), (user_id), ()) ORDER BY 2, 1',
+                     id='grouping_sets_keep_duplicate_groups'),
+        pytest.param('SELECT user_id, count(*) AS n FROM slice_source WHERE amount > 100 '
+                     'GROUP BY ROLLUP(user_id) ORDER BY 1', id='rollup_empty_grand_total'),
+        pytest.param('SELECT user_id, amount, grouping(user_id) + grouping(amount) AS level_id, '
+                     'rank() OVER (PARTITION BY grouping(user_id) + grouping(amount) '
+                     'ORDER BY count(*) DESC) AS pos FROM slice_source '
+                     'GROUP BY ROLLUP(user_id, amount) ORDER BY 3, 4, 1, 2', id='rollup_partitioned_rank'),
+        pytest.param('SELECT user_id, amount, count(*) AS n FROM slice_source GROUP BY CUBE(user_id, amount) '
+                     'HAVING grouping(user_id) = 1 ORDER BY 1, 2, 3', id='cube_grouping_having'),
+        pytest.param('SELECT amount, amount::DECIMAL(7,2) + user_id::DECIMAL(9,2), '
+                     'user_id::DECIMAL(9,2) - amount::DECIMAL(7,1), '
+                     'amount::DECIMAL(7,0) * user_id::DECIMAL(19,2), amount * 1.000 '
+                     'FROM slice_source ORDER BY 1, 2, 3, 4', id='decimal_sql_operands_not_kernel_widths'),
+        pytest.param("SELECT NULL AS x, 'a' AS y UNION ALL SELECT NULL, NULL "
+                     "UNION ALL SELECT 'z', NULL ORDER BY 1, 2", id='nested_text_and_untyped_nulls'),
+        pytest.param("SELECT user_id::VARCHAR AS k, count(*) AS n FROM slice_source GROUP BY user_id "
+                     "UNION SELECT NULL, count(*) FROM slice_source ORDER BY 1, 2",
+                     id='aggregate_union_null_key'),
+        pytest.param("SELECT NULL AS k UNION ALL SELECT NULL ORDER BY 1", id='all_null_set_default'),
+        pytest.param('SELECT a.user_id, b.amount, c.amount FROM slice_source a, slice_source b, slice_source c '
+                     'WHERE a.user_id = b.user_id AND b.user_id = c.user_id AND a.amount < b.amount '
+                     'ORDER BY 1, 2, 3', id='comma_join_three_inputs'),
+        pytest.param('SELECT a.amount, b.user_id FROM slice_source a CROSS JOIN slice_source b '
+                     'WHERE a.amount = 4 ORDER BY 1, 2', id='cross_product_duplicates_and_nulls'),
+        pytest.param('SELECT count(*) FROM slice_source a CROSS JOIN '
+                     '(SELECT user_id FROM slice_source WHERE user_id > 100) b', id='cross_empty_input'),
+        pytest.param('SELECT a.user_id, b.amount, c.amount FROM slice_source a, slice_source b '
+                     'LEFT JOIN slice_source c ON b.user_id = c.user_id AND c.amount > 5 '
+                     'WHERE a.user_id = b.user_id ORDER BY 1, 2, 3', id='comma_and_left_join'),
+        pytest.param("SELECT amount, CASE WHEN amount BETWEEN 4 AND 5+1 THEN 'inside' "
+                     "WHEN amount NOT BETWEEN 4 AND 6 THEN 'outside' ELSE 'unknown' END "
+                     "FROM slice_source ORDER BY 1", id='between_inclusive_and_null'),
+        pytest.param('SELECT amount FROM slice_source WHERE amount NOT BETWEEN NULL AND 6 ORDER BY 1',
+                     id='not_between_null_lower'),
+        pytest.param("SELECT user_id, CASE WHEN user_id IN (1, 1, 2, NULL) THEN 'yes' "
+                     "WHEN user_id NOT IN (1, 1, 2, NULL) THEN 'no' ELSE 'unknown' END "
+                     "FROM slice_source ORDER BY 1", id='in_list_duplicates_null'),
+        pytest.param("SELECT amount FROM slice_source WHERE amount NOT IN (4, 6, 2+8) ORDER BY 1",
+                     id='not_in_list_foldable'),
+        pytest.param("SELECT user_id FROM slice_source WHERE CAST(user_id AS VARCHAR) IN ('1', '3') "
+                     "AND amount IN (SELECT amount FROM slice_source WHERE amount > 4) ORDER BY 1",
+                     id='in_list_and_in_query'),
+        pytest.param("SELECT amount, abs(amount), round(amount::DECIMAL(12, 2) / 3, 2) "
+                     "FROM slice_source ORDER BY 1", id='abs_and_round_division'),
+        pytest.param("SELECT round(12.345, 2), round(-12.345, 2), round(123.4, -1)",
+                     id='round_decimal_precision'),
+        pytest.param("SELECT upper(substring('aβCd', 2, 2)) AS part, lower(substr('ABc', -2)), "
+                     "concat(NULL, 'A', NULL, 'b'), concat(NULL, NULL)", id='text_scalars_and_nulls'),
+        pytest.param("SELECT amount, concat('v', amount, NULL), substring(CAST(amount AS VARCHAR), 1, 1) "
+                     "FROM slice_source ORDER BY 1", id='text_columns_and_casts'),
+        pytest.param("SELECT user_id, round(stddev_samp(amount), 2) FROM slice_source "
+                     "GROUP BY user_id ORDER BY 1", id='sample_deviation_null_and_singleton'),
+        pytest.param(r"SELECT amount FROM slice_source WHERE concat('a\', amount) LIKE 'a\_%' "
+                     r"AND CAST(amount AS VARCHAR) NOT LIKE '1%' ORDER BY 1", id='like_backslash_no_escape'),
         pytest.param('SELECT DISTINCT user_id FROM slice_source ORDER BY 1 NULLS FIRST', id='distinct'),
         pytest.param('SELECT DISTINCT ON (user_id) user_id, amount FROM slice_source '
                      'ORDER BY user_id NULLS FIRST, amount DESC NULLS LAST', id='distinct_on_best_per_user'),
@@ -260,6 +319,12 @@ class TestAnalytics:
         binary, root, _, python = cluster
         expected = oracle_rows(python, [root / f'part-{i}.parquet' for i in range(2)], sql)
         assert execute(binary, readers, sql) == expected
+
+    def test_unicode_implicit_alias_is_rejected_by_catalyst(self, cluster, readers):
+        # The same data with an explicit ASCII alias is covered by text_scalars_and_nulls.
+        execute(cluster[0], readers, "SELECT upper(substring('aβCd', 2, 2)), lower(substr('ABc', -2)), "
+                "concat(NULL, 'A', NULL, 'b'), concat(NULL, NULL)",
+                error='LCA Unicode ROOT alias case mapping')
 
 
 def test_ntile_invalid_control_and_recovery(cluster, replicas):

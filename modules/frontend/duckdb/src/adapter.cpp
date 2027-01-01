@@ -26,6 +26,7 @@
 #include <duckdb/parser/tableref/basetableref.hpp>
 #include <duckdb/parser/tableref/joinref.hpp>
 #include <duckdb/parser/tableref/subqueryref.hpp>
+#include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
@@ -66,6 +67,12 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw std::invalid_argument("DuckDB frontend: " + message);
 }
 
+bool supported_scalar(const std::string &name) {
+    static const std::set<std::string> names{
+        "abs", "round", "substring", "substr", "concat", "lower", "upper", "~~", "!~~"};
+    return names.count(name);
+}
+
 // Check syntax before binding. Even a SELECT may request external data, extension
 // loading or arbitrary statements through a table/scalar function.
 void check_expression(const d::ParsedExpression &expr) {
@@ -73,6 +80,7 @@ void check_expression(const d::ParsedExpression &expr) {
     case C::COLUMN_REF:
     case C::CONSTANT:
     case C::COMPARISON:
+    case C::BETWEEN:
     case C::CONJUNCTION:
     case C::CASE:
     case C::CAST:
@@ -84,7 +92,9 @@ void check_expression(const d::ParsedExpression &expr) {
         break;
     }
     case C::OPERATOR:
-        require(expr.GetExpressionType() == T::OPERATOR_IS_NULL || expr.GetExpressionType() == T::OPERATOR_IS_NOT_NULL ||
+        require(expr.GetExpressionType() == T::GROUPING_FUNCTION ||
+                expr.GetExpressionType() == T::COMPARE_IN || expr.GetExpressionType() == T::COMPARE_NOT_IN ||
+                expr.GetExpressionType() == T::OPERATOR_IS_NULL || expr.GetExpressionType() == T::OPERATOR_IS_NOT_NULL ||
                 expr.GetExpressionType() == T::OPERATOR_NOT || expr.GetExpressionType() == T::OPERATOR_COALESCE,
                 "unsupported operator");
         break;
@@ -101,9 +111,11 @@ void check_expression(const d::ParsedExpression &expr) {
     }
     case C::FUNCTION: {
         const auto &fn = expr.Cast<d::FunctionExpression>();
-        static const std::set<std::string> allowed{"+", "-", "*", "/", "count", "count_star", "sum", "min", "max", "avg"};
+        static const std::set<std::string> allowed{
+            "+", "-", "*", "/", "count", "count_star", "sum", "min", "max", "avg", "stddev_samp"};
+        const auto name = d::StringUtil::Lower(fn.FunctionName().GetIdentifierName());
         require(fn.GetQualifiedName().Schema().empty() && fn.GetQualifiedName().Catalog().empty() &&
-                allowed.count(d::StringUtil::Lower(fn.FunctionName().GetIdentifierName())) &&
+                (allowed.count(name) || supported_scalar(name)) &&
                 !fn.ExportState() && (!fn.OrderBy() || fn.OrderBy()->orders.empty()),
                 "unsupported function " + fn.FunctionName().GetIdentifierName());
         break;
@@ -175,6 +187,7 @@ struct SelectScope {
     std::vector<ParsedSlot *> columns;
     CteNames ctes;
     d::vector<d::Identifier> output_aliases;
+    std::set<size_t> untyped_nulls;
     uint32_t parent = 0;
     bool qualify = false;
     bool set_operation = false;
@@ -320,8 +333,10 @@ private:
             auto &join = ref->Cast<d::JoinRef>();
             const bool regular = join.ref_type == d::JoinRefType::REGULAR &&
                                  (join.condition || !join.using_columns.empty());
-            require((regular || join.ref_type == d::JoinRefType::NATURAL) && ref->alias.empty(),
-                    "expected ON, USING or NATURAL JOIN");
+            const bool cross = join.ref_type == d::JoinRefType::CROSS && join.type == d::JoinType::INNER &&
+                               !join.condition && join.using_columns.empty();
+            require((regular || cross || join.ref_type == d::JoinRefType::NATURAL) && ref->alias.empty(),
+                    "unsupported JOIN form or alias");
             auto kind = join_kind(join.type);
             collect_from(join.left, scope, nullable || kind == NativeJoinKind::Right || kind == NativeJoinKind::Full,
                          depth + 1);
@@ -540,7 +555,8 @@ public:
             if (op.type == Op::LOGICAL_INTERSECT) block_.kind = set_->setop_all ? K::IntersectAll : K::IntersectDistinct;
             return;
         }
-        if (op.type == Op::LOGICAL_GET || op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN) {
+        if (op.type == Op::LOGICAL_GET || op.type == Op::LOGICAL_CROSS_PRODUCT ||
+            op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN) {
             block_.join_root = from(op);
             return;
         }
@@ -634,6 +650,14 @@ private:
             it->scan = &scan;
             auto id = static_cast<uint32_t>(it - inputs_.begin() + 1);
             block_.joins.push_back({id, 0, 0, NativeJoinKind::Inner, {}});
+        } else if (op.type == Op::LOGICAL_CROSS_PRODUCT) {
+            // NativeQuery requires a predicate on every non-leaf join.
+            // ON TRUE leaves the enclosing WHERE intact for the optimizer.
+            require(op.children.size() == 2, "unexpected cross product arity");
+            const auto left = from(*op.children[0]);
+            const auto right = from(*op.children[1]);
+            block_.joins.push_back({0, left, right, NativeJoinKind::Inner,
+                                    constant(d::Value::BOOLEAN(true), {LogicalTypeId::Boolean})});
         } else {
             require(op.children.size() == 2 &&
                     (op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN),
@@ -779,10 +803,26 @@ private:
     }
 
     void aggregate(const d::LogicalAggregate &op) {
-        require(!aggregate_ && op.grouping_sets.size() <= 1 && op.grouping_functions.empty(),
-                "unsupported grouping sets");
+        require(!aggregate_ && op.grouping_sets.size() <= 4096, "unexpected aggregate or too many grouping sets");
         block_.aggregation = true;
         block_.groups = expressions(op.groups);
+        if (op.grouping_sets.size() > 1) {
+            // The binder has already expanded ROLLUP/CUBE. Preserve empty
+            // and repeated sets, and the original positions of their keys.
+            for (const auto &selected : op.grouping_sets) {
+                auto &keys = block_.grouping_sets.emplace_back();
+                for (const auto key : selected) keys.push_back(key.GetIndex());
+            }
+            for (size_t i = 0; i < block_.groups.size(); ++i) {
+                auto &key = block_.groups[i];
+                if (!key->nullable && std::any_of(op.grouping_sets.begin(), op.grouping_sets.end(),
+                        [i](const auto &set) { return !set.count(d::ProjectionIndex(i)); })) {
+                    auto nullable = std::make_shared<BoundExpression>(*key);
+                    nullable->nullable = true;
+                    key = std::move(nullable);
+                }
+            }
+        }
         for (const auto &entry : op.expressions) {
             const auto &call = entry->Cast<d::BoundAggregateExpression>();
             require(!call.GetOrderBys(), "unsupported aggregate modifier");
@@ -816,6 +856,16 @@ private:
             return win.function == "ntile" ? cast_expression(slot, {LogicalTypeId::BigInt}) : slot;
         }
         if (aggregate_ && binding.table_index == aggregate_->group_index) return block_.groups.at(index);
+        if (aggregate_ && binding.table_index == aggregate_->groupings_index) {
+            const auto &indices = aggregate_->grouping_functions.at(index);
+            require(!indices.empty() && indices.size() <= 31, "GROUPING requires 1..31 keys");
+            std::vector<Expression> keys;
+            for (const auto key : indices) keys.push_back(block_.groups.at(key.GetIndex()));
+            // The native bit mask is a non-null INTEGER. DuckDB exposes BIGINT.
+            auto mask = std::make_shared<const BoundExpression>(BoundExpression{
+                E::Scalar, {LogicalTypeId::Integer}, false, 0, 0, {}, "__lemo_native_grouping", 0, std::move(keys)});
+            return cast_expression(mask, {LogicalTypeId::BigInt});
+        }
         if (aggregate_ && binding.table_index == aggregate_->aggregate_index) {
             const auto &call = block_.aggregates.at(index);
             return std::make_shared<const BoundExpression>(BoundExpression{
@@ -844,8 +894,17 @@ private:
 
     Expression membership(const d::BoundOperatorExpression &op) const {
         const auto &args = op.GetChildren();
-        require(args.size() == 2 && args[0]->GetExpressionType() == T::OPERATOR_IS_NOT_NULL &&
-                args[1]->GetExpressionClass() == C::BOUND_PARAMETER, "unexpected IN operands");
+        require(args.size() >= 2 && args.size() <= 10000, "invalid IN arity");
+        // Only install_subqueries can introduce a parameter in place of an
+        // ANY query. A regular list already has DuckDB's common operand type.
+        if (args.size() != 2 || args[1]->GetExpressionClass() != C::BOUND_PARAMETER) {
+            for (size_t i = 1; i < args.size(); ++i)
+                require(args[i]->IsFoldable() && !args[i]->IsVolatile(), "expected constant IN list");
+            return operation(E::Scalar, {LogicalTypeId::Boolean}, expressions(args),
+                             op.GetExpressionType() == T::COMPARE_NOT_IN ? "not_in" : "in");
+        }
+        require(op.GetExpressionType() == T::COMPARE_IN && args[0]->GetExpressionType() == T::OPERATOR_IS_NOT_NULL,
+                "unexpected IN operands");
         const auto &lhs = *args[0]->Cast<d::BoundOperatorExpression>().GetChildren().at(0);
         auto slot = expression(*args[1]);
         require(slot->name == "__lemo_native_subquery", "unexpected IN binding");
@@ -867,6 +926,8 @@ private:
     Expression expression(const d::Expression &expr) const {
         if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF)
             return column(expr.Cast<d::BoundColumnRefExpression>());
+        if (expr.GetReturnType() == d::LogicalType::SQLNULL && expr.GetExpressionClass() == C::BOUND_CONSTANT)
+            return null_expression({LogicalTypeId::Integer});
         // Integer SUM and its implicit comparison operands share the
         // existing lossless DECIMAL(38,0) representation on the wire.
         const auto type = expr.GetReturnType() == d::LogicalType::HUGEINT
@@ -904,7 +965,8 @@ private:
                 return std::make_shared<const BoundExpression>(BoundExpression{
                     E::Coalesce, type, nullable, 0, 0, {}, {}, 0, std::move(args)});
             }
-            if (op == T::COMPARE_IN) return membership(expr.Cast<d::BoundOperatorExpression>());
+            if (op == T::COMPARE_IN || op == T::COMPARE_NOT_IN)
+                return membership(expr.Cast<d::BoundOperatorExpression>());
             if (op == T::OPERATOR_NOT)
                 return operation(E::Scalar, type, expressions(expr.Cast<d::BoundOperatorExpression>().GetChildren()), "not");
             require(op == T::OPERATOR_IS_NULL || op == T::OPERATOR_IS_NOT_NULL, "unsupported unary operation");
@@ -928,8 +990,36 @@ private:
             static const std::map<std::string, E> arithmetic{
                 {"+", E::Add}, {"-", E::Subtract}, {"*", E::Multiply}, {"/", E::Divide}};
             const auto &name = fn.Function().GetName().GetIdentifierName();
+            if (supported_scalar(name)) {
+                if (name == "~~" || name == "!~~") {
+                    // NativeQuery's two-argument LIKE defaults to backslash.
+                    // DuckDB uses no escape unless the SQL specifies one.
+                    args.push_back(constant(d::Value(""), {LogicalTypeId::Varchar}));
+                    return operation(E::Scalar, type, std::move(args), name == "~~" ? "like" : "not_like");
+                }
+                if (name == "concat") {
+                    require(type.kind == LogicalTypeId::Varchar, "expected text CONCAT");
+                    // CONCAT skips NULL arguments, even when all are NULL.
+                    return std::make_shared<const BoundExpression>(BoundExpression{
+                        E::Scalar, type, false, 0, 0, {}, name, 0, std::move(args)});
+                }
+                return operation(E::Scalar, type, std::move(args), name == "substr" ? "substring" : name);
+            }
             auto it = arithmetic.find(name);
             require(it != arithmetic.end() && args.size() == 2, "unsupported bound function " + name);
+            // DuckDB widens DECIMAL inputs for the selected physical kernel.
+            // The Master binds SQL arithmetic again, so hand it the logical
+            // operands. Do not remove explicit casts made by the caller.
+            if (type.kind == LogicalTypeId::Decimal && it->second != E::Divide) {
+                const auto &logical = fn.Function().GetLogicalArguments();
+                for (size_t i = 0; i < logical.size() && i < args.size(); ++i) {
+                    const auto &arg = *fn.GetChildren()[i];
+                    if (logical[i] == arg.GetReturnType() || !d::BoundCastExpression::IsCast(arg)) continue;
+                    const auto &child = d::BoundCastExpression::Child(arg.Cast<d::BoundFunctionExpression>());
+                    if (child.GetReturnType() == logical[i] && logical[i].IsNumeric() && args[i]->kind == E::Cast)
+                        args[i] = args[i]->children.at(0);
+                }
+            }
             return operation(it->second, type, std::move(args));
         }
         default: throw std::invalid_argument("DuckDB frontend: unsupported bound expression");
@@ -1006,6 +1096,41 @@ void split_qualify(NativeQuery &query, const Expression &predicate) {
     for (auto &key : outer.distinct_on) key = project(project, key);
     input.schema = inner.output_schema;
 }
+
+// A child SELECT is planned separately, before its siblings are known.
+// A bare NULL has no storage type yet. Use DuckDB's INTEGER fallback only
+// until a typed peer exists, including across nested all-NULL set branches.
+void type_null_branch(NativeQuery &query, uint32_t id, size_t column, LogicalType type) {
+    auto &block = query.native_blocks.at(id - 1);
+    auto &field = block.output_schema.at(column);
+    field.type = type;
+    if (block.left) {
+        type_null_branch(query, block.left, column, type);
+        type_null_branch(query, block.right, column, type);
+        for (auto &key : block.order) {
+            if (key.expression->kind == E::Column && key.expression->column_id == field.id)
+                key.expression = bind_column(1, "set_output", block.output_schema, field.name);
+        }
+    } else {
+        auto &value = block.projections.at(column).expression;
+        require(value->kind == E::Null, "expected a bare NULL set operand");
+        value = null_expression(type);
+    }
+}
+
+void align_set_nulls(NativeQuery &query, SelectScope &scope, const Scopes &tree) {
+    auto &set = query.native_blocks.back();
+    const auto &left = query.native_blocks.at(set.left - 1).output_schema;
+    const auto &right = query.native_blocks.at(set.right - 1).output_schema;
+    require(left.size() == right.size(), "set operands have different column counts");
+    for (size_t i = 0; i < left.size(); ++i) {
+        const bool lnull = tree.scopes.at(set.left - 1).untyped_nulls.count(i);
+        const bool rnull = tree.scopes.at(set.right - 1).untyped_nulls.count(i);
+        if (lnull && rnull) scope.untyped_nulls.insert(i);
+        else if (lnull) type_null_branch(query, set.left, i, right[i].type);
+        else if (rnull) type_null_branch(query, set.right, i, left[i].type);
+    }
+}
 } // namespace
 
 PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve, const std::string &managed_schema) {
@@ -1047,6 +1172,7 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve,
         if (scope.set_operation) {
             block.left = scope.inputs.at(0).child;
             block.right = scope.inputs.at(1).child;
+            align_set_nulls(query, scope, tree);
             for (const auto &branch : scope.inputs)
                 install_schema(connection, branch.placeholder, query.native_blocks.at(branch.child - 1).output_schema);
         } else {
@@ -1055,8 +1181,15 @@ PreparedRead prepare_read(const std::string &sql, const ResolveSources &resolve,
         auto slots = install_subqueries(scope, tree, sources, query, block);
         connection.context->RunFunctionInTransaction([&] {
             d::Planner planner(*connection.context);
+            const bool set_branch = !scope.set_operation && !scope.cte && scope.parent &&
+                                    tree.scopes.at(scope.parent - 1).set_operation;
+            if (set_branch) planner.binder->SetCanContainNulls(true);
             planner.CreatePlan(std::move(scope.statement));
             require(!!planner.plan, "missing bound plan");
+            if (set_branch) {
+                for (size_t i = 0; i < planner.types.size(); ++i)
+                    if (planner.types[i] == d::LogicalType::SQLNULL) scope.untyped_nulls.insert(i);
+            }
             Adapter adapter(*connection.context, query, scope.inputs, slots);
             // Native result schemas require unique names, including SELECT a.k, b.k.
             require(scope.output_aliases.size() <= planner.names.size(), "too many CTE column aliases");
