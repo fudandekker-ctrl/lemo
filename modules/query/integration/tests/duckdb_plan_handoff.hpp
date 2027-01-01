@@ -309,6 +309,41 @@ TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
     }
 }
 
+TEST_F(PlanHandoff, OnlyExactReceiverBoundsEliminateTheScan) {
+    // The same serialized predicate has no statistics from the sender.
+    const std::string sql = std::string(projection_sql) + " WHERE v > 2147483648";
+    const auto input = handoff::bind(sql, orders_proxy());
+    TableCatalog fixed{{"orders", orders(false)}};
+    auto &statistics = fixed.at("orders").statistics.emplace();
+    statistics.rows = 4;
+    auto &column = statistics.columns[29]; // v contains 2, 3, 3, NULL
+    column.type = {LogicalTypeId::BigInt};
+    column.minimum = 2;
+    column.maximum = 3;
+    column.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::None};
+    const auto query = frontend(orders_definition(), sql);
+    for (const bool exact : {false, true}) {
+        SCOPED_TRACE(exact);
+        column.range_exact = exact;
+        unsigned calls = 0;
+        const auto split = [&](physical::SourcePartitionDomain domain) {
+            ++calls;
+            return physical::fixed_source_domain_partitions(domain);
+        };
+        const auto restored = handoff::expand(input, pinned_orders(), fixed, expected, 1, split);
+        ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->stages.at(0).tasks.empty(), exact);
+        EXPECT_EQ(calls, exact ? 0u : 1u);
+        calls = 0;
+        FragmentReadProof proof;
+        const auto submitted = try_compile_fragment_read(query, fixed, *runtime, 1, proof, split);
+        ASSERT_TRUE(submitted && proof.validation);
+        EXPECT_EQ(submitted->stages.at(0).tasks.empty(), exact);
+        EXPECT_EQ(bool(proof.eliminated_scan), exact);
+        EXPECT_EQ(calls, exact ? 0u : 1u);
+    }
+}
+
 TEST_F(PlanHandoff, PolicyDeclinesBeforeTransferAndLeavesPendingPruningUntouched) {
     const TableCatalog fixed{{"orders", orders(false)}};
     unsigned transfers = 0, splits = 0, callbacks = 0;
