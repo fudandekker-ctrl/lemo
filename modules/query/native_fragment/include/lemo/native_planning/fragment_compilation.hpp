@@ -66,6 +66,23 @@ struct NativeLogicalPlan {
     // Query-scoped capture before binding; moving/copying a plan preserves it.
     std::string binding_environment;
 };
+// Trusted, same-build projection only. No constructor from external bytes.
+// Export while the frontend Binder owns the tree. Restore against a port
+// already registered by the receiver, before optimization.
+class NativeProjectionPlan {
+public:
+    NativeProjectionPlan(duckdb::LogicalOperator &, const NativeFragmentSource &,
+        LogicalSchema output, std::string environment);
+    const LogicalSchema &output() const { return output_; }
+    NativeLogicalPlan restore(duckdb::Connection &, const NativeFragmentSource &,
+        const LogicalSchema &expected) const;
+
+private:
+    LogicalSchema output_;
+    std::string environment_;
+    std::string bytes_;
+};
+
 // Requires an active transaction on the binder's context: native deep-copy
 // deserialization may rebind catalog functions. The caller owns that boundary.
 NativeLogicalPlan copy_native_logical_plan(duckdb::Binder &, NativeLogicalPlan &);

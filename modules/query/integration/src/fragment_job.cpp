@@ -4,7 +4,7 @@
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/coordinator.hpp"
-#include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/query/query_result.hpp"
@@ -360,6 +360,33 @@ private:
 };
 } // namespace
 
+std::unique_ptr<BoundProjectionRead> NativeReadPlanningApplication::try_capture_projection(
+        duckdb::LogicalOperator &root, const std::string &environment, const DuckDBProjection &projection,
+        const BoundRelation &source, const LogicalSchema &output, const TableCatalog &fixed, uint32_t partitions,
+        const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
+    if (!fragment_policy_allows(partitions, options, selectors) ||
+        !has_fragment_projection(projection, source, fixed, output)) return {};
+    return std::make_unique<BoundProjectionRead>(root, source, output, environment);
+}
+
+CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundProjectionRead &input,
+        const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, const NativePlanningOptions &options,
+        const PartitionFileSelectors &selectors) const {
+    check();
+    require_fragment(fragment_policy_allows(partitions, options, selectors), "projection policy changed after capture");
+    const fragment_job_detail::ReadContract contract(input.source(), input.plan().output());
+    const auto compile = [&] {
+        NativePlanningCancellationScope scope(check);
+        FragmentReadProof proof;
+        auto plan = compile_bound_projection(input, fixed, *runtime_, partitions, proof,
+            native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation());
+        return finish_fragment_job(std::move(plan), std::move(proof), contract, partitions, check, options, {});
+    };
+    if (util::ThreadContext::is_bound()) return compile();
+    auto root = util::ThreadContext::bind_root();
+    return compile();
+}
+
 CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
         uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
@@ -402,45 +429,52 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
             cancellation, contract.strategy(),
             options.reuse_hash_partitioning);
         if (!plan) return std::nullopt;
-        CompiledQuery compiled(std::move(*plan));
-        compiled.validation = std::move(proof.validation);
-        check();
-        const auto writers = contract.validate(compiled, partitions, proof.eliminated_scan);
-        const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
-        require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == counter->id() :
-            markers.empty(), "fragment Job lost its metric binding");
-        auto job = capture_fragment_job_metadata(compiled, context_, writers);
-        std::shared_ptr<const scheduler::NativeStageProvenance> result_origin;
-        FragmentJobBinding::Writers origins;
-        for (const auto &source : job->stages) {
-            if (source.id == job->result_stage) result_origin = source.provenance;
-            else require_fragment(origins.emplace(std::make_pair(source.execution_stage, source.output_port),
-                source.provenance).second, "fragment Job repeated a writer");
-        }
-        std::optional<uint32_t> coalesce;
-        const auto &result = fragment_stage(compiled, compiled.result_stage);
-        if (options.coalesce_fragment_result && options.adaptive_coalesce && result.tasks.size() > 1 &&
-            result.shuffle_reads.size() == 1) {
-            // ReadContract::validate proved the full map domain on each port.
-            // Shared aliases are two reads of the same selected Hash output.
-            const auto &read = result.shuffle_reads.front();
-            const auto scope = result.native_fragment->partitioning.scope;
-            const bool group = !contract.has_join() && !contract.shared() && scope == NativePartitionScope::HashAggregate &&
-                writers.size() == 1 && read.inputs.size() == 1;
-            const bool hash_join = contract.has_join() && scope == NativePartitionScope::HashJoin &&
-                writers.size() == (contract.shared() ? 1u : 2u) && read.inputs.size() == 2;
-            if ((group || hash_join) && !read.revision && read.tasks.size() == result.tasks.size())
-                coalesce = result.id;
-        }
-        job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
-            std::move(result_origin), std::move(origins), coalesce));
-        compiled.native_job = std::move(job);
-        compiled.result_action_factory = std::make_shared<FragmentActionFactory>(compiled.native_job);
-        check();
-        return compiled;
+        return finish_fragment_job(std::move(*plan), std::move(proof), contract, partitions, check, options,
+            counter ? std::optional<int64_t>(counter->id()) : std::nullopt);
     };
     if (util::ThreadContext::is_bound()) return compile();
     auto root = util::ThreadContext::bind_root();
     return compile();
+}
+
+CompiledQuery NativeReadPlanningApplication::finish_fragment_job(ExecutionPlan plan, FragmentReadProof proof,
+        const fragment_job_detail::ReadContract &contract, uint32_t partitions, const PlanningCheck &check,
+        const NativePlanningOptions &options, std::optional<int64_t> counter) const {
+    CompiledQuery compiled(std::move(plan));
+    compiled.validation = std::move(proof.validation);
+    check();
+    const auto writers = contract.validate(compiled, partitions, proof.eliminated_scan);
+    const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
+    require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == *counter :
+        markers.empty(), "fragment Job lost its metric binding");
+    auto job = capture_fragment_job_metadata(compiled, context_, writers);
+    std::shared_ptr<const scheduler::NativeStageProvenance> result_origin;
+    FragmentJobBinding::Writers origins;
+    for (const auto &source : job->stages) {
+        if (source.id == job->result_stage) result_origin = source.provenance;
+        else require_fragment(origins.emplace(std::make_pair(source.execution_stage, source.output_port),
+            source.provenance).second, "fragment Job repeated a writer");
+    }
+    std::optional<uint32_t> coalesce;
+    const auto &result = fragment_stage(compiled, compiled.result_stage);
+    if (options.coalesce_fragment_result && options.adaptive_coalesce && result.tasks.size() > 1 &&
+        result.shuffle_reads.size() == 1) {
+        // ReadContract::validate proved the full map domain on each port.
+        // Shared aliases are two reads of the same selected Hash output.
+        const auto &read = result.shuffle_reads.front();
+        const auto scope = result.native_fragment->partitioning.scope;
+        const bool group = !contract.has_join() && !contract.shared() && scope == NativePartitionScope::HashAggregate &&
+            writers.size() == 1 && read.inputs.size() == 1;
+        const bool hash_join = contract.has_join() && scope == NativePartitionScope::HashJoin &&
+            writers.size() == (contract.shared() ? 1u : 2u) && read.inputs.size() == 2;
+        if ((group || hash_join) && !read.revision && read.tasks.size() == result.tasks.size())
+            coalesce = result.id;
+    }
+    job->fragment = std::shared_ptr<const FragmentJobBinding>(new FragmentJobBinding(compiled.validation,
+        std::move(result_origin), std::move(origins), coalesce));
+    compiled.native_job = std::move(job);
+    compiled.result_action_factory = std::make_shared<FragmentActionFactory>(compiled.native_job);
+    check();
+    return compiled;
 }
 } // namespace lemo

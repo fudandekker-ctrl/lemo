@@ -6,6 +6,7 @@
 
 namespace lemo {
 
+class BoundProjectionRead;
 struct DuckDBProjection;
 // The caller owns the policy check and pinned read. A stale source is an
 // error, while an unsupported predicate or nullable mapping may decline.
@@ -27,6 +28,11 @@ struct FragmentReadProof {
     std::shared_ptr<const ExecutionPlanValidation> validation;
     std::optional<NativeTaskSource> eliminated_scan;
 };
+
+// A committed handoff cannot decline into a second compilation.
+ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const TableCatalog &,
+    NativePlanningRuntime &, uint32_t partitions, FragmentReadProof &,
+    const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {});
 
 // Call the split provider once per surviving source. A proven empty single-
 // table projection needs no splits. Unsupported plans return nullopt before

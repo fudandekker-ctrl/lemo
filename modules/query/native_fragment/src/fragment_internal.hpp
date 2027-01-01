@@ -35,6 +35,7 @@ struct Payload {
 bool ordered_join_wide_payload_graph(duckdb::LogicalOperator &root);
 void require(bool condition, const char *message);
 void check_version();
+std::string encode_plan_bytes(const d::LogicalOperator &);
 void validate_source(const NativeFragmentSource &source);
 bool same_types(const std::vector<d::LogicalType> &left, const std::vector<d::LogicalType> &right);
 void check_source(const NativeFragmentSource &actual, const NativeFragmentSource &expected);

@@ -1,6 +1,7 @@
 #include "adapter.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/duckdb/projection.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/common/string_util.hpp>
@@ -1233,6 +1234,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             }
             slots = install_subqueries(scope, tree, sources, query, block);
         }
+        const auto environment = source && consume ? capture_native_binding_environment(connection) : std::string{};
         bool consumed = false;
         connection.context->RunFunctionInTransaction([&] {
             d::Planner planner(*connection.context);
@@ -1257,7 +1259,8 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
                         // A consumed LP bypasses validate_native_query.
                         validate_schema(read.output);
-                        consumed = consume({*planner.plan, *projection, *source, read.output, read.explain});
+                        validate_native_binding_environment(connection, environment);
+                        consumed = consume({*planner.plan, environment, *projection, *source, read.output, read.explain});
                         if (consumed) return;
                     }
                 }

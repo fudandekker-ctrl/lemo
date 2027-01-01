@@ -28,7 +28,11 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
+namespace duckdb { class LogicalOperator; }
 namespace lemo {
+namespace fragment_job_detail { class ReadContract; }
+struct FragmentReadProof;
+class BoundProjectionRead;
 class NativeResultRecipe;
 struct DuckDBProjection;
 namespace native_preparation_detail { class ResultReaderPool; }
@@ -99,10 +103,13 @@ public:
     // selector or grants admission, authorization or a read lease.
     bool fragment_policy_allows(uint32_t partitions, const NativePlanningOptions &,
         const PartitionFileSelectors &) const;
-    // For an already authorized in-process binding. No file selection,
-    // optimization or dispatch is performed by the decision itself.
-    bool admits_bound_projection(const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
+    // Controlled same-build handoff only. The caller owns the authorized
+    // read throughout. Only a pre-capture decline can use the wire adapter.
+    std::unique_ptr<BoundProjectionRead> try_capture_projection(duckdb::LogicalOperator &, const std::string &environment,
+        const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
         const TableCatalog &, uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &) const;
+    CompiledQuery compile_projection_job(const BoundProjectionRead &, const TableCatalog &, uint32_t partitions,
+        const PlanningCheck &, const NativePlanningOptions & = {}, const PartitionFileSelectors & = {}) const;
     // Candidate selection checks the request and pins. Only the bound DuckDB
     // plan can admit a single-table projection before optimization. The caller
     // owns authorization, request purpose and the read scope. No Job is run.
@@ -120,6 +127,8 @@ private:
         uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
     std::optional<CompiledQuery> compile_fragment_candidate(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
+    CompiledQuery finish_fragment_job(ExecutionPlan, FragmentReadProof, const fragment_job_detail::ReadContract &,
+        uint32_t partitions, const PlanningCheck &, const NativePlanningOptions &, std::optional<int64_t> counter) const;
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.
     NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,

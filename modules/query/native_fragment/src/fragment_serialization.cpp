@@ -38,6 +38,15 @@ namespace lemo {
 namespace d = duckdb;
 using namespace native_fragment_detail;
 namespace native_fragment_detail {
+std::string encode_plan_bytes(const d::LogicalOperator &root) {
+    d::MemoryStream stream;
+    d::BinarySerializer::Serialize(root, stream);
+    if (stream.GetPosition() > max_payload)
+        throw std::invalid_argument("native fragment payload limit (plan bytes " +
+            std::to_string(stream.GetPosition()) + ", limit " + std::to_string(max_payload) + ")");
+    return {reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition()};
+}
+
 NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop,
         const d::LogicalOperator *collection_input, bool expand, bool merge_rows, bool merge_target_id) {
     StartupTrace timing("master", "native_fragment.serialize_total");
@@ -104,16 +113,11 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
 
         }
         StartupTrace timing("master", "native_fragment.encode");
-        d::MemoryStream stream;
-        d::BinarySerializer::Serialize(*plan.root, stream);
-        if (stream.GetPosition() > max_payload)
-            throw std::invalid_argument("native fragment payload limit (plan bytes " +
-                std::to_string(stream.GetPosition()) + ", limit " + std::to_string(max_payload) + ")");
         Payload payload;
+        payload.plan = encode_plan_bytes(*plan.root);
         payload.environment=environment;
         for(auto &source:native_fragment_sources(*plan.root))payload.sources.push_back({std::move(source)});
         payload.outputs.assign(plan.root->types.begin(),plan.root->types.end());
-        payload.plan.assign(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
         d::MemoryStream envelope;d::BinarySerializer::Serialize(payload,envelope);
         require(envelope.GetPosition()<=max_payload,"native I/O payload limit");
         result.payload.assign(reinterpret_cast<const char *>(envelope.GetData()),envelope.GetPosition());

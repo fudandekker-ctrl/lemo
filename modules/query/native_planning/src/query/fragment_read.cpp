@@ -777,6 +777,60 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
         distribution, get_splits, cancellation);
 }
 
+BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRelation &source,
+        const LogicalSchema &output, const std::string &environment)
+    : source_{source.id, source.table, source.alias, TableDefinition({}, source.definition.schema)},
+      plan_(root, native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
+          output, environment) {
+    require(source.definition.snapshot.has_value(), "projection handoff requires a fixed snapshot");
+    source_.definition.snapshot = source.definition.snapshot;
+}
+
+std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d::Connection &connection,
+        const NativeProjectionPlan &input, const NativeTaskSource &source, const TableDefinition &table,
+        const LogicalSchema &output) {
+    auto plan = input.restore(connection, native_source_definition(source), output);
+    std::optional<OptimizedRead> read;
+    connection.context->RunFunctionInTransaction([&] {
+        // Allocate every imported table index through the receiver's Binder
+        // before it generates new ones. Never reparse or rebind the SELECT.
+        d::Planner planner(*connection.context);
+        auto local = copy_native_logical_plan(*planner.binder, plan);
+        planner.plan = std::move(local.root);
+        planner.names = std::move(local.names);
+        planner.types = std::move(local.types);
+        read = try_optimize_bound_read(planner, std::move(local.binding_environment), ProjectionRequest{table, output});
+    });
+    validate_native_binding_environment(connection, plan.binding_environment);
+    return read;
+}
+
+ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const TableCatalog &fixed,
+        NativePlanningRuntime &runtime, uint32_t partitions, FragmentReadProof &proof,
+        const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation) {
+    proof = {};
+    cancellation.check();
+    require(partitions && fits_plan_partition_limit(partitions), "invalid projection partition count");
+    d::Connection connection(runtime.database());
+    auto subscription = cancellation.subscribe(connection);
+    const auto &relation = input.source();
+    auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {});
+    const auto &output = input.plan().output();
+    auto read = native_query_detail::fragment::restore_projection(connection, input.plan(), source,
+        fixed.at(relation.table), output);
+    cancellation.check();
+    require(read.has_value(), "restored projection no longer meets the accepted contract");
+    FragmentReadProof candidate;
+    auto plan = native_query_detail::fragment::try_expand(connection, *read, {std::move(source)}, fixed, output,
+        {partitions}, split, cancellation, true, &candidate);
+    cancellation.check();
+    require(plan.has_value(), "restored projection lost its fragment");
+    PlanValidationReuse reuse;
+    validate_plan_reusing(*plan, {}, candidate.validation, reuse);
+    proof = std::move(candidate);
+    return std::move(*plan);
+}
+
 bool has_fragment_projection(const DuckDBProjection &projection, const BoundRelation &relation,
         const TableCatalog &fixed, const LogicalSchema &output) {
     const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);

@@ -4,6 +4,22 @@
 
 namespace duckdb { class Planner; }
 
+namespace lemo {
+// Process-local, trusted transfer only. Keep the authorization-time source
+// identity together with the plan, never a file list or a pointer into A.
+class BoundProjectionRead {
+public:
+    BoundProjectionRead(duckdb::LogicalOperator &, const BoundRelation &, const LogicalSchema &,
+        const std::string &environment);
+    const BoundRelation &source() const { return source_; }
+    const NativeProjectionPlan &plan() const { return plan_; }
+
+private:
+    BoundRelation source_;
+    NativeProjectionPlan plan_;
+};
+} // namespace lemo
+
 namespace lemo::native_query_detail {
 
 // Register exactly one already authorized relation against the fixed catalog
@@ -29,6 +45,10 @@ struct ProjectionRequest {
 // For projection Jobs, check the bound plan before DuckDB can simplify it.
 std::optional<OptimizedRead> try_optimize_bound_read(duckdb::Planner &, std::string environment,
     std::optional<ProjectionRequest> projection);
+
+// Inputs and semantic settings belong to the receiving connection.
+std::optional<OptimizedRead> restore_projection(duckdb::Connection &, const NativeProjectionPlan &,
+    const NativeTaskSource &, const TableDefinition &, const LogicalSchema &output);
 
 // Only the existing CTE layouts need reader roles from the submitted query.
 enum class Sharing { None, Join, Union, GroupedUnion };

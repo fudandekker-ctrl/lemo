@@ -244,6 +244,68 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
     return result;
 }
 
+namespace {
+d::TableFunction source_function(uint32_t port) {
+    d::TableFunction function(d::Identifier(native_source_function(port)),
+        d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
+    function.function_info = d::make_shared_ptr<SourceInfo>(port);
+    function.projection_pushdown = true;
+    function.filter_pushdown = port>=1024;
+    function.filter_prune = port>=1024;
+    function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
+        const auto &types=data.Cast<SourceData>().source.types;
+        return column<types.size() && !native_value_codec_type(types[column]);
+    };
+    function.cardinality = source_cardinality;
+    function.statistics = source_statistics;
+    function.serialize = serialize_source; function.deserialize = deserialize_source;
+    return function;
+}
+} // namespace
+
+NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const NativeFragmentSource &source,
+        LogicalSchema output, std::string environment)
+    : output_(std::move(output)), environment_(std::move(environment)) {
+    validate_schema(output_);
+    check_version();
+    validate_source(source);
+    using Op = d::LogicalOperatorType;
+    require(root.type == Op::LOGICAL_PROJECTION && root.children.size() == 1 && !environment_.empty(),
+        "expected a bound projection");
+    auto *slot = &root.children.front();
+    while ((*slot)->type == Op::LOGICAL_FILTER && (*slot)->children.size() == 1)
+        slot = &(*slot)->children.front();
+    require((*slot)->type == Op::LOGICAL_GET && (*slot)->children.empty(), "expected one frontend scan");
+    const auto &scan = (*slot)->Cast<d::LogicalGet>();
+    require(scan.GetTable() && !scan.bind_info && !scan.GetColumnIds().empty() &&
+        scan.projection_ids.empty() && !scan.table_filters.HasFilters() && scan.projected_input.empty() &&
+        scan.returned_types.size() == source.types.size() && scan.names.size() == source.names.size(),
+        "expected an unoptimized frontend table");
+    for (size_t i = 0; i < source.types.size(); ++i)
+        require(scan.names[i].GetIdentifierName() == source.names[i] &&
+            scan.returned_types[i].EqualsIncludingCollation(source.types[i]), "frontend scan signature mismatch");
+
+    // Keep DuckDB's original table index AND binding order (including
+    // filter-only columns). No SQL, catalog handle or temporary table name
+    // is needed in the receiving database.
+    auto function = source_function(source.port);
+    function.SetQualifiedName(d::QualifiedName("system", "main", d::Identifier(native_source_function(source.port))));
+    auto proxy = d::make_uniq<d::LogicalGet>(scan.table_index, d::BoundTableFunction(function),
+        d::make_uniq<SourceData>(source), scan.returned_types, scan.names);
+    for (const auto &column : scan.GetColumnIds()) {
+        require(column.HasPrimaryIndex() && !column.IsVirtualColumn() && !column.HasChildren() &&
+            column.GetPrimaryIndex() < source.types.size(), "invalid frontend scan column");
+        proxy->AddColumnId(column.GetPrimaryIndex());
+    }
+    struct RestoreScan {
+        d::unique_ptr<d::LogicalOperator> &slot;
+        d::unique_ptr<d::LogicalOperator> original;
+        ~RestoreScan() { slot = std::move(original); }
+    } restore{*slot, std::move(*slot)};
+    *slot = std::move(proxy);
+    bytes_ = encode_plan_bytes(root);
+}
+
 void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source,
         std::optional<uint64_t> estimated_rows, const NativeSourceRanges &ranges) {
     check_version(); validate_source(source);
@@ -265,19 +327,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
         auto entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(
             *connection.context, name, d::OnEntryNotFound::RETURN_NULL);
         if (!entry) {
-            d::TableFunction function(name.Name(),
-                d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
-            function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
-            function.projection_pushdown = true;
-            function.filter_pushdown = source.port>=1024;
-            function.filter_prune = source.port>=1024;
-            function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
-                const auto &types=data.Cast<SourceData>().source.types;
-                return column<types.size() && !native_value_codec_type(types[column]);
-            };
-            function.cardinality = source_cardinality;
-            function.statistics = source_statistics;
-            function.serialize = serialize_source; function.deserialize = deserialize_source;
+            auto function = source_function(source.port);
             d::TableFunctionSet functions(function.name);functions.AddFunction(function);
             function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
             d::CreateTableFunctionInfo info(std::move(functions));

@@ -1,4 +1,6 @@
 #include "lemo/native_planning/metrics.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "fragment_internal.hpp"
 #include "task_internal.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -99,6 +101,36 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
     });
 }
 
+// Only called on internally serialized plans in the receiver's transaction.
+static d::unique_ptr<d::LogicalOperator> decode_plan_bytes(d::Connection &connection, const std::string &bytes) {
+    require(!bytes.empty() && bytes.size() <= max_payload, "invalid native plan size");
+    d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data())), bytes.size());
+    d::bound_parameter_map_t parameters;
+    auto root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
+    require(stream.GetPosition() == bytes.size(), "trailing native fragment payload");
+    root->ResolveOperatorTypes();
+    return root;
+}
+
+NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const NativeFragmentSource &source,
+        const LogicalSchema &expected) const {
+    check_version();
+    validate_native_binding_environment(connection, environment_);
+    require(output_ == expected, "bound projection output changed");
+    NativeLogicalPlan plan;
+    plan.binding_environment = environment_;
+    for (const auto &field : output_) {
+        plan.names.emplace_back(field.name);
+        plan.types.push_back(decode_duckdb_type(field.type));
+    }
+    connection.context->RunFunctionInTransaction([&] {
+        check_source(source, registered_source(*connection.context, source.port));
+        plan.root = decode_plan_bytes(connection, bytes_);
+    });
+    validate_native_fragment_inputs(connection, plan, {source});
+    return plan;
+}
+
 static d::unique_ptr<d::LogicalOperator> restore_fragment(d::Connection &connection,
     const NativeFragment &fragment, size_t payload_size, const std::vector<NativeFragmentInput> &inputs,
     std::map<d::TableIndex,uint32_t> *shared_references, const native_task_detail::RestoreInputs &restore,
@@ -146,11 +178,8 @@ static d::unique_ptr<d::LogicalOperator> restore_fragment(d::Connection &connect
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
         auto &layout = read_layout();
         require(same_types(layout.outputs,fragment.types),"native fragment I/O result type mismatch");
-        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(layout.plan.data()),layout.plan.size());
-        d::bound_parameter_map_t parameters;
-        root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
-        require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand || fragment.merge_rows);
+        root = decode_plan_bytes(connection, layout.plan);
+        validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand || fragment.merge_rows);
         validate_native_metrics_markers(*root, fragment.metrics);
         require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
         if(fragment.state_window) {

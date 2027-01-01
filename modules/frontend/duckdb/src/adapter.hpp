@@ -19,7 +19,9 @@ using ResolveSources = std::function<std::vector<SourceBinding>(const std::vecto
 // Decline before consuming anything to get the ordinary wire request from
 // this same binding. An exception never triggers a second attempt.
 struct ProjectionBinding {
-    const duckdb::LogicalOperator &plan;
+    // The exporter may temporarily substitute the scan during serialization.
+    duckdb::LogicalOperator &plan;
+    const std::string &environment;
     const DuckDBProjection &projection;
     const BoundRelation &source;
     const LogicalSchema &output;
