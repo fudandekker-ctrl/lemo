@@ -5,16 +5,20 @@
 namespace duckdb { class Planner; }
 
 namespace lemo {
+struct DuckDBProjection;
+
 // Process-local, trusted transfer only. Keep the authorization-time source
 // identity together with the plan, never a file list or a pointer into A.
 class BoundProjectionRead {
 public:
-    BoundProjectionRead(duckdb::LogicalOperator &, const BoundRelation &, const LogicalSchema &,
-        const std::string &environment);
+    static std::unique_ptr<BoundProjectionRead> try_capture(duckdb::LogicalOperator &, const std::string &environment,
+        const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output, const TableCatalog &fixed);
     const BoundRelation &source() const { return source_; }
     const NativeProjectionPlan &plan() const { return plan_; }
 
 private:
+    BoundProjectionRead(duckdb::LogicalOperator &, const BoundRelation &, const LogicalSchema &,
+        const std::string &environment);
     BoundRelation source_;
     NativeProjectionPlan plan_;
 };

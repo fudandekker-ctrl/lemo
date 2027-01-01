@@ -1863,6 +1863,25 @@ protected:
         }
     }
 
+    void expect_empty_delivery(const CompiledQuery &compiled) {
+        ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
+        ASSERT_EQ(compiled.native_job->stages.size(), 1u);
+        EXPECT_TRUE(compiled.native_job->stages.front().parents.empty());
+        EXPECT_FALSE(compiled.native_job->fragment->coalesce_result);
+        WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
+        worker.start();
+        test::RegisteredWorkers workers({worker.endpoint()});
+        NetworkCoordinator coordinator(root / "job", NetworkOptions{}, workers.scheduling(), workers.scheduler());
+        const auto result = execute(coordinator, compiled);
+        EXPECT_TRUE(coordinator.attempts().empty());
+        EXPECT_TRUE(result.sealed_empty);
+        EXPECT_TRUE(result.artifact.empty());
+        EXPECT_TRUE(result.remote_files.empty());
+        const auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(expected));
+        EXPECT_EQ(result.bytes, receipt.bytes);
+        EXPECT_EQ(result.sha256, receipt.sha256);
+    }
+
     template<class Plan>
     void expect_local_delivery(const std::string &name, const Plan &plan, const std::string &expected_rows) {
         SCOPED_TRACE(name);
@@ -4597,22 +4616,7 @@ TEST_F(NativeReadExecutionComparison, EmptyFragmentPublishesLocalSchemaReceiptWi
     auto query = projection(table);
     query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
     const auto compiled = application->compile_fragment_job(query, {{"t", table}}, 4, [] {});
-    ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
-    ASSERT_EQ(compiled.native_job->stages.size(), 1u);
-    EXPECT_TRUE(compiled.native_job->stages.front().parents.empty());
-    EXPECT_FALSE(compiled.native_job->fragment->coalesce_result);
-    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
-    worker.start();
-    test::RegisteredWorkers workers({worker.endpoint()});
-    NetworkCoordinator coordinator(root / "job", NetworkOptions{}, workers.scheduling(), workers.scheduler());
-    const auto result = execute(coordinator, compiled);
-    EXPECT_TRUE(coordinator.attempts().empty());
-    EXPECT_TRUE(result.sealed_empty);
-    EXPECT_TRUE(result.artifact.empty());
-    EXPECT_TRUE(result.remote_files.empty());
-    const auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(expected));
-    EXPECT_EQ(result.bytes, receipt.bytes);
-    EXPECT_EQ(result.sha256, receipt.sha256);
+    expect_empty_delivery(compiled);
 }
 
 TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobPreservesNullAndDuplicates) {

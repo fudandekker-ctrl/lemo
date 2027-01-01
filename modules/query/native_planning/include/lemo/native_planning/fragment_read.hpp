@@ -7,12 +7,6 @@
 namespace lemo {
 
 class BoundProjectionRead;
-struct DuckDBProjection;
-// The caller owns the policy check and pinned read. A stale source is an
-// error, while an unsupported predicate or nullable mapping may decline.
-bool has_fragment_projection(const DuckDBProjection &, const BoundRelation &,
-    const TableCatalog &, const LogicalSchema &output);
-
 // Check request structure and pinned inputs before binding the DuckDB plan.
 bool has_fragment_inputs(const NativeQuery &, const TableCatalog &);
 

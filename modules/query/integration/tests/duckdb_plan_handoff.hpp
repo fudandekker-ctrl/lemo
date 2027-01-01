@@ -241,6 +241,18 @@ TEST_F(PlanHandoff, PackedFilesKeepNonNullRows) {
         "SELECT * FROM (VALUES (1,4,4),(1,6,6),(2,10,10),(4,12,12),(4,-1,-1),(NULL,7,7),(0,50,50)) t(k,a,b)");
 }
 
+TEST_F(PlanHandoff, FilterOnlyColumnSurvivesRepeatedAndRenamedProjection) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    // k is bound by WHERE but does not appear in any output position.
+    const auto read = capture("SELECT o.v AS k, o.v AS a, o.v AS b FROM orders AS o WHERE o.k IS NULL", fixed);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(read->source().alias, "o");
+    EXPECT_EQ(read->source().table, "orders");
+    const auto job = application->compile_projection_job(*read, fixed, 1, [] {});
+    ASSERT_NO_FATAL_FAILURE(check_splits(job, fixed.at("orders"), false));
+    expect_local_delivery("filter-only", job, "SELECT 2::BIGINT k, 2::BIGINT a, 2::BIGINT b");
+}
+
 TEST_F(PlanHandoff, SameLayoutKeepsOppositePredicateAndDuplicates) {
     compare(false, "v IS NULL", "SELECT * FROM (VALUES (2,NULL,NULL),(3,NULL,NULL),(3,NULL,NULL)) t(k,a,b)");
 }
@@ -374,6 +386,7 @@ TEST_F(PlanHandoff, OptimizedEmptyKeepsTypedResultWithoutRequestingSplits) {
     const auto job = application->compile_projection_job(*input, fixed, 1, [] {});
     ASSERT_TRUE(job.native_job && job.result_action_factory && job.validation);
     EXPECT_TRUE(job.stages.at(0).tasks.empty());
+    ASSERT_NO_FATAL_FAILURE(expect_empty_delivery(job));
 
     // A constant predicate cannot hide a stale snapshot or a changed ID.
     for (const bool snapshot : {true, false}) {

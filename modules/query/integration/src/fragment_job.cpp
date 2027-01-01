@@ -364,9 +364,8 @@ std::unique_ptr<BoundProjectionRead> NativeReadPlanningApplication::try_capture_
         duckdb::LogicalOperator &root, const std::string &environment, const DuckDBProjection &projection,
         const BoundRelation &source, const LogicalSchema &output, const TableCatalog &fixed, uint32_t partitions,
         const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
-    if (!fragment_policy_allows(partitions, options, selectors) ||
-        !has_fragment_projection(projection, source, fixed, output)) return {};
-    return std::make_unique<BoundProjectionRead>(root, source, output, environment);
+    if (!fragment_policy_allows(partitions, options, selectors)) return {};
+    return BoundProjectionRead::try_capture(root, environment, projection, source, output, fixed);
 }
 
 CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundProjectionRead &input,

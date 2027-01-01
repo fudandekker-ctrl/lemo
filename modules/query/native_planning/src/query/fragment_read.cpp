@@ -777,12 +777,19 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
         distribution, get_splits, cancellation);
 }
 
+std::unique_ptr<BoundProjectionRead> BoundProjectionRead::try_capture(d::LogicalOperator &root,
+        const std::string &environment, const DuckDBProjection &projection, const BoundRelation &source,
+        const LogicalSchema &output, const TableCatalog &fixed) {
+    const auto &table = native_query_detail::require_fixed_native_source(source, fixed);
+    if (!projection.scalar_literals || !admits_projection(projection, {table, output})) return {};
+    return std::unique_ptr<BoundProjectionRead>(new BoundProjectionRead(root, source, output, environment));
+}
+
 BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRelation &source,
         const LogicalSchema &output, const std::string &environment)
     : source_{source.id, source.table, source.alias, TableDefinition({}, source.definition.schema)},
       plan_(root, native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
           output, environment) {
-    require(source.definition.snapshot.has_value(), "projection handoff requires a fixed snapshot");
     source_.definition.snapshot = source.definition.snapshot;
 }
 
@@ -829,12 +836,6 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const T
     validate_plan_reusing(*plan, {}, candidate.validation, reuse);
     proof = std::move(candidate);
     return std::move(*plan);
-}
-
-bool has_fragment_projection(const DuckDBProjection &projection, const BoundRelation &relation,
-        const TableCatalog &fixed, const LogicalSchema &output) {
-    const auto &table = native_query_detail::require_fixed_native_source(relation, fixed);
-    return admits_projection(projection, {table, output});
 }
 
 bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fixed) {
