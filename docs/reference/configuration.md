@@ -160,7 +160,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 
 当前只接纳一个固定来源上的直接列投影。过滤条件可使用比较、判空及 AND、OR 组合，表达式中的列和常量必须在[准入范围](../../modules/query/native_planning/src/query/fragment_read.cpp)内。请求中的类型转换仍走标准规划。DuckDB 为同类型字面量、定型 NULL 或重建已声明类型的常量生成的包装，按[字面量规则](../development/develop-execute.md#exec-13)处理。输出声明为非空时，若对应输入可空或来源使用 Parquet 字段映射，也交给标准规划处理。
 
-资格检查要求已有快照，保留过滤下推和列裁剪规则。共享规划宿主、待处理的文件选择器、排序、LIMIT、分组、Join 或 CTE 继续标准规划。优化后已知为空的扫描在获取切片前退出片段路径。命中时保留既有行组切分和小文件合并策略，跳过标准链的读计划配方查找和登记。错误不会触发另一条链重试。
+资格检查要求已有快照，保留过滤下推和列裁剪规则。共享规划宿主、待处理的文件选择器、排序、LIMIT、分组、Join 或 CTE 继续标准规划。单表投影已接纳且优化后扫描被空结果替代时，仍走片段路径，直接交付[零任务结果](../development/develop-execute.md#empty-projection)。命中时保留既有行组切分和小文件合并策略，跳过标准链的读计划配方查找和登记。错误不会触发另一条链重试。
 
 用 [EXPLAIN](protocols/frontend-master.md#planning-only-explain) 查看当前计划，按请求编号在[查询历史](runtime-observability.md)中核对实际选择。范围与恢复验证见 [EXEC-11](../development/develop-execute.md#exec-11)。
 

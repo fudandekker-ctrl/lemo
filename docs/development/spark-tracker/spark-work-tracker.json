@@ -33168,7 +33168,7 @@
         "branch": "develop-execute",
         "status": "待验收",
         "goal": "判定固定单表能否保留原生计算表达式并在 Master 绑定真实输入。",
-        "scope_note": "Master 单表 Job 和同机跨实例实验共用 DuckDB LP 准入、优化和任务展开。生产仍提交 NativeQuery。",
+        "scope_note": "Master 单表 Job 和同机跨实例实验共用 DuckDB LP 准入、优化和任务展开。已接纳的投影优化为空时交付零任务结果。生产仍提交 NativeQuery。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-13",
@@ -33177,15 +33177,15 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "评估仅交接 LP 时怎样在同一请求内处理未接纳和优化后无扫描，再决定公开协议、信任边界和版本策略。",
+        "next": "先在进程内对照独立的公开结果描述与提交前选择，核对禁用规则、未决裁剪与来源映射，再讨论单次提交的协议版本和信任边界。",
         "acceptance": "A 销毁后 B 恢复并优化，独立展开任务，不接收业务 SQL、NativeQuery 或既有图。核对分片、谓词、快照与字段、输出、环境和优化为空。",
-        "note": "按列绑定追溯固定来源并核对输出可空性。结构化请求保留专用标量和类型转换检查，合法未接纳在分片前退出。",
+        "note": "优化消除扫描时保留结果类型与快照，校验固定行组，不调用 getSplit。普通估计不能替代精确范围。跨实例实验只覆盖到图，重启交付由现行提交协议验证。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "532a42186b584b3da2c7a90f545f7a855271aa56",
-          "method": "本地受管测试 20270101T131704Z-ad6edf2d，9 个入口共 360 项通过。3b7ee61b9 另以 20270101T132435Z-82315534 通过 10 项路由对照，重叠不累计。跨实例证据仅限同机固定构建。"
+          "revision": "c80697aae1feec9fb07ff6eb072f400d927c0a34",
+          "method": "本地受管测试 20270101T135833Z-0bc116c3 通过 4 个入口共 214 项。PG 查询和模块边界见 61af20221 的 20270101T134938Z-a83c7f44。"
         },
-        "delivery": "532a42186 共用优化前投影和过滤准入，覆盖换序、重复列、字面量和兼容函数。现行 Master 用原请求完成兼容规划。"
+        "delivery": "61af20221 复用空结果归档，5cd1a9f0a 对照精确与非精确范围，c80697aae 保留损坏行组错误。跨 RPC 仅交接 LP 尚未实现。"
       }
     ],
     "legacy_entries": [
