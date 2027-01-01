@@ -33087,7 +33087,7 @@
         "depends_on": [
           "EXEC-09"
         ],
-        "next": "核对生产入口、共享规划所有者和真实 Catalog 归档，另行决定生产准入。",
+        "next": "由 EXEC-11 评估标准 Master 的单表试点，不改变隔离读已有准入范围。",
         "acceptance": "分片回调改变原请求后仍保留已绑定结果。独立拒绝来源字段、快照或别名位置不一致的合法图。复验共用展开路径。",
         "note": "限定在隔离读。构造 DuckDB 查询仍需要原请求，生产 Master 仍使用标准回调。",
         "current_baseline": {
@@ -33096,6 +33096,36 @@
           "method": "片段、读规划与执行对照、前端归档 218 项和模块边界 1 项通过。"
         },
         "delivery": "展开函数不接收 NativeQuery。Job 使用独立来源与结果合同，新增四例均通过。"
+      },
+      {
+        "id": "EXEC-11",
+        "type": "Task",
+        "title": "设计标准 Master 的单表片段试点",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "方案成型",
+        "goal": "明确标准 Master 普通读、只规划解释、固定来源及结果交付的切换条件。",
+        "scope_note": "设计与源码核对。建议默认关闭，显式开启时限单表直接投影与确定性过滤。不扩大隔离实验或改变公共协议。",
+        "source": "docs/development/roadmap.md#fragment-design-validation",
+        "documents": [
+          "docs/development/develop-execute.md#exec-11",
+          "docs/design/planning.md#duckdb-fragment-entry"
+        ],
+        "depends_on": [
+          "EXEC-10"
+        ],
+        "next": "确认是否增加默认关闭的 Master 选项，并在独立实例验证单表准入、解释一致性、Catalog 归档和回退。",
+        "acceptance": "列明两个回调、共享规划宿主和配方复用的影响，区分合法未接纳与失败，给出可证明命中及归档恢复的验收方案。",
+        "note": "当前标准 Master 无共享规划宿主。现有隔离入口同时接纳分组、Join 和 CTE，不能直接作为首批生产路由。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "e9fbfbd501f13894cec51fb6d610bd84791f52fe",
+          "method": "静态核读标准组装、读取准备、QueryService、Catalog 日志、现有测试及 Spark 4.0.1 QueryExecution 与测试。"
+        },
+        "delivery": "完成方案与证据缺口核对。没有新增开关、切换生产路径或验证实际试点。"
       }
     ],
     "legacy_entries": [

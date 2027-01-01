@@ -35,7 +35,7 @@
 
 **统一 LP 的范围是 Master 中的一次关系规划。** [DuckDB Frontend](frontend.md#duckdb-frontend) 已经负责 SQL 解析和按作用域绑定。它用独立 Catalog 的 Schema 创建空临时表，按引用生成有字段身份的 `NativeQuery`。这些表只服务于前端绑定。Master 复核授权和固定快照，再把每个来源绑定为可在 Worker 恢复的扫描端口。两次绑定的目录对象和生命周期不同。保留[已有提交协议](../reference/protocols/frontend-master.md)，不传递前端的临时表、Binder 或连接，也不向 Master 重发 SQL。
 
-下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。[真实 SQL 对照](../development/develop-execute.md#exec-09)仅在测试 Master 选择隔离读。默认规划路径见[下节](#2-总体链路与职责)。
+下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。[真实 SQL 对照](../development/develop-execute.md#exec-09)仅在测试 Master 选择隔离读。[标准 Master 试点](../development/develop-execute.md#exec-11)仍处于设计阶段。默认规划路径见[下节](#2-总体链路与职责)。
 
 | 边界 | 需要保留的信息 | 决策归属 |
 |---|---|---|
