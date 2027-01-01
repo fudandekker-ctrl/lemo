@@ -5,7 +5,7 @@
 <a id="fragment-task-mapping"></a>
 ## develop-execute 的片段与任务映射
 
-[分布式 PP](../physical-plan.md#fragment-dag)固定计算模板和连接方式，任务展开负责为每次执行填入分区范围。下面是目标交接规则。现有 [RDD 编译入口](../../../modules/query/integration/src/native_rdd_lowering.cpp)和[执行区域选择](../../../modules/query/lowering/physical/src/physical_regions.cpp)仍承担生产展开。
+[分布式 PP](../physical-plan.md#fragment-dag)固定计算模板和连接方式，任务展开负责为每次执行填入分区范围。下面是目标交接规则。现有 [RDD 编译入口](../../../modules/query/integration/src/native_rdd_lowering.cpp)和[执行区域选择](../../../modules/query/lowering/physical/src/physical_regions.cpp)仍承担兼容路径的任务展开。
 
 <a id="execution-dag"></a>
 ### 执行 DAG 与 Job
@@ -23,7 +23,7 @@ S0 (2 maps × 4 buckets) ──→ S1 (4 join tasks)
 
 [分支编译器](../../../modules/query/native_planning/src/query/fragment_read.cpp)可直接填充 EP，不必再复制一份通用 DAG 计划或逐算子谱系。[DAGScheduler](../../../modules/query/runtime/master/src/query/dag_scheduler.cpp)从受检快照的任务输入提取父 Stage，并维护本次执行的就绪状态和轮次。EP 已固定结果 Stage 和端口，普通结果 Job 绑定这个目标。已有准备动作使用受检的 Exchange 目标集合。不能把任意内部端口当成结果发布。
 
-[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定投影按[现行分片策略展开扫描任务](../../development/develop-execute.md#fragment-split-admission)，可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。[隔离服务的普通读回调](../../development/develop-execute.md#scoped-fragment-read)在授权和固定来源之后显式选择路径，两条路径共用最终读取交接。标准 Master 的[单表片段选项](../../reference/configuration.md#single-table-fragments)默认关闭，开启后同样使用上述交接和分片提供者。
+[隔离片段 Job](../../development/develop-execute.md#isolated-fragment-job)让裸 EP 和带结果动作的编译共用同一套片段展开逻辑。后者保留本次校验记录，通过进程内附件绑定来源、指标与结果动作。持久化的 EP 本身无法恢复这些绑定。固定投影按[现行分片策略展开扫描任务](../../development/develop-execute.md#fragment-split-admission)，可交付本地文件，也可通过 [QueryService 交付远程分区](../../development/develop-execute.md#fragment-remote-delivery)。[隔离服务的普通读回调](../../development/develop-execute.md#scoped-fragment-read)在授权和固定来源之后显式选择路径，两条路径共用最终读取交接。Master 对普通读和 EXPLAIN 默认优先采用[单表片段](../../reference/configuration.md#single-table-fragments)，复用上述分片提供者。普通读沿用同一结果交接。
 
 [固定分组 Job](../../development/develop-execute.md#fragment-group-job)在隔离读中复用同一份受检 EP。扫描任务覆盖完整输入时直接执行本地分组。多个扫描任务按单键写 Hash Exchange，Result 端每个任务读取完整桶并由 DuckDB 聚合。Job 从结果端口反查唯一 Map 父依赖，沿用现有 Shuffle 和输出跟踪器。扫描任务保留分片顺序，共享读口按升序任务 ID 定位 map 范围。默认保持单桶读取。显式开启[单表分组最终读取合并](../../development/develop-execute.md#fragment-adaptive-group)时，Master 可在 Result 首次派发前将相邻桶合入一个任务，沿用已选写端和原始分片。Job 依据安装后的任务顺序登记结果，补算沿用已安装的区间。
 

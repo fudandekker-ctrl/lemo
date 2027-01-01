@@ -21,7 +21,7 @@ Lemo 面向批处理 OLAP SQL。多个 DuckDB Frontend 副本各自解析和绑�
 
 **`develop-execute` 的设计目标**是由 DuckDB 表达关系计算，Lemo 组织多个 DuckDB 实例协作。master 在[统一的 DuckDB 逻辑计划上决定切分](planning.md#duckdb-distributed-planning)，产出[由单机计算片段与 Exchange 组成的分布式物理计划](physical-plan.md#fragment-dag)。query 按[分区依赖展开任务](planning/compilation.md#fragment-task-mapping)，调度器负责派发与恢复。片段内部可以包含多条 DuckDB Pipeline，Lemo 只在片段边界组织数据和执行。
 
-**当前默认实现**沿用 [C++ Spark 规划框架](planning/spark-framework.md)。标准 Master 可[显式开启单表片段](../reference/configuration.md#single-table-fragments)，普通读与只规划 EXPLAIN 共用准入判断。写入输入仍走标准规划，写入仍沿 Worker Writer 和 Catalog/TM 提交。两条路径的交接边界见[查询规划总览](planning.md#duckdb-fragment-entry)。
+**当前默认实现**由 Master 对普通读和只规划 EXPLAIN 优先尝试[单表片段](../reference/configuration.md#single-table-fragments)。未接纳的合法查询与写入输入使用 [C++ Spark 兼容规划链](planning/spark-framework.md)。写入仍沿 Worker Writer 和 Catalog/TM 提交。两条路径的交接边界见[查询规划总览](planning.md#duckdb-fragment-entry)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
@@ -77,7 +77,7 @@ cluster 各角色使用独立的 `conf/`，按需创建 `logs/` 和 `tmp/`，仅
 | frontend / DuckDB | 默认服务，按部署角色和来源授权，私有使用 DuckDB Parser 和 Binder，转交查询和结果 | 不持有业务目录、查询进度或结果游标权威，不执行用户查询 |
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
 | frontend / Spark SQL CLI | 本地会话、语句解析、来源与写目标授权检查、结果消费 | 使用部署配置的角色直接连接 master，不提供独立多用户认证 |
-| adapter | 将各前端的类型、字段、作用域和消费语义转换为自有描述，保留方言差异 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
+| adapter | 将各前端的类型、字段、作用域和消费语义转换为自有描述，保留方言差异 | 关系规划入口归 master，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 组织关系优化、决定分布策略、将分区依赖展开为 Stage/Task、负责 AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布；标准受管内表候选文件直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
@@ -120,7 +120,7 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-生产规划主链路为 `前端绑定 → NativeQuery → Catalyst LP → Spark 优化与物理准备 → RDD/Stage/Task → Worker DuckDB`。前端与 adapter 保留绑定、权限、身份及消费语义。DuckDB 提供计算语义绑定与局部计算，C++ Spark 链决定全局关系与分布式方案。
+符合准入条件的普通读沿 `前端绑定 → NativeQuery → Master 绑定并优化 DuckDB LP → 片段 DAG → Stage/Task → Worker DuckDB` 执行。授权和固定来源先于路径选择。未接纳的查询继续使用 Catalyst LP、SparkPlan 与 RDD。已选择的片段发生错误时，沿原请求处理失败和恢复。
 
 阶段与决策权的唯一总览见[查询规划](planning.md)；字段和属性模型见[数据描述](data-description.md)，物理合同见[物理计划](physical-plan.md)，具体 Binder、原生对象和 codec 接入见[内核参考](../reference/planning-kernel.md)。支持范围以[能力矩阵](../development/capabilities.md)为准。
 
@@ -146,7 +146,7 @@ LIMIT 10;
 |---|---|---|
 | 1. PG 分析与准备 | PG 解析并绑定两个来源、检查关系和函数权限、完成必要改写；adapter 保留 Join 条件、过滤、分组、排序/切片及字段作用域。公共分析协调结果类型，缓存保存描述和参数位置，PlannedStmt 不承担业务计算 | [前端入口与定型](frontend.md#原生-query-入口)、[规划内核集成](../reference/planning-kernel.md#3-pg-入口及多前端) |
 | 2. Portal 与固定读取 | Bind 建立 Portal 私有参数；首次实际执行复核权限、刷新并固定两表的来源身份/版本和文件范围，核对准备时的 Schema，再交给 master。Describe 不派发 Task；两表分别固定不构成跨表一致快照，版本引用也不等于文件保留持有 | [来源描述生命周期](frontend.md#来源描述与执行读取的生命周期)、[固定读取](metadata.md#固定读取与执行交接) |
-| 3. master 关系与物理规划 | 默认入口将 NativeQuery 构造成 Catalyst LP，借 DuckDB 绑定计算语义，沿 Spark 优化、Planner 和物理准备选择 Join/聚合/顺序的分布式实现。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
+| 3. master 关系与物理规划 | 本例为分组连接，由兼容入口将 NativeQuery 构造成 Catalyst LP，借 DuckDB 绑定计算语义，沿 Spark 优化、Planner 和物理准备选择 Join/聚合/顺序的分布式实现。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
 | 4. RDD 与 Stage/Task 展开 | 将已选方案落实为源分区、父分区读取和 Exchange 桶覆盖；沿可证明的窄依赖组合片段并展开固定 Task。全局排序/TopN 必须消费满足其要求的完整输入，不能把每个订单分区的前十行直接拼成最终结果。此时尚不绑定实际 Worker 或 Attempt | [构建与-lowering-顺序](planning/compilation.md#5-构建校验与-lowering-顺序)、[依赖与 Stage](planning/compilation.md#dependencyexchange-与-stage采用-spark-机制) |
 | 5. master 接纳与调度 | QueryService 管请求和查询生命周期；DAGScheduler 找就绪 Stage，TaskScheduler 组织跨查询资源竞争，Registry 原子预留，Backend 派发带完整身份的 Attempt。依赖未就绪不派发，接收确认不等于任务完成 | [规划与调度交接](master.md#规划调度与协调的交接)、[Task 分配](master.md#task-placement) |
 | 6. Worker 执行与下游推进 | Worker 核验请求、取得固定输入并绑定原生片段，DuckDB 做局部物理规划和计算，Writer 按指定布局完整发布候选。master 验收并选择完整 Attempt，OutputTracker 登记后，下游才能消费相应 Shuffle/结果。Worker 不能自行切换全局 Join 策略或另选上游输出 | [Worker 执行](worker.md#task-execution-contract)、[Shuffle 交接](execution/shuffle.md#shuffle-architecture) |

@@ -5112,14 +5112,14 @@
       },
       {
         "id": "EPIC-DUCKDB-EXECUTION",
-        "title": "DuckDB 片段执行方案验证",
+        "title": "DuckDB 分布式执行主路径",
         "component": "基础执行",
         "branch": "develop-execute",
         "scope_pending": false,
-        "goal": "在 develop-execute 上验证统一 DuckDB LP 和片段图能否表达固定来源读查询，保留必要的分区与恢复信息。",
-        "done": "按限定查询给出片段、交换、恢复与读取修订的证据或明确反例，逐项决定哪些表示可收敛。由统筹确认适用范围和未决项，不自动切换入口或合并 main。",
+        "goal": "Master 优先从 DuckDB LP 展开受检片段 DAG。按查询形态迁移默认路径，复用原分片、交换与恢复机制。",
+        "done": "已覆盖查询在正常入口使用片段，逐项移除失去调用方的关系表示和配置。对仍需兼容规划的查询明确依赖、验证边界与退出条件。",
         "documents": [
-          "docs/development/develop-execute.md#scope",
+          "docs/development/develop-execute.md#overall-progress",
           "docs/design/physical-plan.md#fragment-dag"
         ],
         "delegation": {
@@ -33100,7 +33100,7 @@
       {
         "id": "EXEC-11",
         "type": "Task",
-        "title": "接通标准 Master 的单表片段试点",
+        "title": "让 Master 普通读和 EXPLAIN 默认优先使用单表片段",
         "epic": "EPIC-DUCKDB-EXECUTION",
         "component": "基础执行",
         "owner": "develop-execute · 待分配",
@@ -33108,7 +33108,7 @@
         "branch": "develop-execute",
         "status": "待验收",
         "goal": "标准 Master 普通读和只规划 EXPLAIN 共用固定单表的准入与编译，沿用原分片和结果交付。",
-        "scope_note": "直接启动 Master 时显式开启，默认关闭。限固定单表直接列投影和白名单内的确定性过滤。",
+        "scope_note": "已删除原试点开关。限固定单表直接列投影和白名单内的确定性过滤。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-11",
@@ -33117,15 +33117,15 @@
         "depends_on": [
           "EXEC-10"
         ],
-        "next": "验证跨机故障与归档中断，评估资源边界和跳过读计划配方的开销，再决定默认路径。",
-        "acceptance": "解释与执行路径可分别核对。未接纳的查询保留标准规划，已接纳的失败请求不重交。切回标准链后仍能按原编号重开结果。",
+        "next": "验证跨机故障与归档中断，评估资源边界和跳过读计划配方的开销。",
+        "acceptance": "解释与执行路径可分别核对。未接纳的查询保留兼容规划，已接纳的失败请求不重交。重启后按原编号重开结果。",
         "note": "映射来源要求非空输出或过滤含 Cast 时保留标准链。普通聚合、Join、CTE 尚未开放。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "f143bb8b60f21788405b567526d9b673a27fa921",
-          "method": "核读 Spark 4.0.1 QueryExecution 与用例、DuckDB v2.0.0 规划和本地读链，分批核对准入、分片、归档及真实进程回切。"
+          "revision": "f36f23dc5ca5c0cbde18cef6e132f30f0de1d892",
+          "method": "本地受管测试 20270101T115839Z-523bdd7e，9 个入口共 362 项通过。范围和历史记录见正文。"
         },
-        "delivery": "569f98357 接通开关和路由，f143bb8b6 收紧可空性保护并补充用例。修订后的 236 项定向验证及前端与进程 40 项补验通过，范围有重叠。同机验证，尚未默认启用。"
+        "delivery": "f36f23dc5 移除开关，重复投影默认使用片段。关闭列裁剪重启后可按原请求重开，新查询使用兼容规划。"
       },
       {
         "id": "EXEC-12",
@@ -33177,15 +33177,15 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "核对仅有 LP 时的准入与同请求回切，明确哪些请求应在交接前留在现行入口。",
+        "next": "直接对照 LP 与现行入口的投影、过滤、类型和可空性准入，验证晚期未接纳时的同请求处理。",
         "acceptance": "A 销毁后 B 恢复并优化，独立展开任务，不接收业务 SQL、NativeQuery 或既有图。核对分片、谓词、快照与字段、输出、环境和优化为空。",
         "note": "固定投影由夹具预先准入，来源和公开输出独立提供。生产入口仍提交 NativeQuery，信任边界和协议另议。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "4f3d7ad8db9eed61ca5e0d886b76ddcafdb9407f",
-          "method": "本地受管测试 20270101T085133Z-b0d80d5f 通过 208 项，20270101T085503Z-50ceba49 通过 33 项。范围和历史记录见正文。"
+          "revision": "3bf98cd5562257d591d4757c9e8655de426da337",
+          "method": "本地受管测试 20270101T120701Z-dc463f4d，6 个入口共 210 项通过。范围与历史记录见正文。"
         },
-        "delivery": "4f3d7ad8d 复用固定来源绑定、原分片提供者和片段展开。9 个交接场景通过，覆盖零行文件、优化后无扫描、遗漏分片拒绝和非连续任务编号。"
+        "delivery": "3bf98cd55 分离不依赖关系树的准入条件，10 个交接用例验证早期排除、优化后无扫描、getSplit 与交付。"
       }
     ],
     "legacy_entries": [

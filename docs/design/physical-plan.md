@@ -17,7 +17,7 @@
 <a id="1-目标与范围"></a>
 ## 目标与范围
 
-本页先定义 `develop-execute` 的目标物理模型，再说明[现行 Spark 规划链的分层与职责](#2-计划分层与职责)。当前默认入口使用 Catalyst LP、SparkPlan 和 RDD，仍由 Worker 生成本地 DuckDB 物理计划。片段图尚未替换这条生产链。
+本页先定义 `develop-execute` 的目标物理模型，再说明[现行 Spark 规划链的分层与职责](#2-计划分层与职责)。Master 对[已接纳的单表读](../reference/configuration.md#single-table-fragments)直接展开片段图。其他查询仍依赖 Catalyst LP、SparkPlan 和 RDD。两条路径均由 Worker 生成本地 DuckDB 物理计划。
 
 本文区分长期规划职责与现有 lowering/运行交接合同，不以节点接通数量或历史查询通过数定义设计完成。Distribution/Partitioning/ShuffleSpec 的固定来源、现有结构差距及永久接口见[移植对应](../reference/spark-porting.md#distribution)。实际支持见[能力矩阵](../development/capabilities.md)，源码位置见[模块参考](../reference/modules.md)。成本搜索、通用等价推理、跨查询缓存及未明确的运行时策略，只在相应设计形成后扩展，不预定细节。
 

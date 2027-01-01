@@ -35,7 +35,7 @@
 
 **统一 LP 的范围是 Master 中的一次关系规划。** [DuckDB Frontend](frontend.md#duckdb-frontend) 已经负责 SQL 解析和按作用域绑定。它用独立 Catalog 的 Schema 创建空临时表，按引用生成有字段身份的 `NativeQuery`。这些表只服务于前端绑定。Master 复核授权和固定快照，再把每个来源绑定为可在 Worker 恢复的扫描端口。两次绑定的目录对象和生命周期不同。保留[已有提交协议](../reference/protocols/frontend-master.md)，不传递前端的临时表、Binder 或连接，也不向 Master 重发 SQL。
 
-下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。[真实 SQL 对照](../development/develop-execute.md#exec-09)仅在测试 Master 选择隔离读。标准 Master 可[显式启用单表试点](../reference/configuration.md#single-table-fragments)。执行和解释均经 `compile_master_read`，共用资格判断和片段编译，只有执行会绑定作业执行器。默认规划路径见[下节](#2-总体链路与职责)。
+下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。[真实 SQL 对照](../development/develop-execute.md#exec-09)仅在测试 Master 选择隔离读。Master 默认优先尝试[单表片段](../reference/configuration.md#single-table-fragments)。执行和解释均经 `compile_master_read`，共用资格判断和片段编译，只有执行会绑定作业执行器。默认规划路径见[下节](#2-总体链路与职责)。
 
 | 边界 | 需要保留的信息 | 决策归属 |
 |---|---|---|
@@ -68,14 +68,14 @@
 
 ### 与现有实现的关系
 
-当前 [QueryExecution](../../modules/query/execution/src/query_execution.cpp) 生成 Catalyst 优化计划和 SparkPlan，[读规划入口](../../modules/query/integration/src/native_read_planning.cpp) 再展开 RDD。历史版本 `fda4f4917` 的 `select_native_join_order_candidate` 曾在特定多分区查询上关闭 DuckDB JoinOrder 重建候选并比较成本。该路径已由 `c9e3e5bb3` 删除。这说明仅替换 LP 仍要解决全局选择问题。新设计不恢复旧入口，也不要求为每个本地算子维护对应的分布式类。待验证的关键假设见[路线图](../development/roadmap.md#fragment-design-validation)。
+兼容链的 [QueryExecution](../../modules/query/execution/src/query_execution.cpp) 生成 Catalyst 优化计划和 SparkPlan，[读规划入口](../../modules/query/integration/src/native_read_planning.cpp) 再展开 RDD。历史版本 `fda4f4917` 的 `select_native_join_order_candidate` 曾在特定多分区查询上关闭 DuckDB JoinOrder 重建候选并比较成本。该路径已由 `c9e3e5bb3` 删除。这说明仅替换 LP 仍要解决全局选择问题。新设计不恢复旧入口，也不要求为每个本地算子维护对应的分布式类。待验证的关键假设见[路线图](../development/roadmap.md#fragment-design-validation)。
 
 <a id="1-决策与范围"></a>
 ## 当前生产规划的决策与范围
 
-默认入口采用 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：SELECT 与写入语句的输入查询共用 Catalyst LP、关系优化、Planner、物理准备和 RDD 编译。具体支持范围与剩余迁移见[迁移计划](../development/roadmap.md#spark-framework-migration)，不由默认入口推导完整 Spark 算子覆盖。
+默认入口按[单表片段准入条件](../reference/configuration.md#single-table-fragments)选择计划。固定单表直接投影与支持的过滤优先从 DuckDB LP 展开执行图。合法未接纳的读查询及写入输入使用 [C++ Spark 兼容链](planning/spark-framework.md)。逐项迁移和删除条件见[整体计划](../development/develop-execute.md#overall-progress)。
 
-默认 DuckDB Frontend 从 Master 取得来源描述，完成绑定后提交 NativeQuery。PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算。全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
+默认 DuckDB Frontend 从 Master 取得来源描述，完成绑定后提交 NativeQuery。PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算。Master 负责选择分布策略。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
 
 Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
 
@@ -85,9 +85,9 @@ Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不
 ```text
 DuckDB Frontend 绑定结果 / PG Query / 其他前端结构
     → owned NativeQuery 与来源身份
-    → Catalyst LP（DuckDB 计算语义绑定）
-    → Spark 关系优化 → SparkPlan → 必要物理准备
-    → RDD / Stage / Task + DuckDB 原生逻辑片段
+    → Master 授权、固定来源和准入
+        ├─ 合格普通读 → DuckDB LP → 片段图 → 分片提供者 → Stage / Task
+        └─ 未接纳的读及写入输入 → Catalyst LP → SparkPlan → RDD → Stage / Task
     → Worker 固定输入绑定、DuckDB 局部优化与执行
     → 完整候选 → 既有 Attempt 选择
     → 查询结果交付，或表输出交接 → Catalog/TM 提交确认
@@ -98,7 +98,8 @@ DuckDB Frontend 绑定结果 / PG Query / 其他前端结构
 | DuckDB Frontend | 来源授权、按作用域解析绑定、交付查询和结果描述、按原编号接续请求 | 读取业务文件、执行用户 SQL 或选择全局计划 |
 | PG 集成层 | 协议/会话、原始权限和缓存依赖、参数、Describe、Portal | 业务表计算和全局优化 |
 | frontend adapter | 外部节点到 owned 查询表示、身份和显式兼容映射 | 全局关系优化或执行 |
-| C++ Spark 规划 | LP 完整性与必要降低、关系优化、实现选择、物理属性和 RDD 编译 | DuckDB 局部计算或表提交 |
+| Master 片段规划 | 绑定固定端口，交给 DuckDB 优化并按分布要求展开 DAG | 逐算子重写本地计算或改变来源分片策略 |
+| C++ Spark 兼容规划 | LP 完整性与必要降低、关系优化、实现选择、物理属性和 RDD 编译 | DuckDB 局部计算或表提交 |
 | DuckDB 语义桥接 | 类型、函数、表达式和聚合状态绑定 | 默认查询的全局关系结构和 Join 顺序 |
 | Worker/DuckDB | 固定端口绑定、本地物理规划、执行、资源和取消 | 修改全局来源或独立选择有效 Attempt |
 | 写入适配／Catalog/TM | 固定目标、完整选中输出交接和原生提交确认 | 重算 SQL 或把 Task 成功当成表提交 |
