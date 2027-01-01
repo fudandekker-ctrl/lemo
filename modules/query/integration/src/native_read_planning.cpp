@@ -1592,14 +1592,19 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
 
 } // namespace
 
+bool NativeReadPlanningApplication::fragment_policy_allows(uint32_t partitions,
+        const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
+    if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
+    return !has_shared_planning_owner() && !options.single_source_partition && !options.source_layout &&
+        selectors.empty() && options.partition_files.empty() &&
+        !options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) &&
+        !options.optimizer.disabled(NativeOptimizerRule::UnusedColumns);
+}
+
 bool NativeReadPlanningApplication::can_compile_fragment_job(const NativeQuery &query,
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors) const {
-    if (!valid_query_partitions(partitions)) throw std::invalid_argument(query_partitions_error);
-    if (has_shared_planning_owner() || options.single_source_partition || options.source_layout ||
-        !selectors.empty() || !options.partition_files.empty() ||
-        options.optimizer.disabled(NativeOptimizerRule::FilterPushdown) ||
-        options.optimizer.disabled(NativeOptimizerRule::UnusedColumns)) return false;
+    if (!fragment_policy_allows(partitions, options, selectors)) return false;
     const bool shared_join = !query.native_blocks.empty() && query.native_blocks.front().materialized &&
         query.native_blocks.back().kind == NativeQueryKind::Select;
     if (shared_join && options.join_strategy == JoinStrategy::BroadcastRight) return false;

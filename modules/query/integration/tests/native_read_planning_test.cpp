@@ -2225,6 +2225,7 @@ void contracts() {
     auto query = test::scan_query_fixture("orders", fixed);
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query,1,"key"), integer_expression(2));
     check(application.has_shared_planning_owner() &&
+        !application.fragment_policy_allows(4, {}, {}) &&
         !application.can_compile_fragment_job(query, {{"orders", fixed}}, 4, {}, {}),
         "shared application must retain its planning owner for pinned projections");
     std::thread::id owner_thread;

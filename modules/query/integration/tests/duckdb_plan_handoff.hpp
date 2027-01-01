@@ -137,6 +137,20 @@ protected:
         }).query;
     }
 
+    // Fixed, pre-authorized projection only. Delay the handoff until the
+    // receiver's planning policy is known, without building a NativeQuery.
+    std::optional<ExecutionPlan> try_projection(const TableCatalog &fixed, uint32_t partitions,
+            const NativePlanningOptions &options, const PartitionFileSelectors &selectors,
+            const std::function<handoff::BoundRead()> &transfer, unsigned &split_calls) {
+        if (!application->fragment_policy_allows(partitions, options, selectors)) return std::nullopt;
+        const auto provider = native_preparation_detail::fragment_split_provider(options, partitions);
+        return handoff::expand(transfer(), pinned_orders(), fixed, expected, partitions,
+            [&](physical::SourcePartitionDomain domain) {
+                ++split_calls;
+                return provider(domain);
+            });
+    }
+
     void compare(bool groups, const std::string &predicate, const std::string &expected_rows) {
         auto table = groups ? orders(true) : orders_definition();
         if (!groups) {
@@ -168,14 +182,9 @@ protected:
         }
         const auto sql = std::string(projection_sql) + " WHERE " + predicate;
         fixed.at("orders").statistics.emplace().rows = groups ? 4096 : 10;
-        const auto input = handoff::bind(sql, orders_proxy());
-        const auto provider = native_preparation_detail::fragment_split_provider(options, partitions);
         unsigned calls = 0;
-        const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, partitions,
-            [&](physical::SourcePartitionDomain domain) {
-                ++calls;
-                return provider(domain);
-            });
+        const auto graph = try_projection(fixed, partitions, options, {},
+            [&] { return handoff::bind(sql, orders_proxy()); }, calls);
         ASSERT_EQ(calls, 1u);
         ASSERT_TRUE(graph);
         ASSERT_NO_FATAL_FAILURE(check_splits(*graph, table, groups));
@@ -230,19 +239,69 @@ TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
     }
 }
 
+TEST_F(PlanHandoff, PolicyDeclinesBeforeTransferAndLeavesPendingPruningUntouched) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    unsigned transfers = 0, splits = 0, callbacks = 0;
+    const auto transfer = [&] {
+        ++transfers;
+        return handoff::bind(projection_sql, orders_proxy());
+    };
+    PartitionFileSelectors selectors;
+    selectors[{"orders", "k"}] = PartitionFileSelector{11, [&](const std::set<int64_t> &) {
+        ++callbacks;
+        return std::set<std::string>{};
+    }, fixed.at("orders").snapshot};
+    EXPECT_THROW(try_projection(fixed, 0, {}, selectors, transfer, splits), std::invalid_argument);
+    EXPECT_FALSE(try_projection(fixed, 1, {}, selectors, transfer, splits));
+    NativePlanningOptions pending;
+    pending.partition_files = selectors;
+    EXPECT_FALSE(try_projection(fixed, 1, pending, {}, transfer, splits));
+    for (const auto rule : {NativeOptimizerRule::FilterPushdown, NativeOptimizerRule::UnusedColumns}) {
+        SCOPED_TRACE(static_cast<int>(rule));
+        NativePlanningOptions disabled;
+        disabled.optimizer.rules[rule] = false;
+        EXPECT_FALSE(try_projection(fixed, 1, disabled, {}, transfer, splits));
+    }
+    NativePlanningOptions layout;
+    layout.source_layout = [&](const std::string &, const TableDefinition &) {
+        ++callbacks;
+        return std::optional<NativeSourceLayout>{};
+    };
+    EXPECT_FALSE(try_projection(fixed, 1, layout, {}, transfer, splits));
+    NativePlanningOptions single;
+    single.single_source_partition = true;
+    EXPECT_FALSE(try_projection(fixed, 1, single, {}, transfer, splits));
+    EXPECT_EQ(callbacks, 0u);
+    ASSERT_EQ(transfers, 0u);
+    ASSERT_EQ(splits, 0u);
+
+    // Join order does not constrain a single-table projection.
+    NativePlanningOptions allowed;
+    allowed.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+    const auto graph = try_projection(fixed, 1, allowed, {}, transfer, splits);
+    ASSERT_TRUE(graph);
+    EXPECT_EQ(transfers, 1u);
+    EXPECT_EQ(splits, 1u);
+    ASSERT_NO_FATAL_FAILURE(check_splits(*graph, fixed.at("orders"), false));
+}
+
 TEST_F(PlanHandoff, OptimizedEmptyDeclinesBeforeRequestingSplits) {
     const auto input = handoff::bind(std::string(projection_sql) + " WHERE 1 = 0", orders_proxy());
     TableCatalog fixed{{"orders", orders(false)}};
-    unsigned calls = 0;
+    unsigned transfers = 0, calls = 0;
+    EXPECT_FALSE(try_projection(fixed, 1, {}, {}, [&] {
+        ++transfers;
+        return input;
+    }, calls));
+    EXPECT_EQ(transfers, 1u);
+    EXPECT_EQ(calls, 0u);
+
+    // A constant predicate cannot hide a stale request or wrong output.
     const auto provider = native_preparation_detail::fragment_split_provider({}, 1);
     const auto split = [&](physical::SourcePartitionDomain domain) {
         ++calls;
         return provider(domain);
     };
-    EXPECT_FALSE(handoff::expand(input, pinned_orders(), fixed, expected, 1, split));
-    EXPECT_EQ(calls, 0u);
-
-    // A constant predicate cannot hide a stale request or wrong output.
     auto wrong = expected;
     wrong.back().type = {StorageTypeId::Integer};
     EXPECT_THROW(handoff::expand(input, pinned_orders(), fixed, wrong, 1, split), std::invalid_argument);
