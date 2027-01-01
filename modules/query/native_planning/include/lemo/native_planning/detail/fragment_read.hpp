@@ -17,9 +17,12 @@ struct OptimizedRead {
     duckdb::shared_ptr<duckdb::Binder> binder;
 };
 
+enum class LiteralSource { BoundPlan, TypedRequest };
+
 struct ProjectionRequest {
     const TableDefinition &table;
     const LogicalSchema &output;
+    LiteralSource literals = LiteralSource::BoundPlan;
 };
 
 // Run in the binder's transaction after verifying input and result identities.

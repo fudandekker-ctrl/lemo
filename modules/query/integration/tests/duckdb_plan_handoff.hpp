@@ -440,7 +440,7 @@ TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {
     auto port = source;
     ++port.port;
     EXPECT_THROW(handoff::optimize(receiver, good, port, orders_definition(), expected), std::invalid_argument);
-    EXPECT_NO_THROW(handoff::optimize(receiver, good, source, orders_definition(), expected));
+    ASSERT_TRUE(handoff::optimize(receiver, good, source, orders_definition(), expected).has_value());
 }
 
 TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
@@ -453,6 +453,6 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     ASSERT_FALSE(receiver.Query("SET default_order = 'DESC'")->HasError());
     EXPECT_THROW(handoff::optimize(receiver, input, source, orders_definition(), expected), std::invalid_argument);
     ASSERT_FALSE(receiver.Query("RESET default_order")->HasError());
-    EXPECT_NO_THROW(handoff::optimize(receiver, input, source, orders_definition(), expected));
+    ASSERT_TRUE(handoff::optimize(receiver, input, source, orders_definition(), expected).has_value());
 }
 } // namespace

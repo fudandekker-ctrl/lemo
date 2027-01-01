@@ -233,6 +233,8 @@ using native_query_detail::fragment::OptimizedRead;
 using native_query_detail::fragment::Distribution;
 using native_query_detail::fragment::Sharing;
 
+using native_query_detail::fragment::LiteralSource;
+using native_query_detail::fragment::ProjectionRequest;
 using ColumnOrigins = d::column_binding_map_t<size_t>;
 
 size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
@@ -242,7 +244,15 @@ size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
     return found->second;
 }
 
-bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns) {
+// Compatibility-only calls can have no DuckDB function with that name.
+// Check nested calls before binding. A wire cast also cannot be distinguished
+// after binding from a cast synthesized by ConstantExpression::FromValue.
+bool needs_compatibility_binding(const Expression &value) {
+    return value && (value->kind == ExpressionKind::Scalar || value->kind == ExpressionKind::Cast ||
+        std::any_of(value->children.begin(), value->children.end(), needs_compatibility_binding));
+}
+
+bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns, LiteralSource literals) {
     using T = d::ExpressionType;
     using C = d::ExpressionClass;
     if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
@@ -252,12 +262,14 @@ bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns) {
     if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return true;
     // DuckDB binds INTEGER_LITERAL and STRING_LITERAL comparisons with a
     // cast even when the stored value already has the comparison type.
-    // Match the frontend's typed NULL and identity-literal normalization.
+    // FromValue also reconstructs a small BIGINT as CAST(INTEGER AS BIGINT).
+    // Only the typed request path has already excluded submitted casts.
     if (d::BoundCastExpression::IsCast(expr)) {
         const auto &cast = expr.Cast<d::BoundFunctionExpression>();
         const auto &child = d::BoundCastExpression::Child(cast);
         return !d::BoundCastExpression::IsTryCast(cast) && child.GetExpressionClass() == C::BOUND_CONSTANT &&
-            (child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) ||
+            (literals == LiteralSource::TypedRequest ||
+             child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) ||
              child.Cast<d::BoundConstantExpression>().GetValue().IsNull());
     }
     switch (expr.GetExpressionType()) {
@@ -273,7 +285,7 @@ bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns) {
     case T::OPERATOR_IS_NOT_NULL: {
         bool accepted = true;
         d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
-            accepted = accepted && local_predicate(child, columns);
+            accepted = accepted && local_predicate(child, columns, literals);
         });
         return accepted;
     }
@@ -282,8 +294,9 @@ bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns) {
     }
 }
 
-bool admits_projection(d::LogicalOperator &root,
-        const TableDefinition &table, const LogicalSchema &output) {
+bool admits_projection(d::LogicalOperator &root, const ProjectionRequest &request) {
+    const auto &table = request.table;
+    const auto &output = request.output;
     using Op = d::LogicalOperatorType;
     if (root.type != Op::LOGICAL_PROJECTION || !table.snapshot) return false;
     // Follow the source view/subquery through DuckDB's actual bindings.
@@ -309,7 +322,7 @@ bool admits_projection(d::LogicalOperator &root,
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
             for (const auto &expr : op.expressions)
-                if (!local_predicate(*expr, columns)) return false;
+                if (!local_predicate(*expr, columns, request.literals)) return false;
             continue;
         }
         const auto bindings = op.GetColumnBindings();
@@ -332,12 +345,11 @@ bool admits_projection(d::LogicalOperator &root,
     return true;
 }
 
-using native_query_detail::fragment::ProjectionRequest;
 } // namespace
 
 std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_read(d::Planner &planner,
         std::string environment, std::optional<ProjectionRequest> projection) {
-    if (projection && !admits_projection(*planner.plan, projection->table, projection->output))
+    if (projection && !admits_projection(*planner.plan, *projection))
         return std::nullopt;
     planner.Optimize();
     planner.plan->ResolveOperatorTypes();
@@ -794,8 +806,12 @@ std::optional<ExecutionPlan> build_fragment_read(ReadTarget target, const Native
     const auto output = root_block.output_schema;
     cancellation.check();
     std::optional<ProjectionRequest> projection;
-    if (target == ReadTarget::Job && row_local)
-        projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output});
+    if (target == ReadTarget::Job && row_local) {
+        if (needs_compatibility_binding(block.filter)) return std::nullopt;
+        for (const auto &item : block.projections)
+            if (needs_compatibility_binding(item.expression)) return std::nullopt;
+        projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output, LiteralSource::TypedRequest});
+    }
     auto read = optimize(connection, native_query_detail::build_query(connection, query), projection);
     cancellation.check();
     if (!read) return std::nullopt;

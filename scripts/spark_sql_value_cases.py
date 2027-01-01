@@ -1529,12 +1529,14 @@ def case_functions(binary, settings, db):
                  "SELECT k, REVERSE(s) FROM VALUES (1,'é界'), (2,NULL), (3,''), (4,'😀ab') AS t(k,s) "
                  "WHERE REVERSE(s) <> 'ba😀' OR s IS NULL ORDER BY k; "
                  "SELECT REVERSE(CAST(amount AS STRING)) FROM slice_source WHERE user_id = 2 ORDER BY 1 NULLS FIRST; "
+                 "SELECT REVERSE(CAST(amount AS STRING)) FROM slice_source WHERE user_id IS NULL; "
+                 "SELECT amount FROM slice_source WHERE REVERSE('abc') = 'cba' AND user_id IS NULL; "
                  "DESC QUERY select position('bar' in 'foobarbar'), position(null, 'foobarbar'), position('aaads', null); "
                  "SELECT BOOLEAN('yes'), TINYINT('1'), SMALLINT('2'), INT('3'), BIGINT('4'), FLOAT('5'), "
                  "DOUBLE('6'), DECIMAL('7'), HEX(BINARY('8')), STRING(9)",
                  ["616263", "spark sql\tSPARK SQL\t" + r"\N" + "\t123\télan\tÉLAN\t" + r"\N",
                   "1\té😀\tÉ😀", "2\t" + r"\N" + "\t" + r"\N", "3\t\t",
-                  "界́e\tba😀\t\t" + r"\N", "1\t界́e", "2\t" + r"\N", "3\t", r"\N", "01",
+                  "界́e\tba😀\t\t" + r"\N", "1\t界́e", "2\t" + r"\N", "3\t", r"\N", "01", "7", "7",
                   "locate(bar, foobarbar, 1)\tint\t" + r"\N",
                   "position(NULL, foobarbar, 1)\tint\t" + r"\N",
                   "position(aaads, NULL, 1)\tint\t" + r"\N", "true\t1\t2\t3\t4\t5.0\t6.0\t7\t38\t9"]),), settings, timeout=30)
