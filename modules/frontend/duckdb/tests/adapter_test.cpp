@@ -56,6 +56,33 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
     EXPECT_EQ(offers, 4u);
 }
 
+TEST(DuckDBFrontend, OversizedProjectionFailsBeforeConsumption) {
+    std::string sql = "SELECT ";
+    for (size_t i = 0; i < 10000; ++i) sql += "k,";
+    sql += "k FROM orders";
+    unsigned calls = 0;
+    EXPECT_THROW(bind_read(sql, orders, [&](const ProjectionBinding &) {
+        ++calls;
+        return true;
+    }), std::invalid_argument);
+    EXPECT_EQ(calls, 0u);
+}
+
+TEST(DuckDBFrontend, UnsupportedPredicateCannotBypassTheAdapterThroughConsumption) {
+    unsigned calls = 0;
+    const auto consume = [&](const ProjectionBinding &) {
+        ++calls;
+        return true;
+    };
+    const std::string sql = "SELECT k FROM orders WHERE CAST(NULL AS INTERVAL) IS NULL";
+    EXPECT_THROW(prepare_read(sql, orders), std::invalid_argument);
+    EXPECT_THROW(bind_read(sql, orders, consume), std::invalid_argument);
+    EXPECT_TRUE(bind_read("SELECT k FROM orders WHERE v = 5", orders, consume));
+    EXPECT_EQ(calls, 0u);
+    EXPECT_FALSE(bind_read("SELECT k FROM orders WHERE CAST(NULL AS BIGINT) IS NULL", orders, consume));
+    EXPECT_EQ(calls, 1u);
+}
+
 TEST(DuckDBFrontend, BindingFailureAndConsumerFailureNeverRetry) {
     unsigned calls = 0;
     const auto fail = [&](const ProjectionBinding &) -> bool {

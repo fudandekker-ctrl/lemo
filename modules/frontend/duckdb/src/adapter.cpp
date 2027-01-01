@@ -571,6 +571,18 @@ LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &
     return output;
 }
 
+bool can_offer_projection(const d::LogicalOperator &root, const InputRef &input,
+                          const DuckDBProjection &projection) {
+    // Special encodings and unsupported types must still go through the
+    // adapter, even if the optimizer could fold a typed NULL away.
+    if (!projection.scalar_literals || projection.predicate != DuckDBProjection::Predicate::Simple) return false;
+    const auto *node = &root;
+    while (!node->children.empty()) node = node->children.front().get();
+    const auto table = node->Cast<d::LogicalGet>().GetTable();
+    require(table && table->name.GetIdentifierName() == input.placeholder, "unexpected projection source");
+    return true;
+}
+
 // Consume the unoptimized, bound tree while the Binder and its catalog
 // objects are alive. Only owned values leave this translation unit.
 class Adapter {
@@ -1241,15 +1253,12 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             if (source) {
                 projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
                 if (projection) {
-                    const auto *scan = planner.plan.get();
-                    while (!scan->children.empty()) scan = scan->children.front().get();
-                    const auto table = scan->Cast<d::LogicalGet>().GetTable();
-                    require(table && table->name.GetIdentifierName() == scope.inputs.front().placeholder,
-                            "unexpected projection source");
                     read.output = projection_output(planner, source->definition.schema, *projection);
-                    if (consume && consume({*planner.plan, *projection, *source, read.output, read.explain})) {
-                        consumed = true;
-                        return;
+                    if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
+                        // A consumed LP bypasses validate_native_query.
+                        validate_schema(read.output);
+                        consumed = consume({*planner.plan, *projection, *source, read.output, read.explain});
+                        if (consumed) return;
                     }
                 }
                 query.relational.emplace();

@@ -1,4 +1,5 @@
 #include "lemo/duckdb/projection.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/planner/column_binding_map.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -24,7 +25,8 @@ size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
     return found->second;
 }
 
-void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, Predicate &kind) {
+void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, DuckDBProjection &projection) {
+    auto &kind = projection.predicate;
     using T = d::ExpressionType;
     using C = d::ExpressionClass;
     if (kind == Predicate::Other) return;
@@ -32,10 +34,15 @@ void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, 
         column_origin(expr, columns);
         return;
     }
-    if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return;
+    const bool cast_literal = d::BoundCastExpression::IsCast(expr);
+    if (expr.GetExpressionClass() == C::BOUND_CONSTANT || cast_literal) {
+        const auto &type = expr.GetReturnType();
+        if (type != d::LogicalType::SQLNULL && !is_duckdb_storage_scalar(type)) projection.scalar_literals = false;
+        if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return;
+    }
     // Literal binding can insert a same-type cast or type a NULL. Keep
     // value-changing casts distinct from those two forms.
-    if (d::BoundCastExpression::IsCast(expr)) {
+    if (cast_literal) {
         const auto &cast = expr.Cast<d::BoundFunctionExpression>();
         const auto &child = d::BoundCastExpression::Child(cast);
         if (d::BoundCastExpression::IsTryCast(cast) || child.GetExpressionClass() != C::BOUND_CONSTANT)
@@ -57,7 +64,7 @@ void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, 
     case T::OPERATOR_IS_NULL:
     case T::OPERATOR_IS_NOT_NULL:
         d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
-            inspect_predicate(child, columns, kind);
+            inspect_predicate(child, columns, projection);
         });
         return;
     default:
@@ -93,7 +100,7 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
             for (const auto &expr : op.expressions)
-                inspect_predicate(*expr, columns, result.predicate);
+                inspect_predicate(*expr, columns, result);
             continue;
         }
         const auto bindings = op.GetColumnBindings();

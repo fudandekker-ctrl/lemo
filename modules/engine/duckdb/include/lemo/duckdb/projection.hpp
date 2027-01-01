@@ -12,6 +12,8 @@ struct DuckDBProjection {
     enum class Predicate { Simple, ConstantCast, Other };
     std::vector<size_t> columns;
     Predicate predicate = Predicate::Simple;
+    // Typed NULLs can still carry a type outside the scalar encoding.
+    bool scalar_literals = true;
 };
 
 std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width);
