@@ -72,12 +72,16 @@ std::vector<NdvDemand> ndv_demands(const ReadStatisticsInput &request, const Tab
         if (bound == bindings.end() || source == fixed.end() || !source->second.snapshot) return result;
         // The receiver already checked the exact source schema and snapshot
         // before restoring the LP. Ordinals always refer to that schema.
+        const auto group = projection->group_ordinal;
+        if (group && (projection->ordinals.empty() || projection->ordinals.front() != *group)) return {};
         for (const auto position : projection->ordinals) {
             if (position >= source->second.schema.size()) return {};
             const auto &field = source->second.schema[position];
             if (field.type == LogicalType{LogicalTypeId::BigInt})
-                record(bound->second, *source->second.snapshot, field.id, false, false);
+                record(bound->second, *source->second.snapshot, field.id, group == position, false);
+            else if (group) return {};
         }
+        if (group && !result.empty() && !source->second.statistics) result.front().collect_files = true;
         return result;
     }
     const auto &query = std::get<std::reference_wrapper<const NativeQuery>>(request).get();
@@ -460,7 +464,9 @@ std::map<std::string, FileGroupObservation> lookup_planning_ndv(
     const auto demands = ndv_demands(request, fixed, bindings);
     if (demands.empty()) return {};
     std::map<std::string, FileGroupObservation> observations;
-    const auto group_key = observe && query ? observed_group_key(query->get(), fixed, demands) : std::nullopt;
+    // Demand selection has already proved that the whole input is eligible.
+    const auto group_key = observe && demands.front().collect_files ?
+        std::optional<uint32_t>{demands.front().field} : std::nullopt;
     size_t selected = 0;
     // Observation can add fields to a batch but must not displace a cost key.
     const auto select = [&](bool for_cost) {

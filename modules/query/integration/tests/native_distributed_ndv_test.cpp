@@ -505,6 +505,30 @@ TEST(DistributedNdv, ProjectionUsesPinnedFieldIdsWithoutCreatingJoinOrGroupKeys)
     EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
 }
 
+TEST(DistributedNdv, BoundGroupKeyRetainsFileSamplingWithoutPromotingSumInputs) {
+    const LogicalSchema schema{{11, "k", {LogicalTypeId::BigInt}, true},
+                               {29, "v", {LogicalTypeId::BigInt}, true}};
+    TableCatalog fixed{{"orders", TableDefinition({}, schema)}};
+    fixed.at("orders").snapshot = SourceSnapshot{"orders-id", 7, "orders.json", 31};
+    const std::map<std::string, MetadataTable> tables{{"orders", {"local", "default", "orders"}}};
+    const ProjectionColumns columns{"orders", {1, 1, 0}, 1};
+    const auto demands = ndv_demands(columns, fixed, tables);
+    ASSERT_EQ(demands.size(), 2u);
+    EXPECT_EQ(demands[0].field, 29u);
+    EXPECT_TRUE(demands[0].key && demands[0].collect_files);
+    EXPECT_FALSE(demands[0].join_key);
+    EXPECT_EQ(demands[1].field, 11u);
+    EXPECT_FALSE(demands[1].key || demands[1].join_key || demands[1].collect_files);
+    EXPECT_TRUE(ndv_demands(ProjectionColumns{"orders", {0, 1}, 1}, fixed, tables).empty());
+    EXPECT_TRUE(ndv_demands(ProjectionColumns{"orders", {2}, 2}, fixed, tables).empty());
+
+    fixed.at("orders").statistics.emplace().rows = 10;
+    const auto known = ndv_demands(columns, fixed, tables);
+    ASSERT_EQ(known.size(), 2u);
+    EXPECT_TRUE(known.front().key);
+    EXPECT_FALSE(known.front().collect_files);
+}
+
 TEST(DistributedNdv, OuterAndQuantifiedReferencesUseTheirLexicalOwner) {
     const LogicalSchema schema{{1, "k", {LogicalTypeId::BigInt}, true}};
     TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};

@@ -510,14 +510,14 @@ CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check,
         prepare_files();
     }
     const bool statistics = state->lookup || state->observe;
-    std::vector<size_t> references;
+    ProjectionColumns columns;
     auto job = state->application->compile_projection_job(*state->input, sources, state->partitions,
-        check, state->options, {}, statistics ? &references : nullptr);
+        check, state->options, {}, statistics ? &columns : nullptr);
     check();
     if (statistics) {
-        const ReadStatisticsInput input = ProjectionColumns{state->fixed.begin()->first, std::move(references)};
+        const ReadStatisticsInput input = std::move(columns);
         if (state->lookup) {
-            // No group samples or join costs are consumed by a projection.
+            // Group samples are observational. Single-source reads have no join costs.
             try { state->lookup(input, state->fixed, state->reads, check, nullptr); }
             catch (...) { check(); }
             check();

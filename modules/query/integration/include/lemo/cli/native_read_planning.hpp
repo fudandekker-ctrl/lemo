@@ -33,6 +33,7 @@ namespace duckdb { class LogicalOperator; }
 namespace lemo {
 namespace fragment_job_detail { class ReadContract; }
 struct FragmentReadProof;
+struct ProjectionColumns;
 class BoundProjectionRead;
 class VerifiedProjection;
 class NativeResultRecipe;
@@ -113,7 +114,7 @@ public:
     static std::shared_ptr<const BoundProjectionRead> import_projection(const VerifiedProjection &);
     CompiledQuery compile_projection_job(const BoundProjectionRead &, const ProjectionSources &, uint32_t partitions,
         const PlanningCheck &, const NativePlanningOptions & = {}, const PartitionFileSelectors & = {},
-        std::vector<size_t> *references = nullptr) const;
+        ProjectionColumns *statistics = nullptr) const;
     // Candidate selection checks the request and pins. Only the bound DuckDB
     // plan can admit a single-table projection before optimization. The caller
     // owns authorization, request purpose and the read scope. No Job is run.
