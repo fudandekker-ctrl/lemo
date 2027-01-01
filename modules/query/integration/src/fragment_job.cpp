@@ -347,14 +347,14 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
         uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
     check();
-    require_fragment(can_compile_fragment_job(query, fixed, partitions, options, {}),
+    require_fragment(is_fragment_candidate(query, fixed, partitions, options, {}),
         "fragment Job requires an eligible pinned projection, grouping or equi-join");
-    auto job = compile_eligible_fragment(query, fixed, partitions, check, count_output_rows, options);
-    require_fragment(job.has_value(), "optimized empty result has no fragment source");
+    auto job = compile_fragment_candidate(query, fixed, partitions, check, count_output_rows, options);
+    require_fragment(job.has_value(), "fragment Job requires an admitted plan with a surviving scan");
     return std::move(*job);
 }
 
-std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fragment(const NativeQuery &query,
+std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_candidate(const NativeQuery &query,
         const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
     NativePlanningCancellationScope cancellation_scope(check);

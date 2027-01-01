@@ -9,7 +9,7 @@ namespace {
 // Only the Master fixture chooses the route. No SQL or dialect dispatch.
 class DuckDBFragmentRead : public NativeFragmentArchive {
 protected:
-    enum class Case { Standard, StandardGroups, Packed, Groups, Ordered, Disabled, Empty, Denied, Stale, CancelSelected, DeliveryFailure };
+    enum class Case { Standard, StandardGroups, Packed, Groups, Ordered, Disabled, CastFilter, Empty, Denied, Stale, CancelSelected, DeliveryFailure };
 
     static TableDefinition orders_definition() {
         TableDefinition table({}, {{11, "k", {LogicalTypeId::BigInt}, true},
@@ -216,6 +216,7 @@ protected:
             "reader", {"orders"}, {}, groups ? 4u : 1u});
         std::string sql = "SELECT k, v AS a, v AS b FROM orders WHERE v IS NOT NULL";
         if (scenario == Case::Ordered) sql += " ORDER BY k NULLS FIRST LIMIT 2";
+        if (scenario == Case::CastFilter) sql = "SELECT k, v AS a, v AS b FROM orders WHERE v >= 2";
         if (empty) sql = "SELECT k, v AS a, v AS b FROM orders WHERE 1 = 0";
         if (denied) sql = "SELECT k FROM forbidden";
         std::ostringstream output;
@@ -337,6 +338,9 @@ TEST_F(DuckDBFragmentRead, MasterDisabledPruningKeepsStandardRead) {
 }
 TEST_F(DuckDBFragmentRead, MasterOptimizedEmptyKeepsStandardRead) {
     execute_sql(Case::Empty, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterDeclinesImplicitCastOnTheSameRequest) {
+    execute_sql(Case::CastFilter, Entry::Master);
 }
 TEST_F(DuckDBFragmentRead, MasterStaleSnapshotAbortsBeforeDispatch) {
     execute_sql(Case::Stale, Entry::Master);

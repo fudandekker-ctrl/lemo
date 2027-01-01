@@ -98,9 +98,10 @@ public:
     // selector or grants admission, authorization or a read lease.
     bool fragment_policy_allows(uint32_t partitions, const NativePlanningOptions &,
         const PartitionFileSelectors &) const;
-    // Full eligibility also checks the query and its pinned sources. The caller
+    // Candidate selection checks the request and pins. Only the bound DuckDB
+    // plan can admit a single-table projection before optimization. The caller
     // owns authorization, request purpose and the read scope. No Job is run.
-    bool can_compile_fragment_job(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+    bool is_fragment_candidate(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const NativePlanningOptions &, const PartitionFileSelectors &) const;
     // Isolated entry for an already authorized, pinned projection, grouping or equi-join.
     // Caller retains the read scope. No route selection or cache fallback.
@@ -112,7 +113,7 @@ private:
     friend class ScopedQueryCompiler;
     std::optional<CompiledQuery> try_compile_scoped_fragment(const NativeQuery &, const TableCatalog &,
         uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
-    std::optional<CompiledQuery> compile_eligible_fragment(const NativeQuery &, const TableCatalog &, uint32_t partitions,
+    std::optional<CompiledQuery> compile_fragment_candidate(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.

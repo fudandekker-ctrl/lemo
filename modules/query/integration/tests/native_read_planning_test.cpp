@@ -22,6 +22,7 @@
 #include "../src/native_result_recipe.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
+#include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/catalyst/query_planning_tracker.hpp"
 #include "lemo/cli/native_read_application.hpp"
@@ -2111,7 +2112,7 @@ void mapped_required_read_contract() {
     TableDefinition mapped({"mapped-source-must-not-open.parquet"}, schema);
     mapped.snapshot = SourceSnapshot{"mapped-source", 2, "hdfs://metadata-2.json", 13};
     auto mapped_query = test::scan_query_fixture("orders", mapped);
-    check(application.can_compile_fragment_job(mapped_query, {{"orders", mapped}}, 4, {}, {}),
+    check(application.is_fragment_candidate(mapped_query, {{"orders", mapped}}, 4, {}, {}),
         "unmapped required field has a non-null proof");
     const auto configuration = [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; };
     const auto ordinary_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
@@ -2124,8 +2125,11 @@ void mapped_required_read_contract() {
     const auto required_key = test::query_column(mapped_query, 1, "key");
     mapped_query.native_blocks.front().filter = std::make_shared<BoundExpression>(BoundExpression{
         ExpressionKind::IsNull, {LogicalTypeId::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
-    check(!application.can_compile_fragment_job(mapped_query, {{"orders", mapped}}, 4, {}, {}),
-        "mapped required field must retain standard nullable planning");
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    check(!try_compile_fragment_read(mapped_query, {{"orders", mapped}}, *runtime, 4, proof,
+        [](physical::SourcePartitionDomain) -> std::vector<physical::PhysicalSourcePartition> {
+            throw std::logic_error("mapped projection requested splits without a non-null proof");
+        }) && !proof, "mapped required field must retain standard nullable planning");
     const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
         identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     bool has_mapped_input = false;
@@ -2226,7 +2230,7 @@ void contracts() {
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query,1,"key"), integer_expression(2));
     check(application.has_shared_planning_owner() &&
         !application.fragment_policy_allows(4, {}, {}) &&
-        !application.can_compile_fragment_job(query, {{"orders", fixed}}, 4, {}, {}),
+        !application.is_fragment_candidate(query, {{"orders", fixed}}, 4, {}, {}),
         "shared application must retain its planning owner for pinned projections");
     std::thread::id owner_thread;
     host->invoke([&](e::PlanningOwnerAccess &) { owner_thread = std::this_thread::get_id(); });

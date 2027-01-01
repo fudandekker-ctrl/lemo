@@ -17,6 +17,12 @@
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/column_binding_map.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <algorithm>
 #include <set>
@@ -31,9 +37,8 @@ void require(bool condition, const char *reason) {
     if (!condition) throw std::invalid_argument(std::string("fragment read: ") + reason);
 }
 
-// Admit only deterministic, row-local operations. Never infer repeatability
-// from the number of tasks or from a successful physical compilation.
-bool fixed_filter(const Expression &expression) {
+// Materialized CTEs still bind their definition and readers as a unit.
+bool shared_filter(const Expression &expression) {
     if (!expression) return false;
     switch (expression->kind) {
     case ExpressionKind::Column:
@@ -50,7 +55,7 @@ bool fixed_filter(const Expression &expression) {
     case ExpressionKind::Or:
     case ExpressionKind::IsNull:
     case ExpressionKind::IsNotNull:
-        return std::all_of(expression->children.begin(), expression->children.end(), fixed_filter);
+        return std::all_of(expression->children.begin(), expression->children.end(), shared_filter);
     default:
         return false;
     }
@@ -82,7 +87,7 @@ bool fixed_group(const NativeQueryBlock &block, bool shared_reader = false) {
     const auto column = [&](const Expression &value) {
         return direct_column(block, value) && value->type == bigint;
     };
-    if (block.filter && (!shared_reader || !fixed_filter(block.filter))) return false;
+    if (block.filter && (!shared_reader || !shared_filter(block.filter))) return false;
     if (block.groups.size() != 1 || !column(block.groups.front()) ||
         block.aggregates.empty()) return false;
     for (const auto &aggregate : block.aggregates) {
@@ -228,24 +233,137 @@ using native_query_detail::fragment::OptimizedRead;
 using native_query_detail::fragment::Distribution;
 using native_query_detail::fragment::Sharing;
 
-OptimizedRead optimize(d::Connection &connection, d::unique_ptr<d::QueryNode> node) {
+using ColumnOrigins = d::column_binding_map_t<size_t>;
+
+size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
+    const auto &ref = expr.Cast<d::BoundColumnRefExpression>();
+    const auto found = columns.find(ref.Binding());
+    require(!ref.Depth() && found != columns.end(), "invalid local column binding");
+    return found->second;
+}
+
+bool local_predicate(const d::Expression &expr, const ColumnOrigins &columns) {
+    using T = d::ExpressionType;
+    using C = d::ExpressionClass;
+    if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
+        column_origin(expr, columns);
+        return true;
+    }
+    if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return true;
+    // DuckDB binds INTEGER_LITERAL and STRING_LITERAL comparisons with a
+    // cast even when the stored value already has the comparison type.
+    // Match the frontend's typed NULL and identity-literal normalization.
+    if (d::BoundCastExpression::IsCast(expr)) {
+        const auto &cast = expr.Cast<d::BoundFunctionExpression>();
+        const auto &child = d::BoundCastExpression::Child(cast);
+        return !d::BoundCastExpression::IsTryCast(cast) && child.GetExpressionClass() == C::BOUND_CONSTANT &&
+            (child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) ||
+             child.Cast<d::BoundConstantExpression>().GetValue().IsNull());
+    }
+    switch (expr.GetExpressionType()) {
+    case T::COMPARE_EQUAL:
+    case T::COMPARE_NOTEQUAL:
+    case T::COMPARE_LESSTHAN:
+    case T::COMPARE_GREATERTHAN:
+    case T::COMPARE_LESSTHANOREQUALTO:
+    case T::COMPARE_GREATERTHANOREQUALTO:
+    case T::CONJUNCTION_AND:
+    case T::CONJUNCTION_OR:
+    case T::OPERATOR_IS_NULL:
+    case T::OPERATOR_IS_NOT_NULL: {
+        bool accepted = true;
+        d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
+            accepted = accepted && local_predicate(child, columns);
+        });
+        return accepted;
+    }
+    default:
+        return false;
+    }
+}
+
+bool admits_projection(d::LogicalOperator &root,
+        const TableDefinition &table, const LogicalSchema &output) {
+    using Op = d::LogicalOperatorType;
+    if (root.type != Op::LOGICAL_PROJECTION || !table.snapshot) return false;
+    // Follow the source view/subquery through DuckDB's actual bindings.
+    // A projection creates new bindings, a filter preserves its child's.
+    std::vector<d::LogicalOperator *> path;
+    auto *node = &root;
+    while (node->type == Op::LOGICAL_PROJECTION || node->type == Op::LOGICAL_FILTER) {
+        if (node->children.size() != 1) return false;
+        path.push_back(node);
+        node = node->children.front().get();
+    }
+    if (node->type != Op::LOGICAL_GET || !node->children.empty()) return false;
+    auto &get = node->Cast<d::LogicalGet>();
+    if (get.GetColumnIds().empty()) return false;
+    ColumnOrigins columns;
+    for (const auto &binding : get.GetColumnBindings()) {
+        const auto &id = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
+        if (!id.HasPrimaryIndex() || id.IsVirtualColumn() || id.HasChildren()) return false;
+        require(id.GetPrimaryIndex() < table.schema.size(), "invalid scan column");
+        columns.emplace(binding, id.GetPrimaryIndex());
+    }
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        auto &op = **it;
+        if (op.type == Op::LOGICAL_FILTER) {
+            for (const auto &expr : op.expressions)
+                if (!local_predicate(*expr, columns)) return false;
+            continue;
+        }
+        const auto bindings = op.GetColumnBindings();
+        ColumnOrigins projected;
+        for (size_t i = 0; i < op.expressions.size(); ++i) {
+            const auto &expr = *op.expressions[i];
+            if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+            projected.emplace(bindings.at(i), column_origin(expr, columns));
+        }
+        columns = std::move(projected);
+    }
+    const auto bindings = root.GetColumnBindings();
+    require(output.size() == bindings.size(), "projection width mismatch");
+    for (size_t i = 0; i < output.size(); ++i) {
+        const auto &field = table.schema.at(columns.at(bindings[i]));
+        require(output[i].type == field.type, "projection type mismatch");
+        // Field-ID mapping alone cannot prove that a file contains the column.
+        if (!output[i].nullable && (field.nullable || !table.parquet_read_schema.empty())) return false;
+    }
+    return true;
+}
+
+using native_query_detail::fragment::ProjectionRequest;
+} // namespace
+
+std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_read(d::Planner &planner,
+        std::string environment, std::optional<ProjectionRequest> projection) {
+    if (projection && !admits_projection(*planner.plan, projection->table, projection->output))
+        return std::nullopt;
+    planner.Optimize();
+    planner.plan->ResolveOperatorTypes();
     OptimizedRead read;
-    auto &plan = read.logical;
-    plan.binding_environment = capture_native_binding_environment(connection);
+    read.logical.binding_environment = std::move(environment);
+    read.logical.root = std::move(planner.plan);
+    read.logical.types = std::move(planner.types);
+    read.logical.names = std::move(planner.names);
+    read.binder = std::move(planner.binder);
+    return read;
+}
+
+namespace {
+std::optional<OptimizedRead> optimize(d::Connection &connection, d::unique_ptr<d::QueryNode> node,
+        std::optional<ProjectionRequest> projection = {}) {
+    std::optional<OptimizedRead> read;
+    const auto environment = capture_native_binding_environment(connection);
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = std::move(node);
     connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*connection.context);
         planner.CreatePlan(std::move(statement));
         require(planner.properties.bound_all_parameters && planner.plan, "unresolved query parameters");
-        planner.Optimize();
-        planner.plan->ResolveOperatorTypes();
-        plan.root = std::move(planner.plan);
-        plan.types = std::move(planner.types);
-        plan.names = std::move(planner.names);
-        read.binder = std::move(planner.binder);
+        read = native_query_detail::fragment::try_optimize_bound_read(planner, environment, projection);
     });
-    validate_native_binding_environment(connection, plan.binding_environment);
+    validate_native_binding_environment(connection, environment);
     return read;
 }
 
@@ -284,7 +402,7 @@ PlanStage writer(d::Connection &connection, const NativeTaskSource &source,
     PlanStage stage;
     stage.id = stage_id;
     auto read = optimize(connection, connection.TableFunction(native_source_function(source.port))->GetQueryNode());
-    stage.native_fragment = encode_template(connection, read.logical, {source}, source.schema);
+    stage.native_fragment = encode_template(connection, read.value().logical, {source}, source.schema);
     require(stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal,
         "exchange producer is not row-local");
     stage.tasks = std::move(tasks);
@@ -640,7 +758,9 @@ ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &rea
     return finish_plan(std::move(plan), std::move(result));
 }
 
-std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
+enum class ReadTarget { Fragment, Job };
+
+std::optional<ExecutionPlan> build_fragment_read(ReadTarget target, const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
         const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
         const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning) {
@@ -673,9 +793,13 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
         !block.aggregation && !block.materialized;
     const auto output = root_block.output_schema;
     cancellation.check();
-    auto read = optimize(connection, native_query_detail::build_query(connection, query));
+    std::optional<ProjectionRequest> projection;
+    if (target == ReadTarget::Job && row_local)
+        projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output});
+    auto read = optimize(connection, native_query_detail::build_query(connection, query), projection);
     cancellation.check();
-    return native_query_detail::fragment::try_expand(connection, read, std::move(sources), fixed, output,
+    if (!read) return std::nullopt;
+    return native_query_detail::fragment::try_expand(connection, *read, std::move(sources), fixed, output,
         {shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning}, get_splits, cancellation,
         row_local, std::move(output_rows));
 }
@@ -704,7 +828,7 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
         distribution, get_splits, cancellation);
 }
 
-bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) {
+bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fixed) {
     validate_native_query(query);
     if (query.native_analysis_only || !query.relational || query.native_blocks.empty() ||
         query.native_root != query.native_blocks.size()) return false;
@@ -726,22 +850,20 @@ bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) 
         block.inputs.front().source != relation.id || block.inputs.front().sample || block.inputs.front().lateral ||
         block.joins.size() != 1 || block.joins.front().condition) return false;
     if (block.aggregation) return !block.materialized && fixed_group(block);
-    if (!block.aggregates.empty() || !block.groups.empty() || (block.filter && !fixed_filter(block.filter))) return false;
-    if (block.materialized) return fixed_shared_read(query);
-    for (size_t i = 0; i < block.projections.size(); ++i) {
-        const auto &value = block.projections[i].expression;
-        if (!direct_column(block, value)) return false;
-        // Field-ID mapping establishes identity, not non-nullness. Let
-        // standard planning widen the result layout when proof is missing.
-        if (!block.output_schema.at(i).nullable &&
-                (value->nullable || !table.parquet_read_schema.empty())) return false;
+    if (!block.aggregates.empty() || !block.groups.empty()) return false;
+    if (block.materialized) return (!block.filter || shared_filter(block.filter)) && fixed_shared_read(query);
+    // The wire carries a per-reference nullable flag that DuckDB does not.
+    // Preserve this check until the transport no longer has that field.
+    for (const auto &projection : block.projections) {
+        const auto &value = projection.expression;
+        if (value->kind == ExpressionKind::Column && !direct_column(block, value)) return false;
     }
     return true;
 }
 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
-    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy,
+    auto plan = build_fragment_read(ReadTarget::Fragment, query, fixed, runtime, shuffle_buckets, strategy,
         physical::fixed_source_domain_partitions, {}, {}, true);
     require(plan.has_value(), "optimized empty result has no fragment source");
     validate_plan(*plan);
@@ -754,7 +876,7 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
         std::optional<TaskMetricsBinding> output_rows, const NativePlanningCancellation &cancellation,
         JoinStrategy strategy, bool reuse_hash_partitioning) {
     validation.reset();
-    auto plan = build_fragment_read(query, fixed, runtime, shuffle_buckets, strategy, split,
+    auto plan = build_fragment_read(ReadTarget::Job, query, fixed, runtime, shuffle_buckets, strategy, split,
         std::move(output_rows), cancellation, reuse_hash_partitioning);
     cancellation.check();
     if (!plan) return std::nullopt;

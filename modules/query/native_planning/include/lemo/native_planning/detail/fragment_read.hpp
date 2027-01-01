@@ -2,6 +2,8 @@
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 
+namespace duckdb { class Planner; }
+
 namespace lemo::native_query_detail {
 
 // Register exactly one already authorized relation against the fixed catalog
@@ -14,6 +16,16 @@ struct OptimizedRead {
     NativeLogicalPlan logical;
     duckdb::shared_ptr<duckdb::Binder> binder;
 };
+
+struct ProjectionRequest {
+    const TableDefinition &table;
+    const LogicalSchema &output;
+};
+
+// Run in the binder's transaction after verifying input and result identities.
+// For projection Jobs, check the bound plan before DuckDB can simplify it.
+std::optional<OptimizedRead> try_optimize_bound_read(duckdb::Planner &, std::string environment,
+    std::optional<ProjectionRequest> projection);
 
 // Only the existing CTE layouts need reader roles from the submitted query.
 enum class Sharing { None, Join, Union, GroupedUnion };

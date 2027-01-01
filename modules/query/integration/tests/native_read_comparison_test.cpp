@@ -299,7 +299,7 @@ TEST_F(NativeReadComparison, FragmentAdmissionUsesRowGroupSplitsAndKeepsTheFixed
     const auto query = projection(table);
     NativePlanningOptions options;
     options.source_partition_bytes = 10;
-    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+    ASSERT_TRUE(application->is_fragment_candidate(query, fixed, 4, options, {}));
     const auto full = production(query, fixed, JoinStrategy::Auto, {}, options);
     const auto job = application->compile_fragment_job(query, fixed, 4, [] {}, false, options);
     const auto check_ranges = [](const ExecutionPlan &plan) {
@@ -341,7 +341,7 @@ TEST_F(NativeReadComparison, FragmentAdmissionPreservesPackedFilesInOneTask) {
     options.source_file_open_cost_bytes = 1;
     for (uint32_t parallelism : {1u, 2u}) {
         SCOPED_TRACE(parallelism);
-        ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, parallelism, options, {}));
+        ASSERT_TRUE(application->is_fragment_candidate(query, fixed, parallelism, options, {}));
         const auto full = production(query, fixed, JoinStrategy::Auto, {}, options, parallelism);
         const auto job = application->compile_fragment_job(query, fixed, parallelism, [] {}, false, options);
         ASSERT_EQ(full.query.stages.size(), 1u);
@@ -365,7 +365,7 @@ TEST_F(NativeReadComparison, FragmentAdmissionNeverDeduplicatesRepeatedLocations
     table.files.push_back(table.files.front());
     const TableCatalog fixed{{"t", table}};
     const auto query = projection(table);
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     expect_inputs(fragment_job(table), {"file:///fixed/repeated.parquet", "file:///fixed/repeated.parquet"});
     const auto full = production(query, fixed);
     expect_inputs(full.query, {"file:///fixed/repeated.parquet", "file:///fixed/repeated.parquet"});
@@ -377,7 +377,7 @@ TEST_F(NativeReadComparison, FragmentJobPreservesTypedEmptySplit) {
     table.empty_source = true;
     const auto query = projection(table);
     const TableCatalog fixed{{"t", table}};
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     expect_inputs(fragment_job(table), {});
     expect_inputs(production(query, fixed).query, {});
 }
@@ -386,30 +386,40 @@ TEST_F(NativeReadComparison, FragmentAdmissionLeavesOrderedLimitToOrdinaryPlanni
     const auto table = pinned_file("/fixed/a.parquet");
     const TableCatalog fixed{{"t", table}};
     auto query = projection(table);
-    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    ASSERT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     auto &block = query.native_blocks.front();
     block.order.push_back({test::query_column(query, 1, "k"), false, true});
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     block.has_slice = true;
     block.limit = 3;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     const auto ordered = production(query, fixed);
     EXPECT_NO_THROW(validate_plan(ordered.query));
     block.order.clear();
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionRequiresAnExistingPin) {
     const TableDefinition table({"/fixed/a.parquet"}, fields);
-    EXPECT_FALSE(application->can_compile_fragment_job(projection(table), {{"t", table}}, 4, {}, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(projection(table), {{"t", table}}, 4, {}, {}));
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionRejectsNarrowedDuplicateOutput) {
     const auto table = pinned_file("/fixed/a.parquet");
     auto query = projection(table);
-    ASSERT_TRUE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+    ASSERT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
     query.native_blocks.front().output_schema.at(2).nullable = false;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+    ASSERT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
+    auto proof = fragment_job(table).validation;
+    ASSERT_TRUE(proof);
+    unsigned calls = 0;
+    EXPECT_FALSE(try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof,
+        [&](physical::SourcePartitionDomain domain) {
+            ++calls;
+            return physical::fixed_source_domain_partitions(domain);
+        }));
+    EXPECT_FALSE(proof);
+    EXPECT_EQ(calls, 0u);
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionDoesNotConsumePendingPruning) {
@@ -422,9 +432,9 @@ TEST_F(NativeReadComparison, FragmentAdmissionDoesNotConsumePendingPruning) {
         invoked = true;
         return std::set<std::string>{};
     }, table.snapshot};
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, selectors));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, {}, selectors));
     EXPECT_FALSE(invoked);
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionRespectsDisabledProjectionRules) {
@@ -435,9 +445,9 @@ TEST_F(NativeReadComparison, FragmentAdmissionRespectsDisabledProjectionRules) {
         SCOPED_TRACE(static_cast<int>(rule));
         NativePlanningOptions options;
         options.optimizer.rules[rule] = false;
-        EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, options, {}));
+        EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, options, {}));
     }
-    EXPECT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    EXPECT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
 }
 
 TEST_F(NativeReadComparison, FragmentAdmissionPropagatesStaleSnapshot) {
@@ -445,7 +455,7 @@ TEST_F(NativeReadComparison, FragmentAdmissionPropagatesStaleSnapshot) {
     const auto query = projection(table);
     ++table.snapshot->snapshot_id;
     try {
-        (void)application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {});
+        (void)application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {});
         FAIL() << "a stale source must stop planning";
     } catch (const NativeQueryPlanningError &error) {
         EXPECT_EQ(error.phase, "source_binding");
@@ -458,7 +468,7 @@ TEST_F(NativeReadComparison, FragmentExpansionPropagatesInvalidRowGroupCoverage)
     table.file_statistics["/fixed/broken.parquet"].rows = 4;
     table.file_row_groups["/fixed/broken.parquet"] = {{0, 2, 6}, {3, 1, 6}};
     const auto query = projection(table);
-    EXPECT_TRUE(application->can_compile_fragment_job(query, {{"t", table}}, 4, {}, {}));
+    EXPECT_TRUE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
     EXPECT_THROW(fragment_job(table), physical::InvalidPhysicalPlan);
 }
 
@@ -628,7 +638,7 @@ TEST_F(NativeReadComparison, OptimizedEmptyProjectionDeclinesBeforeSplitExpansio
     auto query = projection(table);
     query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
     const TableCatalog fixed{{"t", table}};
-    ASSERT_TRUE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+    ASSERT_TRUE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
     unsigned calls = 0;
     const auto split = [&](physical::SourcePartitionDomain domain) {
         ++calls;
@@ -742,13 +752,13 @@ TEST_F(NativeReadComparison, SharedJobRequiresExplicitCompatibleReadersAndContro
     const auto join = test::shared_join_query_fixture(table);
     for (const auto &unsupported : {test::shared_join_query_fixture(table, true),
             test::grouped_union_query(table, true), test::shared_union(table)})
-        EXPECT_FALSE(application->can_compile_fragment_job(unsupported, fixed, 4, {}, {}));
+        EXPECT_FALSE(application->is_fragment_candidate(unsupported, fixed, 4, {}, {}));
     NativePlanningOptions options;
     options.join_strategy = JoinStrategy::BroadcastRight;
-    EXPECT_FALSE(application->can_compile_fragment_job(join, fixed, 4, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(join, fixed, 4, options, {}));
     options.join_strategy = JoinStrategy::Auto;
     options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
-    EXPECT_FALSE(application->can_compile_fragment_job(join, fixed, 4, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(join, fixed, 4, options, {}));
     EXPECT_THROW(application->compile_fragment_job(join, fixed, 4, [] {}, true), std::invalid_argument);
 }
 
@@ -759,7 +769,7 @@ TEST_F(NativeReadComparison, SharedJobRejectsNarrowedNullabilityAtDefinitionAndU
     table.schema.push_back({39, "unused", {LogicalTypeId::BigInt}, true});
     const TableCatalog fixed{{"events", table}};
     const auto eligible = [&](const NativeQuery &query) {
-        return application->can_compile_fragment_job(query, fixed, 4, {}, {});
+        return application->is_fragment_candidate(query, fixed, 4, {}, {});
     };
     auto join = test::shared_join_query_fixture(table);
     auto &definition = join.native_blocks.front();
@@ -910,15 +920,15 @@ TEST_F(NativeReadComparison, JoinJobChecksBothPinsEqualityAndOptimizerControls) 
     const auto query = joined(tables);
     NativePlanningOptions options;
     options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
-    EXPECT_FALSE(application->can_compile_fragment_job(test::join_query_fixture(tables, "orders", "customers",
+    EXPECT_FALSE(application->is_fragment_candidate(query, tables, 4, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(test::join_query_fixture(tables, "orders", "customers",
         NativeJoinKind::Inner, true), tables, 4, {}, {}));
     EXPECT_THROW(application->compile_fragment_job(query, tables, 4, [] {}, true), std::invalid_argument);
     auto &right = *tables.at("customers").snapshot;
     ++right.snapshot_id;
-    EXPECT_THROW(application->can_compile_fragment_job(query, tables, 4, {}, {}), NativeQueryPlanningError);
+    EXPECT_THROW(application->is_fragment_candidate(query, tables, 4, {}, {}), NativeQueryPlanningError);
     right.table_id = tables.at("orders").snapshot->table_id;
-    EXPECT_FALSE(application->can_compile_fragment_job(joined(tables), tables, 4, {}, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(joined(tables), tables, 4, {}, {}));
 }
 
 TEST_F(NativeReadComparison, GroupedJoinBindsOnlyDirectParentsForEachDistribution) {
@@ -1010,10 +1020,10 @@ TEST_F(NativeReadComparison, GroupedJoinDistinguishesSameFieldIdAcrossBindings) 
     EXPECT_EQ(compiled.stages.front().native_fragment->sources.at(0).port, 7u);
     EXPECT_EQ(compiled.stages[1].native_fragment->partitioning.probe_port, 19u);
     block.output_schema.back().nullable = false;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, tables, 4, options, {}));
     block.output_schema.back().nullable = true;
     block.projections[0].expression = test::query_column(query, 1, "v");
-    EXPECT_FALSE(application->can_compile_fragment_job(query, tables, 4, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, tables, 4, options, {}));
 }
 
 TEST_F(NativeReadComparison, GroupedJobBindsOneWriterForEveryBucketCountAndPreservesRanges) {
@@ -1147,7 +1157,7 @@ TEST_F(NativeReadComparison, GroupedJobChecksPublicNullabilityAndDistinguishesIn
     for (auto &field : block.output_schema) {
         SCOPED_TRACE(field.name);
         field.nullable = !field.nullable;
-        EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 4, {}, {}));
+        EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 4, {}, {}));
         field.nullable = !field.nullable;
     }
 }
@@ -1178,15 +1188,15 @@ TEST_F(NativeReadComparison, GroupedJobKeepsPackedInputLocalAndChecksBoundAggreg
     EXPECT_EQ(schema.front().name, "s");
     EXPECT_THROW(application->compile_fragment_job(query, fixed, 1, [] {}, true), std::invalid_argument);
     block.aggregates.at(1).distinct = true;
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 1, options, {}));
     block.aggregates.at(1).distinct = false;
     block.having = comparison_expression(">", block.projections.at(2).expression, integer_expression(0));
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 1, options, {}));
     block.having.reset();
     block.groups.clear();
     test::query_outputs(query, {{"n", test::aggregate_reference({LogicalTypeId::BigInt}, 1, false)},
         {"s", test::aggregate_reference({LogicalTypeId::Decimal, 38, 0}, 2)}});
-    EXPECT_FALSE(application->can_compile_fragment_job(query, fixed, 1, options, {}));
+    EXPECT_FALSE(application->is_fragment_candidate(query, fixed, 1, options, {}));
 }
 
 TEST_F(NativeReadComparison, FragmentBindingRejectsSwappedProofEvenForEqualPlans) {

@@ -8,7 +8,7 @@
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
-#include <duckdb/optimizer/optimizer.hpp>
+#include <duckdb/planner/planner.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/binder.hpp>
 
@@ -46,8 +46,8 @@ BoundRead bind(const std::string &sql, const NativeFragmentSource &source, bool 
     return result;
 }
 
-native_query_detail::fragment::OptimizedRead optimize(d::Connection &connection, const BoundRead &input,
-        const NativeTaskSource &source, const StorageSchema &output,
+std::optional<native_query_detail::fragment::OptimizedRead> optimize(d::Connection &connection, const BoundRead &input,
+        const NativeTaskSource &source, const TableDefinition &table, const StorageSchema &output,
         std::optional<uint64_t> expected_estimate = {}) {
     validate_native_binding_environment(connection, input.environment);
     if (input.names.size() != output.size() || input.types.size() != output.size())
@@ -71,31 +71,33 @@ native_query_detail::fragment::OptimizedRead optimize(d::Connection &connection,
         plan.root->ResolveOperatorTypes();
     });
     validate_native_fragment_inputs(connection, plan, {proxy});
-    native_query_detail::fragment::OptimizedRead read;
+    std::optional<native_query_detail::fragment::OptimizedRead> read;
     connection.context->RunFunctionInTransaction([&] {
         // Allocate every imported table index through B before the optimizer
         // generates more. No query reconstruction or statement binding in B.
-        auto &binder = read.binder;
-        binder = d::Binder::CreateBinder(*connection.context);
-        auto local = copy_native_logical_plan(*binder, plan);
-        d::Optimizer optimizer(*binder, *connection.context);
-        local.root = optimizer.Optimize(std::move(local.root));
-        local.root->ResolveOperatorTypes();
+        d::Planner planner(*connection.context);
+        auto local = copy_native_logical_plan(*planner.binder, plan);
+        planner.plan = std::move(local.root);
+        planner.names = std::move(local.names);
+        planner.types = std::move(local.types);
+        const auto schema = logical_scalar_schema(output);
+        read = native_query_detail::fragment::try_optimize_bound_read(planner, input.environment,
+            native_query_detail::fragment::ProjectionRequest{table, schema});
+        if (!read) return;
         if (expected_estimate) {
             // Inspect the optimizer's actual annotation before any call to
             // EstimateCardinality could recompute it from the live registry.
-            const auto *scan = local.root.get();
+            const auto *scan = read->logical.root.get();
             while (scan->children.size() == 1) scan = scan->children.front().get();
             EXPECT_EQ(scan->type, d::LogicalOperatorType::LOGICAL_GET);
             EXPECT_TRUE(scan->has_estimated_cardinality);
             if (scan->has_estimated_cardinality) EXPECT_EQ(scan->estimated_cardinality, *expected_estimate);
         }
-        read.logical = std::move(local);
     });
     return read;
 }
 
-// Only the fixed projection in this fixture is admitted. No graph, tasks,
+// The receiver decides eligibility from the LP. No graph, tasks,
 // NativeQuery or SQL enter B. The catalog and public result are independent
 // of the deserialized tree, even if the optimizer removes the scan.
 std::optional<ExecutionPlan> expand(const BoundRead &input, const BoundRelation &relation,
@@ -106,8 +108,9 @@ std::optional<ExecutionPlan> expand(const BoundRead &input, const BoundRelation 
     d::DuckDB database(nullptr);
     d::Connection receiver(database);
     auto source = native_query_detail::bind_fixed_source(receiver, relation, fixed, false, {});
-    auto read = optimize(receiver, input, source, output, estimate);
-    auto graph = native_query_detail::fragment::try_expand(receiver, read, {std::move(source)}, fixed, schema,
+    auto read = optimize(receiver, input, source, fixed.at(relation.table), output, estimate);
+    if (!read) return std::nullopt;
+    auto graph = native_query_detail::fragment::try_expand(receiver, *read, {std::move(source)}, fixed, schema,
         {partitions}, split, {}, contract.row_local());
     if (graph) {
         validate_plan(*graph);
@@ -208,6 +211,71 @@ protected:
         ASSERT_NO_FATAL_FAILURE(expect_local_delivery("control", control, expected_rows));
     }
 };
+
+TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
+    const auto table = orders(false);
+    const TableCatalog fixed{{"orders", table}};
+    const auto compare = [&](const std::string &sql, bool admitted) {
+        SCOPED_TRACE(sql);
+        unsigned calls = 0;
+        const auto split = [&](physical::SourcePartitionDomain domain) {
+            ++calls;
+            return physical::fixed_source_domain_partitions(domain);
+        };
+        const auto input = handoff::bind(sql, orders_proxy());
+        const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, 1, split);
+        EXPECT_EQ(bool(graph), admitted);
+        EXPECT_EQ(calls, unsigned(admitted));
+
+        calls = 0;
+        const auto query = frontend(table, sql);
+        std::shared_ptr<const ExecutionPlanValidation> proof;
+        const bool candidate = application->is_fragment_candidate(query, fixed, 1, {}, {});
+        const bool submitted = candidate && bool(try_compile_fragment_read(query, fixed, *runtime, 1, proof, split));
+        EXPECT_EQ(submitted, admitted);
+        EXPECT_EQ(bool(proof), admitted);
+        EXPECT_EQ(calls, unsigned(admitted));
+    };
+    const std::string sql = projection_sql;
+    compare(sql, true);
+    compare("SELECT v AS k, k AS a, k AS b FROM orders", true);
+    compare(sql + " WHERE (k < v OR k IS NULL) AND v IS NOT NULL", true);
+    compare(sql + " WHERE 1 = 1", true);
+    compare(sql + " WHERE v < 2147483648", true); // BIGINT literal against BIGINT
+    compare(sql + " WHERE CAST(NULL AS BIGINT) IS NULL", true);
+    compare(sql + " WHERE v = 2", false); // implicit cast before folding
+    compare(sql + " WHERE CAST(v AS INTEGER) > 1", false);
+    compare(sql + " WHERE abs(v) > k", false);
+    compare("SELECT k, v AS a, v + k AS b FROM orders", false);
+    compare(sql + " ORDER BY k LIMIT 1", false);
+    compare(sql + " WHERE 1 = 0", false);
+}
+
+TEST_F(PlanHandoff, ReorderedAliasesUseTheOriginalFieldForNullability) {
+    auto relation = pinned_orders();
+    relation.definition.schema.back().nullable = false;
+    auto table = relation.definition;
+    table.files.push_back(root / "never-opened.parquet");
+    const auto proxy = native_source_definition({relation.id, relation.table, scalar_storage_schema(table.schema)});
+    const auto input = handoff::bind("SELECT v AS k, k AS a, v AS b FROM orders", proxy);
+    auto output = expected;
+    output.front().nullable = output.back().nullable = false;
+    unsigned calls = 0;
+    const auto expand = [&] {
+        return handoff::expand(input, relation, {{"orders", table}}, output, 1,
+            [&](physical::SourcePartitionDomain domain) {
+                ++calls;
+                return physical::fixed_source_domain_partitions(domain);
+            });
+    };
+    ASSERT_TRUE(expand());
+    output[1].nullable = false;
+    EXPECT_FALSE(expand());
+    output[1].nullable = true;
+    table.parquet_read_schema = scalar_storage_schema(table.schema);
+    EXPECT_FALSE(expand());
+    EXPECT_EQ(calls, 1u);
+}
 
 TEST_F(PlanHandoff, PackedFilesKeepNonNullRows) {
     compare(false, "v IS NOT NULL",
@@ -358,7 +426,7 @@ TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {
     duckdb::Connection receiver(database);
     register_native_fragment_source(receiver, proxy);
     try {
-        handoff::optimize(receiver, temporary, source, expected);
+        handoff::optimize(receiver, temporary, source, orders_definition(), expected);
         FAIL() << "A's temporary table unexpectedly resolved in B";
     } catch (const duckdb::Exception &error) {
         const duckdb::ErrorData data(error);
@@ -368,11 +436,11 @@ TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {
     }
     auto wrong = good;
     std::swap(wrong.names[1], wrong.names[2]);
-    EXPECT_THROW(handoff::optimize(receiver, wrong, source, expected), std::invalid_argument);
+    EXPECT_THROW(handoff::optimize(receiver, wrong, source, orders_definition(), expected), std::invalid_argument);
     auto port = source;
     ++port.port;
-    EXPECT_THROW(handoff::optimize(receiver, good, port, expected), std::invalid_argument);
-    EXPECT_NO_THROW(handoff::optimize(receiver, good, source, expected));
+    EXPECT_THROW(handoff::optimize(receiver, good, port, orders_definition(), expected), std::invalid_argument);
+    EXPECT_NO_THROW(handoff::optimize(receiver, good, source, orders_definition(), expected));
 }
 
 TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
@@ -383,8 +451,8 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     duckdb::Connection receiver(database);
     register_native_fragment_source(receiver, proxy);
     ASSERT_FALSE(receiver.Query("SET default_order = 'DESC'")->HasError());
-    EXPECT_THROW(handoff::optimize(receiver, input, source, expected), std::invalid_argument);
+    EXPECT_THROW(handoff::optimize(receiver, input, source, orders_definition(), expected), std::invalid_argument);
     ASSERT_FALSE(receiver.Query("RESET default_order")->HasError());
-    EXPECT_NO_THROW(handoff::optimize(receiver, input, source, expected));
+    EXPECT_NO_THROW(handoff::optimize(receiver, input, source, orders_definition(), expected));
 }
 } // namespace
