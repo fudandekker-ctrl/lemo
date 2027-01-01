@@ -32998,7 +32998,7 @@
         "depends_on": [
           "EXEC-06"
         ],
-        "next": "确认固定来源读的架构取舍和未覆盖范围，单独决定是否开展最小 PG 试点。",
+        "next": "确认固定来源读的取舍及证据范围，真实前端交接见 EXEC-08 和 EXEC-09。",
         "acceptance": "逐项给出可收敛、保留或证据不足的依据，明确下一步选择与影响。",
         "note": "已复核六项取舍。隔离读共用受检执行 DAG，保留生产来源记录、getSplit 和 PG 原入口。指标回执隔离读取，补算时对仍选中的结果重新核验租约。",
         "current_baseline": {
@@ -33007,6 +33007,65 @@
           "method": "本地 prepare_dev.py 编译主程序与 PG，run_tests.py 统一报告 20261231T021010Z-ecb7e722。限定范围见 develop-execute.md#execution-acceptance。"
         },
         "delivery": "31 个入口共 473 项通过。其中编译对照 37 例、执行对照 121 例、归档 8 例。两个 PG E2E 走原入口。"
+      },
+      {
+        "id": "EXEC-08",
+        "type": "Task",
+        "title": "明确 DuckDB Frontend 与统一 LP 的边界",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "方案成型",
+        "goal": "定位真实 SQL 到片段规划的交接，区分跨进程提交、Master 关系计算与执行图。",
+        "scope_note": "静态设计。复用已合入的默认前端，保留 NativeQuery、授权、快照、分片和提交协议。",
+        "source": "docs/development/roadmap.md#fragment-design-validation",
+        "documents": [
+          "docs/development/develop-execute.md#exec-08",
+          "docs/design/planning.md#duckdb-fragment-entry"
+        ],
+        "depends_on": [
+          "EXEC-07"
+        ],
+        "next": "通过 EXEC-09 验证真实绑定结果的交接。",
+        "acceptance": "列出入口、绑定与切分的权威、剩余关系块依赖、未接纳和失败边界，给出可区分两条路径的对照。",
+        "note": "标准 Master 的两个读回调都使用 Standard。片段只在显式隔离读中尝试编译。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "c229f52739da952a3c644fc546b1861f97a48e90",
+          "method": "核读前端服务、绑定适配、Master 两条读路径、Job 校验、项目用例及 DuckDB v2.0.0 源码和计划复制用例。"
+        },
+        "delivery": "已给出 Master 内部统一 LP 的设计和适用边界。未改变生产规划。"
+      },
+      {
+        "id": "EXEC-09",
+        "type": "Task",
+        "title": "验证 DuckDB Frontend 到隔离片段 Job 的交接",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待讨论",
+        "goal": "以真实前端绑定结果对照标准与隔离读，证明目标 SQL 命中片段且保持结果合同。",
+        "scope_note": "仅固定单表只读过滤投影和对应反例。只在测试组装选择路由。",
+        "source": "docs/development/roadmap.md#fragment-design-validation",
+        "documents": [
+          "docs/development/develop-execute.md#exec-09"
+        ],
+        "depends_on": [
+          "EXEC-08"
+        ],
+        "next": "在测试 Master 上连接现有前端，先对照固定投影与排序限制，再核对分片和错误。",
+        "acceptance": "核对实际片段身份、字段、结果、分片覆盖和一次提交。区分合法未接纳、授权及快照错误、取消和交付失败。",
+        "note": "已有前端测试核对绑定，已有片段对照从手工构造的 NativeQuery 进入。两者不能证明真实交接。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "c229f52739da952a3c644fc546b1861f97a48e90",
+          "method": "静态对照前端字段绑定测试、片段投影用例与隔离读夹具。"
+        },
+        "delivery": "已列出输入、预期行袋和必须观察的分流位置。尚未实现或运行。"
       }
     ],
     "legacy_entries": [

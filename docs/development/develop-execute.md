@@ -1,6 +1,6 @@
 # develop-execute 设计与任务进度
 
-**EXEC-00 至 EXEC-07 已完成限定范围的统一验证，等待架构验收。** 固定来源读可以直接从 DuckDB 片段和 Exchange 展开一份执行 DAG，Job 引用这份图并绑定结果动作。见[运行结果](#execution-acceptance)和[六项取舍](#fragment-convergence)。PG 生产入口保持原状。
+**当前在 [EXEC-08](#exec-08)，已完成 DuckDB Frontend 到统一 LP 入口的设计核对。** EXEC-00 至 07 的片段实验已随 `2c203a0ae` 合入 main。[统一验证](#execution-acceptance)只覆盖当时的制品。同步至 `c229f5273` 后，DuckDB Frontend 已是默认 SQL 入口，Master 仍使用原规划链。[下一步](#exec-09)用真实前端绑定结果验证隔离读。
 
 <a id="overall-progress"></a>
 ## 整体计划与剩余工作
@@ -11,9 +11,11 @@
 | [EXEC-02](#exec-02) / [03](#exec-03) / [04](#exec-04) 片段与 Exchange | 跨实例投影、分组、双表连接与换键对照通过，漏读和错误路由被拒绝 | 无可信多任务共置证明时继续交换。更广的投影改写仍须逐形状证明 |
 | [EXEC-05](#exec-05) 共享与恢复 | [跨 Stage 多消费者](#shared-stages)、失效、重派、迟到回执和读者排空对照通过 | 未覆盖任意分支数和跨机故障 |
 | [EXEC-06](#exec-06) 读取修订 | 已核对桶覆盖、旧计划拒绝和沿用已安装区间补算 | 不推及运行中改写已启动任务或多个分支联合改写 |
-| [EXEC-07](#exec-07) 能力取舍 | [分组](#fragment-adaptive-group)、[连接](#fragment-adaptive-join)、[共享 CTE](#fragment-shared-job)、[服务交接](#scoped-fragment-read)、[归档恢复](#multi-task-archive)、[重试计数](#fragment-metric-retry)和[安装中断](#fragment-install-delivery)对照通过 | 确认[六项取舍](#fragment-convergence)的适用范围，决定是否另开最小 PG 试点 |
+| [EXEC-07](#exec-07) 能力取舍 | [分组](#fragment-adaptive-group)、[连接](#fragment-adaptive-join)、[共享 CTE](#fragment-shared-job)、[服务交接](#scoped-fragment-read)、[归档恢复](#multi-task-archive)、[重试计数](#fragment-metric-retry)和[安装中断](#fragment-install-delivery)对照通过 | 确认[六项取舍](#fragment-convergence)的适用范围 |
+| [EXEC-08](#exec-08) 统一 LP 入口 | 已区分前端绑定、Master 规划和 Job 交付，列出剩余的关系块依赖 | 设计未改变生产路由 |
+| [EXEC-09](#exec-09) 真实 SQL 对照 | 已确定首批正反例和观察位置 | 待实现并验证前端提交到隔离 Job 的交接 |
 
-**验收口径。** 全局 TopN、多表优化、关联子查询和窗口等仍是[设计验证边界](roadmap.md#fragment-design-validation)中的开放问题。[生产切换](#production-admission)、移除旧链与合入 main 均需另行决定。
+**验收口径。** 对片段路径而言，全局 TopN、多表优化、关联子查询和窗口等仍是[设计验证边界](roadmap.md#fragment-design-validation)中的开放问题。[生产切换](#production-admission)和移除旧链均需另行决定。
 
 [任务看板](spark-tracker/index.html#execute-tasks)中选择 `EPIC-DUCKDB-EXECUTION`，或搜索 `EXEC-`。目标分支为 `develop-execute`。本页维护任务边界、依据和交接结果，[总账](spark-tracker/spark-work-tracker.json)的 `issue_model` 维护状态、依赖、下一步及验收记录。Spark 迁移和本分支分别核验，不共用完成结论。
 
@@ -46,7 +48,45 @@ python3 scripts/run_tests.py --tests native_read_comparison native_read_executio
 - [指标回执](../../modules/query/native_fragment/src/metrics.cpp)读取复用 DuckDB v2.0.0 的 `src/main/config.cpp` 中 `AddAllowedPath` 和 `CanAccessFile`。核读 `test/sql/settings/allowed_paths.test`、`test/sql/copy/parquet/parquet_external_access.test`、`extension/parquet/parquet_extension.cpp` 和 `test/sql/copy/parquet/writer/parquet_write_field_id.test`。单独实例仅放行本次已核对的本地文件，恢复方言后锁定配置。规划实例维持原限制。未测每次创建实例的成本。
 - [结果保留](../reference/result-storage.md)恢复沿用[补算依据](#fragment-install-delivery)中 Spark 4.0.1 的缺失分区语义和[按位置去重](#fragment-metric-retry)。此前整查询释放会让健康分区进入回收。现在仅释放退出选择的结果键，对仍选中的文件重新核验租约。键、归档和租约均为 Lemo 自有合同。仅证实已建立且可续租的同批输出可复用，旧上传仍在进行时 Worker 仍可拒绝请求。未运行上游测试。
 
-**下一步。** 先验收固定来源范围内的取舍。若单独批准 PG 试点，首批可只选授权后固定快照上的单表过滤投影，按[准入条件](#production-admission)核对绑定、结果与拒绝路径。本轮没有新增生产开关，没有性能或通用 SQL 兼容性结论。
+<a id="exec-08"></a>
+## EXEC-08 · DuckDB Frontend 到统一 LP 的入口
+
+**结论。** 复用 main 已有的 [DuckDB Frontend](../design/frontend.md#duckdb-frontend)。沿用 `NativeQuery` 跨进程提交，把[统一关系表示](../design/planning.md#duckdb-fragment-entry)限定在 Master 内部。首批不增加 SQL 提交 RPC、不跨进程传 Binder，也不在前端创建分布式计划。分支已包含前端和片段编译两端的代码，尚无两端接通的运行证据。
+
+### 在 `c229f5273` 上核对的调用链
+
+1. [Execute](../../modules/frontend/duckdb/src/service.cpp) 以服务角色校验来源，通过 `ReadContext` 取得固定描述。[prepare_read](../../modules/frontend/duckdb/src/adapter.cpp) 按作用域创建独立占位表，调用 DuckDB Binder，把未优化树映射为 NativeQuery。普通查询按结果位置返回字段并请求游标。EXPLAIN 单独规划。提交应答丢失不能重发 SQL。WaitQuery 返回繁忙时只能按[原查询编号](../reference/protocols/frontend-master.md)重试等待。
+2. [标准 Master](../../modules/application/src/cluster.cpp) 的两个读回调都调用 [ScopedQueryCompiler::operator()](../../modules/query/integration/src/query_preparation.cpp)，选择 `Route::Standard`。带 `PlanningJobExecutor` 的回调也走这条路径。只有 `compile_isolated_read` 选择 `Route::IsolatedRead`。它在授权、固定来源和必要准备后尝试片段编译，两路共用 `bind_final_read`。
+3. [资格检查](../../modules/query/integration/src/native_read_planning.cpp)保留规则开关、来源布局、选择器和共享规划所有者的限制。[build_fragment_read](../../modules/query/native_planning/src/query/fragment_read.cpp) 先绑定真实扫描端口，重建 QueryNode，优化并解析类型。仅在需要扫描时经 `fragment_split_provider` 调用原分片策略。同一文件可分给多个任务，多个文件也能分给一个任务。
+4. [compile_eligible_fragment](../../modules/query/integration/src/fragment_job.cpp) 组装 Job 并检查结果和直接父依赖。提交成功后仍由原服务负责结果游标和归档。前端收到相同的行不能证明哪条规划路径被选中。
+
+| 仍消费 NativeQuery 的位置 | 必须保留的依据 | 后续收敛顺序 |
+|---|---|---|
+| `supports_fragment_job`、`check_read` | 现有范围、确定性、规则开关和来源检查 | 先保留入口准入。不能因为 DuckDB 能绑定就放行全部 SQL |
+| `build_fragment_read` | 输出 Schema、引用身份、广播构建侧、共享定义与独立读口 | 首先分离固定单表投影的来源和结果合同。Join 和 CTE 在证明优化后仍可识别输入角色前保留原判断 |
+| `validate_read_shape` 与 Job 构建 | 任务覆盖、端口、直接父集合、输出位置和指标归属 | 用受检执行图对照独立的来源和结果合同。不能用图自身推导的期望来证明图正确 |
+
+**上游依据。** 核读固定 DuckDB v2.0.0 的 [Planner::CreatePlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L191-L210)、[基表绑定](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/tableref/bind_basetableref.cpp#L182-L219)和 [ClientContext::ExtractPlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp#L472-L499)。Binder 产生名称、类型和逻辑树。直接提取计划还会优化并解析列绑定，不能假定其结果与当前片段切分用的树处于相同阶段。未找到表时可能尝试替代扫描，因此继续限制来源并使用显式绑定。[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp#L21-L75)在连接上下文中复制并再次优化，不能证明前端临时表可在 Master 恢复。未运行上游测试。
+
+<a id="exec-09"></a>
+## EXEC-09 · 首批真实 SQL 对照（待实施）
+
+[前端单测](../../modules/frontend/duckdb/tests/adapter_test.cpp)的 `FixedFieldIdentityAndOrderSurviveWire` 核对字段和排序，所带的 ORDER BY 与 LIMIT 会使片段路径不适用。[片段对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)中的 `projection` 从手工构造的 NativeQuery 开始。首批需将真实绑定输出送到隔离读，不能把这两组测试相加作为证据。
+
+```sql
+SELECT k, v AS a, v AS b FROM orders WHERE v IS NOT NULL
+```
+
+用可空 BIGINT 字段 `k`、`v`，来源字段 ID 分别为 11、29。输入 `(NULL,2),(1,3),(1,3),(2,NULL)`，预期无序行袋为 `(NULL,2,2),(1,3,3),(1,3,3)`。结果列名依次为 `k,a,b`，两个别名各占一个位置并引用同一来源字段 29。
+
+| 检查点 | 验收条件 |
+|---|---|
+| 实际交接 | 复用前端服务和测试 Master 的读回调，分别以标准和隔离模式独立运行同一固定快照。由测试端记录 `native_job->fragment`、实际输入与发布次数。正例必须命中片段 Job、单个 Result Stage、零 Exchange，远程游标行袋及 Schema 与预期一致 |
+| 覆盖与交付 | 分别布置多个小文件、一个多行组文件，按原策略给出的切片逐一核对覆盖。保留请求的游标和归档行为。单个请求只提交和发布一次 |
+| 未接纳 | 加 ORDER BY 和 LIMIT、关闭所需列裁剪规则，或让优化器证明空结果。确认沿用同一次读取并由原路径完成，空结果不先展开片段扫描任务 |
+| 错误与中断 | 未授权来源、快照错配不得派发。片段被选定后取消或交付失败不得重走标准链。等待繁忙只重试同一查询编号，读取作用域和游标按原合同结束 |
+
+对照期间只在测试组装中选择读回调。生产入口没有按前端类型分流的标识，不能用角色、方言或 SQL 文本猜测请求来源。验证通过后再决定是否将单表切分和 Job 校验改为只消费 LP、固定来源与结果合同。生产路由、复杂查询和旧表示移除分别评估。
 
 <a id="scope"></a>
 ## 范围与已有交付
@@ -59,7 +99,7 @@ python3 scripts/run_tests.py --tests native_read_comparison native_read_executio
 | [分布式 PP 由片段和 Exchange 组成](../design/physical-plan.md#fragment-dag)，片段可以包含多条本地 Pipeline | 哪些输入保证足以省掉交换？局部优化会不会破坏端口约定？ |
 | [按分区依赖展开任务](../design/planning/compilation.md#fragment-task-mapping)，运行时继续负责选中输出和恢复 | 是否还需要独立 RDD 或执行计划（EP）表示？哪些信息只在这些层中存在？ |
 
-本 Epic 的交付目标是作出有运行证据的架构取舍。先限定为固定来源的只读查询。默认入口切换、移除现有规划链、变更公共协议、表写入迁移、全量 SQL 兼容与合入 `main` 均另行决定。现有能力与未实现目标分开记录，不能以代码减少量推断性能收益。
+本 Epic 的交付目标是作出有运行证据的架构取舍。先限定为固定来源的只读查询。切换默认规划链、移除原路径、变更公共协议、表写入迁移和全量 SQL 兼容均另行决定。现有能力与未实现目标分开记录，不能以代码减少量推断性能收益。
 
 <a id="evidence"></a>
 ## 首批实验
@@ -579,6 +619,7 @@ ResultAction → Coordinator
 
 | 调用方 | 提交方式 | 标准 master 的交付 |
 |---|---|---|
+| [DuckDB Frontend](../../modules/frontend/duckdb/src/service.cpp) | 普通查询调用 `submit_plan(..., true)`，使用 `SubmitCursorPlan` | 远程分区，走结果归档 |
 | [PG 会话](../../modules/frontend/postgres/src/pg_session.hpp)与 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) | 读请求显式传入 `true`，使用 `SubmitCursorPlan` | 远程分区，走结果归档 |
 | [cluster-sql 与普通集群提交](../../modules/application/src/cluster.cpp) | 默认 `SubmitPlan` | 结果日志使普通读也走远程分区和归档 |
 | [分支服务夹具](../../modules/query/integration/tests/native_read_comparison_test.cpp) | 未安装结果日志，分别请求 `SubmitPlan` 和 `SubmitCursorPlan` | 本地文件或远程分区，均不含归档 |
@@ -749,7 +790,7 @@ ResultAction → Coordinator
 
 1. **先满足失败清理合同。** 确定[服务接管点](#remote-release-handoff)，验证未接管时不会泄露清理责任、已接管时不会提前撤销。处理失败不得回退到另一条计算链重跑查询。
 2. **再做单文件隔离交付。** 保留原固定快照、投影、任务和编译身份校验。核对交付类型、同一执行定义、最终轮次与远程清单指纹，要求无本地文件。每个文件须来自最终选中的任务、正确端口和 Worker 实例。全部过滤时仍交付一个有列定义的空文件，不能与零任务封存结果混用。
-3. **分别验证消费与恢复。** 用相同输入对照正常、空结果、取消、保留失败补算、动作异常和请求释放。单独覆盖启用日志后的归档、重启、部分交接和过期清理，再按[生产准入](#production-admission)评估 PG 路径。不得为试点关闭日志或改变客户端交付方式。
+3. **分别验证消费与恢复。** 用相同输入对照正常、空结果、取消、保留失败补算、动作异常和请求释放。单独覆盖启用日志后的归档、重启、部分交接和过期清理，再按[生产准入](#production-admission)评估前端路径。不得为试点关闭日志或改变客户端交付方式。
 
 <a id="remote-handoff-implementation"></a>
 #### EXEC-07-32 · 发布时保护最终清单
@@ -846,7 +887,7 @@ ResultAction → Coordinator
 
 **两条路径必须汇合到同一处读生命周期交接。** 保留 `bind_final_read`、`compiled.read_published` 和缺省作用域绑定。编译异常仍由现有保护调用 `scope->finish(false)`。服务接管后按原顺序确认结果交接、结束读取、归档和通知成功。读取结束早于归档，归档失败不能反向改写已结束的读取。不要在片段分支提前返回裸 Job。
 
-**启用前尚缺的证据。** [统一验证](#execution-acceptance)覆盖隔离编译与取消、部分优化规则关闭和归档恢复。仍需按 PG 试点范围核对方言与类型转换、指标开关、DuckDB 调用中的中断时机和真实租约行为。
+**启用前尚缺的证据。** [统一验证](#execution-acceptance)覆盖隔离编译与取消、部分优化规则关闭和归档恢复。仍需按实际前端试点范围核对方言与类型转换、指标开关、DuckDB 调用中的中断时机和真实租约行为。
 
 #### EXEC-07-43 · 分阶段验收
 

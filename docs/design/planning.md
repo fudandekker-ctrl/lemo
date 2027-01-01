@@ -30,6 +30,22 @@
 - **有限扩展。** 优先复用 DuckDB 原生定义。固定扫描来源、片段输入占位及输出映射等适配限制在交接处。新增扩展要说明原生表示缺少什么、如何维护列绑定和类型、哪些改写可跨越它、跨实例如何恢复及拒绝不兼容定义。分区数、Worker、Attempt 和已发布位置不进入关系语义。
 - **优化。** 通用关系改写优先交给 DuckDB。Lemo 决定数据移动、可分解计算的阶段及跨片段复用。分布式成本可能影响 Join 顺序，具体介入 DuckDB 优化的时点仍待验证。不能假定单机最优顺序也使网络代价最低。切分后允许局部重新优化，但必须保持端口约定、求值次数、错误语义和承诺的顺序。
 
+<a id="duckdb-fragment-entry"></a>
+### DuckDB Frontend 与片段规划的交接
+
+**统一 LP 的范围是 Master 中的一次关系规划。** [DuckDB Frontend](frontend.md#duckdb-frontend) 已经负责 SQL 解析和按作用域绑定。它用独立 Catalog 的 Schema 创建空临时表，按引用生成有字段身份的 `NativeQuery`。这些表只服务于前端绑定。Master 复核授权和固定快照，再把每个来源绑定为可在 Worker 恢复的扫描端口。两次绑定的目录对象和生命周期不同。保留[已有提交协议](../reference/protocols/frontend-master.md)，不传递前端的临时表、Binder 或连接，也不向 Master 重发 SQL。
+
+下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。默认规划路径见[下节](#2-总体链路与职责)。
+
+| 边界 | 需要保留的信息 | 决策归属 |
+|---|---|---|
+| 进入片段编译前 | 请求主体、作用域、固定来源、引用与字段 ID、方言、公开结果列、启用的规则和必要准备 | Master 在同一读取作用域内判定资格。资格不足的合法查询继续原路径。权限、来源或绑定错误直接返回 |
+| Master 内部绑定和优化 | 当前连接中的 DuckDB 逻辑树、Binder、名称、类型和语义环境，以及端口对应的来源 | 由 DuckDB 完成关系绑定和改写。Lemo 在优化后核对剩余扫描与分布要求。原始来源数不能证明优化后的扫描数 |
+| 切分和任务展开 | 端口、存储列到公开结果位置的映射、Exchange 和分区覆盖 | 以优化后的 LP 决定计算边界，由现有分片提供者确定每个 Task 的输入。分区依赖落在受检执行 DAG 上 |
+| Job 与交付 | 受检图、来源和指标角色、请求生命周期、结果动作 | Job 从图取得直接父依赖，按选中输出交付。保留结果描述与快照核验，运行失败沿用原 DAG 的恢复和清理 |
+
+首步只考察固定单表过滤和直接投影。在这个范围内，进入切分后应能只凭已绑定的 LP、固定来源及结果合同完成规划，无须回看前端的关系块来决定计算。公开字段的名称、顺序和可空性仍须与提交时的描述核对。例如两个输出位置可以投影同一来源字段，不能因优化器复用表达式而合并。若优化得到空结果，沿用现有的未接纳路径，保持读取作用域且不先申请分片。已选中片段路径后的异常不能触发第二次提交。
+
 ### 从关系要求到交换边界
 
 1. 从固定来源取得已证明的分区、排序和分片覆盖。按关系推导消费者需要的完整数据范围。例如普通过滤保持分区，投影丢弃分区键且无法证明等价映射时，下游不能再依赖该键。
@@ -46,7 +62,7 @@
 
 默认入口采用 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：SELECT 与写入语句的输入查询共用 Catalyst LP、关系优化、Planner、物理准备和 RDD 编译。具体支持范围与剩余迁移见[迁移计划](../development/roadmap.md#spark-framework-migration)，不由默认入口推导完整 Spark 算子覆盖。
 
-PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算；全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
+默认 DuckDB Frontend 从 Master 取得来源描述，完成绑定后提交 NativeQuery。PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算。全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
 
 Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
 
@@ -54,8 +70,8 @@ Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不
 ## 总体链路与职责
 
 ```text
-PG Query / 其他前端结构
-    → owned NativeQuery / SourceBinding
+DuckDB Frontend 绑定结果 / PG Query / 其他前端结构
+    → owned NativeQuery 与来源身份
     → Catalyst LP（DuckDB 计算语义绑定）
     → Spark 关系优化 → SparkPlan → 必要物理准备
     → RDD / Stage / Task + DuckDB 原生逻辑片段
@@ -66,6 +82,7 @@ PG Query / 其他前端结构
 
 | 所有者 | 职责 | 不承担 |
 |---|---|---|
+| DuckDB Frontend | 来源授权、按作用域解析绑定、交付查询和结果描述、按原编号接续请求 | 读取业务文件、执行用户 SQL 或选择全局计划 |
 | PG 集成层 | 协议/会话、原始权限和缓存依赖、参数、Describe、Portal | 业务表计算和全局优化 |
 | frontend adapter | 外部节点到 owned 查询表示、身份和显式兼容映射 | 全局关系优化或执行 |
 | C++ Spark 规划 | LP 完整性与必要降低、关系优化、实现选择、物理属性和 RDD 编译 | DuckDB 局部计算或表提交 |
