@@ -33028,7 +33028,7 @@
         "depends_on": [
           "EXEC-07"
         ],
-        "next": "结合 EXEC-09 的实测结果核对单表片段切分与 Job 校验的输入。",
+        "next": "结合 EXEC-09、EXEC-10 的验证范围核对保留的入口依赖。",
         "acceptance": "列出入口、绑定与切分的权威、剩余关系块依赖、未接纳和失败边界，给出可区分两条路径的对照。",
         "note": "标准 Master 的两个读回调都使用 Standard。片段只在显式隔离读中尝试编译。",
         "current_baseline": {
@@ -33057,7 +33057,7 @@
         "depends_on": [
           "EXEC-08"
         ],
-        "next": "评估通过准入后，单表投影的切分与 Job 校验能否仅消费 DuckDB LP、固定来源与结果合同。",
+        "next": "对照生产回调与真实 Catalog 归档条件，核对隔离读验证尚未覆盖的交付边界。",
         "acceptance": "核对实际片段身份、字段、结果、分片覆盖和一次提交。区分合法未接纳、授权及快照错误、取消和交付失败。",
         "note": "仅测试 Master 选择隔离读。默认路由、分片策略、提交协议未变。等待繁忙由独立传输用例覆盖。",
         "current_baseline": {
@@ -33066,6 +33066,36 @@
           "method": "真实客户端、前端、测试 Master 和 Worker 对照。七个入口 317 项通过，补取消后复验 20 项通过，调整停机顺序与失败释放断言后复验 129 项通过。各轮有重叠。"
         },
         "delivery": "11 个 DuckDBFragmentRead 用例通过。核对字段与重复行、小文件合并和单文件拆分、未接纳、授权、快照、取消、交付失败、游标和归档。"
+      },
+      {
+        "id": "EXEC-10",
+        "type": "Task",
+        "title": "分离单表片段展开和 Job 校验对关系块的依赖",
+        "epic": "EPIC-DUCKDB-EXECUTION",
+        "component": "基础执行",
+        "owner": "develop-execute · 待分配",
+        "owner_line": "develop-execute",
+        "branch": "develop-execute",
+        "status": "待验收",
+        "goal": "单表过滤投影在切分后依赖 DuckDB 优化树、固定来源和结果合同，Job 独立核验执行图。",
+        "scope_note": "保留 NativeQuery 提交和准入、固定读取、分片策略及生产路由。共用分组、Join、CTE 路径维持现有分布角色。",
+        "source": "docs/development/roadmap.md#fragment-design-validation",
+        "documents": [
+          "docs/development/develop-execute.md#exec-10",
+          "docs/design/planning.md#duckdb-fragment-entry"
+        ],
+        "depends_on": [
+          "EXEC-09"
+        ],
+        "next": "核对生产入口、共享规划所有者和真实 Catalog 归档，另行决定生产准入。",
+        "acceptance": "分片回调改变原请求后仍保留已绑定结果。独立拒绝来源字段、快照或别名位置不一致的合法图。复验共用展开路径。",
+        "note": "限定在隔离读。构造 DuckDB 查询仍需要原请求，生产 Master 仍使用标准回调。",
+        "current_baseline": {
+          "branch": "develop-execute",
+          "revision": "847383ddf1ba19cd2cb1a28c4baae57fec25aede",
+          "method": "片段、读规划与执行对照、前端归档 218 项和模块边界 1 项通过。"
+        },
+        "delivery": "展开函数不接收 NativeQuery。Job 使用独立来源与结果合同，新增四例均通过。"
       }
     ],
     "legacy_entries": [

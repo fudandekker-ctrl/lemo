@@ -15,7 +15,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 <a id="fragment-design-validation"></a>
 ## develop-execute 的设计验证边界
 
-[规划目标](../design/planning.md#duckdb-distributed-planning)、[片段图](../design/physical-plan.md#fragment-dag)与[分区展开](../design/planning/compilation.md#fragment-task-mapping)已完成[固定来源读查询实验](develop-execute.md#execution-acceptance)。[默认 DuckDB Frontend 的实际绑定结果](develop-execute.md#exec-09)已在测试 Master 上接通固定单表隔离读。下一步核对单表切分和 Job 校验仍需哪些关系块信息。下列条件用于判断能否简化规划链。现有 Spark 迁移的进度与测试不能代替新链路的验证。
+[规划目标](../design/planning.md#duckdb-distributed-planning)、[片段图](../design/physical-plan.md#fragment-dag)与[分区展开](../design/planning/compilation.md#fragment-task-mapping)已完成[固定来源读查询实验](develop-execute.md#execution-acceptance)。[默认 DuckDB Frontend 的实际绑定结果](develop-execute.md#exec-09)已在测试 Master 上接通固定单表隔离读。[片段展开和 Job 校验](develop-execute.md#exec-10)已脱离原关系块。下一步核对[生产准入条件](develop-execute.md#production-admission)。下列条件用于判断能否简化规划链。现有 Spark 迁移的进度与测试不能代替新链路的验证。
 
 | 要回答的问题 | 需要的证据 |
 |---|---|
