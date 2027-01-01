@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <thread>
@@ -81,7 +82,7 @@ public:
 
     wire::DuckDBRead execute(const std::string &sql) {
         try {
-            retry([](const Endpoint &) {});
+            retry([](const Endpoint &, int) {});
         } catch (const NetworkError &error) {
             throw std::runtime_error(std::string("no available DuckDB frontend: ") + error.what());
         } catch (const WorkerBusy &error) {
@@ -99,36 +100,67 @@ public:
 
     template<class Response, class Request, class Method>
     Response resume(const Request &request, Method method, RpcClass kind = RpcClass::Control) {
-        return retry([&](const Endpoint &endpoint) {
-            return invoke_rpc<Response, Stub>(endpoint, 6000, request, method, kind);
+        return retry([&](const Endpoint &endpoint, int timeout) {
+            return invoke_rpc<Response, Stub>(endpoint, timeout, request, method, kind);
         });
     }
 
+    wire::QueryStatus poll(const wire::WaitQueryRequest &request) {
+        return retry([&](const Endpoint &endpoint, int timeout) {
+            return invoke_rpc<wire::QueryStatus, Stub>(endpoint, timeout, request, &Stub::WaitQuery);
+        }, true);
+    }
+
 private:
-    void ready(const Endpoint &endpoint) {
-        auto reply = invoke_rpc<wire::DuckDBReady, Stub>(endpoint, 1000, wire::Empty{}, &Stub::Ready);
+    void ready(const Endpoint &endpoint, int timeout) {
+        auto reply = invoke_rpc<wire::DuckDBReady, Stub>(endpoint, timeout, wire::Empty{}, &Stub::Ready);
         if (reply.pool().empty() || (!pool_.empty() && pool_ != reply.pool()))
             throw NetworkError("incompatible DuckDB frontend replica");
         pool_ = reply.pool();
     }
     template<class F>
-    auto retry(F call) -> decltype(call(Endpoint{})) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    auto retry(F call, bool polling = false) -> decltype(call(Endpoint{}, 0)) {
+        using namespace std::chrono;
+        const auto until = steady_clock::now() + seconds(12);
+        auto budget = [&](int limit) {
+            if (!polling) return limit;
+            check_interrupt();
+            const auto left = duration_cast<milliseconds>(until - steady_clock::now()).count();
+            if (left <= 0) throw NetworkError("DuckDB wait failover deadline exceeded");
+            return std::min(limit, static_cast<int>(left));
+        };
         size_t candidate = index_;
+        std::optional<size_t> busy;
+        unsigned retries = 0;
         for (size_t attempt = 0;; ++attempt) {
+            bool connected = false;
+            const bool last = attempt + 1 >= peers_.size();
             try {
-                if (pool_.empty() || candidate != index_) ready(peers_[candidate]);
+                if (pool_.empty() || candidate != index_) ready(peers_[candidate], budget(1000));
                 // Cleanup must never use an address that failed the pool check.
                 index_ = candidate;
-                return call(peers_[index_]);
+                connected = true;
+                return call(peers_[index_], budget(6000));
             } catch (const NetworkError &) {
-                if (attempt + 1 == peers_.size() || std::chrono::steady_clock::now() >= until) throw;
+                if (retries || (last && !busy) || steady_clock::now() >= until) throw;
             } catch (const WorkerBusy &) {
-                if (attempt + 1 == peers_.size() || std::chrono::steady_clock::now() >= until) throw;
+                if (polling && connected) busy = candidate;
+                else if (retries) throw;
+                if (retries == 7 || (last && !busy) || steady_clock::now() >= until) throw;
             }
-            candidate = (candidate + 1) % peers_.size();
+            if (!last) {
+                candidate = (candidate + 1) % peers_.size();
+                continue;
+            }
+            // Only an admitted pool member that rejected WaitQuery is eligible.
+            // Keep the original request and deadline, never replay Execute.
+            candidate = *busy;
+            const auto delay = milliseconds(std::min(2u << retries++, 20u));
+            if (steady_clock::now() + delay >= until) throw WorkerBusy("DuckDB wait retry budget exhausted");
+            std::this_thread::sleep_for(delay);
         }
     }
+
     std::vector<Endpoint> peers_;
     size_t index_ = 0;
     std::string pool_;
@@ -183,8 +215,9 @@ void consume(Replicas &replicas, const wire::DuckDBRead &read, std::ostream &out
     wire::WaitQueryRequest wait;
     wait.set_request_id(read.query_id());
     wait.set_wait_ms(500);
-    auto wait_status = [&] {
-        auto status = protobuf::from_wire(replicas.resume<wire::QueryStatus>(wait, &Stub::WaitQuery));
+    auto wait_status = [&](bool polling) {
+        auto status = protobuf::from_wire(polling ? replicas.poll(wait)
+                                                : replicas.resume<wire::QueryStatus>(wait, &Stub::WaitQuery));
         if (status.id != read.query_id()) throw std::runtime_error("query status identity mismatch");
         return status;
     };
@@ -206,7 +239,7 @@ void consume(Replicas &replicas, const wire::DuckDBRead &read, std::ostream &out
         });
         for (;;) {
             check_interrupt();
-            const auto status = wait_status();
+            const auto status = wait_status(true);
             if (status.state == "succeeded") break;
             if (status.state == "failed" || status.state == "cancelled")
                 throw std::runtime_error(status.sqlstate + ": " + status.message);
@@ -255,7 +288,7 @@ void consume(Replicas &replicas, const wire::DuckDBRead &read, std::ostream &out
         for (int attempt = 0; attempt < (cancelling ? 3 : 1); ++attempt) {
             try {
                 if (cancelling) {
-                    const auto state = wait_status().state;
+                    const auto state = wait_status(false).state;
                     if (state != "succeeded" && state != "failed" && state != "cancelled") continue;
                 }
                 release();

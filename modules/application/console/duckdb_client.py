@@ -44,38 +44,69 @@ class Replicas(ExitStack):
     def new_reader(self):
         return Replicas(self.peers, self.pool)
 
-    def _connect(self, index):
+    def _connect(self, index, timeout=1):
         from grpc_transport import channel, call
         if index not in self.channels:
             connection = self.enter_context(channel(self.peers[index]))
-            ready = call(connection, 'DuckDBFrontend', 'Ready', timeout=1)
+            ready = call(connection, 'DuckDBFrontend', 'Ready', timeout=timeout)
             if not ready.supports_web_queries or not self.pool or ready.pool != self.pool:
                 raise ConnectionError('DuckDB Frontend 副本配置或 Master 实例已改变')
             self.channels[index] = connection
         return self.channels[index]
 
-    def resume(self, method=None, request=None, timeout=6):
-        # Only probe and query-ID operations can advance to another address.
+    def resume(self, method=None, request=None, timeout=6, *, wait_check=None):
+        # Only foreground WaitQuery may revisit a busy replica after failover.
         import grpc
         from grpc_transport import call
         deadline = time.monotonic() + 12
-        start = self.index
-        for offset in range(len(self.peers)):
-            index = (start + offset) % len(self.peers)
+        polling = method == 'WaitQuery' and wait_check is not None
+
+        def budget(limit):
+            if not polling:
+                return limit
+            # Ready can block while a Web job is stopped or reaches its deadline.
+            # Check again before sending WaitQuery on the selected connection.
+            wait_check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('DuckDB wait failover deadline exceeded')
+            return min(limit, remaining)
+
+        index = self.index
+        busy = None
+        for attempt in range(len(self.peers) + 7):
+            extra = attempt >= len(self.peers)
+            connected = False
             try:
-                connection = self._connect(index)
+                connection = self._connect(index, budget(1))
                 self.index = index
+                connected = True
                 if method is None:
                     return connection
-                # An unavailable replica must not consume the whole failover window.
-                return call(connection, 'DuckDBFrontend', method, request, min(timeout, 6))
+                return call(connection, 'DuckDBFrontend', method, request, budget(min(timeout, 6)))
             except (grpc.RpcError, ConnectionError) as error:
                 if isinstance(error, grpc.RpcError) and error.code() not in (
                         grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED,
                         grpc.StatusCode.RESOURCE_EXHAUSTED, grpc.StatusCode.CANCELLED):
                     raise
-                if offset + 1 == len(self.peers) or time.monotonic() >= deadline:
+                if (polling and connected and isinstance(error, grpc.RpcError)
+                        and error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED):
+                    busy = index
+                elif extra:
                     raise
+                if time.monotonic() >= deadline:
+                    raise
+                if attempt + 1 < len(self.peers):
+                    index = (index + 1) % len(self.peers)
+                    continue
+                retries = attempt + 1 - len(self.peers)
+                if busy is None or retries == 7:
+                    raise
+                delay = min(.002 * 2**retries, .020)
+                if time.monotonic() + delay >= deadline:
+                    raise
+                time.sleep(delay)
+                index = busy
 
     def execute(self, sql, stopped, *, query_partitions, explain):
         import grpc
@@ -99,11 +130,11 @@ class Replicas(ExitStack):
     def wait(self, identity, check):
         request = messages().WaitQueryRequest(request_id=identity, wait_ms=500)
         while True:
-            check()
-            status = self.resume('WaitQuery', request)
+            status = self.resume('WaitQuery', request, wait_check=check)
             if status.id != identity:
                 raise ValueError('查询编号不匹配')
             if status.state == 'succeeded':
+                check()
                 return
             if status.state in ('failed', 'cancelled'):
                 error = RuntimeError(status.message)

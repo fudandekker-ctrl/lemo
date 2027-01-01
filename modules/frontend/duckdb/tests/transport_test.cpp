@@ -13,6 +13,10 @@ struct Counters {
     std::atomic<int> submissions{0}, opens{0}, first{0}, second{0}, closes{0}, releases{0};
     std::atomic<int> submitter{-1}, reader{-1};
     bool lose_submission = false, different_pools = false, interrupt_wait = false;
+    int busy_waits = 0;
+    bool lose_batch = false;
+    bool lose_wait_on_peer = false;
+    std::atomic<int> waiter{-1};
     std::atomic<int> cancels{0}, waits{0};
     std::atomic<int> foreign_calls{0};
 };
@@ -50,9 +54,16 @@ public:
     }
     grpc::Status WaitQuery(grpc::ServerContext *, const wire::WaitQueryRequest *request, wire::QueryStatus *out) override {
         EXPECT_EQ(request->request_id(), "q-test");
+        EXPECT_EQ(request->wait_ms(), 500U);
+        const auto attempt = ++counts_.waits;
+        if (attempt <= counts_.busy_waits)
+            return {grpc::StatusCode::RESOURCE_EXHAUSTED, "query wait registry busy; retry the same query"};
+        if (counts_.lose_wait_on_peer && id_ != counts_.submitter.load())
+            return {grpc::StatusCode::UNAVAILABLE, "replica down"};
+        counts_.waiter = id_;
         out->set_id(request->request_id());
         if (counts_.interrupt_wait) {
-            if (++counts_.waits == 1) return {grpc::StatusCode::INVALID_ARGUMENT, "wait failed"};
+            if (attempt == 1) return {grpc::StatusCode::INVALID_ARGUMENT, "wait failed"};
             EXPECT_EQ(counts_.cancels.load(), 1);
             out->set_state(counts_.waits == 2 ? "running" : "cancelled");
             return grpc::Status::OK;
@@ -74,7 +85,7 @@ public:
         const auto seq = request->sequence();
         EXPECT_LE(seq, 1U);
         if (!seq) ++counts_.first;
-        else if (++counts_.second == 1) return {grpc::StatusCode::UNAVAILABLE, "replica down"};
+        else if (++counts_.second == 1 && counts_.lose_batch) return {grpc::StatusCode::UNAVAILABLE, "replica down"};
         else counts_.reader = id_;
         out->set_sequence(seq);
         *out->mutable_batch() = protobuf::to_wire(ResultBatch{seq, 1, seq == 1, {{seq ? "20" : "10"}}});
@@ -108,8 +119,60 @@ private:
     std::unique_ptr<grpc::Server> server_;
 };
 
+TEST(DuckDBFrontendTransport, BusyWaitRecoversOnSingleReplicaWithoutResubmission) {
+    Counters counts;
+    counts.busy_waits = 3;
+    Replica replica(counts, 0);
+    std::ostringstream output;
+    run_query(replica.address, "SELECT k FROM orders", output);
+    EXPECT_EQ(counts.submissions.load(), 1);
+    EXPECT_EQ(counts.waits.load(), 4);
+    EXPECT_EQ(counts.cancels.load(), 0);
+    EXPECT_EQ(counts.opens.load(), 1);
+    EXPECT_EQ(counts.closes.load(), 1);
+    EXPECT_EQ(counts.releases.load(), 1);
+    EXPECT_EQ(output.str(), "10\n20\n");
+}
+TEST(DuckDBFrontendTransport, BusyWaitTriesOtherReplicaFirst) {
+    Counters counts;
+    counts.busy_waits = 1;
+    Replica a(counts, 0), b(counts, 1);
+    std::ostringstream output;
+    run_query(a.address + "," + b.address, "SELECT k FROM orders", output);
+    EXPECT_NE(counts.submitter.load(), counts.waiter.load());
+    EXPECT_EQ(counts.waits.load(), 2);
+    EXPECT_EQ(counts.submissions.load(), 1);
+    EXPECT_EQ(output.str(), "10\n20\n");
+}
+TEST(DuckDBFrontendTransport, PersistentBusyWaitStopsAndCleansUp) {
+    Counters counts;
+    counts.busy_waits = 100;
+    Replica replica(counts, 0);
+    std::ostringstream output;
+    EXPECT_THROW(run_query(replica.address, "SELECT k FROM orders", output), std::runtime_error);
+    EXPECT_EQ(counts.waits.load(), 8);
+    EXPECT_EQ(counts.submissions.load(), 1);
+    EXPECT_EQ(counts.opens.load(), 0);
+    EXPECT_EQ(counts.cancels.load(), 1);
+    EXPECT_EQ(counts.releases.load(), 1);
+    EXPECT_TRUE(output.str().empty());
+}
+TEST(DuckDBFrontendTransport, BusyWaitRevisitsKnownPeerAfterFailoverError) {
+    Counters counts;
+    counts.busy_waits = 1;
+    counts.lose_wait_on_peer = true;
+    Replica a(counts, 0), b(counts, 1);
+    std::ostringstream output;
+    run_query(a.address + "," + b.address, "SELECT k FROM orders", output);
+    EXPECT_EQ(counts.waiter.load(), counts.submitter.load());
+    EXPECT_EQ(counts.waits.load(), 3);
+    EXPECT_EQ(counts.submissions.load(), 1);
+    EXPECT_EQ(counts.cancels.load(), 0);
+    EXPECT_EQ(output.str(), "10\n20\n");
+}
 TEST(DuckDBFrontendTransport, ReplayOnlyOutstandingBatchOnAnotherReplica) {
     Counters counts;
+    counts.lose_batch = true;
     Replica a(counts, 0), b(counts, 1);
     std::ostringstream output;
     run_query(a.address + "," + b.address, "SELECT k FROM orders", output);
@@ -124,6 +187,7 @@ TEST(DuckDBFrontendTransport, ReplayOnlyOutstandingBatchOnAnotherReplica) {
 }
 TEST(DuckDBFrontendTransport, ForeignPoolCannotReceiveQueryOrCleanup) {
     Counters counts;
+    counts.lose_batch = true;
     counts.different_pools = true;
     Replica a(counts, 0), b(counts, 1);
     std::ostringstream output;

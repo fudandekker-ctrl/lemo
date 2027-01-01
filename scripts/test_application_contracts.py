@@ -348,16 +348,116 @@ class WebDuckDBContracts(unittest.TestCase):
         def details(self):
             return 'lost response'
 
+    class Busy(Unavailable):
+        def code(self):
+            return 'busy'
+
     @contextmanager
-    def client(self, action):
+    def client(self, action, peers=('a', 'b', 'c')):
         from contextlib import nullcontext
-        codes = Mock(UNAVAILABLE='unavailable')
+        codes = Mock(UNAVAILABLE='unavailable', RESOURCE_EXHAUSTED='busy')
         grpc = Record(RpcError=self.Unavailable, StatusCode=codes)
         transport = Record(channel=nullcontext, call=action)
         modules = {'grpc': grpc, 'grpc_transport': transport, 'duckdb_frontend_pb2': Record(DuckDBSql=Record)}
-        with patch.dict(sys.modules, modules), server.duckdb_client.Replicas(('a', 'b', 'c'), 'pool') as client:
+        with patch.dict(sys.modules, modules), server.duckdb_client.Replicas(peers, 'pool') as client:
             client.index = 0
             yield client
+
+    @contextmanager
+    def waiting_client(self, responses, peers=('a',)):
+        waits = Mock(side_effect=responses)
+
+        def rpc(peer, service, method, request=None, timeout=None):
+            if method == 'Ready':
+                return Record(pool='pool', supports_web_queries=True)
+            self.assertEqual(method, 'WaitQuery')
+            self.assertEqual(vars(request), dict(request_id='q1', wait_ms=500))
+            return waits(peer)
+
+        with self.client(rpc, peers) as client, \
+                patch.object(server.duckdb_client, 'messages', return_value=Record(WaitQueryRequest=Record)), \
+                patch.object(server.duckdb_client.time, 'sleep') as delay:
+            yield client, waits, delay
+
+    def test_busy_wait_recovers_with_same_id_and_resets_after_admission(self):
+        responses = [self.Busy()] * 7 + [Record(id='q1', state='running'),
+                                         self.Busy(), Record(id='q1', state='succeeded')]
+        with self.waiting_client(responses) as (client, waits, delay):
+            client.wait('q1', lambda: None)
+            self.assertEqual(waits.call_count, 10)
+            self.assertEqual([c.args[0] for c in delay.call_args_list],
+                             [.002, .004, .008, .016, .020, .020, .020, .002])
+
+    def test_busy_wait_skips_unavailable_replica_without_replaying_to_it(self):
+        with self.waiting_client([self.Busy(), self.Unavailable(), Record(id='q1', state='succeeded')],
+                                 ('a', 'b')) as (client, waits, delay):
+            client.wait('q1', lambda: None)
+            self.assertEqual([c.args[0] for c in waits.call_args_list], ['a', 'b', 'a'])
+            delay.assert_called_once()
+
+    def test_busy_wait_stops_on_cancellation_or_exhaustion(self):
+        with self.waiting_client([self.Busy()] * 9) as (client, waits, delay):
+            with self.assertRaises(self.Busy):
+                client.wait('q1', lambda: None)
+            self.assertEqual((waits.call_count, delay.call_count), (8, 7))
+        with self.waiting_client([self.Busy()]) as (client, waits, delay):
+            def check():
+                if delay.called:
+                    raise InterruptedError('cancelled')
+            with self.assertRaises(InterruptedError):
+                client.wait('q1', check)
+            waits.assert_called_once()
+
+    def test_busy_wait_does_not_restart_deadline_after_backoff(self):
+        now = [0.]
+        with self.waiting_client([self.Busy()]) as (client, waits, delay), \
+                patch.object(server.duckdb_client.time, 'monotonic', side_effect=lambda: now[0]):
+            delay.side_effect = lambda _: now.__setitem__(0, 12.)
+            with self.assertRaises(TimeoutError):
+                client.wait('q1', lambda: None)
+            waits.assert_called_once()
+
+    def test_cancel_during_failover_probe_prevents_next_wait(self):
+        stopped = threading.Event()
+        calls = []
+
+        def rpc(peer, service, method, request=None, timeout=None):
+            calls.append((peer, method))
+            if method == 'Ready':
+                if peer == 'b':
+                    stopped.set()
+                return Record(pool='pool', supports_web_queries=True)
+            raise self.Busy()
+
+        def check():
+            if stopped.is_set():
+                raise InterruptedError('cancelled')
+
+        with self.client(rpc, ('a', 'b')) as client, \
+                patch.object(server.duckdb_client, 'messages', return_value=Record(WaitQueryRequest=Record)):
+            with self.assertRaises(InterruptedError):
+                client.wait('q1', check)
+        self.assertEqual(calls, [('a', 'Ready'), ('a', 'WaitQuery'), ('b', 'Ready')])
+
+    def test_cancel_during_retried_wait_prevents_preview(self):
+        with self.waiting_client([self.Busy(), Record(id='q1', state='succeeded')]) as (client, waits, _):
+            def check():
+                if waits.call_count == 2:
+                    raise InterruptedError('cancelled')
+            with self.assertRaises(InterruptedError):
+                client.wait('q1', check)
+            self.assertEqual(waits.call_count, 2)
+
+    def test_busy_probe_and_cleanup_wait_do_not_enter_poll_retry(self):
+        ready = Mock(side_effect=self.Busy())
+        with self.client(ready, ('a',)) as client, self.assertRaises(self.Busy):
+            client.resume('WaitQuery', Record(request_id='q1'), wait_check=lambda: None)
+        ready.assert_called_once()
+        with self.waiting_client([self.Busy()]) as (client, waits, delay):
+            with self.assertRaises(self.Busy):
+                client.resume('WaitQuery', Record(request_id='q1', wait_ms=500), timeout=2)
+            waits.assert_called_once()
+            delay.assert_not_called()
 
     def test_unknown_submission_never_replays_sql(self):
         calls = []
