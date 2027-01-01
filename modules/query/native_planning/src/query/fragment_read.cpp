@@ -859,15 +859,19 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     const auto &relation = input.source();
     const auto &output = input.plan().output();
     const auto *pin = std::get_if<ProjectionPin>(&sources);
-    NativeLogicalPlan restored;
-    if (pin) {
-        // The ticket owns only identity and schema. Register no physical
-        // input or estimates until the receiver has acquired its snapshot.
-        const auto proxy = native_source_definition({relation.id, relation.table,
-            scalar_storage_schema(relation.definition.schema)});
-        register_native_fragment_source(connection, proxy);
-        restored = input.plan().restore(connection, proxy, output);
-        cancellation.check();
+    // Both local capture and authenticated transfer own identity and schema
+    // only. Recover the actual grouping key before exposing scan estimates.
+    const auto proxy = native_source_definition({relation.id, relation.table,
+        scalar_storage_schema(relation.definition.schema)});
+    register_native_fragment_source(connection, proxy);
+    auto restored = input.plan().restore(connection, proxy, output);
+    cancellation.check();
+    std::optional<size_t> routing_key;
+    if (restored.root->children.size() == 1 &&
+        restored.root->children.front()->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        const auto shape = inspect_duckdb_projection(*restored.root, relation.definition.schema.size());
+        require(!input.transferred() && shape && shape->grouped(), "unexpected bound grouping");
+        routing_key = shape->columns.front();
     }
     // No DuckDB transaction or registration lock spans metadata I/O.
     const auto &fixed = pin ? (*pin)(*restored.root) :
@@ -875,13 +879,10 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     cancellation.check();
     // Recheck the entire bound identity and install receiver statistics
     // on the same port before the Binder copies the tree for optimization.
-    auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {});
-    auto read = pin ? optimize_restored_projection(connection, input, restored,
-        fixed.at(relation.table), output, references) :
-        native_query_detail::fragment::restore_projection(connection, input, source,
-            fixed.at(relation.table), output, references);
+    auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key);
+    auto read = optimize_restored_projection(connection, input, restored, fixed.at(relation.table), output, references);
     cancellation.check();
-    require(read.has_value(), "restored projection no longer meets the accepted contract");
+    require(read && read->group_ordinal == routing_key, "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;
     candidate.group_ordinal = read->group_ordinal;
     auto plan = native_query_detail::fragment::try_expand(connection, *read, {std::move(source)}, fixed, output,

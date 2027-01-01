@@ -347,7 +347,7 @@ protected:
 };
 
 TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
-    const TableCatalog fixed{{"orders", orders(false)}};
+    TableCatalog fixed{{"orders", orders(false)}};
     const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";
     const auto input = capture(sql, fixed);
     ASSERT_TRUE(input);
@@ -360,6 +360,16 @@ TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     EXPECT_EQ(local.stages.front().tasks.front().inputs.size(), 2u);
     ASSERT_NO_FATAL_FAILURE(expect_execution("packed-group", local, {}, rows, {}));
 
+    // A tight range can trigger DuckDB compression below GROUP BY.
+    // The receiver must still hash the original v column (ordinal 1).
+    auto &stats = fixed.at("orders").statistics.emplace();
+    stats.rows = 4;
+    auto &key = stats.columns[29];
+    key.type = {LogicalTypeId::BigInt};
+    key.minimum = 2;
+    key.maximum = 3;
+    key.range_exact = true;
+    key.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::None};
     NativePlanningOptions options;
     options.source_small_file_packing = false;
     ProjectionColumns columns;
