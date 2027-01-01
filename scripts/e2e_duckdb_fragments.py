@@ -12,6 +12,7 @@ import pytest
 
 from e2e_duckdb_frontend import execute, frontend_pool
 from hdfs_fixture import install_warehouse
+from plan_description import task_counts
 from spark_sql_cluster_fixture import close_cluster, start, start_cluster, start_metastore, wait_for
 
 
@@ -67,6 +68,19 @@ def submit_once(instance, peers, sql, route):
     prepared = [e for e in records if e.get('event') == 'startup_timing'
                 and e.get('phase') == 'query.prepare_native_read']
     assert len(prepared) == (0 if route == 'fragment' else 1), (sql, prepared)
+    if route == 'fragment':
+        scans = [e for e in records if e.get('event') == 'source_partitions']
+        assert len(scans) == 1, (sql, scans)
+        scan, = scans
+        assert scan['query_source_row_group_splitting_enabled'] == 'on', scan
+        assert scan['query_source_small_file_packing_enabled'] == 'on', scan
+        assert scan['query_source_partition_bytes'] == 128 << 20, scan
+        assert scan['query_source_file_open_cost_bytes'] == 4 << 20, scan
+        assert scan['single_source_partition'] == 'off' and scan['query_partitions'] > 0, scan
+        assert 0 < scan['fixed_ranges'] <= scan['before_packing'], scan
+        assert 0 < scan['scan_partitions'] <= scan['before_packing'], scan
+        if sql.startswith('EXPLAIN '):
+            assert list(task_counts('\n'.join(result)).values()) == [scan['scan_partitions']], scan
     return result
 
 

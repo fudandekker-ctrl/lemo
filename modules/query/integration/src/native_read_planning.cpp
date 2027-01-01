@@ -1504,8 +1504,8 @@ e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::Pla
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 namespace {
-// Both adapters freeze the same scalar policy. Only NativeFixedSplitProvider
-// runs on the planning heap and emits scan diagnostics.
+// Both adapters freeze the same scalar policy and trace the resulting splits.
+// Only NativeFixedSplitProvider runs on the planning heap.
 using ReadSplitPolicy = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
 
 ReadSplitPolicy read_split_policy(const NativePlanningOptions &options, uint32_t partitions) {
@@ -1531,6 +1531,25 @@ std::vector<physical::PhysicalSourcePartition> split_read_source(const ReadSplit
     if (before_packing) *before_packing = result.size();
     if (pack_files)
         result = physical::pack_source_domain_partitions(domain, std::move(result), target, cost, parallelism);
+    return result;
+}
+
+std::vector<physical::PhysicalSourcePartition> plan_read_partitions(const ReadSplitPolicy &policy,
+        physical::SourcePartitionDomain domain) {
+    size_t before_packing = 0;
+    auto result = split_read_source(policy, domain, &before_packing);
+    log_planning_decision("planning", "source_partitions", [&](LogRecord &record) {
+        const auto &[split_groups, pack_files, target, cost, parallelism, single] = policy;
+        record.field("query_source_row_group_splitting_enabled", split_groups ? "on" : "off")
+            .field("query_source_small_file_packing_enabled", pack_files ? "on" : "off")
+            .field("query_source_partition_bytes", target)
+            .field("query_source_file_open_cost_bytes", cost)
+            .field("query_partitions", parallelism)
+            .field("single_source_partition", single ? "on" : "off")
+            .field("fixed_ranges", domain.ranges.size())
+            .field("before_packing", before_packing)
+            .field("scan_partitions", result.size());
+    });
     return result;
 }
 
@@ -1570,21 +1589,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         configuration.split = NativeFixedSplitProvider::make(access, policy,
             +[](execution::PlanningOwnerAccess &, const ReadSplitPolicy &captures,
                     physical::SourcePartitionDomain domain) {
-                size_t before_packing = 0;
-                auto result = split_read_source(captures, domain, &before_packing);
-                log_planning_decision("planning", "source_partitions", [&](LogRecord &record) {
-                    const auto &[split_groups, pack_files, target, cost, parallelism, single] = captures;
-                    record.field("query_source_row_group_splitting_enabled", split_groups ? "on" : "off")
-                        .field("query_source_small_file_packing_enabled", pack_files ? "on" : "off")
-                        .field("query_source_partition_bytes", target)
-                        .field("query_source_file_open_cost_bytes", cost)
-                        .field("query_partitions", parallelism)
-                        .field("single_source_partition", single ? "on" : "off")
-                        .field("fixed_ranges", domain.ranges.size())
-                        .field("before_packing", before_packing)
-                        .field("scan_partitions", result.size());
-                });
-                return result;
+                return plan_read_partitions(captures, domain);
             });
         return configuration;
     };
@@ -1626,7 +1631,7 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_f
 physical::SourceDomainSplitProvider native_preparation_detail::fragment_split_provider(
         const NativePlanningOptions &options, uint32_t partitions) {
     return [policy = read_split_policy(options, partitions)](physical::SourcePartitionDomain domain) {
-        return split_read_source(policy, domain);
+        return plan_read_partitions(policy, domain);
     };
 }
 
