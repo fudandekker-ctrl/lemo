@@ -49,11 +49,16 @@ public:
         std::map<std::string, MetadataRead> *observed = nullptr) const;
 private:
     friend class ScopedQueryCompiler;
-    using Input = std::variant<std::reference_wrapper<const NativeQuery>, std::reference_wrapper<const BoundRelation>>;
-    using Resolve = std::function<TableCatalog(Input, const std::string &, SourceAccess,
+    struct ProjectionInput {
+        const BoundRelation &source;
+        duckdb::LogicalOperator &plan;
+    };
+    using Input = std::variant<std::reference_wrapper<const NativeQuery>, ProjectionInput>;
+    using Resolve = std::function<TableCatalog(Input, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
         std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
-    bool metadata_reads_, static_partition_pruning_;
+    bool metadata_reads_;
+    std::function<void(const std::string &)> authorize_;
     Resolve resolve_;
 };
 
@@ -94,6 +99,8 @@ private:
     friend class ScopedQueryCompiler;
     struct State;
     explicit ScopedProjectionRead(std::unique_ptr<State>);
+    CompiledQuery compile(const PlanningCheck &,
+        const std::function<TableCatalog(duckdb::LogicalOperator &, State &)> &pin);
     std::unique_ptr<State> state_;
 };
 
@@ -118,7 +125,7 @@ public:
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan, bool explain) const;
-    bool can_receive_projection(uint32_t partitions, bool master_scan) const;
+    bool can_receive_projection(uint32_t partitions) const;
     CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
@@ -139,7 +146,7 @@ private:
     ScopedQueryCompilerOptions options_;
     std::shared_ptr<NativePlanningRuntime> runtime_;
     NativePlanningOptions planning_options() const;
-    std::unique_ptr<ScopedProjectionRead::State> pin_projection(const BoundRelation &, uint32_t,
-        const std::string &, const PlanningCheck &, bool master_scan, bool explain) const;
+    std::unique_ptr<ScopedProjectionRead::State> begin_projection(const BoundRelation &, uint32_t,
+        const std::string &, const PlanningCheck &, bool explain) const;
 };
 } // namespace lemo

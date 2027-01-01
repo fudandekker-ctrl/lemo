@@ -8,6 +8,7 @@
 #include "lemo/plan/native_query.hpp"
 #include "lemo/table/scan.hpp"
 
+namespace duckdb { class LogicalOperator; }
 namespace lemo {
 class MetadataReadScope;
 TableDefinition fixed_metadata_source(const MetadataRead &);
@@ -38,6 +39,13 @@ private:
 };
 
 using ScanDomains = std::map<std::string, IcebergPartitionDomains>;
+
+// Single-source filters for the existing two file enumeration modes.
+struct ProjectionPruning {
+    IcebergPartitionDomains partitions;
+    std::optional<MetadataIntegerEquality> equality;
+};
+ProjectionPruning projection_pruning(duckdb::LogicalOperator &, const BoundRelation &, bool master_scan);
 
 ScanDomains scan_partition_domains(const NativeQuery &, bool propagate_join_keys);
 std::optional<MetadataIntegerEquality> fixed_source_integer_equality(const NativeQuery &);

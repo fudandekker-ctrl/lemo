@@ -8,6 +8,12 @@
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/common/floating_point.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/projection.hpp"
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/common/types/time.hpp>
 #include <duckdb/common/types/timestamp.hpp>
@@ -22,7 +28,8 @@
 
 namespace lemo {
 namespace {
-using Id = duckdb::LogicalTypeId;
+namespace d = duckdb;
+using Id = d::LogicalTypeId;
 
 // A pending PG numeric observation is not a partition-key declaration.
 // UNKNOWN can only disable this optional pruning proof, never supply a cast.
@@ -87,6 +94,12 @@ std::optional<__int128> decimal_unscaled(std::string_view literal, const duckdb:
     return negative ? -value : value;
 }
 
+__int128 uuid_partition_key(const d::hugeint_t &uuid) {
+    // UUID manifest summaries follow Java UUID.compareTo, signed high then signed low.
+    const int64_t high = uuid.upper ^ INT64_MIN;
+    return static_cast<__int128>(high) * (__int128{1} << 64) + (uuid.lower ^ (uint64_t{1} << 63));
+}
+
 std::optional<__int128> partition_literal(const lemo::Expression &value, const duckdb::LogicalType &type) {
     using lemo::ExpressionKind;
     if (type.id() == Id::BIGINT) return bigint_literal(value);
@@ -120,9 +133,7 @@ std::optional<__int128> partition_literal(const lemo::Expression &value, const d
         value->children.front()->kind == ExpressionKind::TextLiteral) {
         duckdb::hugeint_t uuid;
         if (!duckdb::UUID::FromString(value->children.front()->name, uuid, true)) return {};
-        // UUID manifest summaries follow Java UUID.compareTo, signed high then signed low.
-        const int64_t high = uuid.upper ^ INT64_MIN;
-        return static_cast<__int128>(high) * (__int128{1} << 64) + (uuid.lower ^ (uint64_t{1} << 63));
+        return uuid_partition_key(uuid);
     }
     if (type.id() == Id::TIME && value->kind == ExpressionKind::Cast &&
         filter_type(value).id() == Id::TIME && value->children.size() == 1 &&
@@ -263,19 +274,58 @@ lemo::Expression partition_column(lemo::Expression value) {
     return value;
 }
 
+constexpr __int128 wide_max = ((__int128{1} << 126) - 1) * 2 + 1;
+
+void reverse_comparison(std::string &operation) {
+    if (operation == "<") operation = ">";
+    else if (operation == "<=") operation = ">=";
+    else if (operation == ">") operation = "<";
+    else if (operation == ">=") operation = "<=";
+}
+
+std::optional<PartitionDomain> comparison_domain(Id type, const std::string &operation, __int128 key) {
+    if ((type == Id::FLOAT || type == Id::DOUBLE || type == Id::UUID) && operation != "=") return {};
+    const auto max = (type == Id::DECIMAL || type == Id::UUID) ? wide_max : INT64_MAX;
+    const auto min = (type == Id::DECIMAL || type == Id::UUID) ? -wide_max - 1 : INT64_MIN;
+    PartitionDomain result;
+    if (operation == "=") result.intervals.emplace_back(key, key);
+    else if (operation == "<=") result.intervals.emplace_back(min, key);
+    else if (operation == ">=") result.intervals.emplace_back(key, max);
+    else if (operation == "<") {
+        if (key != min) result.intervals.emplace_back(min, key - 1);
+    } else if (operation == ">") {
+        if (key != max) result.intervals.emplace_back(key + 1, max);
+    } else return {};
+    return result;
+}
+
+bool partition_type(Id type) {
+    return type == Id::BIGINT || type == Id::INTEGER || type == Id::DATE || type == Id::BOOLEAN ||
+        type == Id::DECIMAL || type == Id::TIMESTAMP || type == Id::TIMESTAMP_TZ || type == Id::FLOAT ||
+        type == Id::DOUBLE || type == Id::TIME || type == Id::UUID || type == Id::VARCHAR || type == Id::BLOB;
+}
+
+std::optional<PartitionDomain> null_domain(Id type, bool is_null) {
+    if (!partition_type(type)) return {};
+    PartitionDomain result;
+    if (type == Id::VARCHAR || type == Id::BLOB) {
+        if (!is_null) return {};
+        result.text_values.emplace();
+    }
+    result.includes_null = is_null;
+    if (!is_null) result.intervals.emplace_back(-wide_max - 1, wide_max);
+    return result;
+}
+
 std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(const lemo::Expression &filter) {
     using lemo::ExpressionKind;
-    constexpr __int128 wide_max = ((__int128{1} << 126) - 1) * 2 + 1;
     PartitionDomain result;
     if (filter->kind == ExpressionKind::Compare && filter->children.size() == 2) {
         auto column = filter->children[0], value = filter->children[1];
         auto operation = filter->name;
         if (partition_column(value)->kind == ExpressionKind::Column) {
             std::swap(column, value);
-            if (operation == "<") operation = ">";
-            else if (operation == "<=") operation = ">=";
-            else if (operation == ">") operation = "<";
-            else if (operation == ">=") operation = "<=";
+            reverse_comparison(operation);
         }
         column = partition_column(column);
         if (column->kind != ExpressionKind::Column) return {};
@@ -285,40 +335,26 @@ std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(con
             if (operation != "=" || !add_byte_literal(result, value, type.id())) return {};
             return std::make_pair(column, std::move(result));
         }
-        if ((type.id() == Id::FLOAT || type.id() == Id::DOUBLE ||
-             type.id() == Id::UUID) && operation != "=")
-            return {};
         const auto key = partition_literal(value, type);
         if (!key) return {};
-        const auto max = (type.id() == Id::DECIMAL || type.id() == Id::UUID) ? wide_max : INT64_MAX;
-        const auto min = (type.id() == Id::DECIMAL || type.id() == Id::UUID) ? -wide_max - 1 : INT64_MIN;
-        if (operation == "=") result.intervals.emplace_back(*key, *key);
-        else if (operation == "<=") result.intervals.emplace_back(min, *key);
-        else if (operation == ">=") result.intervals.emplace_back(*key, max);
-        else if (operation == "<") {
-            if (*key != min) result.intervals.emplace_back(min, *key - 1);
-        } else if (operation == ">") {
-            if (*key != max) result.intervals.emplace_back(*key + 1, max);
-        } else return {};
-        return std::make_pair(column, std::move(result));
+        auto domain = comparison_domain(type.id(), operation, *key);
+        if (!domain) return {};
+        return std::make_pair(column, std::move(*domain));
     }
     if (filter->children.empty()) return {};
     const auto column = partition_column(filter->children.front());
     if (column->kind != ExpressionKind::Column) return {};
     const auto type = filter_type(column);
+    if ((filter->kind == ExpressionKind::IsNull || filter->kind == ExpressionKind::IsNotNull) &&
+        filter->children.size() == 1) {
+        auto domain = null_domain(type.id(), filter->kind == ExpressionKind::IsNull);
+        if (!domain) return {};
+        return std::make_pair(column, std::move(*domain));
+    }
+    if (!partition_type(type.id())) return {};
     const bool text = type.id() == Id::VARCHAR || type.id() == Id::BLOB;
     if (text) result.text_values.emplace();
-    else if (type.id() != Id::BIGINT && type.id() != Id::INTEGER &&
-             type.id() != Id::DATE && type.id() != Id::BOOLEAN &&
-             type.id() != Id::DECIMAL && type.id() != Id::TIMESTAMP &&
-             type.id() != Id::TIMESTAMP_TZ && type.id() != Id::FLOAT &&
-             type.id() != Id::DOUBLE && type.id() != Id::TIME &&
-             type.id() != Id::UUID) return {};
-    if (filter->kind == ExpressionKind::IsNull && filter->children.size() == 1) {
-        result.includes_null = true;
-    } else if (!text && filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
-        result.intervals.emplace_back(-wide_max - 1, wide_max);
-    } else if (filter->kind == ExpressionKind::Scalar && filter->name == "in" && filter->children.size() > 1) {
+    if (filter->kind == ExpressionKind::Scalar && filter->name == "in" && filter->children.size() > 1) {
         for (auto it = std::next(filter->children.begin()); it != filter->children.end(); ++it) {
             if ((*it)->kind == ExpressionKind::Null) continue;
             if (text) {
@@ -333,6 +369,133 @@ std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(con
         result.intervals.erase(std::unique(result.intervals.begin(), result.intervals.end()), result.intervals.end());
     } else return {};
     return std::make_pair(column, std::move(result));
+}
+
+// Bound literals already have the comparison type. No evaluation,
+// SQL formatting or narrowing casts are needed for file selection.
+std::optional<__int128> bound_partition_key(const d::Value &value) {
+    switch (value.type().id()) {
+    case Id::BIGINT: return value.GetValue<int64_t>();
+    case Id::INTEGER: return value.GetValue<int32_t>();
+    case Id::BOOLEAN: return value.GetValue<bool>();
+    case Id::FLOAT: return float_equality_key(value.GetValue<float>());
+    case Id::DOUBLE: return float_equality_key(value.GetValue<double>());
+    case Id::UUID: return uuid_partition_key(value.GetValueUnsafe<d::hugeint_t>());
+    case Id::DATE: {
+        const auto date = value.GetValue<d::date_t>();
+        if (date.IsFinite()) return date.days;
+        return {};
+    }
+    case Id::TIME: {
+        const auto time = value.GetValue<d::dtime_t>().value;
+        if (time >= 0 && time < 86400000000LL) return time;
+        return {};
+    }
+    case Id::TIMESTAMP:
+    case Id::TIMESTAMP_TZ: {
+        const auto time = value.GetValue<d::timestamp_t>();
+        if (time.IsFinite()) return time.value;
+        return {};
+    }
+    case Id::DECIMAL:
+        switch (value.type().InternalType()) {
+        case d::PhysicalType::INT16: return value.GetValueUnsafe<int16_t>();
+        case d::PhysicalType::INT32: return value.GetValueUnsafe<int32_t>();
+        case d::PhysicalType::INT64: return value.GetValueUnsafe<int64_t>();
+        case d::PhysicalType::INT128: {
+            const auto wide = value.GetValueUnsafe<d::hugeint_t>();
+            return static_cast<__int128>(wide.upper) * (__int128{1} << 64) + wide.lower;
+        }
+        default: return {};
+        }
+    default: return {};
+    }
+}
+
+using Kind = d::ExpressionType;
+using Class = d::ExpressionClass;
+
+struct BoundComparison {
+    size_t ordinal;
+    std::string operation;
+    const d::Value &value;
+};
+
+std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const DuckDBColumnOrigin &origin) {
+    if (expr.GetExpressionClass() != Class::BOUND_FUNCTION) return {};
+    std::string operation;
+    switch (expr.GetExpressionType()) {
+    case Kind::COMPARE_EQUAL: operation = "="; break;
+    case Kind::COMPARE_LESSTHAN: operation = "<"; break;
+    case Kind::COMPARE_GREATERTHAN: operation = ">"; break;
+    case Kind::COMPARE_LESSTHANOREQUALTO: operation = "<="; break;
+    case Kind::COMPARE_GREATERTHANOREQUALTO: operation = ">="; break;
+    default: return {};
+    }
+    const auto &args = expr.Cast<d::BoundFunctionExpression>().GetChildren();
+    if (args.size() != 2) return {};
+    const d::Expression *column = args[0].get(), *literal = args[1].get();
+    if (literal->GetExpressionClass() == Class::BOUND_COLUMN_REF) {
+        std::swap(column, literal);
+        reverse_comparison(operation);
+    }
+    if (column->GetExpressionClass() != Class::BOUND_COLUMN_REF) return {};
+    if (d::BoundCastExpression::IsCast(*literal))
+        literal = &d::BoundCastExpression::Child(literal->Cast<d::BoundFunctionExpression>());
+    if (literal->GetExpressionClass() != Class::BOUND_CONSTANT) return {};
+    const auto &value = literal->Cast<d::BoundConstantExpression>().GetValue();
+    if (value.IsNull() || !column->GetReturnType().EqualsIncludingCollation(value.type())) return {};
+    return BoundComparison{origin(*column), std::move(operation), value};
+}
+
+std::optional<PartitionDomain> bound_domain(const BoundComparison &comparison) {
+    const auto &value = comparison.value;
+    const auto type = value.type().id();
+    if (type == Id::VARCHAR || type == Id::BLOB) {
+        if (comparison.operation != "=" || (type == Id::VARCHAR && !d::StringType::GetCollation(value.type()).empty()))
+            return {};
+        PartitionDomain domain;
+        domain.text_values.emplace().insert(value.GetValueUnsafe<std::string>());
+        return domain;
+    }
+    const auto key = bound_partition_key(value);
+    if (!key) return {};
+    return comparison_domain(type, comparison.operation, *key);
+}
+
+ScanDomains bound_scan_domains(const d::Expression &expr, const DuckDBColumnOrigin &origin,
+        const BoundRelation &source) {
+    const auto type = expr.GetExpressionType();
+    if (type == Kind::CONJUNCTION_AND || type == Kind::CONJUNCTION_OR) {
+        if (expr.GetExpressionClass() != Class::BOUND_CONJUNCTION) return {};
+        ScanDomains result;
+        bool first = true;
+        for (const auto &child : expr.Cast<d::BoundConjunctionExpression>().GetChildren()) {
+            auto branch = bound_scan_domains(*child, origin, source);
+            if (first || type == Kind::CONJUNCTION_AND) intersect_scan_domains(result, std::move(branch));
+            else result = union_scan_domains(result, branch);
+            if (type == Kind::CONJUNCTION_OR && result.empty()) break;
+            first = false;
+        }
+        return result;
+    }
+    size_t ordinal;
+    std::optional<PartitionDomain> domain;
+    if (type == Kind::OPERATOR_IS_NULL || type == Kind::OPERATOR_IS_NOT_NULL) {
+        if (expr.GetExpressionClass() != Class::BOUND_OPERATOR) return {};
+        const auto &args = expr.Cast<d::BoundOperatorExpression>().GetChildren();
+        if (args.size() != 1 || args.front()->GetExpressionClass() != Class::BOUND_COLUMN_REF) return {};
+        ordinal = origin(*args.front());
+        domain = null_domain(args.front()->GetReturnType().id(), type == Kind::OPERATOR_IS_NULL);
+    } else {
+        const auto comparison = bound_comparison(expr, origin);
+        if (!comparison) return {};
+        ordinal = comparison->ordinal;
+        domain = bound_domain(*comparison);
+    }
+    ScanDomains result;
+    if (domain) result[source.table].emplace(source.definition.schema.at(ordinal).id, std::move(*domain));
+    return result;
 }
 
 using ScanColumn = std::pair<std::string, uint32_t>;
@@ -368,6 +531,32 @@ void propagate_scan_domains(ScanDomains &domains, const EqualScanColumns &equali
 }
 
 } // namespace
+
+ProjectionPruning projection_pruning(d::LogicalOperator &root, const BoundRelation &source, bool master_scan) {
+    ProjectionPruning result;
+    ScanDomains domains;
+    size_t conjuncts = 0;
+    const auto &schema = source.definition.schema;
+    const auto shape = inspect_duckdb_projection(root, schema.size(),
+        [&](const d::Expression &expr, const DuckDBColumnOrigin &origin) {
+            if (master_scan) {
+                intersect_scan_domains(domains, bound_scan_domains(expr, origin, source));
+                return;
+            }
+            // The metadata RPC accepts only one direct BIGINT equality.
+            if (++conjuncts > 1) {
+                result.equality.reset();
+                return;
+            }
+            const auto match = bound_comparison(expr, origin);
+            if (match && match->operation == "=" && match->value.type().id() == Id::BIGINT)
+                result.equality = MetadataIntegerEquality{schema.at(match->ordinal).id, match->value.GetValue<int64_t>()};
+        });
+    if (!shape || !shape->scalar_literals || shape->predicate != DuckDBProjection::Predicate::Simple)
+        throw std::invalid_argument("unexpected bound projection during file selection");
+    if (!domains.empty()) result.partitions = std::move(domains.at(source.table));
+    return result;
+}
 
 ScanDomains scan_partition_domains(const lemo::NativeQuery &plan, bool propagate_join_keys) {
     using namespace lemo;

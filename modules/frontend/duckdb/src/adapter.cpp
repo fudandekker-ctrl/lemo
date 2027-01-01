@@ -572,33 +572,13 @@ LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &
     return output;
 }
 
-// The metadata service can prune a single BIGINT equality before
-// enumerating files. v2 restores the LP only after acquisition, so
-// keep that predicate on the same-binding compatibility route.
-bool may_prune_metadata(const d::LogicalOperator &op) {
-    if (op.type != Op::LOGICAL_FILTER || op.expressions.size() != 1) return false;
-    const auto &filter = *op.expressions.front();
-    if (filter.GetExpressionType() != T::COMPARE_EQUAL || filter.GetExpressionClass() != C::BOUND_FUNCTION)
-        return false;
-    const auto &args = filter.Cast<d::BoundFunctionExpression>().GetChildren();
-    const auto matches = [](const d::Expression &column, const d::Expression &literal) {
-        return column.GetExpressionClass() == C::BOUND_COLUMN_REF &&
-            column.GetReturnType() == d::LogicalType::BIGINT &&
-            (literal.GetExpressionClass() == C::BOUND_CONSTANT || d::BoundCastExpression::IsCast(literal));
-    };
-    return args.size() == 2 && (matches(*args[0], *args[1]) || matches(*args[1], *args[0]));
-}
-
 bool can_offer_projection(const d::LogicalOperator &root, const InputRef &input,
                           const DuckDBProjection &projection) {
     // Special encodings and unsupported types must still go through the
     // adapter, even if the optimizer could fold a typed NULL away.
     if (!projection.scalar_literals || projection.predicate != DuckDBProjection::Predicate::Simple) return false;
     const auto *node = &root;
-    while (!node->children.empty()) {
-        if (may_prune_metadata(*node)) return false;
-        node = node->children.front().get();
-    }
+    while (!node->children.empty()) node = node->children.front().get();
     const auto table = node->Cast<d::LogicalGet>().GetTable();
     require(table && table->name.GetIdentifierName() == input.placeholder, "unexpected projection source");
     return true;

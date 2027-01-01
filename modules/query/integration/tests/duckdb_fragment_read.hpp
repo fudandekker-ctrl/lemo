@@ -221,7 +221,7 @@ protected:
         if (authenticated) {
             projections.key = projection_key();
             projections.accepts = [&](uint32_t partitions) {
-                return compiler.can_receive_projection(partitions, false);
+                return compiler.can_receive_projection(partitions);
             };
             projections.compile = [&](const VerifiedProjection &input, uint32_t partitions,
                     const std::string &principal, const PlanningCheck &check) {

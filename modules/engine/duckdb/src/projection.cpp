@@ -103,7 +103,8 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
 }
 } // namespace
 
-std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width) {
+std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,
+        const DuckDBFilterVisitor &visit) {
     DuckDBProjection result;
     using Op = d::LogicalOperatorType;
     if (root.type != Op::LOGICAL_PROJECTION) return std::nullopt;
@@ -129,8 +130,11 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
-            for (const auto &expr : op.expressions)
+            for (const auto &expr : op.expressions) {
                 result.non_null.merge(inspect_predicate(*expr, columns, result));
+                if (visit && result.predicate == Predicate::Simple)
+                    visit(*expr, [&](const d::Expression &ref) { return column_origin(ref, columns); });
+            }
             continue;
         }
         const auto bindings = op.GetColumnBindings();

@@ -27,6 +27,7 @@
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/fragment_read.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 namespace duckdb { class LogicalOperator; }
 namespace lemo {
@@ -110,7 +111,7 @@ public:
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output,
         const TableCatalog &, uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &) const;
     static std::shared_ptr<const BoundProjectionRead> import_projection(const VerifiedProjection &);
-    CompiledQuery compile_projection_job(const BoundProjectionRead &, const TableCatalog &, uint32_t partitions,
+    CompiledQuery compile_projection_job(const BoundProjectionRead &, const ProjectionSources &, uint32_t partitions,
         const PlanningCheck &, const NativePlanningOptions & = {}, const PartitionFileSelectors & = {},
         std::vector<size_t> *references = nullptr) const;
     // Candidate selection checks the request and pins. Only the bound DuckDB

@@ -8,8 +8,9 @@ static_assert(!Complete<lemo::NativePlanningRuntime>::value && !Complete<lemo::N
     "read adapters cannot expose full planner or Coordinator");
 int main() {
     auto volatile resolve = &lemo::FixedSourceResolver::operator();
+    auto volatile projection = &lemo::projection_pruning;
     auto volatile domains = &lemo::scan_partition_domains;
     auto volatile create = &lemo::MetadataReadManager::create;
     auto volatile stop = &lemo::MetadataReadManager::stop;
-    return resolve && domains && create && stop ? 0 : 1;
+    return resolve && projection && domains && create && stop ? 0 : 1;
 }

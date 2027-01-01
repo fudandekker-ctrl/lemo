@@ -117,6 +117,55 @@ protected:
         EXPECT_EQ(reads.observations.load(), 0u);
     }
 
+    void authenticated_explain(bool master_scan) {
+        auto table = orders(false);
+        table.schema.back().nullable = false;
+        FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads, true), reads,
+            std::make_shared<PublicationTrace>(), false, JoinStrategy::Auto, peer.catalog());
+        const auto key = projection_key();
+        std::atomic<unsigned> contexts{0}, imports{0};
+        ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+            unexpected_read, {}, [&](const auto &names, const auto &principal, const PlanningCheck &check) {
+                check();
+                ++contexts;
+                EXPECT_EQ(principal, "reader");
+                EXPECT_EQ(names, std::vector<std::string>{"orders"});
+                return std::vector<SourceBinding>{source_binding("orders", table)};
+            }, {}, {}, {}, {}, {}, {}, {key,
+                [&](uint32_t partitions) { return compiler.can_receive_projection(partitions); },
+                [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
+                        const PlanningCheck &check) {
+                    ++imports;
+                    EXPECT_TRUE(input.explain());
+                    return compiler.compile_master_projection(input, partitions, principal, check, master_scan);
+                }});
+        manager->activate([](const auto &, const auto &, auto) {
+            throw std::logic_error("EXPLAIN must not register a Worker");
+        }, master.endpoint().str());
+        duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
+            "reader", {"orders"}, {}, 1, export_bound_projection, key});
+        std::ostringstream result;
+        duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql) +
+            (master_scan ? " WHERE v IS NOT NULL" : " WHERE 2147483648 = v"), result);
+        EXPECT_NE(result.str().find("input duckdb_projection_v2"), std::string::npos);
+        EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
+        EXPECT_EQ(contexts.load(), 1u);
+        EXPECT_EQ(imports.load(), 1u);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        EXPECT_EQ(reads.observations.load(), 0u);
+        peer.expect_released();
+        const auto request = peer.acquisition("orders");
+        EXPECT_EQ(request.snapshot_only(), master_scan);
+        ASSERT_EQ(request.has_integer_equality(), !master_scan);
+        if (!master_scan) {
+            EXPECT_EQ(request.integer_equality().field_id(), 29u);
+            EXPECT_EQ(request.integer_equality().value(), 2147483648LL);
+        }
+    }
+
     void compare(bool groups, const std::string &predicate, const std::string &expected_rows) {
         auto table = groups ? orders(true) : orders_definition();
         if (!groups) {
@@ -177,38 +226,141 @@ protected:
     }
 };
 
-TEST_F(PlanHandoff, StaticPruningKeepsBoundPredicatesBeforeFileEnumeration) {
-    const auto table = orders_definition();
-    FixedReadPeer peer(root / "pruning-journal", {{"orders", table}});
-    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
-    ReadTrace reads;
-    // Static pruning is independent of the dynamic selector and AQE.
-    FixedQuerySources sources(FixedSourceResolver({}, peer.catalog(), peer.endpoint, {}, true,
-        [](const std::string &) { return std::optional<std::string>{}; }),
-        [&](const auto &) { ++reads.authorizations; }, true, false);
-    const auto compiler = scoped_compiler(manager, sources, reads, {}, false, JoinStrategy::Auto, peer.catalog());
-    EXPECT_FALSE(compiler.can_receive_projection(1, true));
-    EXPECT_TRUE(compiler.can_receive_projection(1, false));
-    const auto unpruned = scoped_compiler(manager, scoped_sources(peer, reads), reads, {},
-        false, JoinStrategy::Auto, peer.catalog());
-    EXPECT_TRUE(unpruned.can_receive_projection(1, true));
-    const auto domains = scan_partition_domains(frontend(table, "SELECT k FROM orders WHERE k IS NULL"), false);
-    ASSERT_EQ(domains.count("orders"), 1u);
-    ASSERT_EQ(domains.at("orders").count(11), 1u);
-    EXPECT_TRUE(domains.at("orders").at(11).includes_null);
-    for (const auto *predicate : {"k = 2147483648", "2147483648 = k"}) {
+TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
+    const auto table = orders(false);
+    const TableCatalog fixed{{"orders", table}};
+    for (const auto *predicate : {"k = 2147483648", "2147483648 = k", "k IS NULL", "v IS NOT NULL",
+            "2147483648 < k AND k <= 2147483650", "k IS NULL OR k > 2147483648",
+            "k > 9223372036854775807", "k = 2147483648 AND v IS NULL",
+            "k IS NULL OR v IS NULL", "k IS NULL OR k < v", "k IS NULL AND k IS NOT NULL",
+            "(k IS NOT NULL AND v IS NULL) OR (k > 2147483648 AND v IS NOT NULL)"}) {
         SCOPED_TRACE(predicate);
-        const auto wire = duckdb_frontend::bind_read(std::string(projection_sql) + " WHERE " + predicate,
+        // Deliberately hide the filter column behind another column's alias.
+        const auto sql = std::string("SELECT v AS k, v AS a, v AS b FROM orders WHERE ") + predicate;
+        const auto control = frontend(table, sql);
+        const auto domains = scan_partition_domains(control, false);
+        const auto equality = fixed_source_integer_equality(control);
+        const auto check = [&](duckdb::LogicalOperator &root, const BoundRelation &source) {
+            const auto metadata = projection_pruning(root, source, false);
+            EXPECT_TRUE(metadata.partitions.empty());
+            ASSERT_EQ(bool(metadata.equality), bool(equality));
+            if (equality) {
+                EXPECT_EQ(metadata.equality->field_id, equality->field_id);
+                EXPECT_EQ(metadata.equality->value, equality->value);
+            }
+            const auto master = projection_pruning(root, source, true);
+            EXPECT_FALSE(master.equality);
+            const auto &actual = master.partitions;
+            if (domains.empty()) {
+                EXPECT_TRUE(actual.empty());
+                return;
+            }
+            const auto &expected_domains = domains.at("orders");
+            ASSERT_EQ(actual.size(), expected_domains.size());
+            for (const auto &[id, expected_domain] : expected_domains) {
+                ASSERT_EQ(actual.count(id), 1u);
+                EXPECT_EQ(actual.at(id).includes_null, expected_domain.includes_null);
+                EXPECT_TRUE(actual.at(id).intervals == expected_domain.intervals);
+            }
+        };
+        std::shared_ptr<const BoundProjectionRead> input;
+        const auto wire = duckdb_frontend::bind_read(sql,
             [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
-            [](const auto &) { return true; });
-        ASSERT_TRUE(wire);
-        const auto equality = fixed_source_integer_equality(wire->query);
-        ASSERT_TRUE(equality);
-        EXPECT_EQ(equality->field_id, 11u);
-        EXPECT_EQ(equality->value, 2147483648LL);
+            [&](const duckdb_frontend::ProjectionBinding &offer) {
+                check(offer.plan, offer.source);
+                input = application->try_capture_projection(offer.plan, offer.environment, offer.projection,
+                    offer.source, offer.output, fixed, 1, {}, {});
+                return bool(input);
+            });
+        ASSERT_FALSE(wire);
+        ASSERT_TRUE(input);
+        unsigned pins = 0;
+        ProjectionPin pin = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+            ++pins;
+            check(root, input->source());
+            return fixed;
+        };
+        const auto job = application->compile_projection_job(*input, pin, 1, [] {});
+        EXPECT_TRUE(job.validation);
+        EXPECT_EQ(pins, 1u);
     }
-    EXPECT_EQ(reads.authorizations.load(), 0u);
-    peer.expect_no_read();
+}
+
+TEST_F(PlanHandoff, TextDisjunctionKeepsNullAndBothExactValues) {
+    auto table = orders_definition();
+    table.schema.front().type = {LogicalTypeId::Varchar};
+    const auto wire = duckdb_frontend::bind_read(
+        "SELECT v FROM orders WHERE k = 'alpha' OR 'beta' = k OR k IS NULL",
+        [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
+        [&](const duckdb_frontend::ProjectionBinding &offer) {
+            const auto pruning = projection_pruning(offer.plan, offer.source, true);
+            const auto &domain = pruning.partitions.at(11);
+            EXPECT_TRUE(domain.includes_null);
+            EXPECT_TRUE(domain.text_values && domain.text_values->size() == 2 &&
+                domain.text_values->count("alpha") && domain.text_values->count("beta"));
+            EXPECT_FALSE(projection_pruning(offer.plan, offer.source, false).equality);
+            return true;
+        });
+    EXPECT_FALSE(wire);
+}
+
+TEST_F(PlanHandoff, RestoredNullDomainNarrowsFilesAndKeepsTheRowFilter) {
+    const TableCatalog all{{"orders", orders(false)}};
+    const auto input = capture("SELECT v AS k, v AS a, v AS b FROM orders WHERE k IS NULL", all);
+    ASSERT_TRUE(input);
+    TableCatalog selected = all;
+    ProjectionPin pin = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+        const auto pruning = projection_pruning(root, input->source(), true);
+        const auto &domain = pruning.partitions.at(11);
+        EXPECT_TRUE(domain.includes_null);
+        EXPECT_TRUE(domain.intervals.empty());
+        // The first file contains NULL and 1. The second covers [1,2].
+        auto &table = selected.at("orders");
+        if (!domain.overlaps(1, 2)) {
+            table.file_statistics.erase(table.files.back().string());
+            table.files.pop_back();
+        }
+        return selected;
+    };
+    const auto job = application->compile_projection_job(*input, pin, 1, [] {});
+    ASSERT_EQ(job.stages.size(), 1u);
+    const auto &tasks = job.stages.front().tasks;
+    ASSERT_EQ(tasks.size(), 1u);
+    ASSERT_EQ(tasks.front().inputs.size(), 1u);
+    EXPECT_EQ(tasks.front().inputs.front().uri, "file://" + all.at("orders").files.front().string());
+    expect_local_delivery("pruned", job, "SELECT 2::BIGINT k, 2::BIGINT a, 2::BIGINT b");
+}
+
+TEST_F(PlanHandoff, CancelledOrStalePinCannotReachSplitting) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const auto input = capture(projection_sql, fixed);
+    ASSERT_TRUE(input);
+    TableCatalog stale = fixed;
+    ++stale.at("orders").snapshot->snapshot_id;
+    unsigned splits = 0, pins = 0;
+    FragmentReadProof proof;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++splits;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    ProjectionPin stale_pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+        ++pins;
+        return stale;
+    };
+    EXPECT_THROW(compile_bound_projection(*input, stale_pin, *runtime, 1, proof, split), NativeQueryPlanningError);
+    EXPECT_FALSE(proof.validation);
+    CancellationSource cancel;
+    NativePlanningCancellationScope scope(CancellationContext{}.with(cancel.token()));
+    ProjectionPin cancelled_pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+        ++pins;
+        cancel.cancel();
+        return fixed;
+    };
+    EXPECT_THROW(compile_bound_projection(*input, cancelled_pin, *runtime, 1, proof, split, scope.cancellation()),
+        Cancelled);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_EQ(pins, 2u);
+    EXPECT_EQ(splits, 0u);
 }
 
 TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimization) {
@@ -248,8 +400,7 @@ TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimizati
     ScopedQueryCompiler compiler(manager, peer.catalog(),
         [](const std::string &) { return std::optional<std::string>{}; },
         runtime, application, scoped_sources(peer, reads, true), options);
-    EXPECT_FALSE(compiler.can_receive_projection(1, true));
-    ASSERT_TRUE(compiler.can_receive_projection(1, false));
+    ASSERT_TRUE(compiler.can_receive_projection(1));
     peer.expect_no_read();
     std::unique_ptr<ScopedProjectionRead> pending;
     const auto wire = duckdb_frontend::bind_read("SELECT v AS k, v AS a, v AS b FROM orders WHERE k IS NOT NULL",
@@ -273,46 +424,12 @@ TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimizati
     EXPECT_EQ(publications, 0u);
 }
 
-TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithoutWorkers) {
-    auto table = orders(false);
-    table.schema.back().nullable = false;
-    FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
-    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
-    ReadTrace reads;
-    const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads,
-        std::make_shared<PublicationTrace>(), false, JoinStrategy::Auto, peer.catalog());
-    const auto key = projection_key();
-    std::atomic<unsigned> contexts{0}, imports{0};
-    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
-        unexpected_read, {}, [&](const auto &names, const auto &principal, const PlanningCheck &check) {
-            check();
-            ++contexts;
-            EXPECT_EQ(principal, "reader");
-            EXPECT_EQ(names, std::vector<std::string>{"orders"});
-            return std::vector<SourceBinding>{source_binding("orders", table)};
-        }, {}, {}, {}, {}, {}, {}, {key,
-            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions, false); },
-            [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
-                    const PlanningCheck &check) {
-                ++imports;
-                EXPECT_TRUE(input.explain());
-                return compiler.compile_master_projection(input, partitions, principal, check, false);
-            }});
-    manager->activate([](const auto &, const auto &, auto) {
-        throw std::logic_error("EXPLAIN must not register a Worker");
-    }, master.endpoint().str());
-    duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
-        "reader", {"orders"}, {}, 1, export_bound_projection, key});
-    std::ostringstream result;
-    duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql) +
-        " WHERE v IS NOT NULL", result);
-    EXPECT_NE(result.str().find("input duckdb_projection_v2"), std::string::npos);
-    EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
-    EXPECT_EQ(contexts.load(), 1u);
-    EXPECT_EQ(imports.load(), 1u);
-    EXPECT_EQ(reads.authorizations.load(), 1u);
-    EXPECT_EQ(reads.observations.load(), 0u);
-    peer.expect_released();
+TEST_F(PlanHandoff, AuthenticatedExplainUsesMasterPruningWithoutWorkers) {
+    authenticated_explain(true);
+}
+
+TEST_F(PlanHandoff, AuthenticatedExplainPushesBigIntEqualityToMetadataOnce) {
+    authenticated_explain(false);
 }
 
 TEST_F(PlanHandoff, MissingProofDeclinesBeforeExportAndFailsAfterAuthenticatedSubmission) {
@@ -679,7 +796,8 @@ TEST_F(PlanHandoff, OnlyExactReceiverBoundsEliminateTheScan) {
             return physical::fixed_source_domain_partitions(domain);
         };
         FragmentReadProof restored_proof;
-        const auto restored = compile_bound_projection(*input, fixed, *runtime, 1, restored_proof, split);
+        ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & { return fixed; };
+        const auto restored = compile_bound_projection(*input, pin, *runtime, 1, restored_proof, split);
         EXPECT_EQ(restored.stages.at(0).tasks.empty(), exact);
         EXPECT_EQ(calls, exact ? 0u : 1u);
         calls = 0;

@@ -1323,6 +1323,10 @@ public:
         for (const auto &entry : tables_) names.emplace(entry.first, "local.default." + entry.first);
         return names;
     }
+    wire::MetadataBeginReadTransactionRequest acquisition(const std::string &name) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return requests_.at(name);
+    }
     Endpoint endpoint;
     grpc::Status BeginReadTransaction(grpc::ServerContext *, const wire::MetadataBeginReadTransactionRequest *request,
             wire::MetadataRead *reply) override {
@@ -1336,6 +1340,7 @@ public:
             request->expected_table_id() != version.table_id || request->transaction_id().empty())
             return {grpc::StatusCode::INVALID_ARGUMENT, "unexpected fixed read"};
         std::lock_guard<std::mutex> lock(mutex_);
+        requests_.emplace(name, *request);
         transactions_[name] = request->transaction_id();
         events_.push_back("begin");
         *reply->mutable_table() = request->table();
@@ -1430,6 +1435,7 @@ private:
         events_.push_back(valid ? event : "foreign or duplicate " + event);
     }
     const TableCatalog tables_;
+    std::map<std::string, wire::MetadataBeginReadTransactionRequest> requests_;
     std::map<std::string, std::string> transactions_;
     std::set<std::string> finished_;
     std::unique_ptr<grpc::Server> server_;

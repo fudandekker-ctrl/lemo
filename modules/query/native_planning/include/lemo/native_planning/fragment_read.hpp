@@ -4,6 +4,10 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/plan/source_partitions.hpp"
 
+#include <functional>
+#include <variant>
+
+namespace duckdb { class LogicalOperator; }
 namespace lemo {
 
 class BoundProjectionRead;
@@ -23,8 +27,14 @@ struct FragmentReadProof {
     std::optional<NativeTaskSource> eliminated_scan;
 };
 
+// An authorized receiver can pin against the restored, unoptimized LP.
+// The callback is synchronous and returns the caller's lease-backed catalog.
+// Already pinned callers supply that catalog directly.
+using ProjectionPin = std::function<const TableCatalog &(duckdb::LogicalOperator &)>;
+using ProjectionSources = std::variant<std::reference_wrapper<const TableCatalog>, ProjectionPin>;
+
 // A committed handoff cannot decline into a second compilation.
-ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const TableCatalog &,
+ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const ProjectionSources &,
     NativePlanningRuntime &, uint32_t partitions, FragmentReadProof &,
     const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {},
     std::vector<size_t> *references = nullptr);

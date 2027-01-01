@@ -1,10 +1,11 @@
 #pragma once
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <set>
 #include <vector>
 
-namespace duckdb { class LogicalOperator; }
+namespace duckdb { class Expression; class LogicalOperator; }
 
 namespace lemo {
 // Facts about an unoptimized projection, independent of catalog and routing.
@@ -22,5 +23,10 @@ struct DuckDBProjection {
     bool scalar_literals = true;
 };
 
-std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width);
+// Called synchronously for each top-level conjunct. Only column references
+// in this predicate can be passed to the resolver. Neither may escape.
+using DuckDBColumnOrigin = std::function<size_t(const duckdb::Expression &)>;
+using DuckDBFilterVisitor = std::function<void(const duckdb::Expression &, const DuckDBColumnOrigin &)>;
+std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width,
+    const DuckDBFilterVisitor &visit = {});
 } // namespace lemo

@@ -808,10 +808,9 @@ BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRe
     source_.definition.snapshot = source.definition.snapshot;
 }
 
-std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d::Connection &connection,
-        const BoundProjectionRead &input, const NativeTaskSource &source, const TableDefinition &table,
+static std::optional<OptimizedRead> optimize_restored_projection(d::Connection &connection,
+        const BoundProjectionRead &input, NativeLogicalPlan &plan, const TableDefinition &table,
         const LogicalSchema &output, std::vector<size_t> *references) {
-    auto plan = input.plan().restore(connection, native_source_definition(source), output);
     std::optional<OptimizedRead> read;
     connection.context->RunFunctionInTransaction([&] {
         // Allocate every imported table index through the receiver's Binder
@@ -822,14 +821,21 @@ std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d
         planner.names = std::move(local.names);
         planner.types = std::move(local.types);
         const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-        read = try_optimize_bound_read(planner, std::move(local.binding_environment),
+        read = native_query_detail::fragment::try_optimize_bound_read(planner, std::move(local.binding_environment),
             ProjectionRequest{table, output, origin, references});
     });
     validate_native_binding_environment(connection, plan.binding_environment);
     return read;
 }
 
-ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const TableCatalog &fixed,
+std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d::Connection &connection,
+        const BoundProjectionRead &input, const NativeTaskSource &source, const TableDefinition &table,
+        const LogicalSchema &output, std::vector<size_t> *references) {
+    auto plan = input.plan().restore(connection, native_source_definition(source), output);
+    return optimize_restored_projection(connection, input, plan, table, output, references);
+}
+
+ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const ProjectionSources &sources,
         NativePlanningRuntime &runtime, uint32_t partitions, FragmentReadProof &proof,
         const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation,
         std::vector<size_t> *references) {
@@ -839,10 +845,29 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const T
     d::Connection connection(runtime.database());
     auto subscription = cancellation.subscribe(connection);
     const auto &relation = input.source();
-    auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {});
     const auto &output = input.plan().output();
-    auto read = native_query_detail::fragment::restore_projection(connection, input, source,
-        fixed.at(relation.table), output, references);
+    const auto *pin = std::get_if<ProjectionPin>(&sources);
+    NativeLogicalPlan restored;
+    if (pin) {
+        // The ticket owns only identity and schema. Register no physical
+        // input or estimates until the receiver has acquired its snapshot.
+        const auto proxy = native_source_definition({relation.id, relation.table,
+            scalar_storage_schema(relation.definition.schema)});
+        register_native_fragment_source(connection, proxy);
+        restored = input.plan().restore(connection, proxy, output);
+        cancellation.check();
+    }
+    // No DuckDB transaction or registration lock spans metadata I/O.
+    const auto &fixed = pin ? (*pin)(*restored.root) :
+        std::get<std::reference_wrapper<const TableCatalog>>(sources).get();
+    cancellation.check();
+    // Recheck the entire bound identity and install receiver statistics
+    // on the same port before the Binder copies the tree for optimization.
+    auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {});
+    auto read = pin ? optimize_restored_projection(connection, input, restored,
+        fixed.at(relation.table), output, references) :
+        native_query_detail::fragment::restore_projection(connection, input, source,
+            fixed.at(relation.table), output, references);
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;
