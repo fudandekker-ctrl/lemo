@@ -273,6 +273,11 @@ NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const Nativ
     require(root.type == Op::LOGICAL_PROJECTION && root.children.size() == 1 && !environment_.empty(),
         "expected a bound projection");
     auto *slot = &root.children.front();
+    const bool grouped = (*slot)->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY;
+    if (grouped) {
+        require((*slot)->children.size() == 1, "expected a unary aggregate");
+        slot = &(*slot)->children.front();
+    }
     while ((*slot)->type == Op::LOGICAL_FILTER && (*slot)->children.size() == 1)
         slot = &(*slot)->children.front();
     require((*slot)->type == Op::LOGICAL_GET && (*slot)->children.empty(), "expected one frontend scan");
@@ -303,6 +308,27 @@ NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const Nativ
         ~RestoreScan() { slot = std::move(original); }
     } restore{*slot, std::move(*slot)};
     *slot = std::move(proxy);
+    // SUM(BIGINT) computes in HUGEINT. Use DuckDB's checked result cast
+    // for the public DECIMAL(38,0) signature. Leave the original Binder
+    // untouched even if export fails or the caller declines the payload.
+    struct RestoreOutputs {
+        d::LogicalOperator &root;
+        std::vector<std::pair<size_t, d::unique_ptr<d::Expression>>> saved;
+        ~RestoreOutputs() {
+            for (auto &item : saved) root.expressions[item.first] = std::move(item.second);
+        }
+    } outputs{root, {}};
+    if (grouped) {
+        require(root.expressions.size() == output_.size(), "invalid aggregate output width");
+        for (size_t i = 0; i < output_.size(); ++i) {
+            auto &value = root.expressions[i];
+            if (value->GetReturnType() != d::LogicalType::HUGEINT) continue;
+            require(output_[i].type == LogicalType{LogicalTypeId::Decimal, 38, 0}, "invalid SUM output");
+            auto cast = d::BoundCastExpression::AddDefaultCastToType(value->Copy(), d::LogicalType::DECIMAL(38, 0));
+            outputs.saved.emplace_back(i, std::move(value));
+            value = std::move(cast);
+        }
+    }
     bytes_ = encode_plan_bytes(root);
 }
 

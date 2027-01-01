@@ -559,11 +559,15 @@ Expression input_column(const NativeQueryInput &input, uint32_t slot, const Logi
 // catalog field even when an alias hides its name or the field is repeated.
 LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &source,
                                 const DuckDBProjection &projection) {
-    require(planner.names.size() == projection.columns.size() && planner.types.size() == planner.names.size(),
+    require(planner.names.size() == projection.width() && planner.types.size() == planner.names.size(),
             "unexpected projection width");
     LogicalSchema output;
     output.reserve(planner.names.size());
     for (size_t i = 0; i < planner.names.size(); ++i) {
+        if (projection.grouped()) {
+            output.push_back(projection.group_field(i, planner.names[i].GetIdentifierName(), source));
+            continue;
+        }
         const auto &field = source.at(projection.columns[i]);
         const auto type = encode_duckdb_type(planner.types[i]);
         require(type == field.type, "projection type mismatch");
@@ -1254,6 +1258,11 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             std::optional<DuckDBProjection> projection;
             if (source) {
                 projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
+                // The checked SUM cast belongs to the receiver's signature.
+                // An explicit SQL cast still goes through the full adapter.
+                if (projection && projection->grouped() && (!consume ||
+                    std::any_of(planner.plan->expressions.begin(), planner.plan->expressions.end(),
+                        [](const auto &expr) { return d::BoundCastExpression::IsCast(*expr); }))) projection.reset();
                 if (projection) {
                     read.output = projection_output(planner, source->definition.schema, *projection);
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
@@ -1263,6 +1272,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                         consumed = consume({*planner.plan, environment, *projection, *source, read.output, read.explain});
                         if (consumed) return;
                     }
+                    if (projection->grouped()) read.output.clear();
                 }
                 query.relational.emplace();
                 query.native_blocks.emplace_back();
@@ -1270,7 +1280,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             }
             auto &block = query.native_blocks.back();
             Adapter adapter(*connection.context, query, scope.inputs, slots);
-            if (projection) {
+            if (projection && !projection->grouped()) {
                 // The legacy transport still needs column references and a
                 // filter. Do not translate the SELECT list a second time.
                 adapter.convert(*planner.plan->children.front());

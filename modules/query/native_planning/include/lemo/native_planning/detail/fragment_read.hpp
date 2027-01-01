@@ -38,6 +38,8 @@ namespace fragment {
 struct OptimizedRead {
     NativeLogicalPlan logical;
     duckdb::shared_ptr<duckdb::Binder> binder;
+    // Captured before optimization can reorder or remove columns.
+    std::optional<uint32_t> group_ordinal = {};
 };
 
 enum class ProjectionOrigin { BoundPlan, TransferredPlan, TypedRequest };

@@ -48,6 +48,7 @@ public:
             bool explain = request->has_explain_sql();
             ConsumeProjection consume;
             const auto capture = [&](const ProjectionBinding &binding) {
+                if (binding.projection.grouped()) return false; // v2 carries only row projections.
                 // Physical mapping is not visible here. Require the bound
                 // filter to establish every non-null result independently.
                 for (size_t i = 0; i < binding.output.size(); ++i)

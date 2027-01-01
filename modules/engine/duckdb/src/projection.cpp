@@ -5,6 +5,8 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <stdexcept>
 
@@ -101,7 +103,78 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
     }
     return required;
 }
+// The aggregate owns the computation. Retain only its input ordinals
+// and public output roles, never a second copy of the expressions.
+std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::LogicalAggregate &aggregate,
+        const ColumnOrigins &columns) {
+    using Output = DuckDBProjection::GroupOutput;
+    using Class = d::ExpressionClass;
+    using Type = d::LogicalType;
+    if (aggregate.groups.size() != 1 || !aggregate.grouping_functions.empty() ||
+        aggregate.expressions.empty() || aggregate.grouping_sets.size() > 1) return {};
+    if (!aggregate.grouping_sets.empty()) {
+        const auto &set = aggregate.grouping_sets.front();
+        if (set.size() != 1 || !set.count(d::ProjectionIndex(0))) return {};
+    }
+    const auto bigint_column = [](const d::Expression &expr) {
+        return expr.GetExpressionClass() == Class::BOUND_COLUMN_REF && expr.GetReturnType() == Type::BIGINT;
+    };
+    const auto &key = *aggregate.groups.front();
+    if (!bigint_column(key)) return {};
+    DuckDBProjection result;
+    const auto ordinal = column_origin(key, columns);
+    result.columns.push_back(ordinal);
+    std::vector<size_t> arguments;
+    std::vector<Output> outputs{Output::Key};
+    for (const auto &entry : aggregate.expressions) {
+        if (entry->GetExpressionClass() != Class::BOUND_AGGREGATE) return {};
+        const auto &call = entry->Cast<d::BoundAggregateExpression>();
+        if (call.IsDistinct() || call.GetFilter() || call.GetOrderBys()) return {};
+        const auto name = call.Function().GetName().GetIdentifierName();
+        const auto &args = call.GetChildren();
+        if ((name == "count_star" || name == "count") && args.empty() && call.GetReturnType() == Type::BIGINT) {
+            outputs.push_back(Output::Count);
+        } else if (name == "sum" && args.size() == 1 && bigint_column(*args.front()) &&
+                   call.GetReturnType() == Type::HUGEINT) {
+            arguments.push_back(column_origin(*args.front(), columns));
+            outputs.push_back(Output::Sum);
+        } else return {};
+    }
+    const auto bindings = aggregate.GetColumnBindings();
+    if (bindings.size() != outputs.size() || root.expressions.empty()) return {};
+    d::column_binding_map_t<Output> roles;
+    for (size_t i = 0; i < bindings.size(); ++i) roles.emplace(bindings[i], outputs[i]);
+    for (const auto &value : root.expressions) {
+        const d::Expression *ref = value.get();
+        const bool cast = d::BoundCastExpression::IsCast(*ref);
+        if (cast) {
+            const auto &expr = ref->Cast<d::BoundFunctionExpression>();
+            if (!d::BoundCastExpression::IsDefaultCast(expr) || d::BoundCastExpression::IsTryCast(expr) ||
+                expr.GetReturnType() != Type::DECIMAL(38, 0)) return {};
+            ref = &d::BoundCastExpression::Child(expr);
+        }
+        if (ref->GetExpressionClass() != Class::BOUND_COLUMN_REF) return {};
+        const auto &column = ref->Cast<d::BoundColumnRefExpression>();
+        const auto it = roles.find(column.Binding());
+        if (column.Depth() || it == roles.end()) return {};
+        const auto role = it->second;
+        if ((cast && role != Output::Sum) ||
+            ref->GetReturnType() != (role == Output::Sum ? Type::HUGEINT : Type::BIGINT)) return {};
+        if (role == Output::Key) result.columns.push_back(ordinal);
+        result.group_outputs.push_back(role);
+    }
+    result.columns.insert(result.columns.end(), arguments.begin(), arguments.end());
+    return result;
+}
 } // namespace
+
+LogicalField DuckDBProjection::group_field(size_t output, std::string name, const LogicalSchema &source) const {
+    const auto role = group_outputs.at(output);
+    const auto type = role == GroupOutput::Sum ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
+                                                LogicalType{LogicalTypeId::BigInt};
+    const bool nullable = role == GroupOutput::Key ? source.at(columns.at(0)).nullable : role == GroupOutput::Sum;
+    return {static_cast<uint32_t>(output + 1), std::move(name), type, nullable};
+}
 
 std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,
         const DuckDBFilterVisitor &visit) {
@@ -117,6 +190,14 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         path.push_back(node);
         node = node->children.front().get();
     }
+    d::LogicalAggregate *group = nullptr;
+    if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        // A single direct GROUP BY. HAVING and filtered inputs retain
+        // the ordinary binding path, including their empty-input rules.
+        if (path.size() != 1 || node->children.size() != 1) return {};
+        group = &node->Cast<d::LogicalAggregate>();
+        node = node->children.front().get();
+    }
     if (node->type != Op::LOGICAL_GET || !node->children.empty()) return std::nullopt;
     auto &get = node->Cast<d::LogicalGet>();
     if (get.GetColumnIds().empty()) return std::nullopt;
@@ -127,6 +208,7 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         require(id.GetPrimaryIndex() < source_width, "invalid scan column");
         columns.emplace(binding, id.GetPrimaryIndex());
     }
+    if (group) return inspect_group(root, *group, columns);
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {

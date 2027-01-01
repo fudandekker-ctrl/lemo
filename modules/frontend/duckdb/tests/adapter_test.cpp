@@ -56,6 +56,46 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
     EXPECT_EQ(offers, 4u);
 }
 
+TEST(DuckDBFrontend, GroupedOfferPreservesRepeatedAliasesAndDeclinesIntoOriginalBinding) {
+    const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";
+    const LogicalSchema expected{{1, "s", {LogicalTypeId::Decimal, 38, 0}, true},
+                                 {2, "g", {LogicalTypeId::BigInt}, true},
+                                 {3, "n", {LogicalTypeId::BigInt}, false},
+                                 {4, "s_1", {LogicalTypeId::Decimal, 38, 0}, true}};
+    const auto control = prepare_read(sql, orders);
+    for (const bool accept : {true, false}) {
+        unsigned calls = 0;
+        const auto result = bind_read(sql, orders, [&](const ProjectionBinding &binding) {
+            ++calls;
+            EXPECT_EQ(binding.output, expected);
+            return accept;
+        });
+        EXPECT_EQ(calls, 1u);
+        ASSERT_EQ(bool(result), !accept);
+        if (!result) continue;
+        EXPECT_EQ(result->output, expected);
+        EXPECT_EQ(encode_native_query(result->query), encode_native_query(control.query));
+    }
+}
+
+TEST(DuckDBFrontend, OtherAggregateShapesRetainTheOrdinaryAdapter) {
+    for (const auto sql : {"SELECT COUNT(*) FROM orders",
+                           "SELECT k, v, COUNT(*) FROM orders GROUP BY k, v",
+                           "SELECT k, COUNT(DISTINCT v) FROM orders GROUP BY k",
+                           "SELECT k, COUNT(v) FROM orders GROUP BY k",
+                           "SELECT k, SUM(v) FROM orders WHERE k IS NOT NULL GROUP BY k",
+                           "SELECT k, COUNT(*) FROM orders GROUP BY k HAVING COUNT(*) > 1",
+                           "SELECT k, COUNT(*) FROM orders GROUP BY GROUPING SETS ((k), ())"}) {
+        SCOPED_TRACE(sql);
+        const auto result = bind_read(sql, orders, [](const ProjectionBinding &) {
+            ADD_FAILURE() << "unexpected grouped offer";
+            return true;
+        });
+        ASSERT_TRUE(result);
+        EXPECT_EQ(encode_native_query(result->query), encode_native_query(prepare_read(sql, orders).query));
+    }
+}
+
 TEST(DuckDBFrontend, OversizedProjectionFailsBeforeConsumption) {
     std::string sql = "SELECT ";
     for (size_t i = 0; i < 10000; ++i) sql += "k,";

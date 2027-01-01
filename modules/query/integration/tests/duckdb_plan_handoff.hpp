@@ -226,6 +226,63 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";
+    const auto input = capture(sql, fixed);
+    ASSERT_TRUE(input);
+    const auto control = frontend(fixed.at("orders"), sql);
+    EXPECT_EQ(input->plan().output(), control.native_blocks.front().output_schema);
+    const std::string rows = "SELECT * FROM (VALUES (NULL,2,1,NULL),(2,3,2,2),(2,NULL,1,2)) t(s,g,n,s_1)";
+    const auto local = application->compile_projection_job(*input, fixed, 1, [] {});
+    ASSERT_EQ(local.stages.size(), 1u);
+    ASSERT_EQ(local.stages.front().tasks.size(), 1u);
+    EXPECT_EQ(local.stages.front().tasks.front().inputs.size(), 2u);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("packed-group", local, {}, rows, {}));
+
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    std::vector<size_t> references;
+    const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &references);
+    ASSERT_TRUE(hash.native_job && hash.native_job->fragment && hash.validation);
+    ASSERT_EQ(hash.stages.size(), 2u);
+    EXPECT_EQ(hash.stages.front().tasks.size(), 2u);
+    EXPECT_EQ(hash.stages.back().tasks.size(), 4u);
+    EXPECT_EQ(result_schema(hash), result_schema(local));
+    EXPECT_EQ(references, (std::vector<size_t>{1, 1, 0}));
+    const fragment_job_detail::ReadContract correct(input->source(), input->plan().output(), 1);
+    const fragment_job_detail::ReadContract wrong(input->source(), input->plan().output(), 0);
+    EXPECT_EQ(correct.validate(hash, 4).size(), 1u);
+    EXPECT_THROW(wrong.validate(hash, 4), std::invalid_argument);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash-group", hash, {ExchangeKind::Hash}, rows, {}));
+}
+
+TEST_F(PlanHandoff, HiddenGroupKeyCombinesDuplicatesAcrossRowGroups) {
+    TableCatalog fixed{{"orders", orders(true)}};
+    auto &table = fixed.at("orders");
+    table.file_statistics.at(table.files.front().string()).rows_known = false;
+    collect_managed_row_groups(fixed, 1, {});
+    NativePlanningOptions options;
+    options.source_partition_bytes = 1;
+    const auto input = capture("SELECT COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k", fixed, 4, options);
+    ASSERT_TRUE(input);
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+    ASSERT_EQ(job.stages.size(), 2u);
+    EXPECT_EQ(job.stages.front().tasks.size(), 2u);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hidden-key", job, {ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (1,2),(4095,6)) t(n,total)", {}));
+}
+
+TEST_F(PlanHandoff, GroupedEmptyInputProducesNoGlobalCount) {
+    auto table = orders_definition();
+    table.empty_source = true;
+    const TableCatalog fixed{{"orders", table}};
+    const auto input = capture("SELECT COUNT(*) AS n FROM orders GROUP BY k", fixed);
+    ASSERT_TRUE(input);
+    const auto job = application->compile_projection_job(*input, fixed, 1, [] {});
+    ASSERT_NO_FATAL_FAILURE(expect_execution("empty-group", job, {}, "SELECT 0::BIGINT AS n WHERE FALSE", {}));
+}
+
 TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
     const auto table = orders(false);
     const TableCatalog fixed{{"orders", table}};

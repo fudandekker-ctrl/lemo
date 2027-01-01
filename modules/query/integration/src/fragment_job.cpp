@@ -131,8 +131,10 @@ void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation
         *relation.definition.snapshot});
 }
 
-fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output)
-    : output_(std::move(output)), aggregation_(false), shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
+fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output,
+        std::optional<uint32_t> group_ordinal)
+    : output_(std::move(output)), group_ordinal_(group_ordinal), aggregation_(group_ordinal.has_value()),
+      shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
     add_source(source);
 }
 
@@ -213,6 +215,12 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
         // A complete local Join may group on any key without a partitioning proof.
         require_fragment(contract.scope == scope || (fused && !hash && contract.scope == Scope::Single),
             "fragment Job changed the computation scope");
+        if (group_ordinal_) {
+            const auto &input = sources_.front().input;
+            require_fragment(*group_ordinal_ < input.schema.size() && contract.keys.size() == 1 &&
+                contract.keys.front() == NativeHashKey{input.port, *group_ordinal_},
+                "fragment Job changed the bound grouping key");
+        }
         if (hash) {
             require_fragment((join || aggregation_) && reader.tasks.size() == buckets &&
                 contract.keys.size() == sources_.size(), "fragment Job changed the Hash domain");
@@ -389,12 +397,12 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
         const PartitionFileSelectors &selectors, std::vector<size_t> *references) const {
     check();
     require_fragment(fragment_policy_allows(partitions, options, selectors), "projection policy changed after capture");
-    const fragment_job_detail::ReadContract contract(input.source(), input.plan().output());
     const auto compile = [&] {
         NativePlanningCancellationScope scope(check);
         FragmentReadProof proof;
         auto plan = compile_bound_projection(input, sources, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(), references);
+        const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal);
         return finish_fragment_job(std::move(plan), std::move(proof), contract, partitions, check, options, {});
     };
     if (util::ThreadContext::is_bound()) return compile();

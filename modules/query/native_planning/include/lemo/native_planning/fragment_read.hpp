@@ -25,6 +25,7 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 struct FragmentReadProof {
     std::shared_ptr<const ExecutionPlanValidation> validation;
     std::optional<NativeTaskSource> eliminated_scan;
+    std::optional<uint32_t> group_ordinal = {};
 };
 
 // An authorized receiver can pin against the restored, unoptimized LP.

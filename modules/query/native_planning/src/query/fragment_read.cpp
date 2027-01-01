@@ -249,7 +249,18 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     // reconstruct a small BIGINT as CAST(INTEGER AS BIGINT).
     if (projection.predicate == Predicate::ConstantCast && request.origin != ProjectionOrigin::TypedRequest)
         return false;
-    require(output.size() == projection.columns.size(), "projection width mismatch");
+    require(output.size() == projection.width(), "projection width mismatch");
+    if (projection.grouped()) {
+        if (request.origin != ProjectionOrigin::BoundPlan) return false;
+        for (const auto ordinal : projection.columns)
+            if (table.schema.at(ordinal).type != LogicalType{LogicalTypeId::BigInt}) return false;
+        for (size_t i = 0; i < output.size(); ++i) {
+            if (!(output[i] == projection.group_field(i, output[i].name, table.schema))) return false;
+            if (!output[i].nullable && !table.parquet_read_schema.empty() && !projection.proves_non_null(i))
+                return false;
+        }
+        return true;
+    }
     for (size_t i = 0; i < output.size(); ++i) {
         const auto &field = table.schema.at(projection.columns[i]);
         require(output[i].type == field.type, "projection type mismatch");
@@ -267,9 +278,11 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
 
 std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_read(d::Planner &planner,
         std::string environment, std::optional<ProjectionRequest> projection) {
+    OptimizedRead read;
     if (projection) {
         auto shape = inspect_duckdb_projection(*planner.plan, projection->table.schema.size());
         if (!shape || !admits_projection(*shape, *projection)) return std::nullopt;
+        if (shape->grouped()) read.group_ordinal = static_cast<uint32_t>(shape->columns.front());
         if (projection->references) {
             // Match visit_native_block_expressions, even if optimization
             // folds away the predicate or eliminates the scan entirely.
@@ -280,7 +293,6 @@ std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_r
     }
     planner.Optimize();
     planner.plan->ResolveOperatorTypes();
-    OptimizedRead read;
     read.logical.binding_environment = std::move(environment);
     read.logical.root = std::move(planner.plan);
     read.logical.types = std::move(planner.types);
@@ -871,8 +883,9 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;
+    candidate.group_ordinal = read->group_ordinal;
     auto plan = native_query_detail::fragment::try_expand(connection, *read, {std::move(source)}, fixed, output,
-        {partitions}, split, cancellation, true, &candidate);
+        {partitions}, split, cancellation, !candidate.group_ordinal, &candidate);
     cancellation.check();
     require(plan.has_value(), "restored projection lost its fragment");
     PlanValidationReuse reuse;
