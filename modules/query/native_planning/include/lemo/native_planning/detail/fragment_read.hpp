@@ -1,0 +1,36 @@
+#pragma once
+#include "lemo/native_planning/fragment_compilation.hpp"
+#include "lemo/native_planning/fragment_read.hpp"
+
+namespace lemo::native_query_detail {
+
+// Register exactly one already authorized relation against the fixed catalog
+// on this connection. The caller retains the read lease.
+NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, const TableCatalog &,
+    bool analysis_only, const NativePlanningOptions &);
+
+namespace fragment {
+struct OptimizedRead {
+    NativeLogicalPlan logical;
+    duckdb::shared_ptr<duckdb::Binder> binder;
+};
+
+// Only the existing CTE layouts need reader roles from the submitted query.
+enum class Sharing { None, Join, Union, GroupedUnion };
+struct Distribution {
+    uint32_t buckets;
+    JoinStrategy strategy = JoinStrategy::Auto;
+    std::optional<NativeBroadcastJoin> broadcast = {};
+    Sharing sharing = Sharing::None;
+    bool reuse_hash_partitioning = true;
+};
+
+// Internal continuation for an admitted, optimized read on the same connection.
+// The optimized tree owns computation. An eliminated scan declines before
+// get_splits. Callers must validate the resulting DAG and its request contract.
+std::optional<ExecutionPlan> try_expand(duckdb::Connection &, OptimizedRead &,
+    std::vector<NativeTaskSource>, const TableCatalog &, const LogicalSchema &output,
+    const Distribution &, const physical::SourceDomainSplitProvider &, const NativePlanningCancellation &,
+    bool row_local, std::optional<TaskMetricsBinding> output_rows = {});
+} // namespace fragment
+} // namespace lemo::native_query_detail

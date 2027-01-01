@@ -1618,7 +1618,7 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_f
     }, &check);
 }
 
-physical::SourceDomainSplitProvider NativeReadPlanningApplication::fragment_split_provider(
+physical::SourceDomainSplitProvider native_preparation_detail::fragment_split_provider(
         const NativePlanningOptions &options, uint32_t partitions) {
     return [policy = read_split_policy(options, partitions)](physical::SourcePartitionDomain domain) {
         return split_read_source(policy, domain);

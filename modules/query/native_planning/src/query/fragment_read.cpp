@@ -1,4 +1,4 @@
-#include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/metrics.hpp"
@@ -224,10 +224,9 @@ void check_read(const NativeQuery &query) {
     }
 }
 
-struct OptimizedRead {
-    NativeLogicalPlan logical;
-    d::shared_ptr<d::Binder> binder;
-};
+using native_query_detail::fragment::OptimizedRead;
+using native_query_detail::fragment::Distribution;
+using native_query_detail::fragment::Sharing;
 
 OptimizedRead optimize(d::Connection &connection, d::unique_ptr<d::QueryNode> node) {
     OptimizedRead read;
@@ -542,16 +541,6 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     return result;
 }
 
-// Only the existing CTE layouts need reader roles from the submitted query.
-enum class Sharing { None, Join, Union, GroupedUnion };
-struct Distribution {
-    uint32_t buckets;
-    JoinStrategy strategy;
-    std::optional<NativeBroadcastJoin> broadcast;
-    Sharing sharing;
-    bool reuse_hash_partitioning;
-};
-
 // The optimized tree owns computation. Task expansion can only see bound
 // ports, fixed storage facts, the result schema and distribution choices.
 ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &read,
@@ -686,6 +675,18 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
     cancellation.check();
     auto read = optimize(connection, native_query_detail::build_query(connection, query));
     cancellation.check();
+    return native_query_detail::fragment::try_expand(connection, read, std::move(sources), fixed, output,
+        {shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning}, get_splits, cancellation,
+        row_local, std::move(output_rows));
+}
+} // namespace
+
+std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connection &connection,
+        OptimizedRead &read, std::vector<NativeTaskSource> sources, const TableCatalog &fixed,
+        const LogicalSchema &output, const Distribution &distribution, const p::SourceDomainSplitProvider &get_splits,
+        const NativePlanningCancellation &cancellation, bool row_local, std::optional<TaskMetricsBinding> output_rows) {
+    require(read.logical.root && read.binder && !sources.empty(), "incomplete optimized read");
+    require(distribution.buckets && fits_plan_partition_limit(distribution.buckets), "invalid shuffle bucket count");
     // DuckDB can prove a filter unsatisfiable, including from column
     // statistics. A scan Job cannot claim a port that no longer exists.
     using Operator = d::LogicalOperatorType;
@@ -700,9 +701,8 @@ std::optional<ExecutionPlan> build_fragment_read(const NativeQuery &query, const
         read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
     }
     return expand_fragment_read(connection, read, std::move(sources), fixed, scalar_storage_schema(output),
-        {shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning}, get_splits, cancellation);
+        distribution, get_splits, cancellation);
 }
-} // namespace
 
 bool supports_fragment_job(const NativeQuery &query, const TableCatalog &fixed) {
     validate_native_query(query);

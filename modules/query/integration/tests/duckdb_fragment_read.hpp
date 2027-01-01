@@ -62,7 +62,7 @@ protected:
         }
     }
 
-    void check_splits(const CompiledQuery &job, const TableDefinition &table, bool groups) {
+    void check_splits(const ExecutionPlan &job, const TableDefinition &table, bool groups) {
         ASSERT_EQ(job.stages.size(), 1u);
         const auto &result = job.stages.front();
         EXPECT_EQ(result.id, job.result_stage);

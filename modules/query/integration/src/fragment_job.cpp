@@ -122,17 +122,24 @@ const PlanStage &shared_writer(const ExecutionPlan &plan, const PlanStage &resul
 
 } // namespace
 
+void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation) {
+    require_fragment(relation.definition.snapshot.has_value(), "fragment Job requires a pinned source");
+    sources_.push_back({{relation.id, relation.table, scalar_storage_schema(relation.definition.schema)},
+        *relation.definition.snapshot});
+}
+
+fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output)
+    : output_(std::move(output)), aggregation_(false), shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
+    add_source(source);
+}
+
 fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinStrategy requested) {
     const auto &root = query.native_blocks.back();
     output_ = root.output_schema;
     aggregation_ = root.aggregation;
     shared_ = query.native_blocks.front().materialized;
     shared_join_ = shared_ && root.kind == NativeQueryKind::Select;
-    for (const auto &relation : query.relational->relations) {
-        require_fragment(relation.definition.snapshot.has_value(), "fragment Job requires a pinned source");
-        sources_.push_back({{relation.id, relation.table, scalar_storage_schema(relation.definition.schema)},
-            *relation.definition.snapshot});
-    }
+    for (const auto &relation : query.relational->relations) add_source(relation);
     strategy_ = has_join() ? requested : JoinStrategy::Auto;
     if (strategy_ == JoinStrategy::BroadcastRight) {
         const auto &join_node = root.joins.at(root.join_root - 1);
@@ -374,7 +381,8 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_eligible_fra
         }
         std::shared_ptr<const ExecutionPlanValidation> validation;
         auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, validation,
-            fragment_split_provider(options, partitions), std::move(rows), cancellation, contract.strategy(),
+            native_preparation_detail::fragment_split_provider(options, partitions), std::move(rows),
+            cancellation, contract.strategy(),
             options.reuse_hash_partitioning);
         if (!plan) return std::nullopt;
         CompiledQuery compiled(std::move(*plan));

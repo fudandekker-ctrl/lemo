@@ -10,6 +10,8 @@ namespace lemo::fragment_job_detail {
 class ReadContract {
 public:
     ReadContract(const NativeQuery &query, JoinStrategy requested);
+    // A fixed projection needs no query blocks to state its independent expectations.
+    ReadContract(const BoundRelation &source, LogicalSchema output);
     bool shared() const { return shared_; }
     bool has_join() const { return sources_.size() == 2 || shared_join_; }
     bool row_local() const { return sources_.size() == 1 && !shared_ && !aggregation_; }
@@ -24,6 +26,7 @@ private:
         NativeTaskSource input;
         SourceSnapshot snapshot;
     };
+    void add_source(const BoundRelation &);
     std::vector<Source> sources_;
     LogicalSchema output_;
     bool aggregation_, shared_, shared_join_;

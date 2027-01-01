@@ -110,7 +110,6 @@ private:
         uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
     std::optional<CompiledQuery> compile_eligible_fragment(const NativeQuery &, const TableCatalog &, uint32_t partitions,
         const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
-    static physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanningOptions &, uint32_t);
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.
     NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,
@@ -134,6 +133,7 @@ struct NativeReadQueryPreparation {
     physical::SessionId session;
 };
 namespace native_preparation_detail {
+physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanningOptions &, uint32_t);
 // Both routes validate and trace the same request before metadata Job binding.
 // Only the standard route materializes SQLConf, its callback and planning IDs.
 void check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,

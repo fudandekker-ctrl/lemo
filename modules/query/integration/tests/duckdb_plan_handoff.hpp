@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../frontend/duckdb/src/adapter.hpp"
 #include "../../../../tests/native_fragment_binding_fixture.hpp"
+#include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/table/scan.hpp"
 #include <duckdb/common/error_data.hpp>
@@ -45,16 +46,19 @@ BoundRead bind(const std::string &sql, const NativeFragmentSource &source, bool 
     return result;
 }
 
-NativeTaskFragment optimize(d::Connection &connection, const BoundRead &input,
+native_query_detail::fragment::OptimizedRead optimize(d::Connection &connection, const BoundRead &input,
         const NativeTaskSource &source, const StorageSchema &output,
         std::optional<uint64_t> expected_estimate = {}) {
     validate_native_binding_environment(connection, input.environment);
-    if (input.names.size() != output.size()) throw std::invalid_argument("output width");
+    if (input.names.size() != output.size() || input.types.size() != output.size())
+        throw std::invalid_argument("output width");
     NativeLogicalPlan plan;
     plan.binding_environment = input.environment;
     plan.types = input.types;
     for (size_t i = 0; i < output.size(); ++i) {
         if (input.names[i] != output[i].name) throw std::invalid_argument("output position");
+        if (!input.types[i].EqualsIncludingCollation(decode_duckdb_type(output[i].type)))
+            throw std::invalid_argument("output type");
         plan.names.emplace_back(input.names[i]);
     }
     const auto proxy = native_source_definition(source);
@@ -67,10 +71,12 @@ NativeTaskFragment optimize(d::Connection &connection, const BoundRead &input,
         plan.root->ResolveOperatorTypes();
     });
     validate_native_fragment_inputs(connection, plan, {proxy});
+    native_query_detail::fragment::OptimizedRead read;
     connection.context->RunFunctionInTransaction([&] {
         // Allocate every imported table index through B before the optimizer
         // generates more. No query reconstruction or statement binding in B.
-        auto binder = d::Binder::CreateBinder(*connection.context);
+        auto &binder = read.binder;
+        binder = d::Binder::CreateBinder(*connection.context);
         auto local = copy_native_logical_plan(*binder, plan);
         d::Optimizer optimizer(*binder, *connection.context);
         local.root = optimizer.Optimize(std::move(local.root));
@@ -84,16 +90,45 @@ NativeTaskFragment optimize(d::Connection &connection, const BoundRead &input,
             EXPECT_TRUE(scan->has_estimated_cardinality);
             if (scan->has_estimated_cardinality) EXPECT_EQ(scan->estimated_cardinality, *expected_estimate);
         }
-        plan = std::move(local);
+        read.logical = std::move(local);
     });
-    validate_native_fragment_inputs(connection, plan, {proxy});
-    return native_task_fragment(serialize_native_fragment(connection, plan), {source}, output);
+    return read;
+}
+
+// Only the fixed projection in this fixture is admitted. No graph, tasks,
+// NativeQuery or SQL enter B. The catalog and public result are independent
+// of the deserialized tree, even if the optimizer removes the scan.
+std::optional<ExecutionPlan> expand(const BoundRead &input, const BoundRelation &relation,
+        const TableCatalog &fixed, const StorageSchema &output, uint32_t partitions,
+        const physical::SourceDomainSplitProvider &split, std::optional<uint64_t> estimate = {}) {
+    const auto schema = logical_scalar_schema(output);
+    const fragment_job_detail::ReadContract contract(relation, schema);
+    d::DuckDB database(nullptr);
+    d::Connection receiver(database);
+    auto source = native_query_detail::bind_fixed_source(receiver, relation, fixed, false, {});
+    auto read = optimize(receiver, input, source, output, estimate);
+    auto graph = native_query_detail::fragment::try_expand(receiver, read, {std::move(source)}, fixed, schema,
+        {partitions}, split, {}, contract.row_local());
+    if (graph) {
+        validate_plan(*graph);
+        contract.validate(*graph, partitions);
+    }
+    return graph;
 }
 } // namespace handoff
 
 class PlanHandoff : public DuckDBFragmentRead {
 protected:
     static constexpr const char *projection_sql = "SELECT k, v AS a, v AS b FROM orders";
+
+    static BoundRelation pinned_orders() {
+        return {1, "orders", "orders", orders_definition()};
+    }
+
+    static NativeFragmentSource orders_proxy() {
+        const auto source = pinned_orders();
+        return native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)});
+    }
 
     static NativeQuery frontend(const TableDefinition &table, const std::string &sql) {
         return duckdb_frontend::prepare_read(sql, [&](const auto &names) {
@@ -132,45 +167,36 @@ protected:
             ASSERT_EQ(fixed.at("orders").file_statistics.at(file).rows, 4096u);
         }
         const auto sql = std::string(projection_sql) + " WHERE " + predicate;
+        fixed.at("orders").statistics.emplace().rows = groups ? 4096 : 10;
+        const auto input = handoff::bind(sql, orders_proxy());
+        const auto provider = native_preparation_detail::fragment_split_provider(options, partitions);
+        unsigned calls = 0;
+        const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, partitions,
+            [&](physical::SourcePartitionDomain domain) {
+                ++calls;
+                return provider(domain);
+            });
+        ASSERT_EQ(calls, 1u);
+        ASSERT_TRUE(graph);
+        ASSERT_NO_FATAL_FAILURE(check_splits(*graph, table, groups));
+        // Neither the source proxy nor a valid DAG proves the request's
+        // snapshot and field IDs. Cross-check both independently.
+        auto changed = pinned_orders();
+        ++changed.definition.snapshot->snapshot_id;
+        const fragment_job_detail::ReadContract stale(changed, logical_scalar_schema(expected));
+        EXPECT_THROW(stale.validate(*graph, partitions), std::invalid_argument);
+        changed = pinned_orders();
+        changed.definition.schema.at(1).id = 99;
+        const fragment_job_detail::ReadContract other_field(changed, logical_scalar_schema(expected));
+        EXPECT_THROW(other_field.validate(*graph, partitions), std::invalid_argument);
+        ASSERT_NO_FATAL_FAILURE(expect_local_delivery("restored", *graph, expected_rows));
+
+        // Compile the independent frontend control only after worker delivery.
         const auto query = frontend(table, sql);
         ASSERT_NO_FATAL_FAILURE(check_binding(query));
-        const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
         const auto control = application->compile_fragment_job(query, fixed, partitions, [] {}, false, options);
+        ASSERT_NO_FATAL_FAILURE(check_splits(control, table, groups));
         ASSERT_NO_FATAL_FAILURE(expect_local_delivery("control", control, expected_rows));
-
-        // Use only the existing split layout of an unfiltered scan. Do not
-        // transplant a Job, a validation certificate or the control calculation.
-        const auto scan = application->compile_fragment_job(frontend(table, projection_sql), fixed,
-            partitions, [] {}, false, options);
-        ASSERT_NO_FATAL_FAILURE(check_splits(scan, table, groups));
-        ExecutionPlan graph;
-        graph.snapshots = scan.snapshots;
-        graph.partition_count = scan.partition_count;
-        auto &stage = graph.stages.emplace_back();
-        stage.tasks = scan.stages.front().tasks;
-        const NativeTaskSource source{1, "orders", scalar_storage_schema(table.schema)};
-        const auto proxy = native_source_definition(source);
-        const auto input = handoff::bind(sql, proxy);
-        {
-            duckdb::DuckDB database(nullptr);
-            duckdb::Connection receiver(database);
-            register_native_fragment_source(receiver, proxy, groups ? 4096 : 10);
-            stage.native_fragment = handoff::optimize(receiver, input, source, expected);
-        }
-        ASSERT_EQ(stage.native_fragment->partitioning.scope, NativePartitionScope::RowLocal);
-        ASSERT_NO_THROW(validate_plan(graph));
-        // The native scan signature has neither Catalog snapshot nor field
-        // IDs. Independently pinned expectations must reject both changes.
-        auto changed = table;
-        ++changed.snapshot->snapshot_id;
-        const fragment_job_detail::ReadContract stale(frontend(changed, sql), JoinStrategy::Auto);
-        EXPECT_THROW(stale.validate(graph, partitions), std::invalid_argument);
-        changed = table;
-        changed.schema.at(1).id = 99;
-        const fragment_job_detail::ReadContract other_field(frontend(changed, sql), JoinStrategy::Auto);
-        EXPECT_THROW(other_field.validate(graph, partitions), std::invalid_argument);
-        ASSERT_TRUE(contract.validate(graph, partitions).empty());
-        ASSERT_NO_FATAL_FAILURE(expect_local_delivery("restored", graph, expected_rows));
     }
 };
 
@@ -194,16 +220,74 @@ TEST_F(PlanHandoff, SplitRowGroupsUseOneRestoredComputation) {
 }
 
 TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
-    const NativeTaskSource source{1, "orders", scalar_storage_schema(orders_definition().schema)};
-    const auto proxy = native_source_definition(source);
-    const auto input = handoff::bind(projection_sql, proxy);
+    const auto input = handoff::bind(projection_sql, orders_proxy());
+    TableCatalog fixed{{"orders", orders(false)}};
+    const auto split = native_preparation_detail::fragment_split_provider({}, 1);
     for (uint64_t rows : {10u, 4096u}) {
         SCOPED_TRACE(rows);
-        duckdb::DuckDB database(nullptr);
-        duckdb::Connection receiver(database);
-        register_native_fragment_source(receiver, proxy, rows);
-        EXPECT_NO_THROW(handoff::optimize(receiver, input, source, expected, rows));
+        fixed.at("orders").statistics.emplace().rows = rows;
+        EXPECT_TRUE(handoff::expand(input, pinned_orders(), fixed, expected, 1, split, rows));
     }
+}
+
+TEST_F(PlanHandoff, OptimizedEmptyDeclinesBeforeRequestingSplits) {
+    const auto input = handoff::bind(std::string(projection_sql) + " WHERE 1 = 0", orders_proxy());
+    TableCatalog fixed{{"orders", orders(false)}};
+    unsigned calls = 0;
+    const auto provider = native_preparation_detail::fragment_split_provider({}, 1);
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        return provider(domain);
+    };
+    EXPECT_FALSE(handoff::expand(input, pinned_orders(), fixed, expected, 1, split));
+    EXPECT_EQ(calls, 0u);
+
+    // A constant predicate cannot hide a stale request or wrong output.
+    auto wrong = expected;
+    wrong.back().type = {StorageTypeId::Integer};
+    EXPECT_THROW(handoff::expand(input, pinned_orders(), fixed, wrong, 1, split), std::invalid_argument);
+    for (const bool snapshot : {true, false}) {
+        auto stale = pinned_orders();
+        if (snapshot) ++stale.definition.snapshot->snapshot_id;
+        else ++stale.definition.schema.back().id;
+        try {
+            handoff::expand(input, stale, fixed, expected, 1, split);
+            FAIL() << "stale binding accepted";
+        } catch (const NativeQueryPlanningError &error) {
+            EXPECT_EQ(error.phase, "source_binding");
+            EXPECT_EQ(error.code, snapshot ? "stale_source_snapshot" : "stale_source_signature");
+        }
+    }
+    EXPECT_EQ(calls, 0u);
+}
+
+TEST_F(PlanHandoff, MissingSplitFailsAndFreshExpansionKeepsProviderTaskIds) {
+    const auto input = handoff::bind(projection_sql, orders_proxy());
+    const TableCatalog fixed{{"orders", orders(false)}};
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    const auto provider = native_preparation_detail::fragment_split_provider(options, 2);
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        auto tasks = provider(domain);
+        if (tasks.size() != 2) throw std::logic_error("expected unpacked inputs");
+        tasks[0].id = 19;
+        tasks[1].id = 7;
+        if (calls == 1) tasks.pop_back();
+        return tasks;
+    };
+    EXPECT_THROW(handoff::expand(input, pinned_orders(), fixed, expected, 2, split), physical::InvalidPhysicalPlan);
+    ASSERT_EQ(calls, 1u);
+    const auto graph = handoff::expand(input, pinned_orders(), fixed, expected, 2, split);
+    ASSERT_EQ(calls, 2u);
+    ASSERT_TRUE(graph);
+    const auto &tasks = graph->stages.at(0).tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    EXPECT_EQ(tasks[0].id, 19u);
+    EXPECT_EQ(tasks[1].id, 7u);
+    ASSERT_NO_FATAL_FAILURE(expect_local_delivery("unpacked", *graph,
+        "SELECT * FROM (VALUES (NULL,2,2),(1,3,3),(1,3,3),(2,NULL,NULL)) t(k,a,b)"));
 }
 
 TEST_F(PlanHandoff, ReceiverRequiresLocalSourceAndMatchingOutput) {

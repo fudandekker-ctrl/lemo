@@ -1,5 +1,6 @@
 #include "lemo/common/ndv.hpp"
 #include "query_internal.hpp"
+#include "lemo/native_planning/detail/fragment_read.hpp"
 #include "../shared/fixed_source.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -130,14 +131,18 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     sources->projections.emplace(physical.port,std::move(projection));
     return physical;
 }
-std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
+NativeTaskSource bind_fixed_source(d::Connection &connection, const BoundRelation &relation,
+        const TableCatalog &fixed, bool analysis_only, const NativePlanningOptions &options) {
+    const auto &actual = require_fixed_native_source(relation, fixed, analysis_only);
+    return register_source(connection, {relation.id, relation.table, scalar_storage_schema(actual.schema)},
+        actual, options);
+}
+
+std::vector<NativeTaskSource> bind_sources(d::Connection &connection, const NativeQuery &query,
+        const TableCatalog &fixed, const NativePlanningOptions &options) {
     std::vector<NativeTaskSource> sources;
-    for(size_t i=0;i<query.relational->relations.size();++i) {
-        const auto &relation=query.relational->relations[i];
-        const auto &actual=require_fixed_native_source(relation,fixed,query.native_analysis_only);
-        auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,scalar_storage_schema(actual.schema)},actual,options);
-        sources.push_back(std::move(source));
-    }
+    for (const auto &relation : query.relational->relations)
+        sources.push_back(bind_fixed_source(connection, relation, fixed, query.native_analysis_only, options));
     return sources;
 }
 } // namespace lemo::native_query_detail
