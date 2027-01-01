@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/cli/read_statistics.hpp"
 #include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include "lemo/query/compiled_query.hpp"
@@ -52,7 +53,7 @@ private:
     using Resolve = std::function<TableCatalog(Input, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
         std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *, std::map<std::string, MetadataRead> *)>;
-    bool metadata_reads_, may_select_partitions_;
+    bool metadata_reads_;
     Resolve resolve_;
 };
 
@@ -74,17 +75,12 @@ struct ScopedQueryCompilerOptions {
         uint64_t partition_bytes;
         uint64_t file_open_cost_bytes;
     } source;
-    using Observe = std::function<std::function<void()>(const NativeQuery &, const TableCatalog &, const std::string &)>;
+    using Observe = std::function<std::function<void()>(const ReadStatisticsInput &, const TableCatalog &, const std::string &)>;
     Observe observe = {};
-    std::function<std::map<std::string, FileGroupObservation>(const NativeQuery &, const TableCatalog &,
-        const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)> lookup_stats = {};
+    using Lookup = std::function<std::map<std::string, FileGroupObservation>(const ReadStatisticsInput &, const TableCatalog &,
+        const std::map<std::string, MetadataRead> &, const PlanningCheck &, FixedCostCatalog *)>;
+    Lookup lookup_stats = {};
     bool coalesce_fragment_result = false;
-    // A cost-only callback considers join keys exclusively. All other
-    // observers need the original expressions, including filter-only fields.
-    bool lookup_join_costs_only = false;
-    bool needs_projection_expressions() const {
-        return bool(observe) || (lookup_stats && !lookup_join_costs_only);
-    }
 };
 // A trusted, in-process handoff. The lease is aborted on abandonment or
 // failure, and transfers to exactly one compiled Job (including EXPLAIN).
@@ -121,8 +117,8 @@ public:
     std::unique_ptr<ScopedProjectionRead> try_prepare_master_projection(
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
-        const std::string &principal, const PlanningCheck &, bool master_scan) const;
-    bool can_receive_projection(uint32_t partitions, bool master_scan) const;
+        const std::string &principal, const PlanningCheck &, bool master_scan, bool explain) const;
+    bool can_receive_projection(uint32_t partitions) const;
     CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.
@@ -144,6 +140,6 @@ private:
     std::shared_ptr<NativePlanningRuntime> runtime_;
     NativePlanningOptions planning_options() const;
     std::unique_ptr<ScopedProjectionRead::State> pin_projection(const BoundRelation &, uint32_t,
-        const std::string &, const PlanningCheck &, bool master_scan) const;
+        const std::string &, const PlanningCheck &, bool master_scan, bool explain) const;
 };
 } // namespace lemo

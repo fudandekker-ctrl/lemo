@@ -31,12 +31,12 @@ public:
             !response.bindings(0).has_snapshot() ||
             response.bindings(0).ByteSizeLong() > projection_wire::max_binding) return;
         require(valid_query_partitions(hello.partitions()) && hello.nonce().size() == 32 &&
-            key.verify(hello.tag(), {"lemo.projection.hello.v1", hello.engine(), request.principal(),
+            key.verify(hello.tag(), {"lemo.projection.hello.v2", hello.engine(), request.principal(),
                 request.sources(0), std::to_string(hello.partitions()), hello.nonce()}));
         auto binding = protobuf::from_wire(response.bindings(0));
         require(binding.source_name == request.sources(0));
         const auto ticket = MessageKey::nonce();
-        const auto tag = key.sign({"lemo.projection.grant.v1", hello.tag(), encode_source_binding(binding),
+        const auto tag = key.sign({"lemo.projection.grant.v2", hello.tag(), encode_source_binding(binding),
             ticket, std::to_string(projection_wire::ttl_seconds)});
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end();) {
@@ -82,13 +82,13 @@ public:
         LogicalSchema output;
         for (const auto &item : payload.output()) {
             auto field = protobuf::from_wire(item);
-            require(field.id == output.size() + 1 && field.nullable);
+            require(field.id == output.size() + 1);
             output.push_back(std::move(field));
         }
         validate_schema(output);
         BoundRelation source{1, binding.source_name, payload.alias(), TableDefinition({}, binding.source_schema)};
         source.definition.snapshot = std::move(binding.snapshot);
-        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(std::move(source),
+        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(explain, std::move(source),
             std::move(output), std::move(*payload.mutable_environment()), std::move(*payload.mutable_logical_plan())));
     }
 };

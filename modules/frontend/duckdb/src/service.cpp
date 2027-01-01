@@ -1,8 +1,8 @@
 #include <duckdb_frontend.grpc.pb.h>
 #include "service.hpp"
 #include "adapter.hpp"
+#include "lemo/duckdb/projection.hpp"
 #include "lemo/plan/projection_wire.hpp"
-#include <algorithm>
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/transport/server.hpp"
@@ -48,10 +48,10 @@ public:
             bool explain = request->has_explain_sql();
             ConsumeProjection consume;
             const auto capture = [&](const ProjectionBinding &binding) {
-                // The metadata description cannot prove required columns in a
-                // mapped file. Decline before consuming the original binding.
-                if (!grant.ByteSizeLong() || std::any_of(binding.output.begin(), binding.output.end(),
-                        [](const auto &field) { return !field.nullable; })) return false;
+                // Physical mapping is not visible here. Require the bound
+                // filter to establish every non-null result independently.
+                for (size_t i = 0; i < binding.output.size(); ++i)
+                    if (!binding.output[i].nullable && !binding.projection.proves_non_null(i)) return false;
                 if (context->IsCancelled()) throw NetworkError("cancelled before projection export");
                 wire::ProjectionPayload payload;
                 payload.set_alias(binding.source.alias);
@@ -73,7 +73,7 @@ public:
                     return master_.read_context(options_.role, names);
                 const auto hello = projection_wire::hello(*key, options_.role, names.front(), partitions);
                 auto bindings = master_.read_context(options_.role, names, &hello, &grant);
-                if (grant.ByteSizeLong()) {
+                if (grant.ByteSizeLong() && grant.version() == projection_wire::version) {
                     if (bindings.front().source_name != names.front() || !bindings.front().snapshot)
                         throw std::invalid_argument("invalid DuckDB projection binding");
                     projection_wire::verify_grant(*key, hello, bindings.front(), grant);

@@ -14,6 +14,7 @@ public:
     explicit BoundProjectionRead(const VerifiedProjection &);
     static std::unique_ptr<BoundProjectionRead> try_capture(duckdb::LogicalOperator &, const std::string &environment,
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output, const TableCatalog &fixed);
+    bool transferred() const { return transferred_; }
     const BoundRelation &source() const { return source_; }
     const NativeProjectionPlan &plan() const { return plan_; }
 
@@ -22,6 +23,7 @@ private:
         const std::string &environment);
     BoundRelation source_;
     NativeProjectionPlan plan_;
+    bool transferred_ = false;
 };
 } // namespace lemo
 
@@ -38,12 +40,13 @@ struct OptimizedRead {
     duckdb::shared_ptr<duckdb::Binder> binder;
 };
 
-enum class LiteralSource { BoundPlan, TypedRequest };
+enum class ProjectionOrigin { BoundPlan, TransferredPlan, TypedRequest };
 
 struct ProjectionRequest {
     const TableDefinition &table;
     const LogicalSchema &output;
-    LiteralSource literals = LiteralSource::BoundPlan;
+    ProjectionOrigin origin = ProjectionOrigin::BoundPlan;
+    std::vector<size_t> *references = nullptr;
 };
 
 // Run in the binder's transaction after verifying input and result identities.
@@ -52,8 +55,9 @@ std::optional<OptimizedRead> try_optimize_bound_read(duckdb::Planner &, std::str
     std::optional<ProjectionRequest> projection);
 
 // Inputs and semantic settings belong to the receiving connection.
-std::optional<OptimizedRead> restore_projection(duckdb::Connection &, const NativeProjectionPlan &,
-    const NativeTaskSource &, const TableDefinition &, const LogicalSchema &output);
+std::optional<OptimizedRead> restore_projection(duckdb::Connection &, const BoundProjectionRead &,
+    const NativeTaskSource &, const TableDefinition &, const LogicalSchema &output,
+    std::vector<size_t> *references = nullptr);
 
 // Only the existing CTE layouts need reader roles from the submitted query.
 enum class Sharing { None, Join, Union, GroupedUnion };

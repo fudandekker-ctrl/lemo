@@ -566,7 +566,7 @@ bool run_cluster_cli(int argc,char **argv) {
         if (auto_ndv) {
             require(iceberg_metadata && state_aggregates, "automatic NDV requires managed metadata and state aggregates");
             inbox = std::make_shared<Inbox>();
-            observe = [inbox, authorize, internal_tables, internal_target](const lemo::NativeQuery &query,
+            observe = [inbox, authorize, internal_tables, internal_target](const lemo::ReadStatisticsInput &query,
                     const lemo::TableCatalog &fixed, const std::string &principal) -> std::function<void()> {
                 std::map<std::string, lemo::MetadataTable> bindings;
                 for (const auto &[name, source] : fixed)
@@ -595,8 +595,6 @@ bool run_cluster_cli(int argc,char **argv) {
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only,
              execution_options.aqe_rules.broadcast, execution_options.aqe_rules.skew, scan_options,
              std::move(observe), std::move(lookup_stats)};
-        // lookup_planning_ndv selects only join keys when observation is off.
-        compiler_options.lookup_join_costs_only = !observe_ndv;
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
             planning_runtime, spark_read_application, fixed_sources, std::move(compiler_options));
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
@@ -625,8 +623,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     const std::string &principal,const lemo::PlanningCheck &check,lemo::PlanningJobExecutor &jobs) {
                 return lower_with_scope.compile_master_read(query, partitions, principal, check, master_iceberg_scan, &jobs);
             }, {lemo::projection_wire::configured_key(),
-                [lower_with_scope, master_iceberg_scan](uint32_t partitions) {
-                    return lower_with_scope.can_receive_projection(partitions, master_iceberg_scan);
+                [lower_with_scope](uint32_t partitions) {
+                    return lower_with_scope.can_receive_projection(partitions);
                 },
                 [lower_with_scope, master_iceberg_scan](const lemo::VerifiedProjection &input, uint32_t partitions,
                         const std::string &principal, const lemo::PlanningCheck &check) {

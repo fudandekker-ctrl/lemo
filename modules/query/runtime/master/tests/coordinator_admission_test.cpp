@@ -57,6 +57,10 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
         SourceSnapshot{"orders-id", 7, "file:///orders.metadata.json", 31}};
     *response.add_bindings() = protobuf::to_wire(binding);
     ProjectionTickets tickets;
+    auto previous = request;
+    previous.mutable_projection()->set_version(1);
+    tickets.offer(key, previous, response);
+    EXPECT_FALSE(response.has_projection());
     tickets.offer(key, request, response, std::chrono::steady_clock::now() -
         std::chrono::seconds(projection_wire::ttl_seconds));
     ASSERT_TRUE(response.has_projection());

@@ -25,20 +25,24 @@ size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
     return found->second;
 }
 
-void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, DuckDBProjection &projection) {
+using NonNullColumns = std::set<size_t>;
+
+// Only a reference directly under a strict comparison or IS NOT NULL
+// is evidence. An arbitrary non-null expression says nothing about its inputs.
+NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, DuckDBProjection &projection) {
     auto &kind = projection.predicate;
     using T = d::ExpressionType;
     using C = d::ExpressionClass;
-    if (kind == Predicate::Other) return;
+    if (kind == Predicate::Other) return {};
     if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
-        column_origin(expr, columns);
-        return;
+        projection.filter_columns.push_back(column_origin(expr, columns));
+        return {};
     }
     const bool cast_literal = d::BoundCastExpression::IsCast(expr);
     if (expr.GetExpressionClass() == C::BOUND_CONSTANT || cast_literal) {
         const auto &type = expr.GetReturnType();
         if (type != d::LogicalType::SQLNULL && !is_duckdb_storage_scalar(type)) projection.scalar_literals = false;
-        if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return;
+        if (expr.GetExpressionClass() == C::BOUND_CONSTANT) return {};
     }
     // Literal binding can insert a same-type cast or type a NULL. Keep
     // value-changing casts distinct from those two forms.
@@ -50,26 +54,52 @@ void inspect_predicate(const d::Expression &expr, const ColumnOrigins &columns, 
         else if (!child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) &&
                  !child.Cast<d::BoundConstantExpression>().GetValue().IsNull())
             kind = Predicate::ConstantCast;
-        return;
+        return {};
     }
-    switch (expr.GetExpressionType()) {
+    NonNullColumns required;
+    const auto type = expr.GetExpressionType();
+    switch (type) {
     case T::COMPARE_EQUAL:
     case T::COMPARE_NOTEQUAL:
     case T::COMPARE_LESSTHAN:
     case T::COMPARE_GREATERTHAN:
     case T::COMPARE_LESSTHANOREQUALTO:
     case T::COMPARE_GREATERTHANOREQUALTO:
-    case T::CONJUNCTION_AND:
-    case T::CONJUNCTION_OR:
-    case T::OPERATOR_IS_NULL:
     case T::OPERATOR_IS_NOT_NULL:
+    case T::OPERATOR_IS_NULL:
         d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
-            inspect_predicate(child, columns, projection);
+            if (child.GetExpressionClass() == C::BOUND_COLUMN_REF) {
+                const auto position = column_origin(child, columns);
+                projection.filter_columns.push_back(position);
+                if (type != T::OPERATOR_IS_NULL) required.insert(position);
+            } else {
+                // A nested Boolean expression can be false while non-null.
+                (void)inspect_predicate(child, columns, projection);
+            }
         });
-        return;
+        break;
+    case T::CONJUNCTION_AND:
+    case T::CONJUNCTION_OR: {
+        bool first = true;
+        d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
+            auto branch = inspect_predicate(child, columns, projection);
+            if (first || type == T::CONJUNCTION_AND) {
+                required.merge(branch);
+            } else {
+                // OR can establish only facts common to every passing branch.
+                for (auto it = required.begin(); it != required.end();) {
+                    if (!branch.count(*it)) it = required.erase(it);
+                    else ++it;
+                }
+            }
+            first = false;
+        });
+        break;
+    }
     default:
         kind = Predicate::Other;
     }
+    return required;
 }
 } // namespace
 
@@ -100,7 +130,7 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
             for (const auto &expr : op.expressions)
-                inspect_predicate(*expr, columns, result);
+                result.non_null.merge(inspect_predicate(*expr, columns, result));
             continue;
         }
         const auto bindings = op.GetColumnBindings();

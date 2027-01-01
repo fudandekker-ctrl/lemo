@@ -26,7 +26,8 @@ struct FragmentReadProof {
 // A committed handoff cannot decline into a second compilation.
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const TableCatalog &,
     NativePlanningRuntime &, uint32_t partitions, FragmentReadProof &,
-    const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {});
+    const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {},
+    std::vector<size_t> *references = nullptr);
 
 // Call the split provider once per surviving source. A proven empty single-
 // table projection needs no splits. Unsupported plans return nullopt before

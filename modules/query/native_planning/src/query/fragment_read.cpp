@@ -229,7 +229,7 @@ using native_query_detail::fragment::OptimizedRead;
 using native_query_detail::fragment::Distribution;
 using native_query_detail::fragment::Sharing;
 
-using native_query_detail::fragment::LiteralSource;
+using native_query_detail::fragment::ProjectionOrigin;
 using native_query_detail::fragment::ProjectionRequest;
 
 // Compatibility-only calls can have no DuckDB function with that name.
@@ -247,14 +247,18 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     if (!table.snapshot || projection.predicate == Predicate::Other) return false;
     // Only typed requests have already excluded user casts and may
     // reconstruct a small BIGINT as CAST(INTEGER AS BIGINT).
-    if (projection.predicate == Predicate::ConstantCast && request.literals != LiteralSource::TypedRequest)
+    if (projection.predicate == Predicate::ConstantCast && request.origin != ProjectionOrigin::TypedRequest)
         return false;
     require(output.size() == projection.columns.size(), "projection width mismatch");
     for (size_t i = 0; i < output.size(); ++i) {
         const auto &field = table.schema.at(projection.columns[i]);
         require(output[i].type == field.type, "projection type mismatch");
-        // Field-ID mapping alone cannot prove that a file contains the column.
-        if (!output[i].nullable && (field.nullable || !table.parquet_read_schema.empty())) return false;
+        if (output[i].nullable) continue;
+        if (field.nullable) return false;
+        // Recompute this on the restored LP, before DuckDB can fold the
+        // predicate. The mapped Parquet schema alone cannot prove presence.
+        if ((request.origin == ProjectionOrigin::TransferredPlan || !table.parquet_read_schema.empty()) &&
+            !projection.proves_non_null(i)) return false;
     }
     return true;
 }
@@ -264,8 +268,15 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
 std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_read(d::Planner &planner,
         std::string environment, std::optional<ProjectionRequest> projection) {
     if (projection) {
-        const auto shape = inspect_duckdb_projection(*planner.plan, projection->table.schema.size());
+        auto shape = inspect_duckdb_projection(*planner.plan, projection->table.schema.size());
         if (!shape || !admits_projection(*shape, *projection)) return std::nullopt;
+        if (projection->references) {
+            // Match visit_native_block_expressions, even if optimization
+            // folds away the predicate or eliminates the scan entirely.
+            auto &refs = *projection->references;
+            refs = std::move(shape->filter_columns);
+            refs.insert(refs.end(), shape->columns.begin(), shape->columns.end());
+        }
     }
     planner.Optimize();
     planner.plan->ResolveOperatorTypes();
@@ -724,7 +735,7 @@ std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const N
         if (needs_compatibility_binding(block.filter)) return std::nullopt;
         for (const auto &item : block.projections)
             if (needs_compatibility_binding(item.expression)) return std::nullopt;
-        projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output, LiteralSource::TypedRequest});
+        projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output, ProjectionOrigin::TypedRequest});
     }
     auto read = optimize(connection, native_query_detail::build_query(connection, query), projection);
     cancellation.check();
@@ -787,7 +798,7 @@ std::unique_ptr<BoundProjectionRead> BoundProjectionRead::try_capture(d::Logical
 }
 
 BoundProjectionRead::BoundProjectionRead(const VerifiedProjection &input)
-    : source_(input.source()), plan_(input) {}
+    : source_(input.source()), plan_(input), transferred_(true) {}
 
 BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRelation &source,
         const LogicalSchema &output, const std::string &environment)
@@ -798,9 +809,9 @@ BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRe
 }
 
 std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d::Connection &connection,
-        const NativeProjectionPlan &input, const NativeTaskSource &source, const TableDefinition &table,
-        const LogicalSchema &output) {
-    auto plan = input.restore(connection, native_source_definition(source), output);
+        const BoundProjectionRead &input, const NativeTaskSource &source, const TableDefinition &table,
+        const LogicalSchema &output, std::vector<size_t> *references) {
+    auto plan = input.plan().restore(connection, native_source_definition(source), output);
     std::optional<OptimizedRead> read;
     connection.context->RunFunctionInTransaction([&] {
         // Allocate every imported table index through the receiver's Binder
@@ -810,7 +821,9 @@ std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d
         planner.plan = std::move(local.root);
         planner.names = std::move(local.names);
         planner.types = std::move(local.types);
-        read = try_optimize_bound_read(planner, std::move(local.binding_environment), ProjectionRequest{table, output});
+        const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
+        read = try_optimize_bound_read(planner, std::move(local.binding_environment),
+            ProjectionRequest{table, output, origin, references});
     });
     validate_native_binding_environment(connection, plan.binding_environment);
     return read;
@@ -818,7 +831,8 @@ std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d
 
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t partitions, FragmentReadProof &proof,
-        const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation) {
+        const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation,
+        std::vector<size_t> *references) {
     proof = {};
     cancellation.check();
     require(partitions && fits_plan_partition_limit(partitions), "invalid projection partition count");
@@ -827,8 +841,8 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const T
     const auto &relation = input.source();
     auto source = native_query_detail::bind_fixed_source(connection, relation, fixed, false, {});
     const auto &output = input.plan().output();
-    auto read = native_query_detail::fragment::restore_projection(connection, input.plan(), source,
-        fixed.at(relation.table), output);
+    auto read = native_query_detail::fragment::restore_projection(connection, input, source,
+        fixed.at(relation.table), output, references);
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;

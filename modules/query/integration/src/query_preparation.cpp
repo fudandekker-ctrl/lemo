@@ -303,7 +303,6 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
     std::function<void(const std::string &)> authorize,
     bool iceberg_partition_pruning, bool iceberg_join_partition_pruning)
     : metadata_reads_(resolve.uses_metadata_reads()),
-      may_select_partitions_(iceberg_partition_pruning && iceberg_join_partition_pruning),
       resolve_([resolve = std::move(resolve), authorize = std::move(authorize),
             iceberg_partition_pruning, iceberg_join_partition_pruning]
         (Input input, const std::string &principal, lemo::SourceAccess access,
@@ -315,12 +314,12 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                 authorize(principal);
                 if (const auto *projection = std::get_if<std::reference_wrapper<const BoundRelation>>(&input)) {
                     const auto &source = projection->get();
-                    // No typed predicate tree. Let DuckDB apply the bound filter
-                    // and keep the entire pinned file bag for the split provider.
+                    // A direct projection has no second side to supply pruning
+                    // keys. Do not request a join selector. Keep the full pinned
+                    // file bag and let DuckDB apply the original filter.
                     require(bool(scope) && source.definition.snapshot.has_value(), "projection requires a pinned source");
                     auto table = resolve(source.table, source.definition.snapshot, SourceAccess::Read, scope, {},
-                        master_scan, {}, master_scan && iceberg_partition_pruning && iceberg_join_partition_pruning
-                            ? selectors : nullptr, check_cancelled);
+                        master_scan, {}, nullptr, check_cancelled, observed);
                     if (check_cancelled) check_cancelled();
                     TableCatalog fixed;
                     fixed.emplace(source.table, std::move(table));
@@ -387,11 +386,24 @@ NativePlanningOptions ScopedQueryCompiler::planning_options() const {
     return result;
 }
 
+namespace {
+std::function<void()> publication_observer(const ScopedQueryCompilerOptions::Observe &observe,
+        const ReadStatisticsInput &input, const TableCatalog &fixed, const std::string &principal) {
+    if (!observe) return {};
+    try { return observe(input, fixed, principal); }
+    catch (...) { return {}; } // Optional statistics cannot fail planning.
+}
+} // namespace
+
 struct ScopedProjectionRead::State {
     std::shared_ptr<MetadataReadManager> manager;
     std::shared_ptr<MetadataReadScope> scope;
     std::shared_ptr<NativeReadPlanningApplication> application;
     std::shared_ptr<const BoundProjectionRead> input;
+    ScopedQueryCompilerOptions::Observe observe;
+    ScopedQueryCompilerOptions::Lookup lookup;
+    std::map<std::string, MetadataRead> reads;
+    std::string principal;
     TableCatalog fixed;
     NativePlanningOptions options;
     uint32_t partitions;
@@ -404,21 +416,16 @@ struct ScopedProjectionRead::State {
 ScopedProjectionRead::ScopedProjectionRead(std::unique_ptr<State> state) : state_(std::move(state)) {}
 ScopedProjectionRead::~ScopedProjectionRead() = default;
 
-bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions, bool master_scan) const {
-    // A Master-planned scan may still produce partition selectors. Until
-    // ReadContext can rule them out, retain same-binding conversion there.
+bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions) const {
     return read_manager_ && application_ && fixed_sources_.metadata_reads_ &&
-        !options_.needs_projection_expressions() &&
-        !(master_scan && options_.source_aqe_enabled && fixed_sources_.may_select_partitions_) &&
         application_->fragment_policy_allows(partitions, planning_options(), {});
 }
 
 std::unique_ptr<ScopedProjectionRead::State> ScopedQueryCompiler::pin_projection(
         const BoundRelation &source, uint32_t partitions, const std::string &principal,
-        const PlanningCheck &check, bool master_scan) const {
+        const PlanningCheck &check, bool master_scan, bool explain) const {
     check();
-    if (!read_manager_ || !application_ || !fixed_sources_.metadata_reads_ || !source.definition.snapshot ||
-        options_.needs_projection_expressions()) return {};
+    if (!read_manager_ || !application_ || !fixed_sources_.metadata_reads_ || !source.definition.snapshot) return {};
     auto options = planning_options();
     if (!application_->fragment_policy_allows(partitions, options, {})) return {};
     auto state = std::make_unique<ScopedProjectionRead::State>();
@@ -428,18 +435,22 @@ std::unique_ptr<ScopedProjectionRead::State> ScopedQueryCompiler::pin_projection
     state->options.coalesce_fragment_result = options_.coalesce_fragment_result;
     state->partitions = partitions;
     state->scope = read_manager_->create();
-    PartitionFileSelectors selectors;
+    if (!explain) {
+        state->principal = principal;
+        state->observe = options_.observe;
+        state->lookup = options_.lookup_stats;
+    }
     state->fixed = fixed_sources_.resolve_(std::cref(source), principal, SourceAccess::Read, check, state->scope,
-        {}, master_scan, options_.source_aqe_enabled ? &selectors : nullptr, nullptr);
-    if (state->fixed.empty() || !selectors.empty()) return {};
+        {}, master_scan, nullptr, state->lookup ? &state->reads : nullptr);
+    if (state->fixed.empty()) return {};
     return state;
 }
 
 CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProjection &input,
         uint32_t partitions, const std::string &principal, const PlanningCheck &check, bool master_scan) const {
     check();
-    require(can_receive_projection(partitions, master_scan), "projection policy changed after grant");
-    auto state = pin_projection(input.source(), partitions, principal, check, master_scan);
+    require(can_receive_projection(partitions), "projection policy changed after grant");
+    auto state = pin_projection(input.source(), partitions, principal, check, master_scan, input.explain());
     require(bool(state), "projection no longer admissible");
     state->input = application_->import_projection(input);
     return ScopedProjectionRead(std::move(state)).compile(check);
@@ -448,8 +459,8 @@ CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProje
 std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_projection(
         duckdb::LogicalOperator &plan, const std::string &environment, const DuckDBProjection &projection,
         const BoundRelation &source, const LogicalSchema &output, uint32_t partitions, const std::string &principal,
-        const PlanningCheck &check, bool master_scan) const {
-    auto state = pin_projection(source, partitions, principal, check, master_scan);
+        const PlanningCheck &check, bool master_scan, bool explain) const {
+    auto state = pin_projection(source, partitions, principal, check, master_scan, explain);
     if (!state) return {};
     state->input = application_->try_capture_projection(plan, environment, projection, source, output,
         state->fixed, partitions, state->options, {});
@@ -466,9 +477,22 @@ CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check) {
     check();
     if (state->options.source_row_group_splitting)
         collect_managed_row_groups(state->fixed, state->options.source_partition_bytes, check);
+    const bool statistics = state->lookup || state->observe;
+    std::vector<size_t> references;
     auto job = state->application->compile_projection_job(*state->input, state->fixed, state->partitions,
-        check, state->options);
+        check, state->options, {}, statistics ? &references : nullptr);
     check();
+    if (statistics) {
+        const ReadStatisticsInput input = ProjectionColumns{state->fixed.begin()->first, std::move(references)};
+        if (state->lookup) {
+            // No group samples or join costs are consumed by a projection.
+            try { state->lookup(input, state->fixed, state->reads, check, nullptr); }
+            catch (...) { check(); }
+            check();
+        }
+        job.read_published = publication_observer(state->observe, input, state->fixed, state->principal);
+        check();
+    }
     // No preparation Jobs borrow this lease. The result is the sole final
     // read, just as in MetadataReadPlanningJobs::bind_final_read.
     require(!job.lifecycle, "projection Job already owns a read lifecycle");
@@ -534,7 +558,7 @@ CompiledQuery ScopedQueryCompiler::compile(const NativeQuery &plan, uint32_t par
         if (lookup_ndv) {
             check_cancelled();
             try {
-                file_groups = options_.lookup_stats(plan, fixed, reads, check_cancelled,
+                file_groups = options_.lookup_stats(std::cref(plan), fixed, reads, check_cancelled,
                     native_optimizer.cbo_enabled ? &costs : nullptr);
             } catch (...) {
                 check_cancelled();
@@ -547,10 +571,8 @@ CompiledQuery ScopedQueryCompiler::compile(const NativeQuery &plan, uint32_t par
         if (!rewrite_files.empty())
             lemo::restrict_rewrite_sources(fixed, rewrite_files);
         std::function<void()> published;
-        if (options_.observe && !table_write && jobs) {
-            try { published = options_.observe(plan, fixed, principal); }
-            catch (...) {} // Optional statistics cannot fail planning.
-        }
+        if (!table_write && jobs)
+            published = publication_observer(options_.observe, std::cref(plan), fixed, principal);
         auto native_options = planning_options();
         native_options.single_source_partition = preserve_import_file || !rewrite_files.empty();
         check_cancelled();

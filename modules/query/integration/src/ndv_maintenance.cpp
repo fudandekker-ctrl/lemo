@@ -49,12 +49,39 @@ static std::optional<uint32_t> observed_group_key(const NativeQuery &query, cons
     return demands.front().field;
 }
 
-std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog &fixed,
+std::vector<NdvDemand> ndv_demands(const ReadStatisticsInput &request, const TableCatalog &fixed,
                                    const std::map<std::string, MetadataTable> &bindings) {
     std::vector<NdvDemand> result;
     using Key = std::tuple<std::string, std::string, std::string, uint32_t>;
     std::map<Key, size_t> positions;
-    if (!query.relational || query.native_analysis_only || bindings.empty()) return result;
+    if (bindings.empty()) return result;
+    const auto record = [&](const MetadataTable &table, const SourceSnapshot &snapshot, uint32_t field,
+            bool key, bool join_key) {
+        if (snapshot.table_id.empty() || snapshot.metadata_uri.empty() || snapshot.catalog_revision <= 0) return;
+        const auto [it, inserted] = positions.emplace(
+            Key{table.catalog, snapshot.table_id, snapshot.metadata_uri, field}, result.size());
+        if (inserted) result.push_back({table, snapshot, field, key, false, join_key});
+        else {
+            result[it->second].key |= key;
+            result[it->second].join_key |= join_key;
+        }
+    };
+    if (const auto *projection = std::get_if<ProjectionColumns>(&request)) {
+        const auto bound = bindings.find(projection->table);
+        const auto source = fixed.find(projection->table);
+        if (bound == bindings.end() || source == fixed.end() || !source->second.snapshot) return result;
+        // The receiver already checked the exact source schema and snapshot
+        // before restoring the LP. Ordinals always refer to that schema.
+        for (const auto position : projection->ordinals) {
+            if (position >= source->second.schema.size()) return {};
+            const auto &field = source->second.schema[position];
+            if (field.type == LogicalType{LogicalTypeId::BigInt})
+                record(bound->second, *source->second.snapshot, field.id, false, false);
+        }
+        return result;
+    }
+    const auto &query = std::get<std::reference_wrapper<const NativeQuery>>(request).get();
+    if (!query.relational || query.native_analysis_only) return result;
     const auto &relations = query.relational->relations;
     for (const auto &block : query.native_blocks) {
         const auto visit = [&](const auto &self, const Expression &expr, bool key,
@@ -84,18 +111,11 @@ std::vector<NdvDemand> ndv_demands(const NativeQuery &query, const TableCatalog 
             const auto source = fixed.find(relation.table);
             if (bound == bindings.end() || source == fixed.end() || !source->second.snapshot) return;
             const auto &snapshot = *source->second.snapshot;
-            if (snapshot.table_id.empty() || snapshot.metadata_uri.empty() || snapshot.catalog_revision <= 0) return;
             const auto &schema = source->second.schema;
             if (std::none_of(schema.begin(), schema.end(), [&](const auto &field) {
                 return field.id == expr->column_id && field.type == expr->type && field.name == expr->name;
             })) return;
-            const auto [it, inserted] = positions.emplace(
-                Key{bound->second.catalog, snapshot.table_id, snapshot.metadata_uri, expr->column_id}, result.size());
-            if (inserted) result.push_back({bound->second, snapshot, expr->column_id, key, false, join_key});
-            else {
-                result[it->second].key |= key;
-                result[it->second].join_key |= join_key;
-            }
+            record(bound->second, snapshot, expr->column_id, key, join_key);
         };
         // Residual predicates and expressions over keys are ordinary references.
         const auto predicate = [&](const auto &self, const Expression &expr) -> void {
@@ -388,7 +408,7 @@ NdvMaintenance::~NdvMaintenance() = default;
 void NdvMaintenance::observe(const NativeQuery &query, const TableCatalog &fixed,
                              const std::map<std::string, MetadataTable> &bindings) noexcept {
     try {
-        offer(ndv_demands(query, fixed, bindings));
+        offer(ndv_demands(std::cref(query), fixed, bindings));
     } catch (...) {
         // Optional observations must not affect the query result.
         std::lock_guard<std::mutex> guard(impl_->mutex);
@@ -408,9 +428,11 @@ void NdvMaintenance::offer(std::vector<NdvDemand> demands) noexcept {
 std::string ndv_engine_version() { return duckdb::DuckDB::LibraryVersion(); }
 
 std::map<std::string, FileGroupObservation> lookup_planning_ndv(
-                 const Endpoint &endpoint, const NativeQuery &query, const TableCatalog &fixed,
+                 const Endpoint &endpoint, const ReadStatisticsInput &request, const TableCatalog &fixed,
                  const std::map<std::string, MetadataRead> &reads, const std::set<std::string> &internal,
                  const CancellationContext &cancel, bool observe, FixedCostCatalog *costs) {
+    const auto *query = std::get_if<std::reference_wrapper<const NativeQuery>>(&request);
+    if (!query && !observe) return {}; // Projections never supply join cost keys.
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono;
     const auto start = Clock::now();
@@ -435,10 +457,10 @@ std::map<std::string, FileGroupObservation> lookup_planning_ndv(
         batch.read = &read;
         batch.names.push_back(name);
     }
-    const auto demands = ndv_demands(query, fixed, bindings);
+    const auto demands = ndv_demands(request, fixed, bindings);
     if (demands.empty()) return {};
     std::map<std::string, FileGroupObservation> observations;
-    const auto group_key = observe ? observed_group_key(query, fixed, demands) : std::nullopt;
+    const auto group_key = observe && query ? observed_group_key(query->get(), fixed, demands) : std::nullopt;
     size_t selected = 0;
     // Observation can add fields to a batch but must not displace a cost key.
     const auto select = [&](bool for_cost) {

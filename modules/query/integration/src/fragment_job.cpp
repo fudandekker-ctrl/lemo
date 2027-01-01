@@ -386,7 +386,7 @@ std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::try_ca
 
 CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundProjectionRead &input,
         const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, const NativePlanningOptions &options,
-        const PartitionFileSelectors &selectors) const {
+        const PartitionFileSelectors &selectors, std::vector<size_t> *references) const {
     check();
     require_fragment(fragment_policy_allows(partitions, options, selectors), "projection policy changed after capture");
     const fragment_job_detail::ReadContract contract(input.source(), input.plan().output());
@@ -394,7 +394,7 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
         NativePlanningCancellationScope scope(check);
         FragmentReadProof proof;
         auto plan = compile_bound_projection(input, fixed, *runtime_, partitions, proof,
-            native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation());
+            native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(), references);
         return finish_fragment_job(std::move(plan), std::move(proof), contract, partitions, check, options, {});
     };
     if (util::ThreadContext::is_bound()) return compile();

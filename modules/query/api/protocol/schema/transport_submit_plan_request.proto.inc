@@ -1,4 +1,4 @@
-// Projection v1 is available only to authenticated DuckDB frontends.
+// Projection v2 is available only to authenticated DuckDB frontends.
 // The Master retains the source binding. No file list or SQL is accepted.
 message ProjectionHello { uint32 version = 1; string engine = 2; uint32 partitions = 3; bytes nonce = 4; bytes tag = 5; }
 message ProjectionGrant { uint32 version = 1; bytes ticket = 2; uint32 ttl_seconds = 3; bytes tag = 4; }

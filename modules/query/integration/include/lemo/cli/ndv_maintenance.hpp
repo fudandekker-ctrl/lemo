@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/cli/read_statistics.hpp"
 #include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include "lemo/common/cancellation.hpp"
@@ -26,7 +27,7 @@ struct NdvDemand {
 
 // Only resolved, authorized managed bindings may be supplied. No plan or
 // foreground pin survives this call.
-std::vector<NdvDemand> ndv_demands(const NativeQuery &, const TableCatalog &,
+std::vector<NdvDemand> ndv_demands(const ReadStatisticsInput &, const TableCatalog &,
                                    const std::map<std::string, MetadataTable> &bindings);
 
 struct NdvMaintenanceOptions {
@@ -61,7 +62,7 @@ private:
 NdvMaintenance::Execute master_ndv_executor(ClusterQueryService &, std::shared_ptr<NativeReadPlanningApplication>);
 std::string ndv_engine_version();
 std::map<std::string, FileGroupObservation> lookup_planning_ndv(
-                 const Endpoint &, const NativeQuery &, const TableCatalog &,
+                 const Endpoint &, const ReadStatisticsInput &, const TableCatalog &,
                  const std::map<std::string, MetadataRead> &, const std::set<std::string> &internal_tables,
                  const CancellationContext &, bool observe, FixedCostCatalog *costs);
 } // namespace lemo

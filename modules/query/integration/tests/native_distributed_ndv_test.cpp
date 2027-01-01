@@ -482,6 +482,29 @@ TEST(DistributedNdv, DemandUsesBoundFieldsAndPromotesJoinAndGroupKeys) {
     EXPECT_TRUE(ndv_demands(grouped, fixed, tables).empty());
 }
 
+TEST(DistributedNdv, ProjectionUsesPinnedFieldIdsWithoutCreatingJoinOrGroupKeys) {
+    const LogicalSchema schema{{11, "k", {LogicalTypeId::BigInt}, true},
+                               {29, "v", {LogicalTypeId::BigInt}, true},
+                               {42, "text", {LogicalTypeId::Varchar}, true}};
+    TableCatalog fixed{{"orders", TableDefinition({}, schema)}};
+    fixed.at("orders").snapshot = SourceSnapshot{"orders-id", 7, "orders.json", 31};
+    const std::map<std::string, MetadataTable> tables{{"orders", {"local", "default", "orders"}}};
+    // Predicate-only k, a repeated projection of v, and an ineligible type.
+    const ProjectionColumns columns{"orders", {0, 1, 1, 2}};
+    const auto demands = ndv_demands(columns, fixed, tables);
+    ASSERT_EQ(demands.size(), 2u);
+    EXPECT_EQ(demands[0].field, 11u);
+    EXPECT_EQ(demands[1].field, 29u);
+    for (const auto &demand : demands) {
+        EXPECT_EQ(demand.snapshot.snapshot_id, 31);
+        EXPECT_FALSE(demand.key || demand.join_key || demand.collect_files);
+    }
+    EXPECT_TRUE(ndv_demands(columns, fixed, {}).empty());
+    EXPECT_TRUE(ndv_demands(ProjectionColumns{"orders", {0, 3}}, fixed, tables).empty());
+    fixed.at("orders").snapshot.reset();
+    EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
+}
+
 TEST(DistributedNdv, OuterAndQuantifiedReferencesUseTheirLexicalOwner) {
     const LogicalSchema schema{{1, "k", {LogicalTypeId::BigInt}, true}};
     TableCatalog fixed{{"a", TableDefinition({}, schema)}, {"b", TableDefinition({}, schema)}};
@@ -707,6 +730,14 @@ TEST(DistributedNdv, ObservationDoesNotTurnTimeoutOrMalformedCountsIntoEstimates
     const auto query = test::scan_query_fixture("data", fixed.at("data"));
     lookup_planning_ndv(fixture.server.endpoint(), query, fixed, {{"data", read}}, {"data"}, {}, true, nullptr);
     EXPECT_TRUE(eventually([&] { return fixture.cancelled.load(); }));
+    fixture.cancelled = false;
+    const ProjectionColumns projection{"data", {0, 0}};
+    FixedCostCatalog costs;
+    const auto groups = lookup_planning_ndv(fixture.server.endpoint(), projection, fixed, {{"data", read}},
+        {"data"}, {}, true, &costs);
+    EXPECT_TRUE(eventually([&] { return fixture.cancelled.load(); }));
+    EXPECT_TRUE(groups.empty());
+    EXPECT_TRUE(costs.empty());
     directory.success = !testing::Test::HasFailure();
 }
 

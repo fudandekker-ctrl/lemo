@@ -2818,13 +2818,13 @@ protected:
         std::atomic<size_t> authorizations{0}, observations{0};
     };
 
-    static FixedQuerySources scoped_sources(FixedReadPeer &peer, ReadTrace &reads) {
+    static FixedQuerySources scoped_sources(FixedReadPeer &peer, ReadTrace &reads, bool pruning = false) {
         return FixedQuerySources(FixedSourceResolver({}, peer.catalog(), peer.endpoint, {}, true,
             [](const std::string &) { return std::optional<std::string>{}; }),
             [&reads](const std::string &principal) {
                 ++reads.authorizations;
                 if (principal != "reader") throw ClusterQueryError("42501", "unexpected reader");
-            }, false, false);
+            }, pruning, pruning);
     }
 
     ScopedQueryCompiler scoped_compiler(const std::shared_ptr<MetadataReadManager> &manager,
@@ -2839,7 +2839,7 @@ protected:
         options.strategy = strategy;
         options.source = source;
         if (disable_pruning) options.native_optimizer.rules[NativeOptimizerRule::UnusedColumns] = false;
-        if (trace) options.observe = [&reads, trace](const NativeQuery &, const TableCatalog &, const std::string &) {
+        if (trace) options.observe = [&reads, trace](const ReadStatisticsInput &, const TableCatalog &, const std::string &) {
             if (++reads.observations != 1) throw std::logic_error("duplicate read observation");
             return [owner = std::make_shared<ServiceNotification>(trace)] { ++owner->trace->notifications; };
         };

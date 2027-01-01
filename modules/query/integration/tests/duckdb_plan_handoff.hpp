@@ -70,7 +70,7 @@ protected:
                 EXPECT_EQ(offer.explain, groups);
                 pending = compiler.try_prepare_master_projection(offer.plan, offer.environment, offer.projection,
                     offer.source, offer.output, groups ? 4 : 1,
-                    scenario == ScopedCase::Denied ? "other" : "reader", {}, false);
+                    scenario == ScopedCase::Denied ? "other" : "reader", {}, false, offer.explain);
                 return bool(pending);
             });
         };
@@ -177,36 +177,75 @@ protected:
     }
 };
 
-TEST_F(PlanHandoff, OnlyJoinCostLookupIsIndependentOfProjectionExpressions) {
-    FixedReadPeer peer(root / "lookup-journal", {{"orders", orders_definition()}});
+TEST_F(PlanHandoff, StatisticsUsePinnedPredicateAndOutputColumnsBeforeOptimization) {
+    const auto table = orders(false);
+    FixedReadPeer peer(root / "lookup-journal", {{"orders", table}});
     auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+    manager->activate([](const auto &, const auto &, auto) {
+        throw std::logic_error("planning must not register a Worker");
+    }, peer.endpoint.str());
     ReadTrace reads;
+    unsigned lookups = 0, publications = 0;
     ScopedQueryCompilerOptions options{};
+    options.source = {false, true, 128ULL << 20, 4ULL << 20};
     options.native_optimizer.cbo_enabled = true;
-    options.lookup_stats = [](const auto &, const auto &, const auto &, const auto &, auto *)
+    options.source_aqe_enabled = true;
+    const auto check_input = [&](const ReadStatisticsInput &input) {
+        const auto *columns = std::get_if<ProjectionColumns>(&input);
+        ASSERT_NE(columns, nullptr);
+        EXPECT_EQ(columns->table, "orders");
+        EXPECT_EQ(columns->ordinals, (std::vector<size_t>{0, 1, 1, 1}));
+    };
+    options.lookup_stats = [&](const auto &input, const auto &, const auto &pins, const auto &, auto *costs)
             -> std::map<std::string, FileGroupObservation> {
-        throw std::logic_error("negotiation must not look up statistics");
+        ++lookups;
+        check_input(input);
+        EXPECT_EQ(costs, nullptr);
+        EXPECT_EQ(pins.size(), 1u);
+        EXPECT_FALSE(pins.at("orders").transaction_id.empty());
+        throw std::runtime_error("optional observation unavailable");
     };
-    const auto accepts = [&] {
-        ScopedQueryCompiler compiler(manager, peer.catalog(),
-            [](const std::string &) { return std::optional<std::string>{}; },
-            runtime, application, scoped_sources(peer, reads), options);
-        return compiler.can_receive_projection(1, false);
+    options.observe = [&](const auto &input, const auto &, const auto &principal) {
+        check_input(input);
+        EXPECT_EQ(principal, "reader");
+        ++reads.observations;
+        return [&] { ++publications; };
     };
-    EXPECT_FALSE(accepts());
-    options.lookup_join_costs_only = true;
-    EXPECT_TRUE(accepts());
-    EXPECT_EQ(reads.authorizations.load(), 0u);
+    ScopedQueryCompiler compiler(manager, peer.catalog(),
+        [](const std::string &) { return std::optional<std::string>{}; },
+        runtime, application, scoped_sources(peer, reads, true), options);
+    ASSERT_TRUE(compiler.can_receive_projection(1));
     peer.expect_no_read();
+    std::unique_ptr<ScopedProjectionRead> pending;
+    const auto wire = duckdb_frontend::bind_read("SELECT v AS k, v AS a, v AS b FROM orders WHERE k IS NOT NULL",
+        [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
+        [&](const duckdb_frontend::ProjectionBinding &offer) {
+            pending = compiler.try_prepare_master_projection(offer.plan, offer.environment, offer.projection,
+                offer.source, offer.output, 1, "reader", {}, true, offer.explain);
+            return bool(pending);
+        });
+    ASSERT_FALSE(wire);
+    ASSERT_TRUE(pending);
+    EXPECT_EQ(lookups, 0u);
+    auto job = pending->compile({});
+    EXPECT_EQ(lookups, 1u);
+    EXPECT_EQ(reads.observations.load(), 1u);
+    EXPECT_TRUE(job.read_published);
+    EXPECT_EQ(publications, 0u);
+    ASSERT_NO_FATAL_FAILURE(check_splits(job, table, false));
+    job.lifecycle->finish(false);
+    peer.expect_released();
+    EXPECT_EQ(publications, 0u);
 }
 
 TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithoutWorkers) {
-    const auto table = orders(false);
+    auto table = orders(false);
+    table.schema.back().nullable = false;
     FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
     auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
     ReadTrace reads;
     const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads), reads,
-        {}, false, JoinStrategy::Auto, peer.catalog());
+        std::make_shared<PublicationTrace>(), false, JoinStrategy::Auto, peer.catalog());
     const auto key = projection_key();
     std::atomic<unsigned> contexts{0}, imports{0};
     ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
@@ -217,10 +256,11 @@ TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithout
             EXPECT_EQ(names, std::vector<std::string>{"orders"});
             return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {}, {}, {}, {}, {}, {}, {key,
-            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions, false); },
+            [&](uint32_t partitions) { return compiler.can_receive_projection(partitions); },
             [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
                     const PlanningCheck &check) {
                 ++imports;
+                EXPECT_TRUE(input.explain());
                 return compiler.compile_master_projection(input, partitions, principal, check, false);
             }});
     manager->activate([](const auto &, const auto &, auto) {
@@ -229,13 +269,66 @@ TEST_F(PlanHandoff, AuthenticatedExplainUsesTheOriginalBindingAndReleasesWithout
     duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
         "reader", {"orders"}, {}, 1, export_bound_projection, key});
     std::ostringstream result;
-    duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql), result);
-    EXPECT_NE(result.str().find("input duckdb_projection_v1"), std::string::npos);
+    duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql) +
+        " WHERE v IS NOT NULL", result);
+    EXPECT_NE(result.str().find("input duckdb_projection_v2"), std::string::npos);
     EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
     EXPECT_EQ(contexts.load(), 1u);
     EXPECT_EQ(imports.load(), 1u);
     EXPECT_EQ(reads.authorizations.load(), 1u);
+    EXPECT_EQ(reads.observations.load(), 0u);
     peer.expect_released();
+}
+
+TEST_F(PlanHandoff, MissingProofDeclinesBeforeExportAndFailsAfterAuthenticatedSubmission) {
+    auto table = orders(false);
+    table.schema.back().nullable = false;
+    const TableCatalog fixed{{"orders", table}};
+    const auto key = projection_key();
+    std::atomic<unsigned> contexts{0}, conversions{0}, imports{0};
+    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+        [&](const NativeQuery &query, uint32_t count, const std::string &, const PlanningCheck &check) {
+            ++conversions;
+            return application->compile_fragment_job(query, fixed, count, check);
+        }, {}, [&](const auto &, const auto &, const PlanningCheck &) {
+            ++contexts;
+            return std::vector<SourceBinding>{source_binding("orders", table)};
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+            [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
+                ++imports;
+                return application->compile_projection_job(*application->import_projection(input), fixed, count, check);
+            }});
+    duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
+        "reader", {"orders"}, {}, 1, export_bound_projection, key});
+    const auto sql = std::string(projection_sql) + " WHERE k IS NOT NULL";
+    std::ostringstream result;
+    duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + sql, result);
+    EXPECT_EQ(result.str().find("input duckdb_projection"), std::string::npos);
+    EXPECT_EQ(contexts.load(), 1u);
+    EXPECT_EQ(conversions.load(), 1u);
+    EXPECT_EQ(imports.load(), 0u);
+
+    // Bypass the frontend proof check with a genuine grant and genuine
+    // serialized LP. Even an unmapped receiver must enforce the v2 contract.
+    ClusterClient client(master.endpoint(), 3000);
+    const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+    wire::ProjectionGrant grant;
+    const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
+    ASSERT_EQ(bindings.size(), 1u);
+    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+    wire::ProjectionPayload payload;
+    ASSERT_FALSE(duckdb_frontend::bind_read(sql, [&](const auto &) { return bindings; },
+        [&](const duckdb_frontend::ProjectionBinding &offer) {
+            payload.set_environment(offer.environment);
+            payload.set_alias(offer.source.alias);
+            for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
+            payload.set_logical_plan(export_bound_projection(offer));
+            return true;
+        }));
+    const auto sealed = projection_wire::seal(*key, grant, payload, true);
+    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+    EXPECT_EQ(imports.load(), 1u);
+    EXPECT_EQ(conversions.load(), 1u);
 }
 
 TEST_F(PlanHandoff, AuthenticatedRpcRejectsMixedAndReplayedPlansBeforePlanning) {
@@ -452,6 +545,29 @@ TEST_F(PlanHandoff, ReorderedAliasesUseTheOriginalFieldForNullability) {
     EXPECT_EQ(calls, 1u);
 }
 
+TEST_F(PlanHandoff, MappedRequiredAliasesNeedProofOnEveryPassingBranch) {
+    auto table = orders(false);
+    table.schema.back().nullable = false;
+    table.parquet_read_schema = scalar_storage_schema(table.schema);
+    const TableCatalog fixed{{"orders", table}};
+    const std::string sql = "SELECT v AS k, k AS a, v AS b FROM orders WHERE ";
+    auto output = expected;
+    output.front().nullable = output.back().nullable = false;
+    for (const auto *predicate : {"v IS NOT NULL", "k < v", "k IS NULL AND v IS NOT NULL",
+                                  "v IS NOT NULL OR k > v"}) {
+        SCOPED_TRACE(predicate);
+        const auto input = capture(sql + predicate, fixed);
+        ASSERT_TRUE(input);
+        const auto job = application->compile_projection_job(*input, fixed, 1, [] {});
+        EXPECT_EQ(result_schema(job), output);
+    }
+    for (const auto *predicate : {"k IS NOT NULL", "v IS NULL", "v IS NOT NULL OR k IS NULL",
+                                  "(v IS NULL) IS NOT NULL"}) {
+        SCOPED_TRACE(predicate);
+        EXPECT_FALSE(capture(sql + predicate, fixed));
+    }
+}
+
 TEST_F(PlanHandoff, PackedFilesKeepNonNullRows) {
     compare(false, "v IS NOT NULL",
         "SELECT * FROM (VALUES (1,4,4),(1,6,6),(2,10,10),(4,12,12),(4,-1,-1),(NULL,7,7),(0,50,50)) t(k,a,b)");
@@ -494,7 +610,7 @@ TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
         duckdb::DuckDB database(nullptr);
         duckdb::Connection receiver(database);
         const auto source = native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
-        const auto read = native_query_detail::fragment::restore_projection(receiver, input->plan(), source, table,
+        const auto read = native_query_detail::fragment::restore_projection(receiver, *input, source, table,
             logical_scalar_schema(expected));
         ASSERT_TRUE(read);
         const auto *scan = read->logical.root.get();
@@ -687,7 +803,7 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     duckdb::Connection receiver(database);
     const auto source = native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
     const auto optimize = [&] {
-        return native_query_detail::fragment::restore_projection(receiver, input->plan(), source,
+        return native_query_detail::fragment::restore_projection(receiver, *input, source,
             fixed.at("orders"), logical_scalar_schema(expected));
     };
     ASSERT_FALSE(receiver.Query("SET default_order = 'DESC'")->HasError());
