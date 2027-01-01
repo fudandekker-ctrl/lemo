@@ -5524,6 +5524,7 @@ TEST_F(NativeReadExecutionComparison, SharedJoinPreservesRepeatedFilesInsideTheD
 } // namespace
 
 #include "duckdb_fragment_read.hpp"
+#include "duckdb_plan_handoff.hpp"
 
 int main(int argc, char **argv) {
     lemo::test::initialize_googletest(argc, argv);

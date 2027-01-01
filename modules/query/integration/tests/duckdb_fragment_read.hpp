@@ -11,10 +11,15 @@ class DuckDBFragmentRead : public NativeFragmentArchive {
 protected:
     enum class Case { Standard, StandardGroups, Packed, Groups, Ordered, Disabled, Empty, Denied, Stale, CancelSelected, DeliveryFailure };
 
-    TableDefinition orders(bool groups) {
+    static TableDefinition orders_definition() {
         TableDefinition table({}, {{11, "k", {LogicalTypeId::BigInt}, true},
                                    {29, "v", {LogicalTypeId::BigInt}, true}});
         table.snapshot = SourceSnapshot{"orders-id", 7, "file:///orders.metadata.json", 31};
+        return table;
+    }
+
+    TableDefinition orders(bool groups) {
+        auto table = orders_definition();
         const auto write = [&](const std::string &name, const std::string &select) {
             auto path = root / (name + ".parquet");
             oracle->query("COPY (" + select + ") TO " + sql_string(path.string()) +

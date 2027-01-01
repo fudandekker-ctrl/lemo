@@ -991,7 +991,7 @@ macro(lemo_register_query_tests_part_013)
     lemo_query_preparation lemo_query_read_adapter lemo_cluster_client lemo_transport
     lemo_task_wire lemo_worker lemo_executor lemo_query_result_wire lemo_scheduler_core)
   add_test(NAME native_read_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadComparison.*)
-  add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*)
+  add_test(NAME native_read_execution_comparison COMMAND native_read_comparison_test --gtest_filter=NativeReadExecutionComparison.*:PlanHandoff.*)
   add_test(NAME native_fragment_archive COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/hdfs_fixture.py"
     $<TARGET_FILE:native_read_comparison_test> --gtest_filter=NativeFragmentArchive.*:DuckDBFragmentRead.*)
   lemo_use_googletest(native_read_comparison_test native_read_comparison native_read_execution_comparison native_fragment_archive)
