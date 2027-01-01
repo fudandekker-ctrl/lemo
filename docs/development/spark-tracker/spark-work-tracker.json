@@ -33100,15 +33100,15 @@
       {
         "id": "EXEC-11",
         "type": "Task",
-        "title": "设计标准 Master 的单表片段试点",
+        "title": "接通标准 Master 的单表片段试点",
         "epic": "EPIC-DUCKDB-EXECUTION",
         "component": "基础执行",
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
-        "status": "方案成型",
-        "goal": "明确标准 Master 普通读、只规划解释、固定来源及结果交付的切换条件。",
-        "scope_note": "设计与源码核对。建议默认关闭，显式开启时限单表直接投影与确定性过滤。不扩大隔离实验或改变公共协议。",
+        "status": "待验收",
+        "goal": "标准 Master 普通读和只规划 EXPLAIN 共用固定单表的准入与编译，沿用原分片和结果交付。",
+        "scope_note": "直接启动 Master 时显式开启，默认关闭。限固定单表直接列投影和白名单内的确定性过滤。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-11",
@@ -33117,15 +33117,15 @@
         "depends_on": [
           "EXEC-10"
         ],
-        "next": "确认是否增加默认关闭的 Master 选项，并在独立实例验证单表准入、解释一致性、Catalog 归档和回退。",
-        "acceptance": "列明两个回调、共享规划宿主和配方复用的影响，区分合法未接纳与失败，给出可证明命中及归档恢复的验收方案。",
-        "note": "当前标准 Master 无共享规划宿主。现有隔离入口同时接纳分组、Join 和 CTE，不能直接作为首批生产路由。",
+        "next": "验证跨机故障与归档中断，评估资源边界和跳过读计划配方的开销，再决定默认路径。",
+        "acceptance": "解释与执行路径可分别核对。未接纳的查询保留标准规划，已接纳的失败请求不重交。切回标准链后仍能按原编号重开结果。",
+        "note": "映射来源要求非空输出或过滤含 Cast 时保留标准链。普通聚合、Join、CTE 尚未开放。",
         "current_baseline": {
           "branch": "develop-execute",
-          "revision": "e9fbfbd501f13894cec51fb6d610bd84791f52fe",
-          "method": "静态核读标准组装、读取准备、QueryService、Catalog 日志、现有测试及 Spark 4.0.1 QueryExecution 与测试。"
+          "revision": "f143bb8b60f21788405b567526d9b673a27fa921",
+          "method": "核读 Spark 4.0.1 QueryExecution 与用例、DuckDB v2.0.0 规划和本地读链，分批核对准入、分片、归档及真实进程回切。"
         },
-        "delivery": "完成方案与证据缺口核对。没有新增开关、切换生产路径或验证实际试点。"
+        "delivery": "569f98357 接通开关和路由，f143bb8b6 收紧可空性保护并补充用例。修订后的 236 项定向验证及前端与进程 40 项补验通过，范围有重叠。同机验证，尚未默认启用。"
       }
     ],
     "legacy_entries": [

@@ -13,7 +13,7 @@
 
 | 提交入口 | 交付方式 | 消费与重启 |
 |---|---|---|
-| [PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。接入 Catalog 的 S3/HDFS 结果完成归档后可跨重启重新打开。 |
+| [DuckDB Frontend](../../modules/frontend/duckdb/src/service.cpp)、[PG](../../modules/frontend/postgres/src/pg_session.hpp) 和 [Spark SQL CLI](../../modules/frontend/spark_sql/src/cli.cpp) 的游标查询 | `SubmitCursorPlan` → `RemotePartitions` | Master 按分区顺序转发 Worker 解码的有界批次。接入 Catalog 的 S3/HDFS 结果完成归档后可跨重启重新打开。 |
 | [`cluster-submit` / `cluster-sql`](../../modules/application/src/cluster.cpp) 的显式 NativeQuery | `SubmitPlan` → `RemotePartitions` | 由 CLI 通过 [Master 游标](protocols/frontend-master.md#分区结果与结果游标)按批导出单文件。封存空结果按 Schema 导出。 |
 
 分区交付经 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files` 进入 `prepare_remote_results`。对 SELECT，优先保留指定结果端口的所有非空输出。若该端口有文件但全部为零行，保留首个文件。完全没有 Task 的情形见[封存的终端空结果](#sealed-empty-result)。

@@ -153,6 +153,19 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 
 ## Master 查询规划
 
+<a id="single-table-fragments"></a>
+### 单表片段试点
+
+直接启动 Master 时可传 `--query-single-table-fragments-enabled on|off`，默认 `off`。该参数由[应用入口](../../modules/application/src/cluster.cpp)读取，作用于此 Master 处理的普通读和只规划 EXPLAIN，与调用客户端无关。不设置时沿用标准规划。切换需重启 Master，恢复时保留相同的 Catalog、公布地址和结果存储根。
+
+开启后只尝试一个固定来源上的直接列投影。过滤条件可使用比较、判空及 AND、OR 组合，表达式中的列和常量必须在[准入范围](../../modules/query/native_planning/src/query/fragment_read.cpp)内。绑定后含有类型转换的条件继续标准规划。输出声明为非空时，若对应输入可空或来源使用 Parquet 字段映射，也交给标准规划处理。
+
+资格检查要求已有快照，保留过滤下推和列裁剪规则。共享规划宿主、待处理的文件选择器、排序、LIMIT、分组、Join 或 CTE 继续标准规划。优化后已知为空的扫描在获取切片前退出片段路径。命中时保留既有行组切分和小文件合并策略，跳过标准链的读计划配方查找和登记。错误不会触发另一条链重试。
+
+用 [EXPLAIN](protocols/frontend-master.md#planning-only-explain) 查看当前计划，按请求编号在[查询历史](runtime-observability.md)中核对实际选择。范围与恢复验证见 [EXEC-11](../development/develop-execute.md#exec-11)。
+
+### 其他规划设置
+
 高级配置，作用于后续编译。可选开关不得关闭必要准备或安全校验。各规则的实际控制范围与证据见[查询参数评估与验收](query-parameters.md)。行为见[优化开关](../guides/deployment/cluster.md#优化开关使用手册)和[优化器合同](optimizer-framework.md)。
 
 | 旧名称（已退役，迁移对照） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |

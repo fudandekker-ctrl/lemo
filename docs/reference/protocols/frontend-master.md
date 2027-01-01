@@ -447,7 +447,8 @@ LEMO_PLAN 1
 ...
 ```
 
-查询解释只使用原生路径。完整降低后的计划由 `describe_plan()` 描述，
+查询解释只使用原生路径。[单表片段试点](../configuration.md#single-table-fragments)命中时，解释文本在规划前缀之后增加一行 `read_path fragment`。未命中时保留原文本。仅凭 `planning_path native` 无法区分两条路径。解释不登记执行记录，后续执行使用自己取得的固定来源。
+完整降低后的计划由 `describe_plan()` 描述，
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。

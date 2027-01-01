@@ -178,7 +178,7 @@ Execution 只消费该叶接口；`compilation_diagnostic.hpp` 在外层将其�
 
 | 状态所有者 / 规范输出 | 必须保留的边界 | 去重及例外 |
 |---|---|---|
-| QueryService / Master 进程日志和历史日志 | `query_state` 记录排队、运行和终态。准备作业另记 `planning_job_started`，取消请求、过期和释放分别记 `query_cancel_requested`、`query_expired`、`query_released` | 按相邻的 state/phase 去重。表写入进入 publication 时记录状态，HDFS SELECT 归档不单独发送进入 publication 的事件。消费失败不改写执行终态。 |
+| QueryService / Master 进程日志和历史日志 | `query_state` 记录排队、运行和终态。普通读首次安装执行计划时，同条记录的 `read_path` 取 `standard` 或 `fragment`，来自实际 Job 的片段绑定。按 `request_id` 和 `query_id` 关联，其他阶段或未安装计划的请求可能没有该字段。准备作业另记 `planning_job_started`，取消请求、过期和释放分别记 `query_cancel_requested`、`query_expired`、`query_released` | 按相邻的 state/phase 去重。表写入进入 publication 时记录状态，HDFS SELECT 归档不单独发送进入 publication 的事件。消费失败不改写执行终态。 |
 | DAGScheduler / master 进程日志 | `stage_state`：running、completed/failed/cancelled、补算前 waiting；stage_id 与实际 stage_round | 在已接受的状态转换后记录，重复/迟到完成不重发；每个新 round 单独记录；从未提交的 Stage 也可因 Query 失败/取消直接终止，此时没有 round |
 | Coordinator / Query `events.log` | `attempt_state`：pending、waiting_capacity、running、selected、failed/fetch_failed/lost/cancelled/abandoned、invalidated 及验收错误 | 相同 Attempt/round 连续相同 state/message 不重发；去掉原进程 stdout 镜像，Console 仍经观察接口读取；新 Attempt、补算和不同错误仍保留 |
 | FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次成功预留及其等待时间 | 与 Attempt pending 不同：事件证明预留成功，Worker 接纳需另查 Attempt 状态；不新增轮询事件 |
