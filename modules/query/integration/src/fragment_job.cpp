@@ -132,10 +132,11 @@ void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation
         *relation.definition.snapshot});
 }
 
-fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output,
+fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, const LogicalSchema &output,
         std::optional<uint32_t> group_ordinal, const BoundRelation *right, JoinStrategy requested,
         std::optional<std::pair<size_t, size_t>> join_keys, bool shared)
-    : output_(std::move(output)), group_ordinal_(group_ordinal), join_keys_(join_keys), aggregation_(group_ordinal.has_value()),
+    : output_(scalar_storage_schema(output)), group_ordinal_(group_ordinal), join_keys_(join_keys),
+      aggregation_(group_ordinal.has_value()),
       shared_(shared), shared_join_(shared && join_keys.has_value()), strategy_(JoinStrategy::Auto) {
     if (shared_join_) {
         require_fragment(!right && !group_ordinal_ && join_keys_->first == join_keys_->second &&
@@ -161,7 +162,7 @@ fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, Log
 fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinStrategy requested) {
     StartupTrace timing("master", "fragment.capture_contract");
     const auto &root = query.native_blocks.back();
-    output_ = root.output_schema;
+    output_ = scalar_storage_schema(root.output_schema);
     aggregation_ = root.aggregation;
     shared_ = query.native_blocks.front().materialized;
     shared_join_ = shared_ && root.kind == NativeQueryKind::Select;
@@ -191,7 +192,7 @@ std::vector<NativeCompiledStage> fragment_job_detail::ReadContract::compile_stag
     require_fragment(plan.snapshots.size() == sources_.size() && result.exchanges.empty() && !result.table_output &&
         result.native_fragment && result.native_variants.empty() && result.tasks.empty() == !eliminated_scans.empty() &&
         result.tasks.size() == plan.partition_count &&
-        stage_output_schema(result, plan.result_port) == scalar_storage_schema(output_),
+        stage_output_schema(result, plan.result_port) == output_,
         "fragment Job changed the fixed result contract");
     if (!eliminated_scans.empty()) {
         const auto &fragment = *result.native_fragment;

@@ -70,23 +70,5 @@ struct OptimizedRead {
 std::optional<OptimizedRead> optimize_restored_projection(duckdb::Connection &, NativeLogicalPlan &,
     const BoundProjectionRead &, const DuckDBProjection &, const TableCatalog &,
     std::vector<size_t> *references = nullptr);
-
-// Only the existing CTE layouts need reader roles from the submitted query.
-enum class Sharing { None, Join, Union, GroupedUnion };
-struct Distribution {
-    uint32_t buckets;
-    JoinStrategy strategy = JoinStrategy::Auto;
-    std::optional<NativeBroadcastJoin> broadcast = {};
-    Sharing sharing = Sharing::None;
-    bool reuse_hash_partitioning = true;
-};
-
-// Internal continuation for an admitted, optimized read on the same connection.
-// Only an admitted projection Job may seal an eliminated scan. The caller
-// checks the DAG and the eliminated input against its request contract.
-std::optional<ExecutionPlan> try_expand(duckdb::Connection &, OptimizedRead &,
-    std::vector<NativeTaskSource>, const TableCatalog &, const LogicalSchema &output,
-    const Distribution &, const physical::SourceDomainSplitProvider &, const NativePlanningCancellation &,
-    bool row_local, FragmentReadProof *job, std::optional<TaskMetricsBinding> output_rows = {});
 } // namespace fragment
 } // namespace lemo::native_query_detail

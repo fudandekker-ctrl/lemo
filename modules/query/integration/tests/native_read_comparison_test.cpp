@@ -588,9 +588,12 @@ TEST_F(NativeReadComparison, FragmentExpansionKeepsBoundProjectionAcrossSplitCal
     const auto split = [&](physical::SourcePartitionDomain domain) {
         ++calls;
         // Reuse the request storage after binding. Neither task expansion
-        // nor the Job contract may consult the new aliases or snapshot.
+        // nor the Job contract may consult the new fields or snapshot.
         auto &block = query.native_blocks.front();
-        block.output_schema.at(1).name = block.projections.at(1).name = "changed";
+        auto &field = block.output_schema.at(1);
+        field.name = block.projections.at(1).name = "changed";
+        ++field.id;
+        field.nullable = !field.nullable;
         ++query.relational->relations.front().definition.snapshot->snapshot_id;
         return physical::fixed_source_domain_partitions(domain);
     };
