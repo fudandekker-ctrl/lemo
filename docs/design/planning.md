@@ -58,7 +58,7 @@
 | 分布要求、分片、交换和任务依赖 | Lemo 规划器选择片段边界，分片提供者给出输入，受检 DAG 记录每个任务的端口和覆盖 | 删除重复算子或 RDD 表示前，证明缺失分区仍可按原依赖补算，保留共享生产者、直接父依赖及读取修订 |
 | 运行状态、发布和恢复 | Job 绑定一次执行，调度器管理尝试和选中输出，Catalog 持有持久记录 | 计划仅描述预期依赖。实际成功的尝试、位置和结果提交状态仍由运行时及日志判定 |
 
-[Master 读准备](../development/develop-execute.md#exec-12)保留共同校验和策略日志，命中片段时跳过标准链专用配置和规划编号的构造。[独立实例实验](../development/develop-execute.md#exec-13)与默认单表 Job 共用优化前的 LP 准入、DuckDB 优化和 DAG 展开，复用原分片提供者和 Worker。已接纳的单表投影优化为空时，两者均不申请分片。跨进程复用的接纳条件和待验证范围见 [EXEC-13](../development/develop-execute.md#exec-13)。
+[Master 读准备](../development/develop-execute.md#checked-read)在同一次普通读编译中为片段准入、构建和标准规划共用请求结构校验。独立入口与缓存失效后的重试各自校验。命中片段时跳过标准链专用配置和规划编号的构造。标准规划在创建扫描表时应用固定来源的字段映射。[独立实例实验](../development/develop-execute.md#exec-13)与默认单表 Job 共用优化前的 LP 准入、DuckDB 优化和 DAG 展开，复用原分片提供者和 Worker。已接纳的单表投影优化为空时，两者均不申请分片。跨进程复用的接纳条件和待验证范围见 [EXEC-13](../development/develop-execute.md#exec-13)。
 
 ### 从关系要求到交换边界
 

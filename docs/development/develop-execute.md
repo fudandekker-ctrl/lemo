@@ -16,7 +16,7 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
-| [EXEC-12](#exec-12) 旧链依赖 | [输出和裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)、[AQE](#aqe-read-replay) 与[表写](#write-plan-reuse)复用已校验的任务图 | [前端交接和 Master 恢复](#bound-submission)已收敛。第二至第六批待验收 |
+| [EXEC-12](#exec-12) 旧链依赖 | [输出和裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)、[AQE](#aqe-read-replay) 与[表写](#write-plan-reuse)复用已校验的任务图 | [前端交接和 Master 恢复](#bound-submission)、[Master 普通读校验](#checked-read)已收敛。第二至第七批待验收 |
 | [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 的双分组及自连接](#bound-cte-groups)已接入绑定 LP | 待验收认证、策略回退、结果和交付失败 |
 
 ### 后续迁移顺序
@@ -274,7 +274,18 @@ WHERE amount IS NOT NULL
 
 **上游依据。** 对照仓库固定的 DuckDB 2.0.0 源码包。核对了 `plan_select_node.cpp`、`plan_joinref.cpp` 和 LogicalGet、LogicalProjection、LogicalJoin、LogicalAggregate 的 `GetColumnBindings`。直接使用绑定位置和聚合引用。按 `LogicalOperator::Copy`、`LogicalOperatorDeepCopy` 和 `Planner::Optimize` 区分序列化、重新分配表索引和优化。查阅了 `test_group_by_alias.test`、`test_group_by_error.test`、`cte_colname_issue_10074.test`、`test_plan_serialization.cpp` 和 `cte_statistics_propagation.test`。Lemo 另行校验 Catalog 身份、接收端环境、端口和公开类型，保留整数 SUM 的 DECIMAL(38,0) 输出。
 
-**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)覆盖无凭证与放弃交接后的请求一致性、字段身份及分组 Join 的聚合引用。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖导出失败恢复、端口互换、扫描估算和设置不一致。未编译、未运行。下一步核对普通读在片段未接纳后，哪些 Master 绑定和标准规划准备仍重复。
+**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)覆盖无凭证与放弃交接后的请求一致性、字段身份及分组 Join 的聚合引用。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖导出失败恢复、端口互换、扫描估算和设置不一致。未编译、未运行。
+
+<a id="checked-read"></a>
+### 第七批 · 普通读共用请求校验，按需构造扫描
+
+**校验范围。** `cb934cc39`、`e97883991` 将一次普通读编译的结构校验放在[读准备](../../modules/query/integration/src/query_preparation.cpp)。片段准入、构建及未接纳后的标准规划同步借用同一个受检请求。独立入口和缓存失效后重新编译各自校验。校验结果不进入缓存或 Job。编码、来源快照、列类型、分片覆盖及新生成计划仍按各自合同检查。
+
+**固定来源。** `e5292b062` 删除[标准规划](../../modules/query/integration/src/native_read_planning.cpp)为覆盖 Parquet 映射而复制的整份查询。子查询与集合分支共用来源索引，[创建扫描表](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp)时按固定快照应用映射，每次引用保留自己的列身份。命中可直接恢复的结果计划时跳过扫描构造与逻辑计划翻译。沿用原有 getSplit 和分片分配。
+
+**依据。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `QueryExecution.lazyAnalyzed`、`CheckAnalysis`、`DataSourceV2Relation.create/newInstance` 和 `QueryExecutionSuite`、`DataSourceV2Suite` 中的失败、计划隔离、自连接及裁剪用例。这里复用单次请求的校验结果，保持引用身份独立，沿用同步调用与失败传播，无需引入跨阶段的惰性分析缓存。
+
+**待验收。** [片段入口](../../modules/query/integration/tests/native_read_comparison_test.cpp)核对独立调用时的拒绝和重新提交，[标准规划](../../modules/query/integration/tests/native_read_planning_test.cpp)核对分析模板拒绝及 UNION ALL 两支的映射隔离。[进程用例](../../scripts/e2e_duckdb_fragments.py)分别对 EXPLAIN 和执行记录入口校验、标准规划构建和结果复用次数。未编译、未运行。下一步核对哪些片段限制可以在 DuckDB 绑定前确定，保留来源错误和取消语义。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP
