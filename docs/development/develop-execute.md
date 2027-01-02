@@ -17,12 +17,12 @@
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
 | [EXEC-12](#exec-12) 旧链依赖 | 命中片段时已跳过标准规划准备 | 共享宿主、AQE、写入和指标仍有独立依赖 |
-| [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join 和单键分组复用一次绑定的 LP，包含只输出键的分组 | 待验证认证交接、未接纳时的普通提交和交付失败。共享 CTE 仍走原入口 |
+| [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 双分组](#bound-cte-groups)已接入绑定 LP | 待验收认证、普通提交、结果和交付失败。共享自连接仍走原入口 |
 
 ### 后续迁移顺序
 
 1. **验收已接入的形态。** [EXEC-13](#exec-13) 先核对同一次绑定、一次提交和接收方独立复核，再对照 EXPLAIN、任务依赖、结果及失败后的资源释放。
-2. **按计算形态扩大覆盖。** 下一个尚未接入的共享 CTE 需先核对一个来源的多个引用、消费者各自的列绑定及依赖。分布从 DuckDB LP 推导，已覆盖的形态不增加独立选择开关。
+2. **按计算形态扩大覆盖。** 共享自连接还需核对单来源凭证下的 Join 策略、双读口身份和同键分布。分布从 DuckDB LP 推导，已覆盖的形态不增加独立选择开关。
 3. **随迁移删除旧实现。** [EXEC-12](#exec-12) 按消费者核对旧关系块、Catalyst、SparkPlan、RDD 和共享规划宿主。某一职责被接管后即删除失去调用方的转换、配置和生成器。缓存失效、指标、写入输入、丢块补算或 AQE 仍使用的结构，先迁移实际依赖并核对恢复语义。
 4. **持续验证执行图。** 复用原 getSplit、Shuffle、调度、归档和恢复机制。每批验证对应的资源、失败及结果边界。跨机故障与归档中断归 EXEC-11，性能结论单独测量。
 
@@ -223,6 +223,19 @@ WHERE amount IS NOT NULL
 [绑定检查](../../modules/engine/duckdb/src/projection.cpp)接纳直接列投影、受支持的行过滤，以及按一个 BIGINT 直接列分组。分组可以只返回键，也可含 COUNT(*)、COUNT、SUM、MIN、MAX，带参数时限 BIGINT 直接列。无聚合调用时仍记录分组键，重复投影保留各自输出位置。多键、全局聚合、多个分组集、HAVING 和聚合 DISTINCT 继续走普通提交。
 
 **只输出键的依据。** DuckDB 2.0.0 的 [Select 规划](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/query_node/plan_select_node.cpp)在有分组表达式时创建聚合，[逻辑聚合](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_aggregate.cpp)先生成组键绑定，[物理规划](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/physical_plan/plan_aggregate.cpp)按是否有组键区分全局聚合。对照[分组测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/group/test_group_by.test)与[无聚合调用的 NULL 分组](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/group/test_group_by_null_length.test)。Lemo 仅保证同键行到达同一计算片段，分组和 NULL 语义由 DuckDB 执行。未运行上游测试。
+
+<a id="bound-cte-groups"></a>
+### 共享 CTE 的两个分组分支
+
+[前端](../../modules/frontend/duckdb/src/adapter.cpp)复用已核对的词法作用域。一个普通 CTE 直接投影一个固定来源，两个分支各引用一次，按定义输出中的同一 BIGINT 位置分组，再按位置 UNION ALL。可返回组键、COUNT(*)、COUNT、MIN、MAX，参数限 BIGINT 直接列。两个分支按位置合并可空性。不同位置即使来自同一个底层字段也不共用分布。分支过滤、SUM、集合去重和共享自连接仍走普通提交。
+
+候选在一个 Binder 中绑定，只有定义里的扫描替换为来源代理。两个引用的表编号各自独立，定义编号相同。接纳时不生成关系块，导出后被拒绝则从同一棵树生成普通请求。未通过形态检查的候选可在提交前退回逐块绑定。接收端在固定文件前和 Binder 复制后分别核对定义、两个引用、键位置和输出。统计引用按两个分支的顺序映射回真实来源。
+
+[展开器](../../modules/query/native_planning/src/query/fragment_read.cpp)只给原 getSplit 一个扫描域。单任务保留完整 DuckDB 树。多任务复用[现有共享图](#fragment-shared-job)，两个分组读同一份 Hash 输出，按桶进入 UNION ALL。[Job 校验](../../modules/query/integration/src/fragment_job.cpp)分别核对两条读取依赖后才合并重复父节点。凭证、协议、任务重试和回收规则不变。
+
+**上游依据。** DuckDB 2.0.0 的 `bind_cte_node.cpp`、`bind_basetableref.cpp` 与 `plan_setop.cpp` 分别维护定义、引用及集合对位。`serialize_logical_operator.cpp` 保存 CTE 编号和物化属性，`logical_operator_deep_copy.cpp` 同步重映射引用与定义，`cte_inlining.cpp` 保留强制物化。核对 `test/sql/cte/materialized/test_cte_materialized.test` 和 `test/optimizer/materialized_cte_sibling_column_pruning.test`。这里仅对已证明可共享的直接投影固定物化，计算保留在 DuckDB，跨任务复用 Lemo 现有 Exchange。未执行上游测试。
+
+**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)对照别名、拒绝与普通请求。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖引用错绑、公开列可空性、单任务和多任务结果。[进程用例](../../scripts/e2e_duckdb_fragments.py)核对一次扫描、两个分组、合并依赖、跨文件 NULL 键及重复次数。本批未编译或运行。
 
 ### 普通提交为什么仍需再次绑定
 

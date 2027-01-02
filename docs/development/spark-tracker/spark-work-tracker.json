@@ -33168,7 +33168,7 @@
         "branch": "develop-execute",
         "status": "待验收",
         "goal": "固定单表与双表读复用 DuckDB 绑定结果，由 Master 授权、恢复、优化并展开片段 Job。",
-        "scope_note": "有序来源和固定快照共用一次性凭证。覆盖单表、单键内等值 Join 和单键分组，含只输出键。无法交接时在提交前沿用普通请求。",
+        "scope_note": "一个或两个有序来源共用一次性凭证。覆盖单表、单键内等值 Join、单键分组和一个 CTE 上两个同键分组的 UNION ALL。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-13",
@@ -33177,7 +33177,7 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "统一验收前端适配、凭证、跨实例交接及真实进程读。随后核对共享 CTE 的引用身份、端口和依赖。",
+        "next": "统一验收前端绑定、凭证、跨实例交接与真实进程读。共享自连接需先核对单来源下的 Join 策略和双读口分布。",
         "acceptance": "A 销毁后 B 恢复并优化，独立展开任务，不接收业务 SQL、NativeQuery 或既有图。核对分片、谓词、快照与字段、输出、环境和优化为空。",
         "note": "仅可在提交前选择普通请求。认证失败、过期和提交后异常不得重放。保留原 getSplit、分布要求和结果交付。",
         "current_baseline": {
@@ -33185,7 +33185,7 @@
           "revision": "8695ff4dd8e49a9de3c998f044d9cb3fccb85cfe",
           "method": "本地受管测试 20270101T142302Z-71a7f833 通过 7 个入口共 259 项。3f1b31302 的 20270101T141509Z-29f23ca6 通过 11 个入口共 401 项。两轮有重叠。"
         },
-        "delivery": "认证交接、分组与 Join 已接入代码，e9a0a31fc 补入无聚合调用的单键分组。当前基线是早期实验的运行证据，新增代码尚未编译或运行。"
+        "delivery": "认证交接已接入单表、分组与 Join，faba6a086 接入共享 CTE 双分组。当前基线只覆盖早期实验，新增代码待编译和运行。"
       }
     ],
     "legacy_entries": [
