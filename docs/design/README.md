@@ -17,11 +17,11 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 ## 目标与语义边界
 
-Lemo 面向批处理 OLAP SQL。多个 DuckDB Frontend 副本各自解析和绑定读查询，经 Master 从独立元信息系统取得固定来源。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。各前端将查询绑定为 NativeQuery，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
+Lemo 面向批处理 OLAP SQL。多个 DuckDB Frontend 副本各自解析和绑定读查询，经 Master 从独立元信息系统取得固定来源。PG 沿用 PostgreSQL 的协议、会话、解析绑定、权限检查和必要改写。Spark SQL CLI 在可信进程中维护本次调用的会话，按顺序解析语句，分别检查读来源和写目标。各前端可将查询绑定为 NativeQuery，DuckDB Frontend 还可直接交接[已认证的绑定 LP](planning.md#duckdb-fragment-entry)，由 C++ master 负责全局规划、调度、恢复和 AQE，Worker 内的 DuckDB 负责任务局部优化与执行。
 
 **`develop-execute` 的设计目标**是由 DuckDB 表达关系计算，Lemo 组织多个 DuckDB 实例协作。master 在[统一的 DuckDB 逻辑计划上决定切分](planning.md#duckdb-distributed-planning)，产出[由单机计算片段与 Exchange 组成的分布式物理计划](physical-plan.md#fragment-dag)。query 按[分区依赖展开任务](planning/compilation.md#fragment-task-mapping)，调度器负责派发与恢复。片段内部可以包含多条 DuckDB Pipeline，Lemo 只在片段边界组织数据和执行。
 
-**当前默认实现**由 Master 对普通读和只规划 EXPLAIN 优先尝试[单表片段](../reference/configuration.md#single-table-fragments)。未接纳的合法查询与写入输入使用 [C++ Spark 兼容规划链](planning/spark-framework.md)。写入仍沿 Worker Writer 和 Catalog/TM 提交。两条路径的交接边界见[查询规划总览](planning.md#duckdb-fragment-entry)。
+**当前默认实现**由 Master 对普通 NativeQuery 读和只规划 EXPLAIN 优先尝试[单表片段](../reference/configuration.md#single-table-fragments)。未接纳的合法查询与写入输入使用 [C++ Spark 兼容规划链](planning/spark-framework.md)。写入仍沿 Worker Writer 和 Catalog/TM 提交。两条路径的交接边界见[查询规划总览](planning.md#duckdb-fragment-entry)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据

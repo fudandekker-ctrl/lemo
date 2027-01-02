@@ -33,9 +33,10 @@
 <a id="duckdb-fragment-entry"></a>
 ### DuckDB Frontend 与片段规划的交接
 
-**统一 LP 的范围是 Master 中的一次关系规划。** [DuckDB Frontend](frontend.md#duckdb-frontend) 已经负责 SQL 解析和按作用域绑定。它用独立 Catalog 的 Schema 创建空临时表，按引用生成有字段身份的 `NativeQuery`。这些表只服务于前端绑定。Master 复核授权和固定快照，再把每个来源绑定为可在 Worker 恢复的扫描端口。两次绑定的目录对象和生命周期不同。保留[已有提交协议](../reference/protocols/frontend-master.md)，不传递前端的临时表、Binder 或连接，也不向 Master 重发 SQL。
+[DuckDB Frontend](frontend.md#duckdb-frontend) 用固定来源的 Schema 建立临时表，解析并绑定业务 SQL。前端在提交前选定一种交接方式，临时表、Binder 和连接均留在前端。
 
-下表描述[隔离读](../development/develop-execute.md#exec-08)的收敛目标。[真实 SQL 对照](../development/develop-execute.md#exec-09)仅在测试 Master 选择隔离读。Master 默认优先尝试[单表片段](../reference/configuration.md#single-table-fragments)。执行和解释均经 `compile_master_read`，共用资格判断和片段编译，只有执行会绑定作业执行器。默认规划路径见[下节](#2-总体链路与职责)。
+- [认证 LP](../reference/protocols/frontend-master.md#authenticated-duckdb-lp)由 `compile_master_projection` 接收，Master 复核授权和快照，在自己的连接恢复未优化计划并绑定真实扫描。执行和 EXPLAIN 共用该入口。
+- 普通读交接带字段身份的 NativeQuery，经 `compile_master_read` 尝试[单表片段](../reference/configuration.md#single-table-fragments)。未接纳的合法普通请求继续兼容规划。已提交的 LP 不切换路径。
 
 | 边界 | 需要保留的信息 | 决策归属 |
 |---|---|---|
@@ -57,7 +58,7 @@
 | 分布要求、分片、交换和任务依赖 | Lemo 规划器选择片段边界，分片提供者给出输入，受检 DAG 记录每个任务的端口和覆盖 | 删除重复算子或 RDD 表示前，证明缺失分区仍可按原依赖补算，保留共享生产者、直接父依赖及读取修订 |
 | 运行状态、发布和恢复 | Job 绑定一次执行，调度器管理尝试和选中输出，Catalog 持有持久记录 | 计划仅描述预期依赖。实际成功的尝试、位置和结果提交状态仍由运行时及日志判定 |
 
-[Master 读准备](../development/develop-execute.md#exec-12)保留共同校验和策略日志，命中片段时跳过标准链专用配置和规划编号的构造。[独立实例实验](../development/develop-execute.md#exec-13)与默认单表 Job 共用优化前的 LP 准入、DuckDB 优化和 DAG 展开，复用原分片提供者和 Worker。已接纳的单表投影优化为空时，两者均不申请分片。生产交接仍用 NativeQuery，跨进程复用前端 LP 另有目录和信任边界。
+[Master 读准备](../development/develop-execute.md#exec-12)保留共同校验和策略日志，命中片段时跳过标准链专用配置和规划编号的构造。[独立实例实验](../development/develop-execute.md#exec-13)与默认单表 Job 共用优化前的 LP 准入、DuckDB 优化和 DAG 展开，复用原分片提供者和 Worker。已接纳的单表投影优化为空时，两者均不申请分片。跨进程复用的接纳条件和待验证范围见 [EXEC-13](../development/develop-execute.md#exec-13)。
 
 ### 从关系要求到交换边界
 
@@ -73,7 +74,7 @@
 <a id="1-决策与范围"></a>
 ## 当前生产规划的决策与范围
 
-默认入口按[单表片段准入条件](../reference/configuration.md#single-table-fragments)选择计划。固定单表直接投影与支持的过滤优先从 DuckDB LP 展开执行图。合法未接纳的读查询及写入输入使用 [C++ Spark 兼容链](planning/spark-framework.md)。逐项迁移和删除条件见[整体计划](../development/develop-execute.md#overall-progress)。
+普通 NativeQuery 入口按[单表片段准入条件](../reference/configuration.md#single-table-fragments)选择计划。固定单表直接投影与支持的过滤优先从 DuckDB LP 展开执行图。合法未接纳的读查询及写入输入使用 [C++ Spark 兼容链](planning/spark-framework.md)。逐项迁移和删除条件见[整体计划](../development/develop-execute.md#overall-progress)。
 
 默认 DuckDB Frontend 从 Master 取得来源描述，完成绑定后提交 NativeQuery。PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算。Master 负责选择分布策略。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
 

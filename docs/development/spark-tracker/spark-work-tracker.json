@@ -33160,15 +33160,15 @@
       {
         "id": "EXEC-13",
         "type": "Task",
-        "title": "验证固定单表 LP 的跨实例恢复",
+        "title": "验收 DuckDB 前端绑定 LP 的跨实例交接",
         "epic": "EPIC-DUCKDB-EXECUTION",
         "component": "基础执行",
         "owner": "develop-execute · 待分配",
         "owner_line": "develop-execute",
         "branch": "develop-execute",
         "status": "待验收",
-        "goal": "判定固定单表能否保留原生计算表达式并在 Master 绑定真实输入。",
-        "scope_note": "单表直接投影从 DuckDB 绑定结果生成公开列。进程内回调可在创建关系块前判断，生产 RPC 仍交接 NativeQuery。",
+        "goal": "固定单表与双表读复用 DuckDB 绑定结果，由 Master 授权、恢复、优化并展开片段 Job。",
+        "scope_note": "有序来源和固定快照共用一次性凭证。覆盖单表、单键内等值 Join 和单键分组，含只输出键。无法交接时在提交前沿用普通请求。",
         "source": "docs/development/roadmap.md#fragment-design-validation",
         "documents": [
           "docs/development/develop-execute.md#exec-13",
@@ -33177,15 +33177,15 @@
         "depends_on": [
           "EXEC-11"
         ],
-        "next": "在受控环境把前端同一次绑定产生的 LP 与可恢复扫描接起来，对照输出和交付，再讨论公开协议版本和信任边界。",
+        "next": "统一验收前端适配、凭证、跨实例交接及真实进程读。随后核对共享 CTE 的引用身份、端口和依赖。",
         "acceptance": "A 销毁后 B 恢复并优化，独立展开任务，不接收业务 SQL、NativeQuery 或既有图。核对分片、谓词、快照与字段、输出、环境和优化为空。",
-        "note": "前端与 Master 共用列来源追溯。进程内核对规则、待决裁剪、映射非空证明和快照。未接纳时只转换本次绑定，异常不重试。跨实例实验使用独立绑定的代理扫描。",
+        "note": "仅可在提交前选择普通请求。认证失败、过期和提交后异常不得重放。保留原 getSplit、分布要求和结果交付。",
         "current_baseline": {
           "branch": "develop-execute",
           "revision": "8695ff4dd8e49a9de3c998f044d9cb3fccb85cfe",
           "method": "本地受管测试 20270101T142302Z-71a7f833 通过 7 个入口共 259 项。3f1b31302 的 20270101T141509Z-29f23ca6 通过 11 个入口共 401 项。两轮有重叠。"
         },
-        "delivery": "3f1b31302 从绑定结果提取公开列并在进程内判断接收条件。8695ff4dd 保留公开结果宽度与定型 NULL 类型校验。现有提交协议未修改。"
+        "delivery": "认证交接、分组与 Join 已接入代码，e9a0a31fc 补入无聚合调用的单键分组。当前基线是早期实验的运行证据，新增代码尚未编译或运行。"
       }
     ],
     "legacy_entries": [

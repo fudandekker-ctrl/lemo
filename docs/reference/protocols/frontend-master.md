@@ -1,6 +1,6 @@
 # frontend–master 类型化查询与结果接口
 
-旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。当前提交接口只接收带 principal 的 NativeQuery/Statement。
+旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。普通提交使用带 principal 的 NativeQuery/Statement。DuckDB Frontend 还可通过[认证交接](#authenticated-duckdb-lp)提交已绑定的逻辑计划。
 
 内部接口由构建时组装的 `transport.proto` 中的 `Cluster` 服务及 `values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
@@ -20,10 +20,11 @@
 | 方法 | 请求 | 结果 |
 |---|---|---|
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
-| ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
+| ExplainPlan | principal、partitions、独立保存计划值（最多 512 KiB）或 SignedProjection，二者互斥 | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
+| SubmitCursorPlan（认证 LP） | submission_version=2、partitions、principal、SignedProjection，禁止同时携带 NativeQuery | QuerySubmission.query_id |
 | SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）、5（COW UPDATE）、6/7（固定文件合并）、8（类型化分区覆盖）、[9/10（作业文件导入）](#作业文件导入)。携带 operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding 和对应模式的字段 | QuerySubmission.query_id |
-| ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
+| ReadContext | principal、去重来源名称列表、可选 ProjectionHello | 同序结构化来源绑定、可选 ProjectionGrant |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
 | QueryArtifact | request_id | state、detail、key、bytes、sha256、sealed_empty、empty_result |
@@ -31,18 +32,29 @@
 | WriteResult | request_id | operation、table_id、metadata、rows、revision |
 | LookupWriteReceipt | frontend 派生的 operation、principal | TM 状态及已提交回执，或结构化 SQLSTATE |
 
-`DescribeNative` / `ExplainPlan` 在[独立有界规划池](../../design/master.md#metadata-planning-isolation)完成后回复。登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服拒绝返回 `UNAVAILABLE`；已接纳请求保留原 SQLSTATE 错误正文，协作式取消使用 `57014`（客户端期限或主动取消也可能先得到对应传输状态）。超时不保证底层调用已退出；这些只读请求重试不重放查询或写入。
+`DescribeNative` / `ExplainPlan` 在[独立有界规划池](../../design/master.md#metadata-planning-isolation)完成后回复。登记锁繁忙或队列满返回 `RESOURCE_EXHAUSTED`，停服拒绝返回 `UNAVAILABLE`；已接纳请求保留原 SQLSTATE 错误正文，协作式取消使用 `57014`（客户端期限或主动取消也可能先得到对应传输状态）。超时不保证底层调用已退出；这些只读请求重试不重放查询或写入。
 
-`ClusterClient` 对 DescribeNative、ExplainPlan、ReadContext 的 `RESOURCE_EXHAUSTED` 最多尝试 8 次，退避从 2ms 翻倍至 20ms，各次发送共用原调用超时预算。其他传输状态及结构化 SQLSTATE 不自动重试；查询和写入提交仍只发送一次。
+`ClusterClient` 对 DescribeNative、普通 ExplainPlan、ReadContext 的 `RESOURCE_EXHAUSTED` 最多尝试 8 次，退避从 2ms 翻倍至 20ms，各次发送共用原调用超时预算。其他传输状态及结构化 SQLSTATE 不自动重试；查询和写入提交仍只发送一次。
 
 集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，`partitions` 承载 `query_partitions`，范围 1..4096，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
 <a id="query-submission-identity"></a>
 查询 ID 由 master 以本次服务启动身份和内部递增编号生成，只表达唯一身份，不参与执行或完成顺序。每次提交创建新查询；提交不携带查询 ID，也不自动重放。提交回复丢失时执行结果未知，客户端主动重做属于新查询；未取得 ID 的查询由消费租约回收。后续 request_id 字段均指返回的查询 ID。取消只作用于已登记查询；释放成功或租约清理完成后移除登记，未知、已释放或已过期 ID 明确拒绝，不保存历史取消/释放集合。写入 operation_id 由客户端在提交前生成，独立于查询 ID，事务层继续负责提交确认和幂等；提交未知不能盲目以新 operation_id 重写。
 
-提交请求的旧字段号 1 保留不用；读取提交要求 submission_version=1。客户端操作身份采用写入版本 3，以便旧 Master 在接纳前拒绝。Master 通过只读 TM 回执接口核对该身份，要求 TM 支持此接口后才开始写入。客户端、master 和 PG 网关须使用匹配协议。
+提交请求的旧字段号 1 保留不用；普通 NativeQuery 读提交要求 submission_version=1，认证 LP 仅由 SubmitCursorPlan 按上表接收。客户端操作身份采用写入版本 3，以便旧 Master 在接纳前拒绝。Master 通过只读 TM 回执接口核对该身份，要求 TM 支持此接口后才开始写入。客户端、master 和 PG 网关须使用匹配协议。
 
 NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代查询和来源的独立校验。
+
+<a id="authenticated-duckdb-lp"></a>
+### DuckDB 绑定计划的一次性交接
+
+[前端](../../../modules/frontend/duckdb/src/service.cpp)和 Master 用 `LEMO_DUCKDB_PLAN_KEY_FILE` 指向同一份独立密钥。单表与双表共用[一套消息](../../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc)，不协商 LP 版本。提交外层的 `submission_version` 区分普通计划与认证载荷。该认证只用于受信前端的 LP 交接，不替代来源授权或通道保护。
+
+1. ReadContext 的请求认证覆盖引擎构建标识、主体、有序来源、分区数和随机数。Master 只有在策略允许且取得固定快照时才能签发凭证。双来源必须是两个不同的表。绑定大小上限为 64 KiB。
+2. [凭证](../../../modules/query/runtime/master/src/query/projection_tickets.hpp)绑定本次来源及快照，限签发它的 Master 实例使用，有效期 30 秒，最多同时保留 256 张。签发时不占用读取租约。无密钥、未获凭证、计算形态不支持或导出载荷超过 512 KiB 时，前端在提交前可从同一次绑定生成普通请求。
+3. SignedProjection 认证本次凭证、调用用途和完整载荷。载荷含同序别名、公开列、绑定环境及 LP。Master 在解析载荷前验证并一次性消费凭证，恢复 LP 前重新授权。认证错误、过期、重放或恢复失败均报错。带凭证的 ExplainPlan 和 SubmitCursorPlan 均不自动重发，不能在提交后改送普通请求。
+
+### 固定来源与读取上下文
 
 ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。 内部与 DescribeNative/ExplainPlan 共用两线程、64排队项的元信息池；池满/登记锁繁忙返回 RESOURCE_EXHAUSTED，停止接纳返回 UNAVAILABLE。排队取消跳过来源解析，在途取消通过原请求上下文交给支持取消的来源 Describe；返回前复核取消并丢弃迟到结果。ReadContext 保持原 gRPC 错误响应，服务端协作式取消为 CANCELLED，不增加结构化 error 字段；客户端取消/期限的实际返回仍由 gRPC 决定。停服先取消并排空已接纳操作，再销毁回调所有者；不保证非协作目录或文件调用即时退出。
 
