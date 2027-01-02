@@ -80,15 +80,20 @@ inline bool frozen_null_count(const Expression &expression) {
         (right_null && frozen_integer_value(left));
 }
 
-// Construction-local immutable VALUES templates. The descriptor address is
-// valid only during this build; no query/cache/execution handle is retained.
-using BoundValues = std::map<const NativeQueryInput *,execution::PlanningBorrow<const c::LocalRelation>>;
+// Shared only by builders translating the same immutable query. Every
+// occurrence still creates its own table, attributes and lexical scope.
+struct QueryBindings {
+    size_t expanded_entries = 0;
+    std::map<const NativeQueryInput *, execution::PlanningBorrow<const c::LocalRelation>> values;
+    std::map<uint32_t, const BoundRelation *> relations;
+    const TableCatalog *fixed = nullptr;
+};
+
 class Builder : private c::PredicateHelper {
 public:
-    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries,BoundValues &bound_values,
+    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder, QueryBindings &bindings,
             execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values = {})
-        : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries),
-          bound_values_(bound_values),inline_values_(inline_values) {}
+        : connection_(connection), read_builder_(std::move(read_builder)), bindings_(bindings), inline_values_(inline_values) {}
     c::LogicalPlan::Ptr build(const NativeQuery &query);
 private:
     void consume_entries(size_t count);
@@ -162,8 +167,7 @@ private:
     uint32_t block_id_=0;
     d::Connection &connection_;
     const NativeQueryTable::ReadBuilder read_builder_;
-    size_t &expanded_entries_; // Stack-local translation budget; never stored in the planning graph.
-    BoundValues &bound_values_; // Query-construction stack only; no materialization or output authority.
+    QueryBindings &bindings_;
     const execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values_; // Same owner frame only.
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     // Construction-only binding of admitted group descriptors to Aggregate

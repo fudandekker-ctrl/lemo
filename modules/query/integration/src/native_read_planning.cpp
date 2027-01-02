@@ -1859,27 +1859,23 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                     !configuration.session.cache_host && !configuration.session.cache_runtime &&
                     !configuration.register_disk_cache && !decorate_source_revision &&
                     configuration.fixed_partition_values.empty();
-                auto split = configuration.split;
-                if (!split)
-                    split = NativeFixedSplitProvider::make(access, std::tuple<>{},
-                        +[](e::PlanningOwnerAccess &, const std::tuple<> &, physical::SourcePartitionDomain domain) {
-                            return physical::fixed_source_domain_partitions(domain);
-                        });
-                // The frontend descriptor carries the table schema and snapshot.
-                // The selected source owns the physical Parquet mapping.
-                auto planning_query = query;
-                if (planning_query.relational) {
-                    for (auto &relation : planning_query.relational->relations) {
-                        const auto source = fixed.find(relation.table);
-                        if (source != fixed.end())
-                            relation.definition.parquet_read_schema = source->second.parquet_read_schema;
-                    }
-                }
-                auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
-                    configuration.split && configuration.session.preparations.exchange_reuse,
-                    std::move(configuration.fixed_partition_values), std::move(configuration.fixed_costs));
+                // The Session below consumes configuration.session before a
+                // recipe miss. Keep only its scan sharing decision here.
+                const bool share = configuration.split && configuration.session.preparations.exchange_reuse;
+                const auto build_logical = [&] {
+                    StartupTrace timing("master", "spark_read.build_logical");
+                    auto split = configuration.split;
+                    if (!split)
+                        split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+                            +[](e::PlanningOwnerAccess &, const std::tuple<> &, physical::SourcePartitionDomain domain) {
+                                return physical::fixed_source_domain_partitions(domain);
+                            });
+                    NativeFixedCatalogValue sources(std::move(fixed), std::move(configuration.fixed_costs));
+                    return sources.build_query(connection, query, std::move(split), share,
+                        std::move(configuration.fixed_partition_values));
+                };
                 c::LogicalPlan::Ptr logical;
-                if (!try_restore) logical = build_catalyst_query(connection, planning_query, std::move(builder));
+                if (!try_restore) logical = build_logical();
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,
                     planning_services_.with_environment(*connection.get(),native_cancellation.cancellation()));
@@ -1903,7 +1899,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                         log_planning_decision("query_execution", "bound_result_reused", [](LogRecord &) {});
                         return e::PlanningBorrow<const NativeReadConstruction>{};
                     }
-                    logical = build_catalyst_query(connection, planning_query, std::move(builder));
+                    logical = build_logical();
                     check_cancelled();
                 }
                 if (ndv_ordinal) logical = build_native_ndv_aggregate(*connection.get(), logical, *ndv_ordinal, true);

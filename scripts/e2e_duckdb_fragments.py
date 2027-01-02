@@ -131,6 +131,10 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
                   'spark_read.owner_setup', 'spark_read.roots_setup'):
         observed = [e for e in timings if e.get('phase') == phase]
         assert len(observed) == (0 if route == 'fragment' else 1), (sql, route, phase, observed)
+    # A recipe miss must build once, and a hit must not build a discarded LP.
+    built = sum(e.get('phase') == 'spark_read.build_logical' for e in timings)
+    reused = sum(e.get('event') == 'bound_result_reused' for e in records)
+    assert built + reused == int(route == 'standard'), (sql, route, built, reused)
     if route == 'standard':
         assert not any(e.get('phase') == 'query.compile_projection' for e in records), sql
     if route == 'fragment':

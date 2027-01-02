@@ -11,6 +11,11 @@ public:
     explicit NativeFixedCatalogValue(TableCatalog catalog, FixedCostCatalog costs = {})
         : data_(std::make_shared<const Data>(Data{std::move(catalog), std::move(costs)})) {}
     const TableCatalog &get() const { return data_->catalog; }
+    // The same pin supplies table mapping and scan preparation.
+    catalyst::LogicalPlan::Ptr build_query(NativePlanningConnection, const NativeQuery &, NativeFixedSplitProvider,
+        bool share_fixed_scans, NativeFixedPartitionCatalog) const;
+    NativeQueryTable::ReadBuilder read_builder(catalyst::PlanningOwnerAccess &, NativeFixedSplitProvider,
+        bool share_fixed_scans, NativeFixedPartitionCatalog) const;
     const FixedColumnCosts *costs(const std::string &name) const {
         const auto it = data_->costs.find(name);
         return it == data_->costs.end() ? nullptr : &it->second;

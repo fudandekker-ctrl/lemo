@@ -549,13 +549,19 @@ Input validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relat
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed,
         NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partition_values,
         FixedCostCatalog costs) {
+    return NativeFixedCatalogValue(std::move(fixed), std::move(costs)).read_builder(
+        access, std::move(split), share_fixed_scans, std::move(partition_values));
+}
+
+NativeQueryTable::ReadBuilder NativeFixedCatalogValue::read_builder(Access &access, NativeFixedSplitProvider split,
+        bool share_fixed_scans, NativeFixedPartitionCatalog partition_values) const {
     if (!split) throw std::invalid_argument("native fixed source requires a split provider");
     using Cache = execution::PlanningBorrow<const FixedScanBuilders>;
     using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider, Cache, c::QualifiedNative<NativeFixedPartitionCatalog>>;
     const auto cache = share_fixed_scans && partition_values.empty() ?
         Cache(c::NodeFactory<FixedScanBuilders>::make(access)) : Cache{};
     return NativeQueryTable::ReadBuilder::make(access,
-        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed), std::move(costs))), std::move(split), cache,
+        Captures(c::qualify_native(NativeFixedCatalogValue(*this)), std::move(split), cache,
             c::qualify_native(std::move(partition_values))),
         +[](Access &access, const Captures &captures, const BoundRelation &relation,
                 const c::CaseInsensitiveStringMap &) -> execution::PlanningBorrow<const c::ScanBuilder> {

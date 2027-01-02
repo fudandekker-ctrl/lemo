@@ -747,7 +747,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         const auto &descriptor=query_->native_blocks[block_id_-1].subqueries[size_t(value->integer)-1];
         require(descriptor.query && descriptor.query<block_id_ && query_->native_blocks[descriptor.query-1].parent==block_id_,
             "Catalyst ingress expression subquery has a different lexical owner");
-        Builder nested(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+        Builder nested(connection_,read_builder_,bindings_,inline_values_);
         nested.outer_=outer_;nested.recursive_scopes_=recursive_scopes_;nested.outer_.push_back({this,block_id_,visible});
         auto plan=nested.build_block(*query_,descriptor.query);
         const auto captures=[&](const c::LogicalPlan &subquery) {
@@ -781,7 +781,7 @@ c::Expression::Ptr Builder::bind_extended_scalar(const Expression &value, const 
         // no SQL is reparsed and no PP support is inferred.
         c::Expression::Children values;
         c::Project::ProjectList outputs;
-        Builder rhs_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+        Builder rhs_builder(connection_,read_builder_,bindings_,inline_values_);
         rhs_builder.recursive_scopes_=recursive_scopes_;rhs_builder.quantified_output_=plan->output();
         const bool negate=descriptor.kind==NativeQuerySubqueryKind::All;
         std::vector<Expression> comparisons;

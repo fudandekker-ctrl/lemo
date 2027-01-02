@@ -11,6 +11,7 @@
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
@@ -45,7 +46,7 @@
 namespace lemo {
 namespace c=catalyst;
 namespace d=duckdb;
-using catalyst_ingress_detail::BoundValues;
+using catalyst_ingress_detail::QueryBindings;
 using catalyst_ingress_detail::Builder;
 using catalyst_ingress_detail::require;
 c::LogicalPlan::Ptr build_catalyst_range(d::Connection &connection,const c::Expression::Children &arguments) {
@@ -141,19 +142,30 @@ void check_query_dialect(d::Connection &connection, const NativeQuery &query) {
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     check_query_dialect(connection, query);
-    size_t expanded_entries=0;
-    BoundValues values;
-    return Builder(connection, std::move(read_builder),expanded_entries,values).build(query);
+    QueryBindings bindings;
+    return Builder(connection, std::move(read_builder), bindings).build(query);
 }
-c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
-        NativeQueryTable::ReadBuilder read_builder) {
+static c::LogicalPlan::Ptr build_bound_query(NativePlanningConnection connection, const NativeQuery &query,
+        NativeQueryTable::ReadBuilder read_builder, const TableCatalog *fixed) {
     require(bool(connection),"Catalyst bound ingress requires its controlled native Connection");
     check_query_dialect(*connection.get(), query);
     auto access=execution::CurrentAccess::get();
     auto values=c::NodeFactory<NativeInlineTableEvaluator>::make(access,connection);
-    size_t expanded_entries=0;
-    BoundValues templates;
-    return Builder(*connection.get(),std::move(read_builder),expanded_entries,templates,values).build(query);
+    QueryBindings bindings;
+    bindings.fixed = fixed;
+    return Builder(*connection.get(), std::move(read_builder), bindings, values).build(query);
+}
+
+c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
+        NativeQueryTable::ReadBuilder read_builder) {
+    return build_bound_query(std::move(connection), query, std::move(read_builder), nullptr);
+}
+
+c::LogicalPlan::Ptr NativeFixedCatalogValue::build_query(NativePlanningConnection connection, const NativeQuery &query,
+        NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partitions) const {
+    auto access = execution::CurrentAccess::get();
+    auto builder = read_builder(access, std::move(split), share_fixed_scans, std::move(partitions));
+    return build_bound_query(std::move(connection), query, std::move(builder), &get());
 }
 
 }

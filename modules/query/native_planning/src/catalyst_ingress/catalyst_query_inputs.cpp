@@ -40,7 +40,7 @@ namespace lemo::catalyst_ingress_detail {
 
 c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
     auto access = execution::CurrentAccess::get();
-    if (const auto found=bound_values_.find(&input);found!=bound_values_.end())
+    if (const auto found=bindings_.values.find(&input);found!=bindings_.values.end())
         return found->second->new_instance(); // Share only immutable data; every occurrence gets fresh ExprIds.
     require(!input.source && !input.query && !input.generator && input.infer_numeric_columns.empty(),
         "Catalyst bound VALUES requires final PG column types without source or inference metadata");
@@ -97,7 +97,7 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
         return c::NodeFactory<c::ResolvedInlineTable>::make(access,std::move(rows),std::move(output));
     }
     auto local=materialize_constants(std::move(output),std::move(rows));
-    bound_values_.emplace(&input,local);
+    bindings_.values.emplace(&input,local);
     return local;
 }
 

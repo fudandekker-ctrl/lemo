@@ -54,13 +54,16 @@ namespace lemo::catalyst_ingress_detail {
 
 c::LogicalPlan::Ptr Builder::build(const NativeQuery &query) {
     validate_native_query(query);
-    require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
+    const auto *relations = bound_relations(query);
+    require(relations, "Catalyst ingress fixed relations are missing");
+    for (const auto &relation : *relations)
+        require(bindings_.relations.emplace(relation.id, &relation).second, "Catalyst ingress duplicate relation ID");
     return align_public_result(query.native_blocks.at(query.native_root-1),build_block(query,query.native_root));
 }
 
 void Builder::consume_entries(size_t count) {
-    require(count<=100000-expanded_entries_,"Catalyst ingress expanded query entry budget");
-    expanded_entries_+=count;
+    require(count<=100000-bindings_.expanded_entries,"Catalyst ingress expanded query entry budget");
+    bindings_.expanded_entries+=count;
 }
 
 c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
@@ -86,9 +89,6 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         "Catalyst ingress HAVING requires the PG aggregate scope");
     if (!block.grouping_sets.empty()) require(block.aggregation,
         "Catalyst ingress GROUPING SETS requires an Aggregate scope");
-    const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
-    std::map<uint32_t,const BoundRelation *> definitions;
-    for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
     std::map<uint32_t,c::LogicalPlan::Ptr> inputs;
     const auto make_input=[&](uint32_t occurrence,const c::LogicalPlan::Attributes &prefix,bool left_lateral_rhs=false) -> c::LogicalPlan::Ptr {
         require(occurrence && occurrence<=block.inputs.size(),"Catalyst ingress join leaf input is missing");
@@ -109,7 +109,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
             // No name lookup or parent-scope reuse: the child allocates its
             // own scan/output/aggregate identities, including repeated refs.
-            Builder nested(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+            Builder nested(connection_,read_builder_,bindings_,inline_values_);
             nested.outer_=outer_;nested.recursive_scopes_=recursive_scopes_;
             // Non-LATERAL FROM cannot capture this block's input fields,
             // but ancestors remain reachable through their real parent IDs.
@@ -117,9 +117,16 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             child=query.native_blocks[input.query-1].is_cte_definition()?materialized_input(query,input.query):
                 nested.build_block(query,input.query);
         } else {
-            const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
-            const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
-            auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
+            const auto found = bindings_.relations.find(input.source);
+            require(found != bindings_.relations.end(), "Catalyst ingress fixed source ID is missing");
+            auto relation = *found->second;
+            require(input.schema == relation.definition.schema, "Catalyst ingress input schema disagrees with fixed source");
+            if (bindings_.fixed) {
+                const auto source = bindings_.fixed->find(relation.table);
+                if (source != bindings_.fixed->end())
+                    relation.definition.parquet_read_schema = source->second.parquet_read_schema;
+            }
+            auto table = c::NodeFactory<NativeQueryTable>::make(access, std::move(relation), read_builder_);
             child=c::DataSourceRelation::create(access, table);
         }
         if(input.sample) {
@@ -379,7 +386,7 @@ c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_
         require(owner->building_ctes_.insert(id).second,"Catalyst ingress cyclic nonrecursive materialized CTE");
         // Build the body with its own field/slot state. The owning query's
         // inputs are invisible, but its lexical ancestors remain available.
-        Builder definition(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+        Builder definition(connection_,read_builder_,bindings_,inline_values_);
         definition.outer_=owner->outer_;definition.recursive_scopes_=owner->recursive_scopes_;
         if(query.native_blocks[id-1].recursive)definition.recursive_definition_id_=c::CTERelationDef::new_id();
         definition.outer_.push_back({owner,owner_id,{}});
@@ -488,12 +495,12 @@ c::LogicalPlan::Ptr Builder::recursive_input(const NativeQueryInput &input) {
 
 c::LogicalPlan::Ptr Builder::recursive_set(const NativeQuery &query,const NativeQueryBlock &block) {
     auto access=execution::CurrentAccess::get();
-    Builder left(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    Builder left(connection_,read_builder_,bindings_,inline_values_);
     left.outer_=outer_;left.outer_.push_back({this,block_id_,{}});left.recursive_scopes_=recursive_scopes_;
     auto anchor=left.build_block(query,block.left);const auto output=anchor->output();
     require(output.size()==block.output_schema.size(),"Catalyst ingress recursive anchor width");
     const auto loop_id=recursive_definition_id_?*recursive_definition_id_:c::CTERelationDef::new_id();
-    Builder right(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    Builder right(connection_,read_builder_,bindings_,inline_values_);
     right.outer_=outer_;right.outer_.push_back({this,block_id_,{}});right.recursive_scopes_=recursive_scopes_;
     right.recursive_scopes_.push_back({block_id_,loop_id,output});
     auto recursion=right.build_block(query,block.right);
@@ -521,7 +528,7 @@ c::LogicalPlan::Ptr Builder::recursive_set(const NativeQuery &query,const Native
 c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQueryBlock &block) {
     if(block.recursive)return recursive_set(query,block);
     auto access=execution::CurrentAccess::get();
-    Builder left_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_),right_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    Builder left_builder(connection_,read_builder_,bindings_,inline_values_),right_builder(connection_,read_builder_,bindings_,inline_values_);
     left_builder.outer_=outer_;right_builder.outer_=outer_;
     left_builder.recursive_scopes_=recursive_scopes_;right_builder.recursive_scopes_=recursive_scopes_;
     left_builder.outer_.push_back({this,block_id_,{}});

@@ -2139,6 +2139,35 @@ void mapped_required_read_contract() {
                 has_mapped_input |= input.parquet_read_schema == mapped.parquet_read_schema;
     check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
         "planning must preserve the IS NULL scan and its required field mapping");
+    check(mapped_query.relational->relations.front().definition.parquet_read_schema.empty(),
+        "the selected physical mapping must not be written back into the submitted query");
+
+    // Reuse one descriptor in two independent branches. Each occurrence
+    // needs its own attributes, but both must see this compilation's pin.
+    auto repeated = test::scan_query_fixture("orders", mapped);
+    auto branch = repeated.native_blocks.front();
+    repeated.native_blocks.push_back(branch);
+    NativeQueryBlock root;
+    root.kind = NativeQueryKind::UnionAll;
+    root.left = 1;
+    root.right = 2;
+    root.output_schema = branch.output_schema;
+    repeated.native_blocks.push_back(root);
+    repeated.native_root = 3;
+    const auto repeat = [&](const TableDefinition &source) {
+        const auto result = application.compile(repeated, {{"orders", source}},
+            sql::internal::SQLConf::create_native_safe(), configuration,
+            identity(), session_identity(), [] {}, scalar_storage_schema(schema));
+        check(result.public_schema.fields.front().nullable == !source.parquet_read_schema.empty(),
+            "UNION ALL must derive nullability from the current fixed mapping");
+        check(repeated.relational->relations.front().definition.parquet_read_schema.empty(),
+            "a physical mapping must not leak into the next planning attempt");
+    };
+    repeat(mapped);
+    auto strict = mapped;
+    strict.parquet_read_schema.clear();
+    repeat(strict);
+
     // The same one-column projection must stop qualifying when the actual
     // mapped read schema is duplicated across enough input files.
     TableDefinition wide = mapped;
