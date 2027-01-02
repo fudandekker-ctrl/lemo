@@ -21,13 +21,18 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         auto proof=std::make_shared<StageEvidence>();proof->original=stage;
         for(size_t i=0;i<stage.tasks.size();++i)
             require(proof->task_positions.emplace(stage.tasks[i].id,i).second,"duplicate task");
+        const bool same_action = old && plan_comparison_detail::Comparison::optional(
+            stage.table_output, old->original.table_output);
+        // A writer needs a new Task base with its own output contract. Keep
+        // the read's checked computations as candidates. StageTaskBase checks
+        // the exact fragment of each variant before accepting a cached entry.
+        if (old && !same_action)
+            proof->original.checked_computations = old->original.checked_computations;
         for(uint32_t variant=0;variant<=stage.native_variants.size();++variant) {
             const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
-            const bool same_action=old && bool(stage.table_output)==bool(old->original.table_output) &&
-                (!stage.table_output || plan_comparison_detail::Comparison::same(*stage.table_output,*old->original.table_output));
             if(same_action && variant<=old->original.native_variants.size() && same_native_task_fragment(fragment,
                 variant?old->original.native_variants.at(variant-1):*old->original.native_fragment))proof->task_bases.emplace(variant,old->task_bases.at(variant));
-            else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));
+            else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(proof->original,variant));
         }
         proof->original.checked_computations.clear();
         for(const auto &base:proof->task_bases)proof->original.checked_computations.push_back(base.second->computation());

@@ -295,6 +295,46 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     EXPECT_EQ(query.native_job->action, NativeJobCompilation::Action::TableWrite);
 }
 
+TEST(QueryWritePreparation, WriterReusesCheckedComputationsAndPreservesReadBindings) {
+    CompiledQuery query(test::native_shuffle_tasks({"a", "b"}, 3));
+    PlanValidationReuse reuse;
+    validate_plan_reusing(query, {}, query.validation, reuse);
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->definition = query.validation;
+    query.native_job = job;
+    const auto scan = validated_task_base(*job->definition, 0, 0);
+    const auto reader = validated_task_base(*job->definition, 1, 0);
+    auto &result = query.stages.back();
+    result.checked_computations.clear();
+    TableOutput output{0, logical_scalar_schema(result.native_fragment->output_schema)};
+    output.destination = "/warehouse/table/data/append";
+    bind_table_write_output(query, output);
+
+    EXPECT_EQ(validated_task_base(*query.validation, 0, 0), scan);
+    const auto writer = validated_task_base(*query.validation, 1, 0);
+    ASSERT_NE(writer, reader);
+    EXPECT_EQ(writer->computation(), reader->computation());
+    EXPECT_EQ(job->action, NativeJobCompilation::Action::Result);
+    // The old read proof must never mask a changed computation when
+    // validating a new table action on the same Stage and variant.
+    auto changed = static_cast<const ExecutionPlan &>(query);
+    changed.stages.back().native_fragment->payload.clear();
+    std::shared_ptr<const ExecutionPlanValidation> rejected;
+    EXPECT_THROW(validate_plan_reusing(changed, job->definition, rejected, reuse), std::runtime_error);
+    EXPECT_FALSE(rejected);
+    ASSERT_EQ(query.stages.back().tasks.size(), 3u);
+    for (const auto &task : query.stages.back().tasks) {
+        const TaskIdentity id{"write", 1, task.id, 0};
+        const auto read = reader->bind_without_inputs(task, id, "/read");
+        const auto write = writer->bind_without_inputs(task, id, "/write");
+        EXPECT_FALSE(read.table_output);
+        ASSERT_TRUE(write.table_output);
+        EXPECT_EQ(write.table_output->destination, output.destination);
+        EXPECT_EQ(write.table_output->schema, output.schema);
+        EXPECT_EQ(write.computation_base, read.computation_base);
+    }
+}
+
 TEST(QueryWritePreparation, TargetDescriptionCancellation) {
     target_description_cancellation();
 }
