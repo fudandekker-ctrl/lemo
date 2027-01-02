@@ -15,12 +15,13 @@ namespace lemo {
 struct DuckDBProjection {
     enum class Predicate { Simple, ConstantCast, Other };
     // Direct output ordinals for a row projection. For a grouped read,
-    // collect references in statistics order (key, projected keys, SUM inputs).
+    // collect references in statistics order (key, projected keys, aggregate inputs).
     std::vector<size_t> columns;
     // Join outputs use left then right scan positions. Keys remain relative
     // to each input so scan statistics never depend on the other schema.
     std::optional<std::pair<size_t, size_t>> join_keys;
-    enum class GroupOutput { Key, Count, Sum };
+    // Only the output contract matters here. MIN and MAX share one role.
+    enum class GroupOutput { Key, Count, Sum, NullableBigInt };
     std::vector<GroupOutput> group_outputs;
     bool grouped() const { return !group_outputs.empty(); }
     size_t width() const { return grouped() ? group_outputs.size() : columns.size(); }

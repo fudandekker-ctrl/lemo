@@ -180,11 +180,19 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
         const auto &args = call.GetChildren();
         if ((name == "count_star" || name == "count") && args.empty() && call.GetReturnType() == Type::BIGINT) {
             outputs.push_back(Output::Count);
-        } else if (name == "sum" && args.size() == 1 && bigint_column(*args.front()) &&
-                   call.GetReturnType() == Type::HUGEINT) {
-            arguments.push_back(column_origin(*args.front(), columns));
+            continue;
+        }
+        if (args.size() != 1 || !bigint_column(*args.front())) return {};
+        // Keep COUNT(column) intact. DuckDB alone can decide whether
+        // excluding NULLs is equivalent to counting every row.
+        if (name == "count" && call.GetReturnType() == Type::BIGINT)
+            outputs.push_back(Output::Count);
+        else if ((name == "min" || name == "max") && call.GetReturnType() == Type::BIGINT)
+            outputs.push_back(Output::NullableBigInt);
+        else if (name == "sum" && call.GetReturnType() == Type::HUGEINT)
             outputs.push_back(Output::Sum);
-        } else return {};
+        else return {};
+        arguments.push_back(column_origin(*args.front(), columns));
     }
     const auto bindings = aggregate.GetColumnBindings();
     if (bindings.size() != outputs.size() || root.expressions.empty()) return {};
@@ -236,6 +244,7 @@ std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const 
         const auto role = group_outputs.at(output);
         if (role == GroupOutput::Sum) return {{LogicalTypeId::Decimal, 38, 0}, true};
         if (role == GroupOutput::Count) return {{LogicalTypeId::BigInt}, false};
+        if (role == GroupOutput::NullableBigInt) return {{LogicalTypeId::BigInt}, true};
     }
     const auto ordinal = columns.at(grouped() ? 0 : output);
     const auto &field = right && ordinal >= source.size() ? right->at(ordinal - source.size()) : source.at(ordinal);
@@ -250,7 +259,7 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
             const auto role = group_outputs.at(i);
             if (role == GroupOutput::Count) continue;
             // A strict inner equality proves both key columns non-null.
-            // SUM can still be NULL even when its grouping key cannot.
+            // SUM, MIN and MAX can still be NULL on an all-NULL group.
             if (role != GroupOutput::Key || !non_null.count(columns.front())) return false;
         } else if (!non_null.count(columns.at(i))) return false;
     }

@@ -88,11 +88,33 @@ TEST(DuckDBFrontend, FilteredGroupingKeepsThePredicateOnItsOriginalInput) {
     EXPECT_FALSE(read);
 }
 
+TEST(DuckDBFrontend, GroupedColumnAggregatesKeepNullabilityAndAliasesWhenExportIsDeclined) {
+    const auto sql = "SELECT MAX(v) AS x, COUNT(v) AS n, MIN(v) AS x, COUNT(*) AS rows_seen, "
+                     "COUNT(v) AS n FROM orders WHERE k >= 1 GROUP BY k";
+    const auto control = prepare_read(sql, orders);
+    const LogicalSchema expected{{1, "x", {LogicalTypeId::BigInt}, true},
+                                 {2, "n", {LogicalTypeId::BigInt}, false},
+                                 {3, "x_1", {LogicalTypeId::BigInt}, true},
+                                 {4, "rows_seen", {LogicalTypeId::BigInt}, false},
+                                 {5, "n_1", {LogicalTypeId::BigInt}, false}};
+    unsigned offers = 0;
+    const auto read = bind_read(sql, orders, [&](const ProjectionBinding &binding) {
+        ++offers;
+        EXPECT_EQ(binding.output, expected);
+        return false;
+    });
+    ASSERT_TRUE(read);
+    EXPECT_EQ(offers, 1u);
+    EXPECT_EQ(read->output, expected);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+}
+
 TEST(DuckDBFrontend, OtherAggregateShapesRetainTheOrdinaryAdapter) {
     for (const auto sql : {"SELECT COUNT(*) FROM orders",
                            "SELECT k, v, COUNT(*) FROM orders GROUP BY k, v",
                            "SELECT k, COUNT(DISTINCT v) FROM orders GROUP BY k",
-                           "SELECT k, COUNT(v) FROM orders GROUP BY k",
+                           "SELECT k, COUNT(v + k) FROM orders GROUP BY k",
+                           "SELECT k, MAX(v) FILTER (WHERE v IS NOT NULL) FROM orders GROUP BY k",
                            "SELECT k, SUM(v) FROM orders WHERE abs(v) > k GROUP BY k",
                            "SELECT k, COUNT(*) FROM orders GROUP BY k HAVING COUNT(*) > 1",
                            "SELECT k, COUNT(*) FROM orders GROUP BY GROUPING SETS ((k), ())"}) {

@@ -919,7 +919,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         require(left_schema.at(*routing_key).type == LogicalType{LogicalTypeId::BigInt} &&
             right_schema.at(*right_key).type == LogicalType{LogicalTypeId::BigInt}, "invalid join keys");
         if (shape->grouped()) {
-            // Validate even a hidden key and SUM arguments before acquisition.
+            // Validate even a hidden key and all aggregate arguments before acquisition.
             for (const auto ordinal : shape->columns) {
                 const auto &field = ordinal < left_schema.size() ? left_schema[ordinal] :
                     right_schema.at(ordinal - left_schema.size());

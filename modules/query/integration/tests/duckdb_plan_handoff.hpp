@@ -580,6 +580,32 @@ TEST_F(PlanHandoff, FilteredJoinCountsOnlySurvivingPairsAndKeepsFilterColumns) {
         "SELECT 1::BIGINT k, 4::BIGINT n, 12::DECIMAL(38,0) total", {}));
 }
 
+TEST_F(PlanHandoff, JoinColumnAggregatesKeepAllNullGroupsAfterRepartitioning) {
+    const auto fixed = paired_orders();
+    std::shared_ptr<const BoundProjectionRead> input;
+    ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+        "SELECT b.v AS g, COUNT(*) AS n, COUNT(a.v) AS present, MIN(a.v) AS lo, MAX(a.v) AS hi "
+        "FROM orders a JOIN items b ON a.k = b.k WHERE a.k >= 1 GROUP BY b.v", false, 4, input));
+    ASSERT_TRUE(input);
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    options.join_strategy = JoinStrategy::Shuffle;
+    options.reuse_hash_partitioning = true;
+    ProjectionColumns columns;
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    ASSERT_TRUE(columns.join);
+    EXPECT_EQ(columns.join->right_group_ordinal, 1u);
+    EXPECT_EQ(columns.join->ordinals, (std::vector<size_t>{1, 1}));
+    EXPECT_EQ(columns.ordinals, (std::vector<size_t>{1, 1, 1, 0}));
+    const auto rows = "SELECT * FROM (VALUES (3,4,4,3,3),(NULL,1,0,NULL,NULL)) t(g,n,present,lo,hi)";
+    ASSERT_NO_FATAL_FAILURE(expect_execution("regroup-column-aggregates", job,
+        {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash}, rows, {}));
+    options.join_strategy = JoinStrategy::BroadcastRight;
+    const auto broadcast = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("broadcast-column-aggregates", broadcast,
+        {ExchangeKind::Broadcast, ExchangeKind::Hash}, rows, {}));
+}
+
 TEST_F(PlanHandoff, EliminatedGroupedJoinChecksBothSnapshotsBeforeZeroTaskDelivery) {
     const auto fixed = paired_orders();
     std::shared_ptr<const BoundProjectionRead> input;
@@ -717,6 +743,29 @@ TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     EXPECT_EQ(correct.validate(hash, 4).size(), 1u);
     EXPECT_THROW(wrong.validate(hash, 4), std::invalid_argument);
     ASSERT_NO_FATAL_FAILURE(expect_execution("hash-group", hash, {ExchangeKind::Hash}, rows, {}));
+}
+
+TEST_F(PlanHandoff, ColumnCountsAndExtremaPreserveNullGroupsOnLocalAndHashReads) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const std::string sql = "SELECT k, COUNT(v) AS present, MIN(v) AS lo, COUNT(*) AS n, MAX(v) AS hi, "
+                            "SUM(v) AS total FROM orders GROUP BY k";
+    const auto input = capture(sql, fixed);
+    ASSERT_TRUE(input);
+    const LogicalSchema expected_output{{1, "k", {LogicalTypeId::BigInt}, true},
+        {2, "present", {LogicalTypeId::BigInt}, false}, {3, "lo", {LogicalTypeId::BigInt}, true},
+        {4, "n", {LogicalTypeId::BigInt}, false}, {5, "hi", {LogicalTypeId::BigInt}, true},
+        {6, "total", {LogicalTypeId::Decimal, 38, 0}, true}};
+    EXPECT_EQ(input->plan().output(), expected_output);
+    EXPECT_EQ(frontend(fixed.at("orders"), sql).native_blocks.front().output_schema, expected_output);
+    const auto rows = "SELECT * FROM (VALUES (NULL,1,2,1,2,2),(1,2,3,2,3,6),(2,0,NULL,1,NULL,NULL)) "
+                      "t(k,present,lo,n,hi,total)";
+    const auto local = application->compile_projection_job(*input, fixed, 1, [] {});
+    ASSERT_NO_FATAL_FAILURE(expect_execution("packed-column-aggregates", local, {}, rows, {}));
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+    EXPECT_EQ(result_schema(hash), scalar_storage_schema(expected_output));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash-column-aggregates", hash, {ExchangeKind::Hash}, rows, {}));
 }
 
 TEST_F(PlanHandoff, HiddenGroupKeyCombinesDuplicatesAcrossRowGroups) {
@@ -1063,7 +1112,11 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
         "SELECT COUNT(*) AS n, b.k FROM orders a JOIN items b ON a.k = b.v GROUP BY b.k"));
     ASSERT_NO_FATAL_FAILURE(reject({"orders", "items"},
         "SELECT COUNT(*) AS n, SUM(a.v) AS total FROM orders a JOIN items b ON a.k = b.v GROUP BY b.v"));
-    EXPECT_EQ(imports.load(), 3u);
+    ASSERT_NO_FATAL_FAILURE(reject({"orders"},
+        "SELECT COUNT(v) AS n, MIN(v) AS lo FROM orders GROUP BY k"));
+    ASSERT_NO_FATAL_FAILURE(reject({"orders", "items"},
+        "SELECT COUNT(a.v) AS n, MAX(b.v) AS hi FROM orders a JOIN items b ON a.k = b.k GROUP BY b.k"));
+    EXPECT_EQ(imports.load(), 5u);
     EXPECT_EQ(pins.load(), 0u);
 }
 

@@ -260,6 +260,12 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
         assert sorted(groups) == sorted([row.split('\t')[0] + '\t1' for row in expected]), groups
         assert counts[4:] == [selected, selected], counts
 
+        # The Binder inserts INTEGER -> BIGINT here. Both acquisition
+        # modes must use the converted value before splitting.
+        _, zero = run_read(instance, sql + ' WHERE 0 = user_id', 'fragment', inspect_scan=inspect_scan)
+        assert zero == ['50\t50'], zero
+        assert counts[6:] == [1, 1], counts
+
 
 @pytest.mark.parametrize('partitions,pack_files', [
     pytest.param(1, True, id='packed-local'),
@@ -290,6 +296,23 @@ def test_authenticated_group_combines_null_keys(e2e_command, partitions, pack_fi
     with cluster(e2e_command, planner='metadata', pack_files=pack_files) as (instance, _):
         _, rows = run_read(instance, sql, 'fragment', inspect_scan=inspect_group, group_partitions=partitions)
         assert sorted(rows) == sorted(expected), (partitions, rows)
+
+
+def test_authenticated_group_counts_only_present_values(e2e_command):
+    # Use the partitioned fixture to guarantee several distinct input files.
+    with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
+        sql = ('SELECT user_id, COUNT(*) AS n, COUNT(amount) AS present, MIN(amount) AS lo, MAX(amount) AS hi '
+               'FROM slice_source WHERE user_id >= 1 AND user_id <= 4 GROUP BY user_id')
+
+        def inspect(statement, result, records, scan):
+            assert scan['query_source_small_file_packing_enabled'] == 'off', scan
+            assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
+            if statement.startswith('EXPLAIN '):
+                assert 'input duckdb_projection' in result, result
+
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=inspect)
+        assert sorted(rows) == sorted(['1\t2\t2\t4\t6', '2\t2\t1\t10\t10',
+                                       '3\t2\t0\t\\N\t\\N', '4\t2\t2\t-1\t12']), rows
 
 
 def test_default_repeated_projection_uses_fragments(master):
