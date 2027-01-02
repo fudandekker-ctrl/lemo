@@ -691,13 +691,16 @@ TEST_F(PlanHandoff, EliminatedGroupedJoinChecksBothSnapshotsBeforeZeroTaskDelive
     EXPECT_EQ(proof.group_ordinal, 3u);
     const fragment_job_detail::ReadContract contract(input->source(), input->plan().output(), 3,
         input->right(), JoinStrategy::Auto, std::make_pair(0u, 0u));
-    EXPECT_TRUE(contract.validate(graph, 4, proof.eliminated_scans).empty());
+    const auto stages = contract.compile_stages(graph, 4, proof.eliminated_scans);
+    ASSERT_EQ(stages.size(), 1u);
+    EXPECT_TRUE(stages.front().parents.empty());
+    EXPECT_FALSE(stages.front().exchange);
     auto swapped = proof.eliminated_scans;
     std::swap(swapped.front(), swapped.back());
-    EXPECT_THROW(contract.validate(graph, 4, swapped), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(graph, 4, swapped), std::invalid_argument);
     auto stale = graph;
     ++stale.snapshots.back().snapshot_id;
-    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scans), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(stale, 4, proof.eliminated_scans), std::invalid_argument);
     const auto job = application->compile_projection_job(*input, fixed, 4, [] {});
     const StorageSchema count{{1, "n", {StorageTypeId::BigInt}, false}};
     EXPECT_EQ(result_schema(job), count);
@@ -1029,8 +1032,11 @@ TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     EXPECT_EQ(columns.ordinals, (std::vector<size_t>{1, 1, 0}));
     const fragment_job_detail::ReadContract correct(input->source(), input->plan().output(), 1);
     const fragment_job_detail::ReadContract wrong(input->source(), input->plan().output(), 0);
-    EXPECT_EQ(correct.validate(hash, 4).size(), 1u);
-    EXPECT_THROW(wrong.validate(hash, 4), std::invalid_argument);
+    const auto stages = correct.compile_stages(hash, 4);
+    ASSERT_EQ(stages.size(), 2u);
+    EXPECT_TRUE(stages.front().parents.empty());
+    EXPECT_EQ(stages.back().parents, (std::vector<int32_t>{stages.front().id}));
+    EXPECT_THROW(wrong.compile_stages(hash, 4), std::invalid_argument);
     ASSERT_NO_FATAL_FAILURE(expect_execution("hash-group", hash, {ExchangeKind::Hash}, rows, {}));
 }
 

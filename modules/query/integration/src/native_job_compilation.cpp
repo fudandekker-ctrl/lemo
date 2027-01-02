@@ -1,6 +1,7 @@
 // Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
 #include "lemo/cli/native_job_compilation.hpp"
+#include "fragment_job_contract.hpp"
 #include "lemo/rdd/shuffle_services.hpp"
 #include "native_result_recipe.hpp"
 #include "native_result_budget.hpp"
@@ -134,78 +135,31 @@ static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery 
     };
 }
 
-std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
+std::shared_ptr<NativeJobCompilation> fragment_job_detail::capture_fragment_job_metadata(
         const CompiledQuery &query, const std::shared_ptr<NativeSparkContext> &context,
-        const std::vector<const PlanStage *> &writers) {
+        std::vector<NativeCompiledStage> stages) {
     require(context && query.validation && execution_plan_matches_validation(query, query.validation),
         "fragment Job requires the original validated plan");
+    require(!stages.empty() && stages.back().execution_stage == query.result_stage && !stages.back().exchange,
+        "fragment Job lost the Result");
     const auto profile = context->default_resource_profile();
     const auto properties = context->get_local_properties();
     require(profile && properties, "fragment Job requires the current application context");
     auto job = std::make_shared<NativeJobCompilation>();
     job->definition = query.validation;
     job->properties = properties->clone();
+    job->result_stage = stages.back().id;
+    job->stages = std::move(stages);
     const auto site = context->get_call_site();
-    // The reader proof covers all tasks. Resolve only its direct producer
-    // coordinates, after those writers have received their Job-local IDs.
-    const auto append = [&](const PlanStage &reader) {
-        NativeCompiledStage stage;
-        stage.execution_stage = reader.id;
-        stage.id = static_cast<int32_t>(job->stages.size());
-        if (reader.id == query.result_stage) {
-            stage.output_port = query.result_port;
-        } else {
-            const auto &edge = reader.exchanges.at(0);
-            stage.output_port = edge.port;
-            stage.exchange = edge.id;
-            stage.broadcast = edge.kind == ExchangeKind::Broadcast;
-            if (!stage.broadcast) {
-                require(edge.kind == ExchangeKind::Hash, "fragment Job requires a Hash or Broadcast writer");
-                stage.shuffle_id = context->new_shuffle_id();
-                require(*stage.shuffle_id >= 0, "fragment Shuffle identity exhausted");
-            }
-        }
-        const auto add_parent = [&](const PlanTask &task, const auto &port) {
-            const auto &producer = task.inputs.at(port.inputs.at(0)).producer;
-            const auto parent = std::find_if(job->stages.begin(), job->stages.end(), [&](const auto &source) {
-                return producer && source.execution_stage == producer->stage_id &&
-                    source.output_port == producer->port && source.exchange == port.exchange;
-            });
-            require(parent != job->stages.end(), "fragment Job lost a direct Exchange parent");
-            if (std::find(stage.parents.begin(), stage.parents.end(), parent->id) == stage.parents.end())
-                stage.parents.push_back(parent->id);
-        };
-        if (reader.tasks.empty()) {
-            require(reader.id == query.result_stage && writers.empty(), "empty fragment must be an independent Result");
-        } else {
-            const auto &task = reader.tasks.at(0);
-            for (const auto &port : task.input_ports) {
-                if (port.kind == PartitionReadKind::Source) continue;
-                if (port.kind != PartitionReadKind::Narrow) {
-                    add_parent(task, port);
-                    continue;
-                }
-                // A validated grouped UNION branch has exactly one Shuffle input.
-                const auto &producer = task.inputs.at(port.inputs.at(0)).producer;
-                const auto branch = std::find_if(query.stages.begin(), query.stages.end(), [&](const auto &candidate) {
-                    return producer && candidate.id == producer->stage_id;
-                });
-                require(branch != query.stages.end(), "fragment Job lost a narrow parent");
-                const auto &group = branch->tasks.at(0);
-                add_parent(group, group.input_ports.at(0));
-            }
+    for (auto &stage : job->stages) {
+        if (stage.exchange && !stage.broadcast) {
+            stage.shuffle_id = context->new_shuffle_id();
+            require(*stage.shuffle_id >= 0, "fragment Shuffle identity exhausted");
         }
         stage.provenance = std::make_shared<const scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
             scheduler::FragmentOrigin{stage.execution_stage, stage.output_port, stage.shuffle_id, stage.broadcast}, site,
             profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
-        job->stages.push_back(std::move(stage));
-        return job->stages.back().id;
-    };
-    for (const auto *writer : writers) append(*writer);
-    const auto result = std::find_if(query.stages.begin(), query.stages.end(),
-        [&](const auto &stage) { return stage.id == query.result_stage; });
-    require(result != query.stages.end(), "fragment Job lost the Result");
-    job->result_stage = append(*result);
+    }
     capture_metrics(*job, query);
     return job;
 }

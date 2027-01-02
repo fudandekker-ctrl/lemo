@@ -1,8 +1,11 @@
 #pragma once
 #include "lemo/plan/native_query.hpp"
-#include "lemo/plan/plan.hpp"
+#include "lemo/query/native_job.hpp"
 
-namespace lemo::fragment_job_detail {
+namespace lemo {
+class NativeSparkContext;
+struct CompiledQuery;
+namespace fragment_job_detail {
 
 // Captured once from an admitted request. No expressions, file lists or
 // references into the query survive here. The graph cannot supply its own
@@ -19,9 +22,9 @@ public:
     bool row_local() const { return sources_.size() == 1 && !shared_ && !aggregation_; }
     JoinStrategy strategy() const { return strategy_; }
 
-    // The graph must already have passed plan validation. Returned writers
-    // borrow from it and are ordered producer first.
-    std::vector<const PlanStage *> validate(const ExecutionPlan &plan, uint32_t buckets,
+    // The plan has passed graph validation. Emit the Job stages directly
+    // from the checked ports, writers first and the single Result last.
+    std::vector<NativeCompiledStage> compile_stages(const ExecutionPlan &plan, uint32_t buckets,
         const std::vector<NativeTaskSource> &eliminated_scans = {}) const;
 
 private:
@@ -39,4 +42,9 @@ private:
     std::optional<NativeBroadcastJoin> broadcast_;
 };
 
-} // namespace lemo::fragment_job_detail
+// Add application identities only after the entire read contract passes.
+std::shared_ptr<NativeJobCompilation> capture_fragment_job_metadata(
+    const CompiledQuery &, const std::shared_ptr<NativeSparkContext> &, std::vector<NativeCompiledStage>);
+
+} // namespace fragment_job_detail
+} // namespace lemo

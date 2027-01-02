@@ -533,7 +533,10 @@ TEST_F(NativeReadComparison, FragmentExpansionKeepsBoundProjectionAcrossSplitCal
     EXPECT_EQ(result_schema(*plan), expected);
     ASSERT_EQ(plan->snapshots.size(), 1u);
     EXPECT_EQ(plan->snapshots.front().snapshot_id, 11);
-    EXPECT_TRUE(contract.validate(*plan, 4).empty());
+    const auto stages = contract.compile_stages(*plan, 4);
+    ASSERT_EQ(stages.size(), 1u);
+    EXPECT_TRUE(stages.front().parents.empty());
+    EXPECT_FALSE(stages.front().exchange);
 }
 
 TEST_F(NativeReadComparison, FragmentJobRejectsDifferentFieldIdentityWithSameResult) {
@@ -542,7 +545,7 @@ TEST_F(NativeReadComparison, FragmentJobRejectsDifferentFieldIdentityWithSameRes
     table.schema.at(1).id = 99;
     const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4);
     ASSERT_EQ(result_schema(plan), expected);
-    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(plan, 4), std::invalid_argument);
 }
 
 TEST_F(NativeReadComparison, FragmentJobRejectsDifferentSnapshotWithSameFields) {
@@ -551,7 +554,7 @@ TEST_F(NativeReadComparison, FragmentJobRejectsDifferentSnapshotWithSameFields) 
     ++table.snapshot->snapshot_id;
     const auto plan = compile_fragment_read(projection(table), {{"t", table}}, *runtime, 4);
     ASSERT_EQ(result_schema(plan), expected);
-    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(plan, 4), std::invalid_argument);
 }
 
 TEST_F(NativeReadComparison, FragmentJobRejectsSwappedAliasesOfRepeatedColumn) {
@@ -563,7 +566,7 @@ TEST_F(NativeReadComparison, FragmentJobRejectsSwappedAliasesOfRepeatedColumn) {
     test::query_outputs(query, {{"k", key}, {"b", value}, {"a", value}});
     const auto plan = compile_fragment_read(query, {{"t", table}}, *runtime, 4);
     ASSERT_EQ(result_schema(plan).at(1).name, "b");
-    EXPECT_THROW(contract.validate(plan, 4), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(plan, 4), std::invalid_argument);
 }
 
 TEST_F(NativeReadComparison, GroupedBucketsUseStableMapDomainWithoutReorderingSplits) {
@@ -673,14 +676,17 @@ TEST_F(NativeReadComparison, OptimizedEmptyProjectionRetainsItsIdentityWithoutSp
     EXPECT_TRUE(stage.native_fragment->sources.empty());
     EXPECT_EQ(result_schema(*plan), expected);
     const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
-    EXPECT_TRUE(contract.validate(*plan, 4, proof.eliminated_scans).empty());
-    EXPECT_THROW(contract.validate(*plan, 4), std::invalid_argument);
+    const auto stages = contract.compile_stages(*plan, 4, proof.eliminated_scans);
+    ASSERT_EQ(stages.size(), 1u);
+    EXPECT_TRUE(stages.front().parents.empty());
+    EXPECT_FALSE(stages.front().exchange);
+    EXPECT_THROW(contract.compile_stages(*plan, 4), std::invalid_argument);
     auto wrong = proof.eliminated_scans;
     ++wrong.front().schema.front().id;
-    EXPECT_THROW(contract.validate(*plan, 4, wrong), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(*plan, 4, wrong), std::invalid_argument);
     auto stale = *plan;
     ++stale.snapshots.front().snapshot_id;
-    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scans), std::invalid_argument);
+    EXPECT_THROW(contract.compile_stages(stale, 4, proof.eliminated_scans), std::invalid_argument);
 
     // A subsequent decline must not inherit the empty result or its proof.
     test::query_outputs(query, {{"constant", integer_expression(1)}});
@@ -874,6 +880,23 @@ TEST_F(NativeReadComparison, JoinJobPreservesEachSourceSplitAndExplicitStrategy)
         ASSERT_EQ(job.stages.size(), broadcast ? 2u : 3u);
         ASSERT_EQ(job.fragment->writers.size(), job.stages.size() - 1);
         ASSERT_EQ(job.stages.back().parents.size(), job.stages.size() - 1);
+        // Derive the expected order from actual read ports, independently
+        // of the reversed Catalog registration and the Job's dense ids.
+        const auto &reader = plan.stages.back().tasks.at(0);
+        size_t index = 0;
+        for (const auto &port : reader.input_ports) {
+            if (port.kind == PartitionReadKind::Source) continue;
+            const auto &producer = reader.inputs.at(port.inputs.at(0)).producer;
+            ASSERT_TRUE(producer);
+            const auto id = job.stages.back().parents.at(index++);
+            const auto parent = std::find_if(job.stages.begin(), job.stages.end(),
+                [&](const auto &stage) { return stage.id == id; });
+            ASSERT_NE(parent, job.stages.end());
+            EXPECT_EQ(parent->execution_stage, producer->stage_id);
+            EXPECT_EQ(parent->output_port, producer->port);
+            EXPECT_EQ(parent->exchange, port.exchange);
+        }
+        EXPECT_EQ(index, job.stages.back().parents.size());
         EXPECT_EQ(plan.stages.back().tasks.size(), broadcast ? 2u : 1u);
         if (!broadcast) EXPECT_NE(job.stages[0].shuffle_id, job.stages[1].shuffle_id);
         for (const auto &stage : plan.stages) {
@@ -938,9 +961,16 @@ TEST_F(NativeReadComparison, JoinJobUsesIndependentStableMapDomainsAndPairsBucke
                 EXPECT_EQ(input.producer->partition, broadcast ? 0u : i);
             }
         }
-        auto &build = tasks.front().inputs.at(1);
+        // The last task must independently prove its own direct edge.
+        // A valid first task cannot authorize a truncated read elsewhere.
+        const fragment_job_detail::ReadContract contract(query, strategy);
+        const auto stages = contract.compile_stages(*plan, 4);
+        ASSERT_EQ(stages.size(), broadcast ? 2u : 3u);
+        EXPECT_EQ(stages.back().parents.size(), stages.size() - 1);
+        auto &build = tasks.back().inputs.at(1);
         ASSERT_TRUE(build.shuffle);
         --build.shuffle->map_end;
+        EXPECT_THROW(contract.compile_stages(*plan, 4), std::invalid_argument);
         EXPECT_THROW(validate_plan(*plan), std::invalid_argument);
         ++build.shuffle->map_end;
         if (!broadcast) {

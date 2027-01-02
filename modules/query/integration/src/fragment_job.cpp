@@ -4,7 +4,6 @@
 #include "lemo/plan/projection_transfer.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/cli/native_read_planning.hpp"
-#include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/coordinator.hpp"
@@ -176,10 +175,14 @@ fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinSt
 }
 
 // A grouped Join can consume the original inputs itself or read a re-keyed intermediate.
-std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
+std::vector<NativeCompiledStage> fragment_job_detail::ReadContract::compile_stages(
         const ExecutionPlan &plan, uint32_t buckets, const std::vector<NativeTaskSource> &eliminated_scans) const {
     using Scope = NativePartitionScope;
     const auto &result = fragment_stage(plan, plan.result_stage);
+    std::vector<NativeCompiledStage> stages;
+    NativeCompiledStage target;
+    target.execution_stage = result.id;
+    target.output_port = plan.result_port;
     const bool join = sources_.size() == 2;
     const bool broadcast = broadcast_.has_value();
     const bool hash = !broadcast && plan.stages.size() > 1;
@@ -201,7 +204,8 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
                 scan.port == expected.input.port && scan.identity == expected.input.identity &&
                 scan.schema == expected.input.schema, "empty fragment Job changed its pinned source");
         }
-        return {};
+        stages.push_back(std::move(target));
+        return stages;
     }
     for (const auto &task : result.tasks) {
         require_fragment(task.output_ports.size() == 1 && task.output_ports.front().port == plan.result_port &&
@@ -270,7 +274,20 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
         }
     }
 
-    std::vector<const PlanStage *> writers;
+    // check_input has already verified the Exchange coordinates on every
+    // task. A narrow grouped branch contributes its shared writer only.
+    const auto append_writer = [&](const PlanStage &writer) {
+        const auto &edge = writer.exchanges.at(0);
+        const auto id = static_cast<int32_t>(stages.size());
+        auto &stage = stages.emplace_back();
+        stage.id = id;
+        stage.execution_stage = writer.id;
+        stage.output_port = edge.port;
+        stage.exchange = edge.id;
+        stage.broadcast = edge.kind == ExchangeKind::Broadcast;
+        return id;
+    };
+    bool split_scan = false;
     for (const auto &expected : sources_) {
         const auto &input = expected.input;
         const auto matches = [&](const NativeTaskSource &source) {
@@ -293,14 +310,25 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
                 scan.input_ports.front().kind == PartitionReadKind::Source &&
                 scan.input_ports.front().inputs.size() == scan.inputs.size(), "fragment writer changed scan port");
         }
-        writers.push_back(writer);
+        split_scan |= writer->tasks.size() > 1;
+        const auto id = append_writer(*writer);
+        // Keep logical read order even if the Catalog supplied the two
+        // relations in reverse. Stage ids still follow source registration.
+        if (!target.parents.empty() && reader.tasks.front().input_ports.front().port == input.port)
+            target.parents.insert(target.parents.begin(), id);
+        else target.parents.push_back(id);
     }
     if (hash && strategy_ == JoinStrategy::Auto)
-        require_fragment(std::any_of(writers.begin(), writers.end(), [](const auto *w) { return w->tasks.size() > 1; }),
-            "fragment Job added a redundant scan exchange");
-    if (intermediate) writers.push_back(intermediate);
-    if (!cte) require_fragment(plan.stages.size() == writers.size() + 1, "fragment Job has unexpected writers");
-    return writers;
+        require_fragment(split_scan, "fragment Job added a redundant scan exchange");
+    if (intermediate) {
+        const auto id = append_writer(*intermediate);
+        stages.back().parents = std::move(target.parents);
+        target.parents = {id};
+    }
+    target.id = static_cast<int32_t>(stages.size());
+    stages.push_back(std::move(target));
+    if (!cte) require_fragment(plan.stages.size() == stages.size(), "fragment Job has unexpected writers");
+    return stages;
 }
 
 namespace {
@@ -541,11 +569,12 @@ CompiledQuery NativeReadPlanningApplication::finish_fragment_job(ExecutionPlan p
     CompiledQuery compiled(std::move(plan));
     compiled.validation = std::move(proof.validation);
     check();
-    const auto writers = contract.validate(compiled, partitions, proof.eliminated_scans);
-    const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
+    auto stages = contract.compile_stages(compiled, partitions, proof.eliminated_scans);
+    const auto &result = fragment_stage(compiled, compiled.result_stage);
+    const auto &markers = result.native_fragment->metrics;
     require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == *counter :
         markers.empty(), "fragment Job lost its metric binding");
-    auto job = capture_fragment_job_metadata(compiled, context_, writers);
+    auto job = fragment_job_detail::capture_fragment_job_metadata(compiled, context_, std::move(stages));
     std::shared_ptr<const scheduler::NativeStageProvenance> result_origin;
     FragmentJobBinding::Writers origins;
     for (const auto &source : job->stages) {
@@ -554,17 +583,16 @@ CompiledQuery NativeReadPlanningApplication::finish_fragment_job(ExecutionPlan p
             source.provenance).second, "fragment Job repeated a writer");
     }
     std::optional<uint32_t> coalesce;
-    const auto &result = fragment_stage(compiled, compiled.result_stage);
     if (options.coalesce_fragment_result && options.adaptive_coalesce && result.tasks.size() > 1 &&
         result.shuffle_reads.size() == 1) {
-        // ReadContract::validate proved the full map domain on each port.
+        // ReadContract::compile_stages proved the full map domain on each port.
         // Shared aliases are two reads of the same selected Hash output.
         const auto &read = result.shuffle_reads.front();
         const auto scope = result.native_fragment->partitioning.scope;
         const bool group = !contract.has_join() && !contract.shared() && scope == NativePartitionScope::HashAggregate &&
-            writers.size() == 1 && read.inputs.size() == 1;
+            origins.size() == 1 && read.inputs.size() == 1;
         const bool hash_join = contract.has_join() && scope == NativePartitionScope::HashJoin &&
-            writers.size() == (contract.shared() ? 1u : 2u) && read.inputs.size() == 2;
+            origins.size() == (contract.shared() ? 1u : 2u) && read.inputs.size() == 2;
         if ((group || hash_join) && !read.revision && read.tasks.size() == result.tasks.size())
             coalesce = result.id;
     }
