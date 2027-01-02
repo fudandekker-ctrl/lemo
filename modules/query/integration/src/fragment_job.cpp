@@ -518,9 +518,10 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
 bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors) const {
+    using native_query_detail::fragment::TypedRead;
     return fragment_rules_allow(query, partitions, options, selectors) &&
-        native_query_detail::fragment::TypedRead::candidate(
-            native_query_detail::CheckedRead(query), fixed, partitions, {}).has_value();
+        TypedRead::admit(native_query_detail::CheckedRead(query), fixed, partitions,
+            TypedRead::Scope::Job, {}).has_value();
 }
 
 CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
@@ -541,7 +542,8 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
         const NativePlanningOptions &options) const {
     NativePlanningCancellationScope cancellation_scope(check);
     const auto cancellation = cancellation_scope.cancellation();
-    const auto read = native_query_detail::fragment::TypedRead::candidate(checked, fixed, partitions, cancellation);
+    using native_query_detail::fragment::TypedRead;
+    const auto read = TypedRead::admit(checked, fixed, partitions, TypedRead::Scope::Job, cancellation);
     if (!read) return std::nullopt;
     require_fragment(!count_output_rows || read->row_local(), "output metric requires a row-local projection");
     // Freeze independent expectations before any compilation or split callback.

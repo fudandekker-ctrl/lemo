@@ -135,83 +135,71 @@ bool fixed_join(const NativeQueryBlock &block, bool shared_reader = false) {
 
 // Only explicit references to one materialized definition can share a writer.
 // A common table name or two coincidentally equal scan plans are insufficient.
-bool fixed_shared_read(const NativeQuery &query) {
+using ReadScope = native_query_detail::fragment::TypedRead::Scope;
+bool supported_shared_read(const NativeQuery &query, ReadScope scope) {
+    const bool job = scope == ReadScope::Job;
     const auto &blocks = query.native_blocks;
     const auto &owner = blocks.front();
     const auto &root = blocks.back();
-    if (owner.parent && owner.parent != query.native_root) return false;
-    for (size_t i = 0; i < owner.projections.size(); ++i) {
-        const auto &value = owner.projections[i].expression;
-        if (!direct_column(owner, value) || (value->nullable && !owner.output_schema.at(i).nullable)) return false;
+    if (owner.inputs.size() != 1 || owner.aggregation || (owner.parent && owner.parent != query.native_root))
+        return false;
+    if (job) {
+        for (size_t i = 0; i < owner.projections.size(); ++i) {
+            const auto &value = owner.projections[i].expression;
+            if (!direct_column(owner, value) || (value->nullable && !owner.output_schema.at(i).nullable)) return false;
+        }
     }
     const auto reference = [&](const NativeQueryInput &input) {
-        return input.kind == NativeQueryInputKind::Existing && !input.source && input.query == 1 &&
-            !input.sample && !input.lateral && input.schema == owner.output_schema;
+        return input.query == 1 && !input.sample && !input.lateral &&
+            (!job || (input.kind == NativeQueryInputKind::Existing && !input.source && input.schema == owner.output_schema));
     };
-    if (blocks.size() == 2)
-        return supported_block(root, false) && !root.having && fixed_join(root, true) &&
-            std::all_of(root.inputs.begin(), root.inputs.end(), reference);
+    if (blocks.size() == 2) {
+        return supported_block(root, false) && root.inputs.size() == 2 && root.join_root &&
+            root.joins.at(root.join_root - 1).kind == NativeJoinKind::Inner &&
+            std::all_of(root.inputs.begin(), root.inputs.end(), reference) &&
+            (!job || (!root.having && fixed_join(root, true)));
+    }
     if (blocks.size() != 4 || root.kind != NativeQueryKind::UnionAll || root.recursive ||
         root.is_cte_definition() || !root.order.empty() || root.has_slice || root.with_ties ||
         !((root.left == 2 && root.right == 3) || (root.left == 3 && root.right == 2))) return false;
+    // The general compiler can also expand two row-local branches. Job
+    // admission requires proof of the same grouping key on both readers.
+    const bool grouped = blocks[root.left - 1].aggregation;
+    if (job && !grouped) return false;
     for (auto id : {root.left, root.right}) {
-        const auto &branch = blocks.at(id - 1);
+        const auto &branch = blocks[id - 1];
         if (!supported_block(branch, false) || branch.inputs.size() != 1 || !reference(branch.inputs.front()) ||
-            branch.joins.size() != 1 || branch.joins.front().condition || !branch.aggregation || branch.having ||
+            branch.aggregation != grouped || (grouped && branch.groups.empty())) return false;
+        if (!job) continue;
+        if (branch.joins.size() != 1 || branch.joins.front().condition || branch.having ||
             !fixed_group(branch, true)) return false;
         // UNION ALL aligns by position. Either input can make a slot nullable.
         for (size_t i = 0; i < branch.output_schema.size(); ++i)
             if (branch.output_schema[i].nullable && !root.output_schema.at(i).nullable) return false;
     }
-    return blocks[1].groups.front()->column_id == blocks[2].groups.front()->column_id;
+    return !job || blocks[1].groups.front()->column_id == blocks[2].groups.front()->column_id;
 }
 
-void check_block(const NativeQueryBlock &block, bool owner = false) {
-    require(supported_block(block, owner), "expected projection, filter or ordinary aggregation");
+bool row_local_projection(const NativeQuery &query) {
+    const auto &block = query.native_blocks.front();
+    return query.relational->relations.size() == 1 && query.native_blocks.size() == 1 &&
+        !block.aggregation && !block.materialized;
 }
 
-void check_shared_read(const NativeQuery &query) {
-    const auto &blocks = query.native_blocks;
-    const auto &owner = blocks.front();
-    const auto &root = blocks.back();
-    require(owner.inputs.size() == 1 && !owner.aggregation && (!owner.parent || owner.parent == query.native_root),
-        "expected one shared row-local projection");
-    const auto check_reference = [](const NativeQueryInput &input) {
-        require(input.query == 1 && !input.sample && !input.lateral, "expected two reads of the same CTE");
-    };
-    if (blocks.size() == 2) {
-        check_block(root);
-        require(root.inputs.size() == 2 && root.joins.at(root.join_root - 1).kind == NativeJoinKind::Inner,
-            "expected a shared inner join");
-        for (const auto &input : root.inputs) check_reference(input);
-        return;
-    }
-    require(blocks.size() == 4 && root.kind == NativeQueryKind::UnionAll && !root.recursive &&
-        !root.is_cte_definition() && root.order.empty() && !root.has_slice &&
-        ((root.left == 2 && root.right == 3) || (root.left == 3 && root.right == 2)),
-        "expected two shared UNION ALL branches");
-    const bool grouped = blocks.at(root.left - 1).aggregation;
-    for (auto id : {root.left, root.right}) {
-        const auto &branch = blocks.at(id - 1);
-        check_block(branch);
-        require(branch.inputs.size() == 1 && branch.aggregation == grouped && (!grouped || !branch.groups.empty()),
-            "expected two row-local readers or two grouped readers");
-        check_reference(branch.inputs.front());
-    }
-}
-
-bool check_read(const NativeQuery &query, uint32_t buckets) {
+// Standalone compilation permits a wider expression and distribution
+// domain. The Job entry checks its stricter fixed shapes directly.
+void check_read(const NativeQuery &query) {
     require(query.relational && !query.native_blocks.empty() &&
         query.native_root == query.native_blocks.size(), "expected an executable read");
     const auto &block = query.native_blocks.front();
-    check_block(block, block.materialized);
+    require(supported_block(block, block.materialized), "expected projection, filter or ordinary aggregation");
     require((block.inputs.size() == 1 || block.inputs.size() == 2) &&
         query.relational->relations.size() == block.inputs.size(), "expected fixed inputs");
     if (block.materialized) {
-        check_shared_read(query);
+        require(supported_shared_read(query, ReadScope::Standalone), "expected two compatible readers of the same CTE");
     } else if (query.native_blocks.size() != 1) {
         const auto &outer = query.native_blocks.back();
-        check_block(outer);
+        require(supported_block(outer, false), "expected projection, filter or ordinary aggregation");
         require(query.native_blocks.size() == 2 && block.inputs.size() == 2 && !block.aggregation &&
             outer.aggregation && !outer.groups.empty() && outer.inputs.size() == 1 &&
             outer.inputs.front().query == 1 && !outer.inputs.front().sample &&
@@ -224,8 +212,6 @@ bool check_read(const NativeQuery &query, uint32_t buckets) {
         const auto &join = block.joins.at(block.join_root - 1);
         require(join.kind == NativeJoinKind::Inner && join.left && join.right, "expected an inner join");
     }
-    require(buckets && fits_plan_partition_limit(buckets), "invalid shuffle bucket count");
-    return ports.size() == 1 && query.native_blocks.size() == 1 && !block.aggregation && !block.materialized;
 }
 
 using native_query_detail::fragment::OptimizedRead;
@@ -1006,7 +992,8 @@ static bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fi
         block.joins.size() != 1 || block.joins.front().condition) return false;
     if (block.aggregation) return !block.materialized && fixed_group(block);
     if (!block.aggregates.empty() || !block.groups.empty()) return false;
-    if (block.materialized) return (!block.filter || shared_filter(block.filter)) && fixed_shared_read(query);
+    if (block.materialized)
+        return (!block.filter || shared_filter(block.filter)) && supported_shared_read(query, ReadScope::Job);
     // The wire carries a per-reference nullable flag that DuckDB does not.
     // Preserve this check until the transport no longer has that field.
     for (const auto &projection : block.projections) {
@@ -1019,9 +1006,10 @@ static bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fi
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     const native_query_detail::CheckedRead checked(query);
-    const bool row_local = check_read(query, shuffle_buckets);
+    check_read(query);
+    require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     auto plan = build_fragment_read(nullptr, checked, fixed, runtime, shuffle_buckets, strategy,
-        physical::fixed_source_domain_partitions, {}, {}, true, row_local);
+        physical::fixed_source_domain_partitions, {}, {}, true, row_local_projection(query));
     require(plan.has_value(), "optimized empty result has no fragment source");
     validate_plan(*plan);
     return std::move(*plan);
@@ -1034,8 +1022,9 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
         JoinStrategy strategy, bool reuse_hash_partitioning) {
     // Reset before validation too, including when the constructor throws.
     proof = {};
-    auto read = native_query_detail::fragment::TypedRead::admit(native_query_detail::CheckedRead(query),
-        fixed, shuffle_buckets, cancellation);
+    using native_query_detail::fragment::TypedRead;
+    auto read = TypedRead::admit(native_query_detail::CheckedRead(query), fixed, shuffle_buckets,
+        TypedRead::Scope::Standalone, cancellation);
     if (!read) {
         require(strategy == JoinStrategy::Auto, "invalid join strategy");
         return std::nullopt;
@@ -1044,16 +1033,16 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
 }
 
 namespace native_query_detail::fragment {
-std::optional<TypedRead> TypedRead::candidate(CheckedRead read, const TableCatalog &fixed, uint32_t buckets,
-        const NativePlanningCancellation &cancellation) {
-    if (!has_fragment_inputs(read.query(), fixed)) return std::nullopt;
-    return admit(read, fixed, buckets, cancellation);
-}
-
 std::optional<TypedRead> TypedRead::admit(CheckedRead read, const TableCatalog &fixed, uint32_t buckets,
-        const NativePlanningCancellation &cancellation) {
+        Scope scope, const NativePlanningCancellation &cancellation) {
     const auto &query = read.query();
-    const bool local = check_read(query, buckets);
+    if (scope == Scope::Job) {
+        if (!has_fragment_inputs(query, fixed)) return std::nullopt;
+    } else {
+        check_read(query);
+    }
+    require(buckets && fits_plan_partition_limit(buckets), "invalid shuffle bucket count");
+    const bool local = row_local_projection(query);
     const auto &block = query.native_blocks.front();
     if (local && (needs_compatibility_filter(block.filter) ||
             std::any_of(block.projections.begin(), block.projections.end(), [](const auto &item) {
@@ -1064,6 +1053,7 @@ std::optional<TypedRead> TypedRead::admit(CheckedRead read, const TableCatalog &
         cancellation.check();
         return std::nullopt;
     }
+    cancellation.check();
     return TypedRead(read, fixed, buckets, local);
 }
 

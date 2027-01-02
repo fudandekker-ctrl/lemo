@@ -43,9 +43,8 @@ namespace fragment {
 class TypedRead {
 public:
     // Job entry points additionally restrict source shapes and require snapshots.
-    static std::optional<TypedRead> candidate(CheckedRead, const TableCatalog &, uint32_t buckets,
-        const NativePlanningCancellation &);
-    static std::optional<TypedRead> admit(CheckedRead, const TableCatalog &, uint32_t buckets,
+    enum class Scope { Job, Standalone };
+    static std::optional<TypedRead> admit(CheckedRead, const TableCatalog &, uint32_t buckets, Scope,
         const NativePlanningCancellation &);
     bool row_local() const { return row_local_; }
     std::optional<ExecutionPlan> compile(NativePlanningRuntime &, FragmentReadProof &,

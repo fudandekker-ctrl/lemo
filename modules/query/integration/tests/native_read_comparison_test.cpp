@@ -865,8 +865,14 @@ TEST_F(NativeReadComparison, SharedJobRequiresExplicitCompatibleReadersAndContro
     const TableCatalog fixed{{"events", table}};
     const auto join = test::shared_join_query_fixture(table);
     for (const auto &unsupported : {test::shared_join_query_fixture(table, true),
-            test::grouped_union_query(table, true), test::shared_union(table)})
+            test::grouped_union_query(table, true), test::shared_union(table)}) {
         EXPECT_FALSE(application->is_fragment_candidate(unsupported, fixed, 4, {}, {}));
+        EXPECT_THROW(application->compile_fragment_job(unsupported, fixed, 4, [] {}), std::invalid_argument);
+    }
+    auto reversed = test::grouped_union_query(table);
+    auto &root = reversed.native_blocks.back();
+    std::swap(root.left, root.right);
+    EXPECT_TRUE(application->is_fragment_candidate(reversed, fixed, 4, {}, {}));
     NativePlanningOptions options;
     options.join_strategy = JoinStrategy::BroadcastRight;
     EXPECT_FALSE(application->is_fragment_candidate(join, fixed, 4, options, {}));
