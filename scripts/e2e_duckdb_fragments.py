@@ -12,7 +12,7 @@ import pytest
 
 from e2e_duckdb_frontend import execute, frontend_pool
 from hdfs_fixture import install_warehouse
-from plan_description import task_counts
+from plan_description import producer_stages, source_stages, task_counts
 from spark_sql_cluster_fixture import close_cluster, start, start_cluster, start_metastore, wait_for
 
 
@@ -26,6 +26,9 @@ def cluster(e2e_command, *, planner=None):
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
         root = Path(directory)
+        # Unkeyed controls must stay unkeyed even in a configured shell.
+        stack.enter_context(patch.dict(os.environ))
+        os.environ.pop('LEMO_DUCKDB_PLAN_KEY_FILE', None)
         install_warehouse(stack, root)
         children = []
         stack.callback(close_cluster, root, children)
@@ -47,7 +50,7 @@ with channel(sys.argv[1]) as peer:
             key = stack.enter_context(tempfile.NamedTemporaryFile(dir=root))
             key.write(os.urandom(32))
             key.flush()
-            stack.enter_context(patch.dict(os.environ, LEMO_DUCKDB_PLAN_KEY_FILE=key.name))
+            os.environ['LEMO_DUCKDB_PLAN_KEY_FILE'] = key.name
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
             settings = start_cluster(binary, root, children, sources, catalog=catalog, existing_source=bool(planner))
         if planner:
@@ -64,7 +67,7 @@ def history(root):
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
 
 
-def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan):
+def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -109,25 +112,38 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan):
         assert scan['single_source_partition'] == 'off' and scan['query_partitions'] > 0, scan
         assert 0 < scan['fixed_ranges'] <= scan['before_packing'], scan
         assert 0 < scan['scan_partitions'] <= scan['before_packing'], scan
+        if group_partitions is not None:
+            assert scan['query_partitions'] == group_partitions, scan
+            assert scan['fixed_ranges'] > 1, scan
+            assert (scan['scan_partitions'] == 1) == (group_partitions == 1), scan
         if sql.startswith('EXPLAIN '):
-            assert list(task_counts('\n'.join(result)).values()) == [scan['scan_partitions']], scan
+            text = '\n'.join(result)
+            tasks = task_counts(text)
+            if group_partitions is not None and scan['scan_partitions'] > 1:
+                writer, = source_stages(text)
+                reader, = set(tasks) - {writer}
+                assert tasks[writer] == scan['scan_partitions'], (tasks, scan)
+                assert tasks[reader] == group_partitions, (tasks, scan)
+                assert producer_stages(text, reader) == {writer}, text
+            else:
+                assert list(tasks.values()) == [scan['scan_partitions']], scan
     return result
 
 
-def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None):
+def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
     before = set(journals.glob('master-*/q-*.pb'))
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
-    with frontend_pool(instance) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan)
+    with frontend_pool(instance, partitions=group_partitions) as peers:
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan)
+        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -172,7 +188,7 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
             filtered = ' WHERE ' in statement
             assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
             if statement.startswith('EXPLAIN '):
-                assert 'input duckdb_projection_v2' in result, result
+                assert 'input duckdb_projection_v3' in result, result
             acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
             assert acquisition['snapshot_only'] == int(planner == 'master'), acquisition
             assert acquisition['has_predicate'] == int(filtered and planner == 'metadata'), acquisition
@@ -193,6 +209,29 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
         assert sorted(rows) == sorted(expected)
         assert len(counts) == 4 and counts[0] == counts[1] > selected, counts
         assert counts[2:] == [selected, selected], counts
+
+
+def test_authenticated_group_combines_null_keys_on_both_sides_of_exchange(e2e_command):
+    # The table is partitioned by user_id. The NULL amount group spans
+    # identities 2 and 3, while amount 7 has only a NULL SUM argument.
+    sql = ('SELECT COUNT(*) AS n, SUM(user_id) AS total, amount AS g, SUM(user_id) AS again '
+           'FROM slice_source GROUP BY amount')
+    expected = ['3\t8\t\\N\t8', '1\t\\N\t7\t\\N', '1\t1\t4\t1', '1\t1\t6\t1',
+                '1\t2\t10\t2', '1\t4\t12\t4', '1\t4\t-1\t4', '1\t0\t50\t0',
+                '1\t2147483648\t91\t2147483648']
+
+    def inspect_group(statement, result, records, scan):
+        assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
+        if statement.startswith('EXPLAIN '):
+            assert 'input duckdb_projection_v3' in result, result
+        acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
+        assert not acquisition['has_predicate'] and not acquisition['snapshot_only'], acquisition
+
+    with cluster(e2e_command, planner='metadata') as (instance, _):
+        for partitions in (1, 3):
+            _, rows = run_read(instance, sql, 'fragment', inspect_scan=inspect_group,
+                               group_partitions=partitions)
+            assert sorted(rows) == sorted(expected), (partitions, rows)
 
 
 def test_default_repeated_projection_uses_fragments(master):
@@ -218,7 +257,7 @@ def test_ordered_limit_keeps_standard_read(master):
     assert rows == ['0\t50\t50', '1\t4\t4']
 
 
-def test_group_keeps_standard_read(master):
+def test_group_without_projection_key_keeps_standard_read(master):
     _, rows = run_read(master, 'SELECT user_id, count(*) FROM slice_source GROUP BY user_id', 'standard')
     assert sorted(rows) == sorted(['1\t2', '2\t2', '3\t2', '4\t2', '\\N\t1', '0\t1'])
 

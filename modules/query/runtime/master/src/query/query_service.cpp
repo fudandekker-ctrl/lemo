@@ -1511,7 +1511,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 if(compiled.lifecycle)compiled.lifecycle->finish(false);
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
                 const auto policy = projection ? resolve_dialect_policy(SqlDialect::Default) : plan->resolve_policy();
-                if (projection) description += "input duckdb_projection_v2\n";
+                if (projection) description += "input duckdb_projection_v" +
+                    std::to_string(projection_wire::version) + "\n";
                 const auto marker = policy.profile.marker;
                 description += "udf_policy dialect=";
                 description += marker.empty() ? "default" : marker;

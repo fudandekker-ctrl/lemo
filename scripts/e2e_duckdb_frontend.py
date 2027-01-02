@@ -34,7 +34,7 @@ def cluster(e2e_command):
 
 
 @contextmanager
-def frontend_pool(cluster):
+def frontend_pool(cluster, *, partitions=None):
     binary, root, master, _ = cluster
     children = []
     peers = {}
@@ -46,7 +46,8 @@ def frontend_pool(cluster):
                                      *(['duckdb'] if index else []), 'serve', '127.0.0.1:0',
                                      Path(directory) / str(index), '--frontend-duckdb-master-endpoint', master,
                                      '--frontend-duckdb-role', 'fixture', '--frontend-duckdb-source', 'slice_source',
-                                     '--frontend-duckdb-source', 'showdb.slice_source')
+                                     '--frontend-duckdb-source', 'showdb.slice_source',
+                                     *(['--query_partitions', str(partitions)] if partitions is not None else []))
                 peers[endpoint] = (children[-1], Path(directory) / f'duckdb-frontend-{index}.log')
             yield peers
         finally:

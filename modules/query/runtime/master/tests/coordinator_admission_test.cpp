@@ -57,10 +57,13 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
         SourceSnapshot{"orders-id", 7, "file:///orders.metadata.json", 31}};
     *response.add_bindings() = protobuf::to_wire(binding);
     ProjectionTickets tickets;
-    auto previous = request;
-    previous.mutable_projection()->set_version(1);
-    tickets.offer(key, previous, response);
-    EXPECT_FALSE(response.has_projection());
+    ASSERT_EQ(request.projection().version(), 3u);
+    for (const auto version : {1u, 2u, 4u}) {
+        auto previous = request;
+        previous.mutable_projection()->set_version(version);
+        tickets.offer(key, previous, response);
+        EXPECT_FALSE(response.has_projection());
+    }
     tickets.offer(key, request, response, std::chrono::steady_clock::now() -
         std::chrono::seconds(projection_wire::ttl_seconds));
     ASSERT_TRUE(response.has_projection());
@@ -73,6 +76,11 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     response.clear_projection();
     tickets.offer(key, request, response);
     ASSERT_TRUE(response.has_projection());
+    auto previous = response.projection();
+    previous.set_version(2);
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), binding, previous), std::invalid_argument);
+    EXPECT_THROW(projection_wire::seal(key, previous, payload, false), std::invalid_argument);
+    projection_wire::verify_grant(key, request.projection(), binding, response.projection());
     const auto valid = projection_wire::seal(key, response.projection(), payload, false);
     EXPECT_NE(valid.ticket(), expired.ticket());
     EXPECT_EQ(tickets.consume(key, valid, "reader", 1, false)->source().table, "orders");

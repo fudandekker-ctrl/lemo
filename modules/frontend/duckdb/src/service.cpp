@@ -48,9 +48,8 @@ public:
             bool explain = request->has_explain_sql();
             ConsumeProjection consume;
             const auto capture = [&](const ProjectionBinding &binding) {
-                if (binding.projection.grouped()) return false; // v2 carries only row projections.
-                // Physical mapping is not visible here. Require the bound
-                // filter to establish every non-null result independently.
+                // Physical mapping is not visible here. A required output
+                // needs either a predicate proof or the COUNT(*) contract.
                 for (size_t i = 0; i < binding.output.size(); ++i)
                     if (!binding.output[i].nullable && !binding.projection.proves_non_null(i)) return false;
                 if (context->IsCancelled()) throw NetworkError("cancelled before projection export");

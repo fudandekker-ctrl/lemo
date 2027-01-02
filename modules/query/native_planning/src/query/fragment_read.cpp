@@ -251,25 +251,22 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
         return false;
     require(output.size() == projection.width(), "projection width mismatch");
     if (projection.grouped()) {
-        if (request.origin != ProjectionOrigin::BoundPlan) return false;
+        if (request.origin == ProjectionOrigin::TypedRequest) return false;
         for (const auto ordinal : projection.columns)
             if (table.schema.at(ordinal).type != LogicalType{LogicalTypeId::BigInt}) return false;
-        for (size_t i = 0; i < output.size(); ++i) {
-            if (!(output[i] == projection.group_field(i, output[i].name, table.schema))) return false;
-            if (!output[i].nullable && !table.parquet_read_schema.empty() && !projection.proves_non_null(i))
-                return false;
-        }
-        return true;
     }
+    const bool needs_proof = request.origin == ProjectionOrigin::TransferredPlan || !table.parquet_read_schema.empty();
     for (size_t i = 0; i < output.size(); ++i) {
-        const auto &field = table.schema.at(projection.columns[i]);
-        require(output[i].type == field.type, "projection type mismatch");
-        if (output[i].nullable) continue;
-        if (field.nullable) return false;
-        // Recompute this on the restored LP, before DuckDB can fold the
-        // predicate. The mapped Parquet schema alone cannot prove presence.
-        if ((request.origin == ProjectionOrigin::TransferredPlan || !table.parquet_read_schema.empty()) &&
-            !projection.proves_non_null(i)) return false;
+        if (projection.grouped()) {
+            if (output[i] != projection.group_field(i, output[i].name, table.schema)) return false;
+        } else {
+            const auto &field = table.schema.at(projection.columns[i]);
+            require(output[i].type == field.type, "projection type mismatch");
+            if (!output[i].nullable && field.nullable) return false;
+        }
+        // Recompute this before optimization. A non-null COUNT says
+        // nothing about a key, even if both outputs have type BIGINT.
+        if (needs_proof && !output[i].nullable && !projection.proves_non_null(i)) return false;
     }
     return true;
 }
@@ -870,7 +867,10 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     if (restored.root->children.size() == 1 &&
         restored.root->children.front()->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
         const auto shape = inspect_duckdb_projection(*restored.root, relation.definition.schema.size());
-        require(!input.transferred() && shape && shape->grouped(), "unexpected bound grouping");
+        require(shape && shape->grouped(), "unexpected bound grouping");
+        if (input.transferred())
+            require(admits_projection(*shape, {relation.definition, output, ProjectionOrigin::TransferredPlan}),
+                "invalid transferred grouping signature");
         routing_key = shape->columns.front();
     }
     // No DuckDB transaction or registration lock spans metadata I/O.

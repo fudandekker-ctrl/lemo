@@ -187,7 +187,7 @@ protected:
         EXPECT_EQ(publications, 0u);
     }
 
-    void check_rejected_transfer(const std::string &sql) {
+    void check_rejected_transfer(const std::string &sql, bool grant_available = true) {
         auto table = orders(false);
         table.schema.back().nullable = false;
         const TableCatalog fixed{{"orders", table}};
@@ -200,7 +200,7 @@ protected:
             }, {}, [&](const auto &, const auto &, const PlanningCheck &) {
                 ++contexts;
                 return std::vector<SourceBinding>{source_binding("orders", table)};
-            }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+            }, {}, {}, {}, {}, {}, {}, {key, [grant_available](uint32_t) { return grant_available; },
                 [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
                     ++imports;
                     return application->compile_projection_job(*application->import_projection(input), fixed, count, check);
@@ -214,8 +214,9 @@ protected:
         EXPECT_EQ(conversions.load(), 1u);
         EXPECT_EQ(imports.load(), 0u);
 
+        if (!grant_available) return;
         // Bypass the frontend eligibility check with a genuine grant and genuine
-        // serialized LP. Even an unmapped receiver must enforce the v2 contract.
+        // serialized LP. Even an unmapped receiver must enforce the v3 contract.
         ClusterClient client(master.endpoint(), 3000);
         const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
         wire::ProjectionGrant grant;
@@ -237,7 +238,7 @@ protected:
         EXPECT_EQ(conversions.load(), 1u);
     }
 
-    void authenticated_explain(bool master_scan) {
+    void authenticated_explain(bool master_scan, bool grouped = false) {
         auto table = orders(false);
         table.schema.back().nullable = false;
         FixedReadPeer peer(root / "explain-journal", {{"orders", table}});
@@ -260,7 +261,18 @@ protected:
                         const PlanningCheck &check) {
                     ++imports;
                     EXPECT_TRUE(input.explain());
-                    return compiler.compile_master_projection(input, partitions, principal, check, master_scan);
+                    auto job = compiler.compile_master_projection(input, partitions, principal, check, master_scan);
+                    if (grouped) {
+                        const LogicalSchema signature{{1, "n", {LogicalTypeId::BigInt}, false},
+                                                      {2, "total", {LogicalTypeId::Decimal, 38, 0}, true}};
+                        EXPECT_EQ(input.output(), signature);
+                        EXPECT_EQ(result_schema(job), scalar_storage_schema(signature));
+                        EXPECT_EQ(job.stages.size(), 1u);
+                        const auto &fragment = job.stages.at(0).native_fragment;
+                        EXPECT_TRUE(fragment);
+                        if (fragment) EXPECT_EQ(fragment->partitioning.scope, NativePartitionScope::HashAggregate);
+                    }
+                    return job;
                 }});
         manager->activate([](const auto &, const auto &, auto) {
             throw std::logic_error("EXPLAIN must not register a Worker");
@@ -268,9 +280,10 @@ protected:
         duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
             "reader", {"orders"}, {}, 1, export_bound_projection, key});
         std::ostringstream result;
-        duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + std::string(projection_sql) +
-            (master_scan ? " WHERE v IS NOT NULL" : " WHERE 2147483648 = v"), result);
-        EXPECT_NE(result.str().find("input duckdb_projection_v2"), std::string::npos);
+        const auto sql = grouped ? "SELECT COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k" :
+            std::string(projection_sql) + (master_scan ? " WHERE v IS NOT NULL" : " WHERE 2147483648 = v");
+        duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + sql, result);
+        EXPECT_NE(result.str().find("input duckdb_projection_v3"), std::string::npos);
         EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
         EXPECT_EQ(contexts.load(), 1u);
         EXPECT_EQ(imports.load(), 1u);
@@ -279,8 +292,8 @@ protected:
         peer.expect_released();
         const auto request = peer.acquisition("orders");
         EXPECT_EQ(request.snapshot_only(), master_scan);
-        ASSERT_EQ(request.has_integer_equality(), !master_scan);
-        if (!master_scan) {
+        ASSERT_EQ(request.has_integer_equality(), !master_scan && !grouped);
+        if (request.has_integer_equality()) {
             EXPECT_EQ(request.integer_equality().field_id(), 29u);
             EXPECT_EQ(request.integer_equality().value(), 2147483648LL);
         }
@@ -589,8 +602,59 @@ TEST_F(PlanHandoff, MissingProofDeclinesBeforeExportAndFailsAfterAuthenticatedSu
     check_rejected_transfer(std::string(projection_sql) + " WHERE k IS NOT NULL");
 }
 
-TEST_F(PlanHandoff, ProjectionV2DeclinesGroupBeforeExportAndRejectsAuthenticatedGroup) {
-    check_rejected_transfer("SELECT k, COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k");
+TEST_F(PlanHandoff, RequiredGroupKeyCannotUseCountsNonNullProof) {
+    check_rejected_transfer("SELECT COUNT(*) AS n, v AS g, SUM(k) AS total FROM orders GROUP BY v");
+}
+
+TEST_F(PlanHandoff, GroupWithoutV3GrantUsesTheOrdinaryBindingOnce) {
+    check_rejected_transfer("SELECT k, COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k", false);
+}
+
+TEST_F(PlanHandoff, AuthenticatedGroupRestoresHiddenKeyForExplainWithoutWorkers) {
+    authenticated_explain(false, true);
+}
+
+TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition) {
+    const auto table = orders_definition();
+    const auto key = projection_key();
+    std::atomic<unsigned> imports{0}, pins{0};
+    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+        unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
+            return std::vector<SourceBinding>{source_binding("orders", table)};
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+            [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
+                ++imports;
+                ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+                    ++pins;
+                    throw std::logic_error("invalid grouped signature reached acquisition");
+                };
+                return application->compile_projection_job(*application->import_projection(input), pin, count, check);
+            }});
+    ClusterClient client(master.endpoint(), 3000);
+    const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+    wire::ProjectionGrant grant;
+    const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
+    ASSERT_EQ(bindings.size(), 1u);
+    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+    wire::ProjectionPayload payload;
+    ASSERT_FALSE(duckdb_frontend::bind_read("SELECT COUNT(*) AS n, k FROM orders GROUP BY k",
+        [&](const auto &) { return bindings; }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+            payload.set_environment(offer.environment);
+            payload.set_alias(offer.source.alias);
+            for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
+            payload.set_logical_plan(export_bound_projection(offer));
+            return true;
+        }));
+    ASSERT_EQ(payload.output_size(), 2);
+    ASSERT_FALSE(payload.output(0).nullable());
+    ASSERT_TRUE(payload.output(1).nullable());
+    payload.mutable_output(0)->set_nullable(true);
+    payload.mutable_output(1)->set_nullable(false);
+    const auto sealed = projection_wire::seal(*key, grant, payload, true);
+    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+    EXPECT_EQ(imports.load(), 1u);
+    EXPECT_EQ(pins.load(), 0u);
 }
 
 TEST_F(PlanHandoff, AuthenticatedRpcRejectsMixedAndReplayedPlansBeforePlanning) {

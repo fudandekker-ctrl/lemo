@@ -31,12 +31,12 @@ public:
             !response.bindings(0).has_snapshot() ||
             response.bindings(0).ByteSizeLong() > projection_wire::max_binding) return;
         require(valid_query_partitions(hello.partitions()) && hello.nonce().size() == 32 &&
-            key.verify(hello.tag(), {"lemo.projection.hello.v2", hello.engine(), request.principal(),
+            key.verify(hello.tag(), {projection_wire::hello_domain, hello.engine(), request.principal(),
                 request.sources(0), std::to_string(hello.partitions()), hello.nonce()}));
         auto binding = protobuf::from_wire(response.bindings(0));
         require(binding.source_name == request.sources(0));
         const auto ticket = MessageKey::nonce();
-        const auto tag = key.sign({"lemo.projection.grant.v2", hello.tag(), encode_source_binding(binding),
+        const auto tag = key.sign({projection_wire::grant_domain, hello.tag(), encode_source_binding(binding),
             ticket, std::to_string(projection_wire::ttl_seconds)});
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end();) {
