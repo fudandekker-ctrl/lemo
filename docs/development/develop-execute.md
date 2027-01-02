@@ -16,7 +16,7 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
-| [EXEC-12](#exec-12) 旧链依赖 | 命中片段时跳过标准准备，[输出和文件裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)复用端口校验和任务模板 | 后两批待验收。继续核对共享规划宿主、AQE、缓存和写入 |
+| [EXEC-12](#exec-12) 旧链依赖 | 命中片段时跳过标准准备，[输出和文件裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages) 和 [AQE](#aqe-read-replay) 复用已校验的任务图 | 第二至第四批待验收。继续核对写入输入和事务边界 |
 | [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 的双分组及自连接](#bound-cte-groups)已接入绑定 LP | 待验收认证、策略回退、结果和交付失败 |
 
 ### 后续迁移顺序
@@ -229,7 +229,24 @@ WHERE amount IS NOT NULL
 
 **规划堆的实际使用方。** [生产 Master](../../modules/application/src/cluster.cpp)通过[应用工厂](../../modules/query/integration/src/native_read_application.cpp)创建读应用，不传共享规划堆。[标准规划](../../modules/query/integration/src/native_read_planning.cpp)在 `compile_with_recipe` 内按查询创建宿主和协作者，局部根句柄先于宿主释放。显式传入共享宿主时，`fragment_policy_allows` 排除普通片段路径，[读取准备](../../modules/query/integration/src/query_preparation.cpp)保留缓存失效后所需的固定来源。不能直接移除共享宿主分支。
 
-**待验收。** [读对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)覆盖来源逆序、末个 Task 缩短读取范围、空结果、模板身份及重试计数。[交接对照](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)核对绑定结果对应的 Stage。[进程用例](../../scripts/e2e_duckdb_fragments.py)为每条 EXPLAIN 和执行请求分别检查标准准备、请求上下文捕获、宿主选择和默认根对象创建。当前夹具中片段路径预期各零次，标准路径预期各一次。计数不覆盖显式行数指标的局部绑定，也不证明宿主关闭时机。未编译或运行用例。下一步按缓存失效和 AQE 修订的实际消费者核对哪些依赖还需要 RDD 血缘。
+**待验收。** [读对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)覆盖来源逆序、末个 Task 缩短读取范围、空结果、模板身份及重试计数。[交接对照](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)核对绑定结果对应的 Stage。[进程用例](../../scripts/e2e_duckdb_fragments.py)为每条 EXPLAIN 和执行请求分别检查标准准备、请求上下文捕获、宿主选择和默认根对象创建。当前夹具中片段路径预期各零次，标准路径预期各一次。计数不覆盖显式行数指标的局部绑定，也不证明宿主关闭时机。未编译或运行用例。[第四批](#aqe-read-replay)继续核对 AQE 和缓存失效依赖。
+
+<a id="aqe-read-replay"></a>
+### 第四批 · AQE 复用已验证的读取组和任务计算
+
+**读取修订。** [Shuffle 读取](../../modules/query/adaptive/native/src/shuffle_reads.cpp)沿用同一份不可变计划。修订仅调整 Task 和输入坐标，DuckDB 计算、源文件切片和 Exchange 分桶保持不变。
+
+| 场景 | 使用的数据和处理 |
+|---|---|
+| 上层已选定读取区间（`da074067c`） | 按拓扑顺序处理请求。未被前序修订改写的 Stage 直接读取快照内的分组分析。边界不变时返回原快照。前序修订已重绑的下游按当前输入重新分析。候选通过整图校验后才更新证明 |
+| 下游窄依赖（`fa4ee9184`） | 转移合并前的 Task 列表，供后继核对原输出、完整覆盖和幸存 Task ID。无需再复制整个 Stage。按变体从快照读取计算模板，沿用单输入、逐行计算和输出一致性约束 |
+| 按物化字节选择区间（`154d1268c`） | 保留选中输出、统计和完整读取域核验。只有至少一组确实减少区间时才复制执行图。未减少时不生成新版本 |
+
+**仍需保留的依赖。** [标准 AQE](../../modules/query/integration/src/native_coalesced_revision.cpp)仍须核对原 Shuffle RDD、读取位置和当前选中物化。共享 Exchange 的不同出现位置可能选择不同区间，仅靠 Exchange ID 不能确定读取位置。[缓存回退](../../modules/query/runtime/master/src/query/query_service.cpp)只接受原计划引用的失效缓存分区，交付已发布后禁止回退。[重编译](../../modules/query/integration/src/query_preparation.cpp)保留固定表、元数据版本和分区选择，绕过缓存，复核使用的快照及输出 Schema。未删除相应的固定输入。
+
+**丢块恢复。** [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)按失败输入和直接父依赖确认丢失输出。片段首次派发后重试复用已安装的读取区间。[提交修订](../../modules/query/runtime/master/src/recovery/execution_context.cpp)仍复核选中输出对象、代次和 Attempt。本批不改变恢复流程和状态归属。
+
+**依据与验收。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `CoalesceShufflePartitions.apply`、`collectCoalesceGroups`、`AdaptiveQueryExecSuite` 空输入和显式分区数用例，以及 `DAGScheduler` 的 FetchFailed 处理和 `DAGSchedulerSuite` 补算用例。沿用兼容分组、无变化时保留原图和失效后按选中输出补算的约束。Lemo 用自身的计划快照和按 Task 绑定的读范围。[dataset](../../modules/query/runtime/master/tests/dataset_test.cpp)新增未变化及非法请求、两级窄依赖、跨 Stage 稀疏编号与统计验证用例。[片段交付](../../modules/query/integration/tests/native_read_comparison_test.cpp)已有共享读取、单侧丢块和过期安装用例。未编译或运行，未测量性能。下一步核对写入输入和事务边界。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP

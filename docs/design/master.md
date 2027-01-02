@@ -663,6 +663,8 @@ Stage 总次数与 SQL 内单调 Stage round/Task Attempt ID 分离。新 Job �
 <a id="45-aqe-的持续迁移与验证边界"></a>
 ### AQE 的有效状态与修订边界
 
+[读取区间回放](../development/develop-execute.md#aqe-read-replay)复用未改写 Stage 的分组分析和固定计算模板。前序合并已改变下游输入时，按候选的实际 Task 域重新核对。区间不变时保留当前图。
+
 HA 与 master 重启后的查询恢复尚未设计完成。Task/Attempt 身份、不可变请求快照、结果选择、Stage 轮次和有效 AQE 计划仅驻留 master 内存；进程退出使未完成查询失败，不能从日志或旧目录继续。运行中仍保留身份、注册代次、取消/迟到结果围栏以及资源清理。诊断日志和查询目录不能作为执行状态的恢复权威。表数据提交仍服从表格式的持久化契约。
 
 AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/统计作为候选依据。候选必须保持完整输入域、Join 匹配对/聚合组、消费者映射及输出属性。AdaptivePlanState 持有已完整校验的不可变版本引用，只有候选与当前图和有效物化匹配后才能安装；不以写入磁盘修订作为前置条件。最多64次修订、单份编码32MiB和累计编码64MiB的预算保持。Coordinator 不另存历史 Manifest 证明缓存；同一 Attempt 输出不可变及失效围栏由 OutputTracker 维护，每个候选在调度状态锁内根据当前有效物化重新核验，不以历史缓存条目数或累计 Manifest 字节拒绝候选。
