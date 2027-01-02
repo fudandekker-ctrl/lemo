@@ -156,8 +156,10 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
     using Output = DuckDBProjection::GroupOutput;
     using Class = d::ExpressionClass;
     using Type = d::LogicalType;
+    // GROUP BY k still owns a group binding without aggregate calls.
+    // Keep that binding as the routing key even if SELECT repeats it.
     if (aggregate.groups.size() != 1 || !aggregate.grouping_functions.empty() ||
-        aggregate.expressions.empty() || aggregate.grouping_sets.size() > 1) return {};
+        aggregate.grouping_sets.size() > 1) return {};
     if (!aggregate.grouping_sets.empty()) {
         const auto &set = aggregate.grouping_sets.front();
         if (set.size() != 1 || !set.count(d::ProjectionIndex(0))) return {};

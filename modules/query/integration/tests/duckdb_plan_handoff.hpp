@@ -607,6 +607,27 @@ TEST_F(PlanHandoff, ReorderedSameTypeJoinColumnsAfterPinCannotReachSplitting) {
     EXPECT_EQ(splits, 2u);
 }
 
+TEST_F(PlanHandoff, JoinGroupingWithoutCallsRepartitionsOnTheProjectedValue) {
+    const auto fixed = paired_orders();
+    std::shared_ptr<const BoundProjectionRead> input;
+    ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+        "SELECT b.v AS g FROM orders a JOIN items b ON a.k = b.k GROUP BY b.v", false, 4, input));
+    ASSERT_TRUE(input);
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    options.join_strategy = JoinStrategy::Shuffle;
+    options.reuse_hash_partitioning = true;
+    ProjectionColumns columns;
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    ASSERT_TRUE(columns.join);
+    EXPECT_EQ(columns.join->right_group_ordinal, 1u);
+    EXPECT_EQ(columns.join->ordinals, (std::vector<size_t>{1, 1}));
+    // k = 1 produces four matching pairs. k = 2 contributes one NULL value.
+    ASSERT_NO_FATAL_FAILURE(expect_execution("regroup-keys-only", job,
+        {ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (3::BIGINT), (NULL::BIGINT)) t(g)", {}));
+}
+
 TEST_F(PlanHandoff, JoinColumnAggregatesKeepAllNullGroupsAfterRepartitioning) {
     const auto fixed = paired_orders();
     std::shared_ptr<const BoundProjectionRead> input;
@@ -770,6 +791,28 @@ TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     EXPECT_EQ(correct.validate(hash, 4).size(), 1u);
     EXPECT_THROW(wrong.validate(hash, 4), std::invalid_argument);
     ASSERT_NO_FATAL_FAILURE(expect_execution("hash-group", hash, {ExchangeKind::Hash}, rows, {}));
+}
+
+TEST_F(PlanHandoff, GroupKeyAloneCombinesDuplicatesAcrossTasksAndRetainsBothOutputSlots) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const auto input = capture("SELECT v AS g, v AS g FROM orders GROUP BY v", fixed);
+    ASSERT_TRUE(input);
+    const LogicalSchema output{{1, "g", {LogicalTypeId::BigInt}, true},
+                               {2, "g_1", {LogicalTypeId::BigInt}, true}};
+    EXPECT_EQ(input->plan().output(), output);
+    const auto rows = "SELECT * FROM (VALUES (2,2), (3,3), (NULL,NULL)) t(g,g_1)";
+    const auto local = application->compile_projection_job(*input, fixed, 1, [] {});
+    ASSERT_NO_FATAL_FAILURE(expect_execution("local-keys-only", local, {}, rows, {}));
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    ProjectionColumns columns;
+    const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    ASSERT_EQ(hash.stages.size(), 2u);
+    EXPECT_EQ(hash.stages.front().tasks.size(), 2u);
+    EXPECT_EQ(hash.stages.back().tasks.size(), 4u);
+    EXPECT_EQ(columns.group_ordinal, 1u);
+    EXPECT_EQ(columns.ordinals, (std::vector<size_t>{1, 1, 1}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash-keys-only", hash, {ExchangeKind::Hash}, rows, {}));
 }
 
 TEST_F(PlanHandoff, ColumnCountsAndExtremaPreserveNullGroupsOnLocalAndHashReads) {

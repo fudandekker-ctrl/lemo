@@ -109,8 +109,27 @@ TEST(DuckDBFrontend, GroupedColumnAggregatesKeepNullabilityAndAliasesWhenExportI
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
 }
 
+TEST(DuckDBFrontend, GroupKeyAlonePreservesRepeatedAliasesOnOfferAndDecline) {
+    const auto sql = "SELECT v AS g, v AS g FROM orders GROUP BY v";
+    const auto control = prepare_read(sql, orders);
+    const LogicalSchema expected{{1, "g", {LogicalTypeId::BigInt}, true},
+                                 {2, "g_1", {LogicalTypeId::BigInt}, true}};
+    unsigned offers = 0;
+    const auto read = bind_read(sql, orders, [&](const ProjectionBinding &binding) {
+        ++offers;
+        EXPECT_EQ(binding.output, expected);
+        return false;
+    });
+    ASSERT_TRUE(read);
+    EXPECT_EQ(offers, 1u);
+    EXPECT_EQ(read->output, expected);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+}
+
 TEST(DuckDBFrontend, OtherAggregateShapesRetainTheOrdinaryAdapter) {
     for (const auto sql : {"SELECT COUNT(*) FROM orders",
+                           "SELECT k, v FROM orders GROUP BY k, v",
+                           "SELECT k FROM orders GROUP BY GROUPING SETS ((k), ())",
                            "SELECT k, v, COUNT(*) FROM orders GROUP BY k, v",
                            "SELECT k, COUNT(DISTINCT v) FROM orders GROUP BY k",
                            "SELECT k, COUNT(v + k) FROM orders GROUP BY k",

@@ -298,19 +298,28 @@ def test_authenticated_group_combines_null_keys(e2e_command, partitions, pack_fi
         assert sorted(rows) == sorted(expected), (partitions, rows)
 
 
+def check_unpacked_group_projection(statement, result, records, scan):
+    assert scan['query_source_small_file_packing_enabled'] == 'off', scan
+    assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
+    if statement.startswith('EXPLAIN '):
+        assert 'input duckdb_projection' in result, result
+
+
+def test_authenticated_group_key_only_combines_nulls_across_files(e2e_command):
+    # The NULL amounts for users 2 and 3 belong to different source files.
+    with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
+        sql = 'SELECT amount AS g FROM slice_source WHERE user_id >= 1 AND user_id <= 4 GROUP BY amount'
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_group_projection)
+        assert sorted(rows) == sorted(['4', '6', '10', '12', '-1', '\\N']), rows
+
+
 def test_authenticated_group_counts_only_present_values(e2e_command):
     # Use the partitioned fixture to guarantee several distinct input files.
     with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
         sql = ('SELECT user_id, COUNT(*) AS n, COUNT(amount) AS present, MIN(amount) AS lo, MAX(amount) AS hi '
                'FROM slice_source WHERE user_id >= 1 AND user_id <= 4 GROUP BY user_id')
 
-        def inspect(statement, result, records, scan):
-            assert scan['query_source_small_file_packing_enabled'] == 'off', scan
-            assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
-            if statement.startswith('EXPLAIN '):
-                assert 'input duckdb_projection' in result, result
-
-        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=inspect)
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_group_projection)
         assert sorted(rows) == sorted(['1\t2\t2\t4\t6', '2\t2\t1\t10\t10',
                                        '3\t2\t0\t\\N\t\\N', '4\t2\t2\t-1\t12']), rows
 
@@ -387,6 +396,7 @@ def test_authenticated_filtered_join(e2e_command, shape, select, group, expected
 
 @pytest.mark.parametrize('select,group', [
     pytest.param('a.amount', '', id='inner-join'),
+    pytest.param('b.amount', ' GROUP BY b.amount', id='group-key-only'),
     pytest.param('COUNT(*) AS n', ' GROUP BY b.amount', id='hidden-group-key'),
 ])
 def test_authenticated_contradiction_seals_join_without_worker_attempts(e2e_command, select, group):
