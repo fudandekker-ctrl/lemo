@@ -568,19 +568,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         domains.for_each_block(input,[&](const auto &block) {add_bytes(source.block_bytes(block));});
         return bytes;
     };
-    AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
-        producer.statistics.plan_sha256,producer.statistics.selected,{}};
-    result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
-    if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
-    auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
-    auto &reads = updated.shuffle_reads;
+    const auto &reads = sink->shuffle_reads;
     const auto originals = validated ? TaskIndex{} : index_tasks(sink->tasks);
     const auto lookup = [&](uint32_t id) -> const PlanTask & {
         return validated ? snapshot_task(*validated->snapshot(), stage_id, id) : *originals.at(id);
     };
     std::map<uint32_t,std::vector<uint32_t>> merges;
     std::set<uint32_t> removed;
-    bool changed = false;
     struct ReadSizes { size_t index; std::vector<uint64_t> bytes; };
     std::vector<ReadSizes> groups;
     std::vector<uint64_t> group_bytes;
@@ -616,11 +610,16 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     }
     require(!statistics || groups.empty() || observed_input, "query-stage statistics do not match selected read input");
     const auto targets = coalesce_shuffle_targets(group_bytes,target_bytes,minimum_bytes,parallelism);
+    // Validate selected outputs and size every group against the immutable
+    // graph. Clone it only when at least one group really loses a boundary.
+    const auto position = static_cast<size_t>(sink - plan.stages.begin());
+    std::optional<ExecutionPlan> candidate;
     for (size_t index = 0; index < groups.size(); ++index) {
-        auto &read = reads[groups[index].index];
+        const auto &original = reads[groups[index].index];
         const auto splits = coalesce_shuffle_boundaries(groups[index].bytes,targets[index],minimum_bytes);
-        if (splits.size() == read.tasks.size()+1) continue;
-        const auto &original = sink->shuffle_reads.at(groups[index].index);
+        if (splits.size() == original.tasks.size() + 1) continue;
+        if (!candidate) candidate.emplace(plan);
+        auto &read = candidate->stages[position].shuffle_reads[groups[index].index];
         read.tasks.clear(); read.boundaries.clear(); read.boundaries.push_back(0); read.revision = 1;
         for (size_t i = 0; i+1 < splits.size(); ++i) {
             const auto first = original.tasks.at(splits[i]); auto &members = merges[first];
@@ -629,9 +628,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             }
             read.tasks.push_back(first); read.boundaries.push_back(original.boundaries.at(splits[i+1]));
         }
-        changed = true;
     }
-    if (!changed) return skip("no-reduction-or-missing-compatible-source");
+    if (!candidate) return skip("no-reduction-or-missing-compatible-source");
+    AdaptiveResultPlan result{std::move(*candidate),producer.statistics.stage_id,producer.generation,
+        producer.statistics.query_id,producer.statistics.plan_sha256,producer.statistics.selected,{}};
+    result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
+    if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
+    auto &updated = result.plan.stages[position];
     if (!assemble_coalesced_tasks(sink->tasks, updated, merges, removed, result.task_groups, lookup))
         return skip("input-binding-budget");
     if (sink->exchanges.empty()) {

@@ -716,6 +716,25 @@ protected:
     }
 };
 
+TEST_F(SharedCoalesceEvidence, UnchangedLayoutStillValidatesSourceBeforeRetry) {
+    AdaptivePlanState state(base);
+    const auto proof = state.validated_plan();
+    const auto &installed = proof.snapshot()->plan();
+    std::string reason;
+    // Each reducer owns 20 bytes. No pair fits in a 20-byte target.
+    EXPECT_FALSE(coalesce_shuffle_reads(installed, 1, source, nullptr, 20, &reason, &proof, 1, 1));
+    EXPECT_EQ(reason, "no-reduction-or-missing-compatible-source");
+    auto stale = source;
+    stale.generation = 0;
+    EXPECT_THROW(coalesce_shuffle_reads(installed, 1, stale, nullptr, 20, &reason, &proof, 1, 1),
+        std::runtime_error);
+    const auto retry = coalesce_shuffle_reads(installed, 1, source, nullptr, 40, &reason, &proof, 1, 1);
+    ASSERT_TRUE(retry && retry->snapshot);
+    EXPECT_EQ(retry->task_groups, (std::vector<std::vector<uint32_t>>{{0, 1}, {2}}));
+    EXPECT_EQ(state.validated_plan().snapshot(), base);
+    EXPECT_TRUE(same_adaptive_plan(installed, plan));
+}
+
 TEST_F(SharedCoalesceEvidence, DuplicateBlockRetainsItsDiagnostic) {
     auto invalid = source;
     auto manifest = std::make_shared<ResultManifest>(*invalid.blocks.producers.back());
