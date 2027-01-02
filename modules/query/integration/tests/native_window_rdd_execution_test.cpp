@@ -960,7 +960,7 @@ void inferred_group_limit(const Directory &directory, DuckDBExecutor &oracle, co
             NativePlanningOptions options;
             set_native_optimizer_rule(options.optimizer, "window-group-limit", enabled);
             options.source_small_file_packing = false;
-            auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+            auto prepared = native_preparation_detail::prepare_standard_read(4, options, false, false, false);
             auto compiled = application.compile(query, {{"window_source", fixed}}, prepared.conf, prepared.configure,
                 prepared.identity, prepared.session, [] {}, scalar_storage_schema(query.native_blocks.back().output_schema));
             bool candidate = false, complete = false;

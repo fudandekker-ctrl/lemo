@@ -163,13 +163,10 @@ physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanning
 // A transferred LP has no NativeQuery to validate. All reads still report
 // the same configured policy, once per selected planning route.
 void trace_read_policy(const NativePlanningOptions &, bool exchange_reuse_enabled);
-// Only the standard route materializes SQLConf, its callback and planning IDs.
 native_query_detail::CheckedRead check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
     bool exchange_reuse_enabled);
+// Only the standard route materializes SQLConf, its callback and planning IDs.
 NativeReadQueryPreparation prepare_standard_read(uint32_t partitions, const NativePlanningOptions &,
-    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only);
-}
-NativeReadQueryPreparation prepare_native_read_query(
-    const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
     bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only = true);
+}
 } // namespace lemo

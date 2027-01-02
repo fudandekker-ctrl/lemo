@@ -48,7 +48,7 @@ inline CompiledQuery observed_native_read(execution::PlanningDispatcher owner, c
         auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
         auto connection = NativeReadConnectionAttachment::create(std::make_unique<duckdb::Connection>(runtime->database()));
         configure_native_query_dialect(*connection.get(), query);
-        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, false, false, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, NativePlanningOptions{}, false, false, false);
         auto configuration = prepared.configure(access);
         const auto backend = catalyst::NodeFactory<NativeSparkPlanRDDBackend>::make(access,
             services.with_environment(*connection.get()));

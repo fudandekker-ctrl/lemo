@@ -1695,14 +1695,6 @@ void native_preparation_detail::trace_read_policy(const NativePlanningOptions &o
     });
 }
 
-NativeReadQueryPreparation prepare_native_read_query(
-    const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
-    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {
-    native_preparation_detail::check_read_request(query, partitions, options, exchange_reuse_enabled);
-    return native_preparation_detail::prepare_standard_read(partitions, options, aqe_enabled,
-        coalesce_enabled, exchange_reuse_enabled, dpp_reuse_broadcast_only);
-}
-
 NativeReadQueryPreparation native_preparation_detail::prepare_standard_read(
         uint32_t partitions, const NativePlanningOptions &options, bool aqe_enabled,
         bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {

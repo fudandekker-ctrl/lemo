@@ -486,7 +486,6 @@ void query_policy_configuration() {
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto application = make_native_read_application(runtime);
     e::PlanningHeapHost host;
-    const auto scan_query = test::scan_query_fixture("orders", fixed);
     const std::vector<p::SourceRange> ranges{
         {"file:///a.parquet", {}, {{{0,2},6}, {{2,4},6}}, 12},
         {"file:///b.parquet", {}, {}, 4}, {"file:///c.parquet", {}, {}, 5},
@@ -498,7 +497,7 @@ void query_policy_configuration() {
         options.source_partition_bytes = 10;
         options.source_file_open_cost_bytes = 1;
         options.single_source_partition = single;
-        const auto prepared = prepare_native_read_query(scan_query, 1, options, false, false, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(1, options, false, false, false);
         host.invoke([&](e::PlanningOwnerAccess &access) {
             const auto configuration = prepared.configure(access);
             const p::SourcePartitionDomain domain(ranges, false);
@@ -524,7 +523,7 @@ void query_policy_configuration() {
         options.reuse_hash_partitioning = enabled;
         options.non_equi_broadcast_max_rows = 17;
         auto query = test::scan_query_fixture("orders", fixed);
-        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, options, false, false, false);
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto configuration = prepared.configure(access);
             const auto expected = strategy == JoinStrategy::Auto ? e::RequestedJoinStrategy::Auto :
@@ -569,8 +568,6 @@ void query_policy_configuration() {
     host.collect(); host.close();
 }
 void optimizer_rule_configuration() {
-    const TableDefinition fixed({"rules.parquet"}, {{1, "key", {LogicalTypeId::BigInt}, false}});
-    const auto query = test::scan_query_fixture("source", fixed);
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(&fixture_call_site);
     auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
@@ -584,7 +581,7 @@ void optimizer_rule_configuration() {
         NativePlanningOptions options;
         options.optimizer.cbo_enabled = cbo;
         options.optimizer.cbo_join_reorder_enabled = reorder;
-        const auto conf = prepare_native_read_query(query, 4, options, false, false, false).conf;
+        const auto conf = native_preparation_detail::prepare_standard_read(4, options, false, false, false).conf;
         check(conf->cbo_enabled() == cbo && conf->join_reorder_enabled() == reorder,
             "Master CBO settings must reach the query independently");
     }
@@ -594,7 +591,7 @@ void optimizer_rule_configuration() {
         options.optimizer.cbo_join_reorder_enabled = true;
         for (const auto &[name, rule] : rules)
             set_native_optimizer_rule(options.optimizer, name, disabled != name && disabled != "all");
-        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, options, false, false, false);
         host.invoke([&](e::PlanningOwnerAccess &access) {
             auto thread = util::ThreadContext::bind_root();
             auto configuration = prepared.configure(access);
@@ -654,19 +651,20 @@ void initial_broadcast_configuration() {
     const TableDefinition fixed({"broadcast-configuration.parquet"}, schema);
     const auto query = test::scan_query_fixture("source", fixed);
     for (const auto count : {1u, 4096u}) {
-        const auto prepared = prepare_native_read_query(query, count, NativePlanningOptions{}, true, true, false);
+        native_preparation_detail::check_read_request(query, count, {}, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(count, {}, true, true, false);
         check(prepared.conf->num_shuffle_partitions() == static_cast<int32_t>(count),
             "valid query_partitions boundary did not reach the shuffle planner");
     }
     for (const auto count : {0u, 4097u, 10000u, 10001u}) {
         bool rejected = false;
-        try { (void)prepare_native_read_query(query, count, NativePlanningOptions{}, true, true, false); }
+        try { (void)native_preparation_detail::check_read_request(query, count, {}, false); }
         catch (const std::invalid_argument &error) {
             rejected = std::string(error.what()) == "query_partitions must be in 1..4096";
         }
         check(rejected, "invalid query_partitions reached planning");
     }
-    const auto defaults = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, false);
+    const auto defaults = native_preparation_detail::prepare_standard_read(4, NativePlanningOptions{}, true, true, false);
     check(defaults.conf->auto_broadcast_join_threshold() == 10 * 1024 * 1024 &&
         defaults.conf->adaptive_auto_broadcast_join_threshold() == std::optional<int64_t>(10 * 1024 * 1024),
         "production broadcast defaults differ from the documented initial/runtime policy");
@@ -683,7 +681,7 @@ void initial_broadcast_configuration() {
         options.adaptive_broadcast = broadcast;
         options.adaptive_skew = skew;
         options.auto_broadcast_threshold_bytes = 4096;
-        const auto prepared = prepare_native_read_query(query, 4, options, true, false, true);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, options, true, false, true);
         const auto expected = broadcast ? int64_t(10 * 1024 * 1024) : int64_t(-1);
         check(prepared.conf->adaptive_auto_broadcast_join_threshold() == expected &&
             prepared.conf->skew_join_enabled() == skew &&
@@ -694,7 +692,7 @@ void initial_broadcast_configuration() {
     check(defaults.conf->skew_join_enabled() && defaults.conf->dynamic_partition_pruning_reuse_broadcast_only(),
         "independent DPP must be opt-in");
     for (const bool reuse : {false, true}) for (const bool broadcast_only : {false, true}) {
-        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, reuse, broadcast_only);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, NativePlanningOptions{}, true, true, reuse, broadcast_only);
         check(prepared.conf->dynamic_partition_pruning_reuse_broadcast_only() == broadcast_only,
             "DPP must use the configured broadcast reuse policy");
         host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -711,7 +709,7 @@ void initial_broadcast_configuration() {
         NativePlanningOptions options; options.auto_broadcast = enabled;
         options.optimizer.cbo_enabled = cbo;
         options.auto_broadcast_threshold_bytes = threshold;
-        const auto prepared = prepare_native_read_query(query, 4, options, aqe, true, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(4, options, aqe, true, false);
         const auto expected = !enabled || threshold == Bound::min() ? int64_t(-1) : threshold;
         check(prepared.conf->auto_broadcast_join_threshold() == expected &&
             prepared.conf->adaptive_auto_broadcast_join_threshold() == defaults.conf->adaptive_auto_broadcast_join_threshold() &&
@@ -1626,7 +1624,7 @@ void default_pipeline_composition() {
                 auto query=test::window_terminal_query(source,profile);
                 NativePlanningOptions policy;
                 set_native_optimizer_rule(policy.optimizer, "distributed-topn", profile != 7);
-                const auto prepared = prepare_native_read_query(query, 2, policy, false, false, false);
+                const auto prepared = native_preparation_detail::prepare_standard_read(2, policy, false, false, false);
                 const auto configured=[configuration, &prepared](e::PlanningOwnerAccess &access) {
                     auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;
@@ -1704,7 +1702,7 @@ void default_pipeline_composition() {
             for(bool enabled:{true,false}) {
                 NativePlanningOptions policy;
                 set_native_optimizer_rule(policy.optimizer, "window-group-limit", enabled);
-                auto selected_conf = prepare_native_read_query(window, 4, policy, false, false, false).conf;
+                auto selected_conf = native_preparation_detail::prepare_standard_read(4, policy, false, false, false).conf;
                 auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("");
                 if (const auto window_rules = selected_conf->optimizer_excluded_rules()) {
                     if (!excluded.empty()) excluded += ',';

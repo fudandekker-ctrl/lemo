@@ -4833,7 +4833,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             NativePlanningOptions options;
             options.auto_broadcast = false;
             options.adaptive_broadcast = mode == rule_on;
-            conf = prepare_native_read_query(query, 4, options, true, false, false).conf;
+            conf = native_preparation_detail::prepare_standard_read(4, options, true, false, false).conf;
             configure(conf);
             conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
         }
@@ -5779,7 +5779,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         options.auto_broadcast = false;
         options.adaptive_broadcast = false;
         options.adaptive_skew = !dynamic && scenario != Scenario::Disabled;
-        auto conf = prepare_native_read_query(query, 4, options, true, false, false).conf;
+        auto conf = native_preparation_detail::prepare_standard_read(4, options, true, false, false).conf;
         configure(conf);
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled","false");
         if (dynamic) {

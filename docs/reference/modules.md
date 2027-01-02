@@ -121,7 +121,7 @@ Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configu
 
 普通编译入口 `lemo_query_compilation` 和读应用 `lemo_spark_read_application` 的公开依赖只传播契约头和公开值类型所需基础库；静态物理编译 `lemo_physical_compilation`、`lemo_native_query_analysis` 与读会话实现通过 PRIVATE 链接；原生候选与统计由各自消费方显式链接 `lemo_native_adaptive_planning` / `lemo_stage_statistics`，静态库最终链接仍保留这些实现。`native_read_contracts.hpp` 拥有原诊断及配置值定义，`fixed_split_provider.hpp` 拥有原纯分区策略别名及其值资格；原会话/扫描头继续兼容包含。字段顺序、Stored 元组、所有权、工厂及回调签名均不变。只需要读应用配置的调用方不再包含 `NativeReadSession` 或固定扫描实现，实际构造这些对象的源码显式包含对应头。
 
-`lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。
+`lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。读应用的[链接用例](../../tests/native_read_api_fixture.cpp)分别检查 `check_read_request`、`prepare_standard_read` 和 `compile`。请求校验在分流前进行，只有进入标准规划才创建配置。
 
 `SqlExecutionDomain`归既有`lemo_master`的Coordinator运行时，复用原StageOutputTracker与TaskSchedulerQuery；`NativeJobStageIds`归既有integration的native Job捕获/下沉，只有编译期编号职责，不持有运行选择或GC根。没有新增模块、Worker协议版本或缓存服务。各Job的动作与SQL域的寿命边界见[SQL Job物化域](rdd-core.md#sql-job-shuffle-domain)。
 

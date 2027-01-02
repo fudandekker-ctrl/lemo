@@ -201,7 +201,7 @@ WHERE amount IS NOT NULL
 
 ### 第一批实现与验证边界
 
-`0c49085d6` 将共同请求校验和策略记录放入 `check_read_request`。保留来源布局、查询、分区数校验和初始广播阈值归一化。只有继续标准规划时，才在 `prepare_standard_read` 内创建本次 SQLConf、配置回调及计划和会话编号。独立调用 `prepare_native_read_query` 仍执行两步。未改变分片、调度和结果协议。
+`0c49085d6` 将共同请求校验和策略记录放入 `check_read_request`。保留来源布局、查询、分区数校验和初始广播阈值归一化。只有继续标准规划时，才在 `prepare_standard_read` 内创建本次 SQLConf、配置回调及计划和会话编号。未改变分片、调度和结果协议。
 
 [真实进程用例](../../scripts/e2e_duckdb_fragments.py)逐次读取 Master 的异步跟踪，分别等到 EXPLAIN RPC 或执行编译结束。每次有一组 CBO、LIMIT 和物理策略记录。以 `query.prepare_native_read` 统计标准准备，以 `read_path` 独立核对路由。命中片段的两种请求均为零次。已接纳后优化为空的投影也为零次。关闭列裁剪、带类型转换的过滤、排序、聚合、Join 和 CTE 均为一次。该计数仅针对本次读取准备，不能推论进程内已无任何 SQLConf 或规划堆分配。
 
@@ -1594,7 +1594,7 @@ Source splits ──→ M 个扫描 Task ── Hash(k) ──→ B 个完整分
 <a id="fixed-read-comparison"></a>
 #### 单表编译对照
 
-`04ece80a4` 在 [native_read_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) 中使用同一份 NativeQuery 与固定目录，分别调用 `NativeReadPlanningApplication::compile` 和 `compile_fragment_read`。对照查询为 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。生产侧使用 `prepare_native_read_query`，关闭 AQE、合并读取和 Exchange 复用。两个编译器各自生成计划。用例不打开文件，也不启动 Worker。
+`04ece80a4` 在 [native_read_comparison](../../modules/query/integration/tests/native_read_comparison_test.cpp) 中使用同一份 NativeQuery 与固定目录，分别调用 `NativeReadPlanningApplication::compile` 和 `compile_fragment_read`。对照查询为 `SELECT k, v AS a, v AS b FROM t WHERE v > 0`。标准规划对照关闭 AQE、合并读取和 Exchange 复用。两个编译器各自生成计划。用例不打开文件，也不启动 Worker。
 
 | 情形 | 检查的编译合同 |
 |---|---|

@@ -679,7 +679,10 @@ void run_pg_aqe_recovery_master(const fs::path &root, const Endpoint &metadata, 
         try {
         auto fixed=sources(query,principal,SourceAccess::Read,check,scope);
         const bool direct_join = scenario == PgAqeScenario::DirectJoin;
-        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join || dual_join_loss(scenario), !direct_join);
+        const auto policy = native_entry_options();
+        native_preparation_detail::check_read_request(query, partitions, policy, !direct_join);
+        auto preparation = native_preparation_detail::prepare_standard_read(
+            partitions, policy, true, direct_join || dual_join_loss(scenario), !direct_join);
         // NativeReadSession reads these thresholds from the query SQLConf.
         // Keep the shared Shuffle readers eligible for the fixture's rewrite.
         preparation.conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");

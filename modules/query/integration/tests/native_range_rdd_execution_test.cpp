@@ -960,7 +960,7 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
             const bool independent = dpp_enabled && !broadcast_only;
             NativePlanningOptions options;
             options.auto_broadcast=false;
-            auto prepared=prepare_native_read_query(query,4,options,true,true,false,broadcast_only);
+            auto prepared=native_preparation_detail::prepare_standard_read(4,options,true,true,false,broadcast_only);
             prepared.conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.enabled", dpp_enabled ? "true" : "false");
             prepared.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
             NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
@@ -1060,7 +1060,7 @@ void prepared_source_exchange(const Directory &directory,const std::vector<Endpo
         block.order={{key,true,true}};
         NativePlanningOptions options;
         options.source_small_file_packing=false;
-        const auto preparation=prepare_native_read_query(query,4,options,mode!=1,mode!=2,false);
+        const auto preparation=native_preparation_detail::prepare_standard_read(4,options,mode!=1,mode!=2,false);
         auto conf=preparation.conf;
         check(conf->num_shuffle_partitions()==4 && conf->default_num_shuffle_partitions()==4,
             "initial and AQE requirements must share the frozen query partition budget");
@@ -2331,7 +2331,7 @@ void fixed_grouped_probe(GroupedProbe scenario) {
     options.join_strategy = JoinStrategy::BroadcastRight;
     options.reuse_hash_partitioning = scenario != GroupedProbe::NoHashReuse;
     const bool coalesce = scenario != GroupedProbe::NoCoalesce;
-    auto prepared = prepare_native_read_query(query, 4, options, true, coalesce, reuse);
+    auto prepared = native_preparation_detail::prepare_standard_read(4, options, true, coalesce, reuse);
     if (scenario == GroupedProbe::Disabled)
         prepared.conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","false");
     std::atomic<bool> removed{false};
@@ -2584,7 +2584,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
                 NativePlanningOptions options;
                 options.optimizer.rules[NativeOptimizerRule::DistributedTopN] = topk;
                 options.source_small_file_packing = false;
-                auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+                auto prepared = native_preparation_detail::prepare_standard_read(4, options, false, false, false);
                 return app.compile(query, {{"sort_input", fixed}}, prepared.conf, prepared.configure,
                     prepared.identity, prepared.session, [] {}, {}, &jobs);
             }

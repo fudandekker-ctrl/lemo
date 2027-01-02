@@ -196,7 +196,7 @@ S01–S04 由 [Master 启动参数](configuration.md#master-查询规划)写入[
 <a id="shuffle"></a>
 ## 4. Shuffle 与查询分区
 
-[PG 会话](../../modules/frontend/postgres/src/pg/resident.c)和[提交入口](../../modules/application/src/cluster.cpp)与 Master 共用[查询分区数定义](../../modules/foundation/common/include/lemo/common/query_partitions.h)。[Spark Read](../../modules/query/integration/src/native_read_planning.cpp) 的 `prepare_native_read_query` 要求 1–4096。H01 同时用于扫描打包、Range / LocalTable、Join 与分布准备。Worker 项使用[资源语义名](configuration.md#worker-shuffle-与缓存)，见[输入与缓存](../../modules/cluster/worker/src/server.cpp)及[输出](../../modules/cluster/worker/src/worker.cpp)。
+[PG 会话](../../modules/frontend/postgres/src/pg/resident.c)和[提交入口](../../modules/application/src/cluster.cpp)与 Master 共用[查询分区数定义](../../modules/foundation/common/include/lemo/common/query_partitions.h)。[Spark Read](../../modules/query/integration/src/native_read_planning.cpp) 的 `check_read_request` 要求 1–4096。H01 同时用于扫描打包、Range / LocalTable、Join 与分布准备。Worker 项使用[资源语义名](configuration.md#worker-shuffle-与缓存)，见[输入与缓存](../../modules/cluster/worker/src/server.cpp)及[输出](../../modules/cluster/worker/src/worker.cpp)。
 
 | 编号 | 参数或规则 | 当前依据 | 评价 | 判断与验收要点 |
 |---|---|---|---|---|

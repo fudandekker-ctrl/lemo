@@ -183,7 +183,7 @@ protected:
             options.adaptive_broadcast = false;
             options.adaptive_skew = false;
         }
-        const auto prepared = prepare_native_read_query(query, partitions, options, adaptive, mode == JoinRead::Coalesced, false);
+        const auto prepared = native_preparation_detail::prepare_standard_read(partitions, options, adaptive, mode == JoinRead::Coalesced, false);
         if (mode) {
             prepared.conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
             prepared.conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false");
