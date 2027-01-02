@@ -91,7 +91,6 @@ struct OptimizedRead {
 // The view belongs to this restored tree. Recheck the receiver's Binder
 // copy against it and the fixed sources before running DuckDB optimization.
 std::optional<OptimizedRead> optimize_restored_projection(duckdb::Connection &, NativeLogicalPlan &,
-    const BoundProjectionRead &, const DuckDBProjection &, const TableCatalog &,
-    std::vector<size_t> *references = nullptr);
+    const BoundProjectionRead &, const DuckDBProjection &, const TableCatalog &);
 } // namespace fragment
 } // namespace lemo::native_query_detail

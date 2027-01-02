@@ -232,7 +232,6 @@ struct ProjectionRequest {
     const TableDefinition &table;
     const LogicalSchema &output;
     ProjectionOrigin origin = ProjectionOrigin::BoundPlan;
-    std::vector<size_t> *references = nullptr;
     const TableDefinition *right = nullptr;
     // Borrowed for the synchronous Binder copy only.
     const DuckDBProjection *before_copy = nullptr;
@@ -313,50 +312,43 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     return !needs_proof || projection.proves_required_outputs(output);
 }
 
-std::optional<OptimizedRead> try_optimize_bound_read(d::Planner &planner,
-        std::string environment, std::optional<ProjectionRequest> projection) {
-    OptimizedRead read;
-    if (projection) {
-        auto shape = inspect_projection(*planner.plan, *projection);
-        if (!shape || !admits_projection(*shape, *projection)) return std::nullopt;
-        if (projection->references) {
-            // Match visit_native_block_expressions, even if optimization
-            // folds away the predicate or eliminates the scan entirely.
-            auto &refs = *projection->references;
-            // Join and group statistics need routing columns before filters.
-            if (shape->grouped() || shape->join_keys) {
-                refs = std::move(shape->columns);
-                refs.insert(refs.end(), shape->filter_columns.begin(), shape->filter_columns.end());
-            } else {
-                refs = std::move(shape->filter_columns);
-                refs.insert(refs.end(), shape->columns.begin(), shape->columns.end());
-            }
+// Only the way we populate the receiver's Planner differs. In both cases
+// admission inspects this Binder's plan, before optimization rewrites it.
+template <class Bind>
+std::optional<OptimizedRead> try_optimize_bound_read(d::Connection &connection,
+        const ProjectionRequest *projection, Bind bind) {
+    std::optional<OptimizedRead> read;
+    std::string environment;
+    connection.context->RunFunctionInTransaction([&] {
+        d::Planner planner(*connection.context);
+        environment = bind(planner);
+        if (projection) {
+            const auto shape = inspect_projection(*planner.plan, *projection);
+            if (!shape || !admits_projection(*shape, *projection)) return;
         }
-    }
-    planner.Optimize();
-    planner.plan->ResolveOperatorTypes();
-    read.logical.binding_environment = std::move(environment);
-    read.logical.root = std::move(planner.plan);
-    read.logical.types = std::move(planner.types);
-    read.logical.names = std::move(planner.names);
-    read.binder = std::move(planner.binder);
+        planner.Optimize();
+        planner.plan->ResolveOperatorTypes();
+        auto &result = read.emplace();
+        result.logical.root = std::move(planner.plan);
+        result.logical.types = std::move(planner.types);
+        result.logical.names = std::move(planner.names);
+        result.binder = std::move(planner.binder);
+    });
+    validate_native_binding_environment(connection, environment);
+    if (read) read->logical.binding_environment = std::move(environment);
     return read;
 }
 
 std::optional<OptimizedRead> optimize(d::Connection &connection, d::unique_ptr<d::QueryNode> node,
-        std::optional<ProjectionRequest> projection = {}) {
-    std::optional<OptimizedRead> read;
-    const auto environment = capture_native_binding_environment(connection);
-    auto statement = d::make_uniq<d::SelectStatement>();
-    statement->node = std::move(node);
-    connection.context->RunFunctionInTransaction([&] {
-        d::Planner planner(*connection.context);
+        const ProjectionRequest *projection = nullptr) {
+    auto environment = capture_native_binding_environment(connection);
+    return try_optimize_bound_read(connection, projection, [&](d::Planner &planner) {
+        auto statement = d::make_uniq<d::SelectStatement>();
+        statement->node = std::move(node);
         planner.CreatePlan(std::move(statement));
         require(planner.properties.bound_all_parameters && planner.plan, "unresolved query parameters");
-        read = try_optimize_bound_read(planner, environment, projection);
+        return std::move(environment);
     });
-    validate_native_binding_environment(connection, environment);
-    return read;
 }
 
 NativeTaskFragment encode_template(d::Connection &connection, NativeLogicalPlan &plan,
@@ -844,7 +836,8 @@ std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const n
     std::optional<ProjectionRequest> projection;
     if (job && row_local)
         projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output, ProjectionOrigin::TypedRequest});
-    auto read = optimize(connection, native_query_detail::build_query(connection, query), projection);
+    auto read = optimize(connection, native_query_detail::build_query(connection, query),
+        projection ? &*projection : nullptr);
     cancellation.check();
     if (!read) return std::nullopt;
     return try_expand(connection, *read, std::move(sources), fixed, output,
@@ -876,23 +869,18 @@ BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRe
 
 std::optional<OptimizedRead> native_query_detail::fragment::optimize_restored_projection(d::Connection &connection,
         NativeLogicalPlan &plan, const BoundProjectionRead &input, const DuckDBProjection &before_copy,
-        const TableCatalog &fixed, std::vector<size_t> *references) {
+        const TableCatalog &fixed) {
     const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-    const ProjectionRequest request{fixed.at(input.source().table), input.plan().output(), origin, references,
+    const ProjectionRequest request{fixed.at(input.source().table), input.plan().output(), origin,
         input.right() ? &fixed.at(input.right()->table) : nullptr, &before_copy, input.shared_join_allowed()};
-    std::optional<OptimizedRead> read;
-    connection.context->RunFunctionInTransaction([&] {
-        // Allocate every imported table index through the receiver's Binder
-        // before it generates new ones. Never reparse or rebind the SELECT.
-        d::Planner planner(*connection.context);
+    return try_optimize_bound_read(connection, &request, [&](d::Planner &planner) {
+        // Allocate imported table indexes through the receiver's Binder.
         auto local = copy_native_logical_plan(*planner.binder, plan);
         planner.plan = std::move(local.root);
         planner.names = std::move(local.names);
         planner.types = std::move(local.types);
-        read = try_optimize_bound_read(planner, std::move(local.binding_environment), request);
+        return std::move(local.binding_environment);
     });
-    validate_native_binding_environment(connection, plan.binding_environment);
-    return read;
 }
 
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const ProjectionSources &sources,
@@ -917,9 +905,9 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         right_scan ? &right_scan->proxy() : nullptr);
     cancellation.check();
     const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-    const ProjectionRequest request{relation.definition, output, origin, nullptr,
+    const ProjectionRequest request{relation.definition, output, origin,
         right ? &right->definition : nullptr, nullptr, input.shared_join_allowed()};
-    const auto shape = inspect_projection(*restored.root, request);
+    auto shape = inspect_projection(*restored.root, request);
     require(shape && admits_projection(*shape, request), "invalid bound projection signature");
     if (shape->shared_join())
         require(allow_shared_join && strategy != JoinStrategy::BroadcastRight, "shared join no longer admissible");
@@ -951,7 +939,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     scans.push_back(std::move(left_scan).bind(fixed, routing_key, left_group));
     if (right_scan) scans.push_back(std::move(*right_scan).bind(fixed, right_key, right_group));
     auto read = native_query_detail::fragment::optimize_restored_projection(
-        connection, restored, input, *shape, fixed, references);
+        connection, restored, input, *shape, fixed);
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     Distribution distribution{partitions};
@@ -971,6 +959,15 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     require(plan.has_value(), "restored projection lost its fragment");
     PlanValidationReuse reuse;
     validate_plan_reusing(*plan, {}, candidate.validation, reuse);
+    if (references) {
+        // The Binder copy matched both ordinal lists before optimization.
+        // Keep repeated positions and columns used by eliminated predicates.
+        const bool keys_first = shape->grouped() || shape->join_keys;
+        auto &first = keys_first ? shape->columns : shape->filter_columns;
+        const auto &last = keys_first ? shape->filter_columns : shape->columns;
+        first.insert(first.end(), last.begin(), last.end());
+        *references = std::move(first);
+    }
     proof = std::move(candidate);
     return std::move(*plan);
 }

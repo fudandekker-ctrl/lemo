@@ -1939,9 +1939,14 @@ TEST_F(PlanHandoff, MissingSplitFailsAndFreshExpansionKeepsProviderTaskIds) {
         if (calls == 1) tasks.pop_back();
         return tasks;
     };
-    EXPECT_THROW(compile_bound_projection(*input, fixed, *runtime, 2, proof, split), physical::InvalidPhysicalPlan);
+    std::vector<size_t> references{42};
+    EXPECT_THROW(compile_bound_projection(*input, fixed, *runtime, 2, proof, split, {}, &references),
+        physical::InvalidPhysicalPlan);
     ASSERT_EQ(calls, 1u);
-    const auto graph = compile_bound_projection(*input, fixed, *runtime, 2, proof, split);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_EQ(references, (std::vector<size_t>{42}));
+    const auto graph = compile_bound_projection(*input, fixed, *runtime, 2, proof, split, {}, &references);
+    EXPECT_EQ(references, (std::vector<size_t>{0, 1, 1}));
     ASSERT_EQ(calls, 2u);
     ASSERT_TRUE(proof.validation);
     const auto &tasks = graph.stages.at(0).tasks;
