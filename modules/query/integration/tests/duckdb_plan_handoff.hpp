@@ -799,12 +799,40 @@ TEST_F(PlanHandoff, SharedJoinPolicyNeverDisablesAnOrdinarySingleScan) {
     const auto sql = "WITH q AS (SELECT k,v FROM orders) SELECT a.v,b.v FROM q a JOIN q b ON a.k=b.k";
     const auto read = capture(sql, fixed);
     ASSERT_TRUE(read);
+    FixedReadPeer peer(root / "shared-join-policy", fixed);
+    auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+    manager->activate([](const auto &, const auto &, auto) {
+        throw std::logic_error("planning must not register a Worker");
+    }, peer.endpoint.str());
+    ReadTrace reads;
     for (bool broadcast : {false, true}) {
         NativePlanningOptions options;
         if (broadcast) options.join_strategy = JoinStrategy::BroadcastRight;
         else options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
         EXPECT_FALSE(capture(sql, fixed, 1, options));
         EXPECT_TRUE(capture(projection_sql, fixed, 1, options));
+
+        ScopedQueryCompilerOptions scoped{};
+        scoped.strategy = options.join_strategy;
+        scoped.native_optimizer = options.optimizer;
+        scoped.source = {false, true, 128ULL << 20, 4ULL << 20};
+        ScopedQueryCompiler compiler(manager, peer.catalog(),
+            [](const std::string &) { return std::optional<std::string>{}; },
+            runtime, application, scoped_sources(peer, reads, true), scoped);
+        ASSERT_TRUE(compiler.can_receive_projection(1));
+        EXPECT_FALSE(compiler.allows_shared_join());
+        unsigned offers = 0;
+        const auto ordinary = duckdb_frontend::bind_read(sql, [&](const auto &) {
+            return std::vector<SourceBinding>{source_binding("orders", fixed.at("orders"))};
+        }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+            ++offers;
+            return bool(compiler.try_prepare_master_projection(offer.plan, offer.environment, offer.projection,
+                offer.source, offer.output, 1, "reader", {}, false, offer.explain));
+        });
+        EXPECT_EQ(offers, 1u);
+        EXPECT_TRUE(ordinary);
+        peer.expect_no_read();
+
         unsigned pins = 0;
         ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
             ++pins;

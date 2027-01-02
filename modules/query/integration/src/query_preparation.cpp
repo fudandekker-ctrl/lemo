@@ -1,4 +1,5 @@
 #include "lemo/cli/query_preparation.hpp"
+#include "lemo/duckdb/projection.hpp"
 #include "lemo/plan/projection_transfer.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
@@ -481,6 +482,12 @@ std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_pr
         duckdb::LogicalOperator &plan, const std::string &environment, const DuckDBProjection &projection,
         const BoundRelation &source, const LogicalSchema &output, uint32_t partitions, const std::string &principal,
         const PlanningCheck &check, bool master_scan, bool explain) const {
+    // Local offers already expose the shape. Decline before opening the
+    // read scope so the ordinary request is the only one to acquire files.
+    if (projection.shared_join() && !allows_shared_join()) {
+        check();
+        return {};
+    }
     auto state = begin_projection(source, partitions, principal, check, explain);
     if (!state) return {};
     // Local capture still owns a live Binder. Pin synchronously, never
