@@ -9,8 +9,8 @@ namespace lemo::native_query_detail {
 inline constexpr const char *zero_width_analysis_column="__lemo_zero_width_analysis";
 duckdb::unique_ptr<duckdb::QueryNode> build_query(duckdb::Connection &,const NativeQuery &);
 std::vector<NativeTaskSource> bind_sources(duckdb::Connection &,const NativeQuery &,const TableCatalog &,const NativePlanningOptions & = {});
-NativeTaskSource register_source(duckdb::Connection &, NativeTaskSource, const TableDefinition &,
-    const NativePlanningOptions &, std::optional<size_t> routing_key = {}, std::optional<size_t> group_key = {});
+// The typed projection declined before binding. Still reject broken pins and statistics.
+void check_fixed_source(const BoundRelation &, const TableCatalog &);
 // Fresh parsed reference; source metadata belongs to the current connection.
 duckdb::unique_ptr<duckdb::TableRef> logical_source(duckdb::Connection &,uint32_t);
 }

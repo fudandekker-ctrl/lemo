@@ -95,7 +95,8 @@ def check_join_graph(result, scans, shape, partitions):
         assert tasks[final] == partitions and producer_stages(text, final) == {joined}, text
 
 
-def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups):
+def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups,
+                early_decline):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -127,6 +128,11 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     # An authenticated LP never passes through NativeQuery.
     entry = [e['phase'] for e in timings if e.get('phase') in ('query.check_native_read', 'query.compile_projection')]
     assert len(entry) == 1, (sql, route, entry)
+    attempts = sum(e.get('phase') == 'fragment.compile_read' for e in timings)
+    if early_decline:
+        assert entry == ['query.check_native_read'] and attempts == 0, (sql, entry, attempts)
+    elif route == 'fragment':
+        assert attempts == int(entry == ['query.check_native_read']), (sql, entry, attempts)
     for phase in ('query.prepare_native_read', 'spark_read.request_capture',
                   'spark_read.owner_setup', 'spark_read.roots_setup'):
         observed = [e for e in timings if e.get('phase') == phase]
@@ -195,7 +201,7 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
 
 
 def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=None,
-             shared_groups=False):
+             shared_groups=False, early_decline=False):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
@@ -205,12 +211,14 @@ def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, gro
     if join == 'local':
         group_partitions = 1
     with frontend_pool(instance, partitions=group_partitions) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups)
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan,
+                                  group_partitions, join, shared_groups, early_decline)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups)
+        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions,
+                           join, shared_groups, early_decline)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -393,11 +401,12 @@ def test_default_repeated_projection_uses_fragments(master):
 
 def test_projection_shape_controls_explain_and_delivery(master):
     # Both requests reach the same pinned source. Only the second projection
-    # needs arithmetic, so the bound plan declines before split expansion.
+    # needs arithmetic, so it skips the fragment connection entirely.
     source = ' FROM slice_source WHERE (user_id < amount OR user_id IS NULL) AND amount IS NOT NULL'
     _, direct = run_read(master, 'SELECT amount AS a, user_id AS k, amount AS b' + source, 'fragment')
     assert sorted(direct) == sorted(['4\t1\t4', '6\t1\t6', '10\t2\t10', '12\t4\t12', '7\t\\N\t7', '50\t0\t50'])
-    _, computed = run_read(master, 'SELECT amount AS a, user_id AS k, amount + amount AS b' + source, 'standard')
+    _, computed = run_read(master, 'SELECT amount AS a, user_id AS k, amount + amount AS b' + source,
+                           'standard', early_decline=True)
     assert sorted(computed) == sorted(['4\t1\t8', '6\t1\t12', '10\t2\t20', '12\t4\t24', '7\t\\N\t14', '50\t0\t100'])
 
 
@@ -483,7 +492,8 @@ def test_widened_integer_literal_uses_fragment(master):
 
 
 def test_cast_on_column_keeps_standard_read(master):
-    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE CAST(amount AS INTEGER) = 4', 'standard')
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE CAST(amount AS INTEGER) = 4',
+                       'standard', early_decline=True)
     assert rows == ['1']
 
 

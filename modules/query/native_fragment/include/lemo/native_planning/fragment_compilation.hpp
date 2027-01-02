@@ -29,6 +29,8 @@ struct NativeFragmentSource {
 using NativeSourceRanges = std::map<uint32_t, std::pair<duckdb::Value, duckdb::Value>>;
 
 std::string native_source_function(uint32_t port);
+// Check the source contract without installing a table function or connection state.
+void validate_native_fragment_source(const NativeFragmentSource &, const NativeSourceRanges &);
 // Register the fixed contract per connection; immutable functions may share a database.
 // Optional row estimates belong to this connection, not a fragment source wire field.
 // Missing estimates remain unknown. A proxy executes only after Task I/O binding.

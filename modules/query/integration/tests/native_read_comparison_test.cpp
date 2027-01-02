@@ -494,6 +494,41 @@ TEST_F(NativeReadComparison, FragmentAdmissionPropagatesStaleSnapshot) {
     }
 }
 
+TEST_F(NativeReadComparison, EarlyProjectionDeclineRetainsSourceAndCancellationChecks) {
+    auto table = pinned_file("/fixed/a.parquet");
+    auto query = projection(table);
+    const auto key = test::query_column(query, 1, "k");
+    test::query_outputs(query, {{"sum_keys", arithmetic_expression(ExpressionKind::Add, key, key)}});
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    FragmentReadProof proof;
+    const auto attempt = [&](const NativePlanningCancellation &cancel = {}) {
+        return try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, split, {}, cancel);
+    };
+    EXPECT_FALSE(attempt());
+    ++table.snapshot->snapshot_id;
+    EXPECT_THROW(attempt(), NativeQueryPlanningError);
+    --table.snapshot->snapshot_id;
+    table.files.clear();
+    table.empty_source = true;
+    table.statistics.emplace();
+    table.statistics->rows_known = true;
+    table.statistics->rows = 1;
+    EXPECT_THROW(attempt(), std::invalid_argument);
+    CancellationSource stop;
+    NativePlanningCancellationScope scope(CancellationContext{}.with(stop.token()));
+    stop.cancel();
+    EXPECT_THROW(attempt(scope.cancellation()), Cancelled);
+    table.statistics->rows = 0;
+    EXPECT_FALSE(attempt());
+    EXPECT_FALSE(proof.validation);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
+    EXPECT_EQ(calls, 0u);
+}
+
 TEST_F(NativeReadComparison, FragmentExpansionPropagatesInvalidRowGroupCoverage) {
     auto table = pinned_file("/fixed/broken.parquet");
     table.file_statistics["/fixed/broken.parquet"].rows = 4;

@@ -362,8 +362,7 @@ NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const Nativ
     bytes_ = encode_plan_bytes(root);
 }
 
-void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source,
-        std::optional<uint64_t> estimated_rows, const NativeSourceRanges &ranges) {
+void validate_native_fragment_source(const NativeFragmentSource &source, const NativeSourceRanges &ranges) {
     check_version(); validate_source(source);
     for (const auto &entry : ranges) {
         const auto &low = entry.second.first, &high = entry.second.second;
@@ -372,6 +371,11 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
             high.type().EqualsIncludingCollation(source.types[entry.first]) && low <= high,
             "native source range differs from its physical column");
     }
+}
+
+void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source,
+        std::optional<uint64_t> estimated_rows, const NativeSourceRanges &ranges) {
+    validate_native_fragment_source(source, ranges);
     // A shared Worker database stores immutable function definitions; source contracts
     // belong to the task connection. Serialize only our registration DDL, never execution.
     static std::mutex registration_mutex;

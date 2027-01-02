@@ -4,6 +4,7 @@
 #include <sstream>
 #include "source_statistics_contracts.hpp"
 #include "../src/query/query_internal.hpp"
+#include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -55,7 +56,7 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
             std::clog.rdbuf(buffer);
         }
     } restore{std::clog.rdbuf(log.rdbuf()), lemo_query_trace_exchange(1)};
-    bridge::register_source(connection, {1, "decimal-source", lemo::scalar_storage_schema(schema)}, fixed, lemo::NativePlanningOptions{});
+    bridge::bind_fixed_source(connection, {1, "decimal-source", "s", fixed}, {{"decimal-source", fixed}}, false, {});
     const auto text = log.str();
     EXPECT_NE(text.find(R"("fixed_files":2)"), std::string::npos) << text;
     EXPECT_NE(text.find(R"("files_with_distinct_count":1)"), std::string::npos) << text;
@@ -65,8 +66,9 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
 
 TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldContracts) {
     d::DuckDB database(nullptr);
-    const lemo::NativeTaskSource logical{1, "fixed-source", lemo::scalar_storage_schema(logical_schema)};
     const lemo::TableDefinition fixed({"metadata-only.parquet"}, logical_schema);
+    const lemo::BoundRelation relation{1, "fixed-source", "s", fixed};
+    const lemo::TableCatalog catalog{{relation.table, fixed}};
     for (unsigned mutation = 0; mutation < 6; ++mutation) {
         d::Connection connection(database);
         auto layout = reversed_layout();
@@ -80,28 +82,29 @@ TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldCont
         options.source_layout = [layout](const std::string &, const lemo::TableDefinition &) {
             return std::optional<lemo::NativeSourceLayout>{layout};
         };
-        refuses([&] { bridge::register_source(connection, logical, fixed, options); },
+        refuses([&] { bridge::bind_fixed_source(connection, relation, catalog, false, options); },
             mutation == 0 ? "mapping width" : mutation < 3 ? "mapping position" : "logical field mismatch");
         // A failed layout must not publish a partial source into this context.
         options.source_layout = [](const std::string &, const lemo::TableDefinition &) {
             return std::optional<lemo::NativeSourceLayout>{reversed_layout()};
         };
-        EXPECT_NO_THROW(bridge::register_source(connection, logical, fixed, options));
+        EXPECT_NO_THROW(bridge::bind_fixed_source(connection, relation, catalog, false, options));
     }
 }
 
 TEST(NativeSourceBridgeContract, LogicalReferenceRestoresOriginalOrderOverPhysicalPermutation) {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    const lemo::NativeTaskSource logical{1, "fixed-source", lemo::scalar_storage_schema(logical_schema)};
     const lemo::TableDefinition fixed({"metadata-only.parquet"}, logical_schema);
+    const lemo::BoundRelation relation{1, "fixed-source", "s", fixed};
+    const lemo::TableCatalog catalog{{relation.table, fixed}};
     refuses([&] { (void)bridge::logical_source(connection, 1); }, "source not registered");
     lemo::NativePlanningOptions options;
     options.source_layout = [](const std::string &, const lemo::TableDefinition &) {
         return std::optional<lemo::NativeSourceLayout>{reversed_layout()};
     };
-    const auto physical = bridge::register_source(connection, logical, fixed, options);
+    const auto physical = bridge::bind_fixed_source(connection, relation, catalog, false, options);
     EXPECT_EQ(physical.schema, reversed_layout().physical_schema);
-    EXPECT_EQ(physical.identity, logical.identity); EXPECT_EQ(physical.port, logical.port);
+    EXPECT_EQ(physical.identity, relation.table); EXPECT_EQ(physical.port, relation.id);
     connection.context->RunFunctionInTransaction([&] {
         auto select = d::make_uniq<d::SelectNode>();
         select->from_table = bridge::logical_source(connection, 1);
@@ -112,7 +115,7 @@ TEST(NativeSourceBridgeContract, LogicalReferenceRestoresOriginalOrderOverPhysic
         EXPECT_EQ(planner.types[0], d::LogicalType::BIGINT); EXPECT_EQ(planner.types[1], d::LogicalType::VARCHAR);
         EXPECT_EQ(planner.names[0].GetIdentifierName(), "key"); EXPECT_EQ(planner.names[1].GetIdentifierName(), "payload");
     });
-    refuses([&] { bridge::register_source(connection, logical, fixed, options); }, "source already registered");
+    refuses([&] { bridge::bind_fixed_source(connection, relation, catalog, false, options); }, "source already registered");
     // Only metadata and binding are used: the declared file is never opened.
 }
 TEST(NativeSourceBridgeContract, StatisticsRemainConnectionLocalAndRequireExactEvidence) {

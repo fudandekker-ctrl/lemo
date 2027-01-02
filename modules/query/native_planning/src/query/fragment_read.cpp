@@ -1,4 +1,5 @@
 #include "lemo/plan/projection_transfer.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/detail/fragment_read.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -251,7 +252,7 @@ std::optional<DuckDBProjection> inspect_projection(d::LogicalOperator &root, con
 // Keep dialect-specific calls out of binding. The ordinary submission
 // preserves the cast inserted for e.g. BIGINT_column = 5. Only admit that
 // exact literal shape here and recheck the implementation on the bound LP.
-bool needs_compatibility_binding(const Expression &value) {
+bool needs_compatibility_filter(const Expression &value) {
     if (!value) return false;
     if (value->kind == ExpressionKind::Scalar) return true;
     if (value->kind == ExpressionKind::Cast) {
@@ -261,7 +262,7 @@ bool needs_compatibility_binding(const Expression &value) {
         return !child || child->kind != ExpressionKind::Integer || !child->children.empty() ||
             child->type != LogicalType{LogicalTypeId::Integer};
     }
-    return std::any_of(value->children.begin(), value->children.end(), needs_compatibility_binding);
+    return std::any_of(value->children.begin(), value->children.end(), needs_compatibility_filter);
 }
 
 bool admits_projection(const DuckDBProjection &projection, const ProjectionRequest &request) {
@@ -760,12 +761,27 @@ std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const n
     const auto &query = checked.query();
     check_read(query);
     require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
+    const auto &block = query.native_blocks.front();
+    const auto &root_block = query.native_blocks.back();
+    const auto &relations = query.relational->relations;
+    const bool row_local = relations.size() == 1 && query.native_blocks.size() == 1 &&
+        !block.aggregation && !block.materialized;
+    // Typed projection Jobs require direct columns even before optimization.
+    // Keep the general fragment compiler and the authenticated LP independent.
+    if (job && row_local && strategy == JoinStrategy::Auto && (needs_compatibility_filter(block.filter) ||
+            std::any_of(block.projections.begin(), block.projections.end(), [](const auto &item) {
+                return item.expression->kind != ExpressionKind::Column;
+            }))) {
+        cancellation.check();
+        native_query_detail::check_fixed_source(relations.front(), fixed);
+        return std::nullopt;
+    }
+
+    StartupTrace timing("master", "fragment.compile_read");
     d::Connection connection(runtime.database());
     auto subscription = cancellation.subscribe(connection);
     configure_native_query_dialect(connection, query);
     auto sources = native_query_detail::bind_sources(connection, query, fixed);
-    const auto &block = query.native_blocks.front();
-    const auto &root_block = query.native_blocks.back();
     auto sharing = Sharing::None;
     if (block.materialized) {
         if (root_block.kind == NativeQueryKind::Select) sharing = Sharing::Join;
@@ -783,17 +799,12 @@ std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const n
         broadcast = NativeBroadcastJoin{port(join.right), port(join.left)};
     }
 
-    const bool row_local = sources.size() == 1 && query.native_blocks.size() == 1 &&
-        !block.aggregation && !block.materialized;
+    // Split callbacks may reuse the original request. Freeze the output now.
     const auto output = root_block.output_schema;
     cancellation.check();
     std::optional<ProjectionRequest> projection;
-    if (job && row_local) {
-        if (needs_compatibility_binding(block.filter)) return std::nullopt;
-        for (const auto &item : block.projections)
-            if (needs_compatibility_binding(item.expression)) return std::nullopt;
+    if (job && row_local)
         projection.emplace(ProjectionRequest{fixed.at(sources.front().identity), output, ProjectionOrigin::TypedRequest});
-    }
     auto read = optimize(connection, native_query_detail::build_query(connection, query), projection);
     cancellation.check();
     if (!read) return std::nullopt;
