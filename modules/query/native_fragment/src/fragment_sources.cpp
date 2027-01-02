@@ -265,9 +265,7 @@ d::TableFunction source_function(uint32_t port) {
 
 static d::unique_ptr<d::LogicalOperator> projection_proxy(d::LogicalOperator &node,
         const NativeFragmentSource &source) {
-    using Op = d::LogicalOperatorType;
     validate_source(source);
-    require(node.type == Op::LOGICAL_GET && node.children.empty(), "expected one frontend scan");
     const auto &scan = node.Cast<d::LogicalGet>();
     require(scan.GetTable() && !scan.bind_info && !scan.GetColumnIds().empty() &&
         scan.projection_ids.empty() && !scan.table_filters.HasFilters() && scan.projected_input.empty() &&
@@ -292,50 +290,54 @@ static d::unique_ptr<d::LogicalOperator> projection_proxy(d::LogicalOperator &no
     return std::move(proxy);
 }
 
+d::vector<d::unique_ptr<d::LogicalOperator>> &native_fragment_detail::projection_scans(
+        d::LogicalOperator &root, bool paired) {
+    using Op = d::LogicalOperatorType;
+    // CTE readers remain local bindings. Only the producer owns a scan.
+    const bool shared = root.type == Op::LOGICAL_MATERIALIZED_CTE;
+    if (shared) require(!paired && root.children.size() == 2, "expected a single shared definition");
+    auto &projection = shared ? *root.children.front() : root;
+    require(projection.type == Op::LOGICAL_PROJECTION && projection.children.size() == 1,
+            "expected a bound projection");
+    auto *parent = &projection;
+    if (!shared) {
+        if (parent->children.front()->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+            parent = parent->children.front().get();
+            require(parent->children.size() == 1, "expected a unary aggregate");
+        }
+        while (parent->children.front()->type == Op::LOGICAL_FILTER) {
+            parent = parent->children.front().get();
+            require(parent->children.size() == 1, "expected a unary filter");
+        }
+        if (paired) {
+            parent = parent->children.front().get();
+            require(parent->type == Op::LOGICAL_COMPARISON_JOIN && parent->children.size() == 2,
+                    "expected two join inputs");
+        }
+    }
+    for (const auto &scan : parent->children)
+        require(scan->type == Op::LOGICAL_GET && scan->children.empty(), "expected a direct scan");
+    return parent->children;
+}
+
 NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const NativeFragmentSource &source,
         LogicalSchema output, std::string environment, const NativeFragmentSource *right)
     : output_(std::move(output)), environment_(std::move(environment)) {
     validate_schema(output_);
     check_version();
-    using Op = d::LogicalOperatorType;
-    // A materialized definition owns the sole physical scan. Its two
-    // LogicalCTERefs are local bindings and must survive serialization.
-    const bool shared = root.type == Op::LOGICAL_MATERIALIZED_CTE;
-    if (shared) require(!right && root.children.size() == 2, "expected a single shared definition");
-    auto &projection = shared ? *root.children.front() : root;
-    require(projection.type == Op::LOGICAL_PROJECTION && projection.children.size() == 1 && !environment_.empty(),
-        "expected a bound projection");
-    auto *slot = &projection.children.front();
-    if (shared) require((*slot)->type == Op::LOGICAL_GET, "expected a shared scan projection");
-    const bool grouped = (*slot)->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY;
-    // Restore both scans if the second substitution or serialization fails,
-    // and on a declined export before the original Binder resumes.
+    require(!environment_.empty(), "missing projection environment");
+    auto &slots = projection_scans(root, right != nullptr);
+    const bool grouped = root.children.front()->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+    // Validate both scans before changing either. Restore the original
+    // children even if a later SUM conversion or serialization fails.
+    d::vector<d::unique_ptr<d::LogicalOperator>> proxies;
+    proxies.push_back(projection_proxy(*slots.front(), source));
+    if (right) proxies.push_back(projection_proxy(*slots.back(), *right));
     struct RestoreScans {
-        using Slot = d::unique_ptr<d::LogicalOperator>;
-        std::vector<std::pair<Slot *, Slot>> saved;
-        void replace(Slot &slot, const NativeFragmentSource &input) {
-            auto proxy = projection_proxy(*slot, input);
-            saved.emplace_back(&slot, std::move(slot));
-            slot = std::move(proxy);
-        }
-        ~RestoreScans() {
-            for (auto &item : saved) *item.first = std::move(item.second);
-        }
-    } scans;
-    if (grouped) {
-        require((*slot)->children.size() == 1, "expected a unary aggregate");
-        slot = &(*slot)->children.front();
-    }
-    while ((*slot)->type == Op::LOGICAL_FILTER && (*slot)->children.size() == 1)
-        slot = &(*slot)->children.front();
-    if (right) {
-        require((*slot)->type == Op::LOGICAL_COMPARISON_JOIN && (*slot)->children.size() == 2,
-            "expected two frontend scans");
-        scans.replace((*slot)->children[0], source);
-        scans.replace((*slot)->children[1], *right);
-    } else {
-        scans.replace(*slot, source);
-    }
+        decltype(proxies) &slots, &original;
+        ~RestoreScans() { slots.swap(original); }
+    } scans{slots, proxies};
+    slots.swap(proxies);
     // SUM(BIGINT) computes in HUGEINT. Use DuckDB's checked result cast
     // for the public DECIMAL(38,0) signature. Leave the original Binder
     // untouched even if export fails or the caller declines the payload.

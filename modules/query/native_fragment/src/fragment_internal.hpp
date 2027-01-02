@@ -37,6 +37,8 @@ void require(bool condition, const char *message);
 void check_version();
 std::string encode_plan_bytes(const d::LogicalOperator &);
 void validate_source(const NativeFragmentSource &source);
+// Borrow the ordered scan slots of an unoptimized projection during transfer.
+d::vector<d::unique_ptr<d::LogicalOperator>> &projection_scans(d::LogicalOperator &root, bool paired);
 bool same_types(const std::vector<d::LogicalType> &left, const std::vector<d::LogicalType> &right);
 void check_source(const NativeFragmentSource &actual, const NativeFragmentSource &expected);
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port);

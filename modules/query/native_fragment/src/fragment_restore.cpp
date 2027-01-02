@@ -137,23 +137,11 @@ NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const
     validate_native_fragment_inputs(connection, plan, inputs);
     if (right) {
         // Port membership alone cannot distinguish exchanged same-schema scans.
-        using Op = d::LogicalOperatorType;
-        require(plan.root->type == Op::LOGICAL_PROJECTION && plan.root->children.size() == 1,
-            "invalid bound join projection");
-        auto *join = plan.root->children.front().get();
-        if (join->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-            require(join->children.size() == 1, "invalid bound join aggregate");
-            join = join->children.front().get();
-        }
-        while (join->type == Op::LOGICAL_FILTER && join->children.size() == 1)
-            join = join->children.front().get();
-        require(join->type == Op::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
-            "invalid bound join inputs");
-        const auto &children = join->children;
+        const auto &scans = projection_scans(*plan.root, true);
         for (size_t i = 0; i < inputs.size(); ++i) {
-            const auto ports = native_fragment_sources(*children[i]);
-            require(ports.size() == 1, "invalid join scan");
-            check_source(inputs[i], ports.front());
+            const auto &get = scans[i]->Cast<d::LogicalGet>();
+            require(get.function.bind == bind_source && get.bind_data, "invalid join scan");
+            check_source(inputs[i], get.bind_data->Cast<SourceData>().source);
         }
     }
     return plan;

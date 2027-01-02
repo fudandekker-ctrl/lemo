@@ -711,6 +711,43 @@ TEST_F(PlanHandoff, StaleRightSnapshotAbortsBothReadsWithoutResubmission) {
     authenticated_join(true);
 }
 
+TEST_F(PlanHandoff, GroupedJoinRequiresOrderedPortsAndPreservesTheBinderAfterExportFailure) {
+    const auto fixed = paired_orders();
+    const auto resolve = [&](const auto &) {
+        return std::vector<SourceBinding>{source_binding("orders", fixed.at("orders")),
+                                          source_binding("items", fixed.at("items"))};
+    };
+    const auto sql = "SELECT SUM(a.v) AS total, b.k AS g, SUM(a.v) AS again "
+                     "FROM orders a JOIN items b ON b.k = a.k WHERE a.v IS NOT NULL GROUP BY b.k";
+    const auto left = native_source_definition({1, "orders", scalar_storage_schema(fixed.at("orders").schema)});
+    const auto right = native_source_definition({2, "items", scalar_storage_schema(fixed.at("items").schema)});
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection receiver(database);
+    register_native_fragment_source(receiver, left);
+    register_native_fragment_source(receiver, right);
+    unsigned calls = 0;
+    const auto read = duckdb_frontend::bind_read(sql, resolve, [&](const auto &offer) {
+        ++calls;
+        auto wrong = right;
+        std::swap(wrong.names.at(0), wrong.names.at(1));
+        EXPECT_THROW((void)NativeProjectionPlan(offer.plan, left, offer.output, offer.environment, &wrong),
+                     std::invalid_argument);
+        // Fail after substituting the scans and casting the first SUM.
+        auto output = offer.output;
+        output.back().type = {LogicalTypeId::BigInt};
+        EXPECT_THROW((void)NativeProjectionPlan(offer.plan, left, output, offer.environment, &right),
+                     std::invalid_argument);
+        const NativeProjectionPlan plan(offer.plan, left, offer.output, offer.environment, &right);
+        // The same two registered ports and identical schemas are insufficient.
+        EXPECT_THROW(plan.restore(receiver, right, offer.output, &left), std::invalid_argument);
+        EXPECT_TRUE(plan.restore(receiver, left, offer.output, &right).root);
+        return false;
+    });
+    ASSERT_EQ(calls, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(duckdb_frontend::prepare_read(sql, resolve).query));
+}
+
 TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
     auto left = orders_definition(), right = left;
     right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
