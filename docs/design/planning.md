@@ -35,14 +35,14 @@
 
 [DuckDB Frontend](frontend.md#duckdb-frontend) 用固定来源的 Schema 建立临时表，解析并绑定业务 SQL。前端在提交前选定一种交接方式，临时表、Binder 和连接均留在前端。
 
-- [认证 LP](../reference/protocols/frontend-master.md#authenticated-duckdb-lp)由 `compile_master_projection` 接收，Master 复核授权和快照，在自己的连接恢复未优化计划。[文件裁剪](../development/develop-execute.md#bound-column-reuse)同步复用该树上已核对的谓词和列位置。绑定真实扫描后独立复核 Binder 副本。执行和 EXPLAIN 共用该入口。[共享 CTE 双分组与自连接](../development/develop-execute.md#bound-cte-groups)以 CTE 定义编号关联两个独立引用，按定义输出位置核对共同分组键或连接键。只切分一个物理来源，跨任务时两个读口共用同一写端。
+- [认证 LP](../reference/protocols/frontend-master.md#authenticated-duckdb-lp)由 `compile_master_projection` 接收，Master 复核授权和快照，在自己的连接恢复未优化计划。[文件裁剪](../development/develop-execute.md#bound-column-reuse)同步复用该树上已核对的谓词和列位置。接收端在原代理端口核对字段、快照并安装统计，再独立复核 Binder 副本。执行和 EXPLAIN 共用该入口。[共享 CTE 双分组与自连接](../development/develop-execute.md#bound-cte-groups)以 CTE 定义编号关联两个独立引用，按定义输出位置核对共同分组键或连接键。只切分一个物理来源，跨任务时两个读口共用同一写端。
 - 普通读交接带字段身份的 NativeQuery，经 `compile_master_read` 尝试[单表片段](../reference/configuration.md#single-table-fragments)。[计算列和需要标准绑定的过滤](../development/develop-execute.md#typed-admission)在创建片段连接前退出，仍核对固定来源与统计。未接纳的合法普通请求继续标准规划。已提交的 LP 不切换路径。
 
 | 边界 | 需要保留的信息 | 决策归属 |
 |---|---|---|
 | 进入片段编译前 | 请求主体、作用域、固定来源、引用与字段 ID、方言、公开结果列、启用的规则和必要准备 | Master 在同一读取作用域内筛选候选请求。未接纳的合法查询继续原路径。权限、来源或绑定错误直接返回 |
 | Master 内部绑定和优化 | 当前连接中的 DuckDB 逻辑树、Binder、名称、类型和语义环境，以及端口对应的来源 | 由 DuckDB 完成关系绑定和改写。Lemo 在优化前按列绑定核对单表投影、过滤和可空性，在优化后核对剩余扫描与分布要求。原始来源数不能证明优化后的扫描数 |
-| 切分和任务展开 | 端口、存储列到公开结果位置的映射、Exchange 和分区覆盖 | 以优化后的 LP 决定计算边界，由现有分片提供者确定每个 Task 的输入。分区依赖落在受检执行 DAG 上 |
+| 切分和任务展开 | 端口、存储列到公开结果位置的映射、Exchange 和分区覆盖 | 以优化后的 LP 决定计算边界，由现有分片提供者确定每个 Task 的输入。分区依赖落在执行 DAG 上。空结果与常规结果[共用整图校验](../development/develop-execute.md#read-finalization)，通过后才交付验证结果和统计列 |
 | Job 与交付 | 受检图、来源和指标角色、请求生命周期、结果动作 | [片段 Job](../development/develop-execute.md#fragment-job-stages)从逐任务核对的端口取得直接父依赖，从同一计划证明取得指标绑定，按选中输出交付。保留结果描述与快照核验，运行失败沿用原 DAG 的恢复和清理 |
 
 [固定单表过滤和直接投影](../development/develop-execute.md#exec-10)进入片段展开后，计算由当前连接的优化 LP 决定，分片来自固定来源。普通读通过[候选检查](../development/develop-execute.md#job-admission)后，Job 在绑定前独立保存来源端口、字段、快照和公开结果。片段编译在调用 getSplit 前固定输出。任务展开和整图验证后的 Job 核对均不回读前端关系块。公开字段的名称、顺序和可空性仍须与提交时的描述核对。例如两个输出位置可以投影同一来源字段，不能因优化器复用表达式而合并。单表投影在准入后若由 DuckDB 证明为空，保留受检输出、原快照和读取作用域，按[零任务结果](../development/develop-execute.md#empty-projection)交付。已选中片段路径后的异常不能触发第二次提交。
