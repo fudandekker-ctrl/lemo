@@ -2838,8 +2838,10 @@ protected:
             bool disable_pruning = false, JoinStrategy strategy = JoinStrategy::Auto,
             std::map<std::string, std::string> catalog = {{"t", "local.default.t"}},
             bool coalesce_fragment = false,
-            ScopedQueryCompilerOptions::SourceOptions source = {false, true, 128ULL << 20, 4ULL << 20}) const {
+            ScopedQueryCompilerOptions::SourceOptions source = {false, true, 128ULL << 20, 4ULL << 20},
+            bool reuse_hash_partitioning = false) const {
         ScopedQueryCompilerOptions options{};
+        options.reuse_hash_partitioning = reuse_hash_partitioning;
         options.coalesce_fragment_result = coalesce_fragment;
         options.adaptive_coalesce = coalesce_fragment;
         options.strategy = strategy;

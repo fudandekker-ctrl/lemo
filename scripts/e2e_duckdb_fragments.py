@@ -21,7 +21,7 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False):
+def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False, shuffle_join=False):
     python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -52,6 +52,8 @@ with channel(sys.argv[1]) as peer:
             key.write(os.urandom(32))
             key.flush()
             os.environ['LEMO_DUCKDB_PLAN_KEY_FILE'] = key.name
+        if shuffle_join:
+            sources += ('--query-join-strategy', 'shuffle', '--query-hash-partition-reuse-enabled', 'on')
         if not pack_files:
             sources += ('--query-source-small-file-packing-enabled', 'off')
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
@@ -68,6 +70,26 @@ with channel(sys.argv[1]) as peer:
 def history(root):
     path = root / 'master/logs/query-history.log'
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
+
+
+def check_join_graph(result, scans, shape, partitions):
+    text = '\n'.join(result)
+    tasks = task_counts(text)
+    if shape == 'local':
+        assert list(tasks.values()) == [1] and all(s['scan_partitions'] == 1 for s in scans), result
+        return
+    writers = source_stages(text)
+    assert len(writers) == 2, text
+    assert sorted(tasks[w] for w in writers) == sorted(s['scan_partitions'] for s in scans), text
+    downstream = set(tasks) - writers
+    joined, = [stage for stage in downstream if producer_stages(text, stage) == writers]
+    assert tasks[joined] == partitions, text
+    if shape == 'fused':
+        assert downstream == {joined}, text
+    else:
+        assert shape == 'regroup', shape
+        final, = downstream - {joined}
+        assert tasks[final] == partitions and producer_stages(text, final) == {joined}, text
 
 
 def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join):
@@ -107,12 +129,12 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
         if join:
             assert len(scans) == 2, (sql, scans)
             for scan in scans:
-                assert scan['query_partitions'] == 1 and scan['scan_partitions'] == 1, scan
+                assert scan['query_partitions'] == group_partitions and scan['scan_partitions'] > 0, scan
                 assert scan['query_source_small_file_packing_enabled'] == 'on', scan
             assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, sql
             if sql.startswith('EXPLAIN '):
                 assert 'input duckdb_projection' in result, result
-                assert list(task_counts('\n'.join(result)).values()) == [1], result
+                check_join_graph(result, scans, join, group_partitions)
             return result
         assert len(scans) == 1, (sql, scans)
         scan, = scans
@@ -144,14 +166,16 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     return result
 
 
-def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=False):
+def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=None):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
     before = set(journals.glob('master-*/q-*.pb'))
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
-    with frontend_pool(instance, partitions=1 if join else group_partitions) as peers:
+    if join == 'local':
+        group_partitions = 1
+    with frontend_pool(instance, partitions=group_partitions) as peers:
         explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions, join)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
@@ -290,7 +314,7 @@ def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
     sql = ('SELECT b.amount, a.user_id, a.amount FROM slice_source a '
            'JOIN "showdb.slice_source" b ON b.user_id = a.user_id')
     with cluster(e2e_command, authenticated=True) as (instance, _):
-        _, rows = run_read(instance, sql, 'fragment', join=True)
+        _, rows = run_read(instance, sql, 'fragment', join='local')
         expected = ['4\t1\t4', '4\t1\t6', '10\t2\t10', '10\t2\t\\N',
                     '\\N\t3\t\\N', '\\N\t3\t\\N', '12\t4\t12', '12\t4\t-1']
         assert sorted(rows) == sorted(expected), rows
@@ -299,12 +323,16 @@ def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
 def test_authenticated_join_group_uses_post_join_rows(e2e_command):
     # Customer 3 has two matches, both with NULL amounts. Customer 4
     # contributes 12 and -1. A join on NULL would add an unwanted group.
-    sql = ('SELECT SUM(a.amount) AS total, b.amount AS g, COUNT(*) AS n, SUM(a.amount) AS again '
-           'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.amount')
-    with cluster(e2e_command, authenticated=True) as (instance, _):
-        _, rows = run_read(instance, sql, 'fragment', join=True)
-        expected = ['10\t4\t2\t10', '10\t10\t2\t10', '\\N\t\\N\t2\t\\N', '11\t12\t2\t11']
-        assert sorted(rows) == sorted(expected), rows
+    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+        for field, shape, groups in [
+            ('user_id', 'fused', ['1', '2', '3', '4']),
+            ('amount', 'regroup', ['4', '10', '\\N', '12']),
+        ]:
+            sql = (f'SELECT SUM(a.amount) AS total, b.{field} AS g, COUNT(*) AS n, SUM(a.amount) AS again '
+                   f'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.{field}')
+            _, rows = run_read(instance, sql, 'fragment', join=shape, group_partitions=3)
+            expected = [f'{total}\t{key}\t2\t{total}' for total, key in zip(['10', '10', '\\N', '11'], groups)]
+            assert sorted(rows) == sorted(expected), (shape, rows)
 
 
 def test_join_without_projection_key_keeps_standard_read(master):

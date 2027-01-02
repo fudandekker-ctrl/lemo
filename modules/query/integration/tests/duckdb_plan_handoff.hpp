@@ -247,7 +247,8 @@ protected:
         auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
         ReadTrace reads;
         const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads, true), reads, {},
-            false, JoinStrategy::Shuffle, peer.catalog(), false, {true, false, 128ULL << 20, 4ULL << 20});
+            false, JoinStrategy::Shuffle, peer.catalog(), false, {true, false, 128ULL << 20, 4ULL << 20},
+            /*reuse_hash_partitioning=*/true);
         const auto key = projection_key();
         std::atomic<unsigned> contexts{0}, imports{0};
         std::shared_ptr<const BoundProjectionRead> imported;
@@ -322,6 +323,7 @@ protected:
         options.source_small_file_packing = false;
         options.join_strategy = JoinStrategy::Shuffle;
         ProjectionColumns columns;
+        options.reuse_hash_partitioning = true;
         const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
         ASSERT_TRUE(columns.join);
         EXPECT_EQ(columns.table, "orders");
@@ -381,6 +383,7 @@ protected:
         options.source_small_file_packing = false;
         options.join_strategy = JoinStrategy::Shuffle;
         ProjectionColumns columns;
+        options.reuse_hash_partitioning = true;
         const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
         ASSERT_TRUE(columns.join);
         EXPECT_EQ(columns.join->left_key, 0u);
@@ -870,11 +873,15 @@ TEST_F(PlanHandoff, AuthenticatedGroupRestoresHiddenKeyForExplainWithoutWorkers)
 
 TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition) {
     const auto table = orders_definition();
+    auto items = table;
+    items.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
     const auto key = projection_key();
     std::atomic<unsigned> imports{0}, pins{0};
     ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
-        unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
-            return std::vector<SourceBinding>{source_binding("orders", table)};
+        unexpected_read, {}, [&](const auto &names, const auto &, const PlanningCheck &) {
+            std::vector<SourceBinding> bindings{source_binding("orders", table)};
+            if (names.size() == 2) bindings.push_back(source_binding("items", items));
+            return bindings;
         }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t, size_t) { return true; },
             [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
                 ++imports;
@@ -885,29 +892,42 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
                 return application->compile_projection_job(*application->import_projection(input), pin, count, check);
             }});
     ClusterClient client(master.endpoint(), 3000);
-    const auto hello = projection_wire::hello(*key, "reader", {"orders"}, 1);
-    wire::ProjectionGrant grant;
-    const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
-    ASSERT_EQ(bindings.size(), 1u);
-    projection_wire::verify_grant(*key, hello, bindings, grant);
-    wire::ProjectionPayload payload;
-    ASSERT_FALSE(duckdb_frontend::bind_read("SELECT COUNT(*) AS n, k FROM orders GROUP BY k",
-        [&](const auto &) { return bindings; }, [&](const duckdb_frontend::ProjectionBinding &offer) {
-            payload.set_environment(offer.environment);
-            payload.add_aliases(offer.source.alias);
-            for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
-            payload.set_logical_plan(export_bound_projection(offer));
-            return true;
-        }));
-    ASSERT_EQ(payload.output_size(), 2);
-    ASSERT_FALSE(payload.output(0).nullable());
-    ASSERT_TRUE(payload.output(1).nullable());
-    payload.mutable_output(0)->set_nullable(true);
-    payload.mutable_output(1)->set_nullable(false);
-    const auto sealed = projection_wire::seal(*key, grant, payload, true);
-    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
-    EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
-    EXPECT_EQ(imports.load(), 1u);
+    const auto reject = [&](const std::vector<std::string> &names, const std::string &sql) {
+        const auto hello = projection_wire::hello(*key, "reader", names, 1);
+        wire::ProjectionGrant grant;
+        const auto bindings = client.read_context("reader", names, &hello, &grant);
+        ASSERT_EQ(bindings.size(), names.size());
+        projection_wire::verify_grant(*key, hello, bindings, grant);
+        wire::ProjectionPayload payload;
+        ASSERT_FALSE(duckdb_frontend::bind_read(sql,
+            [&](const auto &resolved) {
+                EXPECT_EQ(resolved, names);
+                return bindings;
+            }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+                payload.set_environment(offer.environment);
+                payload.add_aliases(offer.source.alias);
+                if (offer.right) payload.add_aliases(offer.right->alias);
+                for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
+                payload.set_logical_plan(export_bound_projection(offer));
+                return true;
+            }));
+        ASSERT_EQ(payload.output_size(), 2);
+        ASSERT_FALSE(payload.output(0).nullable());
+        ASSERT_TRUE(payload.output(1).nullable());
+        payload.mutable_output(0)->set_nullable(true);
+        payload.mutable_output(1)->set_nullable(false);
+        const auto sealed = projection_wire::seal(*key, grant, payload, true);
+        const auto before = imports.load();
+        EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+        EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
+        EXPECT_EQ(imports.load(), before + 1);
+    };
+    ASSERT_NO_FATAL_FAILURE(reject({"orders"}, "SELECT COUNT(*) AS n, k FROM orders GROUP BY k"));
+    ASSERT_NO_FATAL_FAILURE(reject({"orders", "items"},
+        "SELECT COUNT(*) AS n, b.k FROM orders a JOIN items b ON a.k = b.v GROUP BY b.k"));
+    ASSERT_NO_FATAL_FAILURE(reject({"orders", "items"},
+        "SELECT COUNT(*) AS n, SUM(a.v) AS total FROM orders a JOIN items b ON a.k = b.v GROUP BY b.v"));
+    EXPECT_EQ(imports.load(), 3u);
     EXPECT_EQ(pins.load(), 0u);
 }
 
