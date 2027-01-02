@@ -128,24 +128,29 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                         throw lemo::ClusterQueryError("23505", "write operation already registered");
                 }
                 const auto table = internal_target(target.source_name);
-                const auto target_write = lemo::prepare_managed_iceberg_target(
+                auto target_write = lemo::prepare_managed_iceberg_target(
                     client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
                 check_cancelled();
-                auto input_query=statement.query;
-                auto storage_schema = target_write.storage_schema;
-                if (statement.preserve_import_file) {
-                    require(target_write.partition_spec.fields.empty(),"preserved import requires an unpartitioned table");
-                    auto &input=input_query.relational->relations.front().definition;
-                    if (storage_schema.empty())
-                        storage_schema = managed_storage_schema(target_write.schema);
-                    input.parquet_read_schema = storage_schema;
-                }
-                auto plan = lower_with_scope(input_query, statement.rewrite_files.empty() ? partitions : 1,
-                    principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true,statement.import_files,statement.preserve_import_file);
+                // Lower the statement's bound query directly. Preserved files
+                // alone require a private source with the physical read schema.
+                const auto lower = [&](const NativeQuery &input) {
+                    return lower_with_scope(input, statement.rewrite_files.empty() ? partitions : 1,
+                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,
+                        false, &jobs, true, statement.import_files, statement.preserve_import_file);
+                };
+                auto plan = [&] {
+                    if (!statement.preserve_import_file) return lower(statement.query);
+                    require(target_write.partition_spec.fields.empty(), "preserved import requires an unpartitioned table");
+                    if (target_write.storage_schema.empty())
+                        target_write.storage_schema = managed_storage_schema(target_write.schema);
+                    auto input = statement.query;
+                    input.relational->relations.front().definition.parquet_read_schema = target_write.storage_schema;
+                    return lower(input);
+                }();
                 const auto lifecycle=plan.lifecycle;
                 try {
-                TableOutput output{plan.result_port, target_write.schema};
-                output.storage_schema = std::move(storage_schema);
+                TableOutput output{plan.result_port, std::move(target_write.schema)};
+                output.storage_schema = std::move(target_write.storage_schema);
                 output.preserve_input_file=statement.preserve_import_file;
                 output.count_matched_rows=statement.cow_update;
                 output.destination=target_write.location + "/data/" + operation;
