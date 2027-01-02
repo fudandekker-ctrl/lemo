@@ -573,12 +573,13 @@ LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &
 }
 
 bool can_offer_projection(const d::LogicalOperator &root, const InputRef &input,
-                          const DuckDBProjection &projection) {
+                          const DuckDBProjection &projection, bool right = false) {
     // Special encodings and unsupported types must still go through the
     // adapter, even if the optimizer could fold a typed NULL away.
     if (!projection.scalar_literals || projection.predicate != DuckDBProjection::Predicate::Simple) return false;
     const auto *node = &root;
-    while (!node->children.empty()) node = node->children.front().get();
+    while (!node->children.empty())
+        node = (right ? node->children.back() : node->children.front()).get();
     const auto table = node->Cast<d::LogicalGet>().GetTable();
     require(table && table->name.GetIdentifierName() == input.placeholder, "unexpected projection source");
     return true;
@@ -1276,9 +1277,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                         right ? &right->definition.schema : nullptr);
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
                         if (right) {
-                            const auto &input = *planner.plan->children.front();
-                            const auto &join = projection->grouped() ? *input.children.front() : input;
-                            require(can_offer_projection(*join.children.back(), scope.inputs.back(), *projection),
+                            require(can_offer_projection(*planner.plan, scope.inputs.back(), *projection, true),
                                 "unexpected right scan");
                         }
                         // A consumed LP bypasses validate_native_query.

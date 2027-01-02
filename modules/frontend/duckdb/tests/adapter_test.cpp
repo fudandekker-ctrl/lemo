@@ -78,12 +78,22 @@ TEST(DuckDBFrontend, GroupedOfferPreservesRepeatedAliasesAndDeclinesIntoOriginal
     }
 }
 
+TEST(DuckDBFrontend, FilteredGroupingKeepsThePredicateOnItsOriginalInput) {
+    const auto sql = "SELECT k, SUM(v) FROM orders WHERE k IS NOT NULL GROUP BY k";
+    const auto read = bind_read(sql, orders, [](const ProjectionBinding &binding) {
+        EXPECT_EQ(binding.output.size(), 2u);
+        EXPECT_EQ(binding.source.table, "orders");
+        return true;
+    });
+    EXPECT_FALSE(read);
+}
+
 TEST(DuckDBFrontend, OtherAggregateShapesRetainTheOrdinaryAdapter) {
     for (const auto sql : {"SELECT COUNT(*) FROM orders",
                            "SELECT k, v, COUNT(*) FROM orders GROUP BY k, v",
                            "SELECT k, COUNT(DISTINCT v) FROM orders GROUP BY k",
                            "SELECT k, COUNT(v) FROM orders GROUP BY k",
-                           "SELECT k, SUM(v) FROM orders WHERE k IS NOT NULL GROUP BY k",
+                           "SELECT k, SUM(v) FROM orders WHERE abs(v) > k GROUP BY k",
                            "SELECT k, COUNT(*) FROM orders GROUP BY k HAVING COUNT(*) > 1",
                            "SELECT k, COUNT(*) FROM orders GROUP BY GROUPING SETS ((k), ())"}) {
         SCOPED_TRACE(sql);

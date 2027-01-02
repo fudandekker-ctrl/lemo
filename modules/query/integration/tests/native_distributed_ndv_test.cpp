@@ -554,6 +554,12 @@ TEST(DistributedNdv, BoundGroupKeyRetainsFileSamplingWithoutPromotingSumInputs) 
     EXPECT_FALSE(demands[0].join_key);
     EXPECT_EQ(demands[1].field, 11u);
     EXPECT_FALSE(demands[1].key || demands[1].join_key || demands[1].collect_files);
+    auto filtered = columns;
+    filtered.filtered = true;
+    const auto subset = ndv_demands(filtered, fixed, tables);
+    ASSERT_EQ(subset.size(), 2u);
+    EXPECT_TRUE(subset.front().key);
+    EXPECT_FALSE(subset.front().collect_files || subset.back().collect_files);
     EXPECT_TRUE(ndv_demands(ProjectionColumns{"orders", {0, 1}, 1}, fixed, tables).empty());
     EXPECT_TRUE(ndv_demands(ProjectionColumns{"orders", {2}, 2}, fixed, tables).empty());
 

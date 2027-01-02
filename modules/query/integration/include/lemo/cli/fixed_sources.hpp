@@ -40,12 +40,14 @@ private:
 
 using ScanDomains = std::map<std::string, IcebergPartitionDomains>;
 
-// Single-source filters for the existing two file enumeration modes.
+// Pruning is keyed by source, even when both schemas reuse the same field IDs.
 struct ProjectionPruning {
     IcebergPartitionDomains partitions;
     std::optional<MetadataIntegerEquality> equality;
 };
-ProjectionPruning projection_pruning(duckdb::LogicalOperator &, const BoundRelation &, bool master_scan);
+using ProjectionPrunings = std::map<std::string, ProjectionPruning>;
+ProjectionPrunings projection_prunings(duckdb::LogicalOperator &, const BoundRelation &left,
+    const BoundRelation *right, bool master_scan, bool propagate_join_keys);
 
 ScanDomains scan_partition_domains(const NativeQuery &, bool propagate_join_keys);
 std::optional<MetadataIntegerEquality> fixed_source_integer_equality(const NativeQuery &);

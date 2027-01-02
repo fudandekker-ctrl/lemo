@@ -115,6 +115,35 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
     }
     return required;
 }
+// Only cross filters below an optional aggregate. HAVING references a
+// different binding space and must never be interpreted as a scan predicate.
+using Filters = std::vector<d::LogicalOperator *>;
+bool collect_filters(d::LogicalOperator *&node, Filters &filters) {
+    while (node->type == d::LogicalOperatorType::LOGICAL_FILTER) {
+        if (node->children.size() != 1 || node->HasProjectionMap() || node->expressions.empty()) return false;
+        filters.push_back(node);
+        node = node->children.front().get();
+    }
+    return true;
+}
+
+void inspect_filter(const d::LogicalOperator &op, const ColumnOrigins &columns, DuckDBProjection &result,
+        const DuckDBFilterVisitor &visit) {
+    result.filtered = true;
+    for (const auto &expr : op.expressions) {
+        const auto first = result.filter_columns.size();
+        result.non_null.merge(inspect_predicate(*expr, columns, result));
+        // A second equality between columns could change the hash key
+        // during pushdown. Admit only single-column conjuncts over joins.
+        if (result.join_keys) {
+            for (size_t i = first + 1; i < result.filter_columns.size(); ++i)
+                if (result.filter_columns[i] != result.filter_columns[first]) result.predicate = Predicate::Other;
+        }
+        if (visit && result.predicate == Predicate::Simple)
+            visit(*expr, [&](const d::Expression &ref) { return column_origin(ref, columns); });
+    }
+}
+
 // The aggregate owns the computation. Retain only its input ordinals
 // and public output roles, never a second copy of the expressions.
 std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::LogicalAggregate &aggregate,
@@ -208,7 +237,7 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
 }
 
 std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
-        size_t left_width, size_t right_width) {
+        size_t left_width, size_t right_width, const DuckDBFilterVisitor &visit) {
     using Op = d::LogicalOperatorType;
     if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1) return {};
     auto *node = root.children.front().get();
@@ -218,7 +247,8 @@ std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
         group = &node->Cast<d::LogicalAggregate>();
         node = node->children.front().get();
     }
-    if (node->type != Op::LOGICAL_COMPARISON_JOIN) return {};
+    Filters filters;
+    if (!collect_filters(node, filters) || node->type != Op::LOGICAL_COMPARISON_JOIN) return {};
     auto &join = node->Cast<d::LogicalComparisonJoin>();
     if (join.join_type != d::JoinType::INNER || join.children.size() != 2 || join.conditions.size() != 1 ||
         join.HasProjectionMap() || !join.expressions.empty()) return {};
@@ -254,6 +284,7 @@ std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
     }
     result.join_keys.emplace(left, right - left_width);
     result.non_null = {left, right};
+    for (const auto *filter : filters) inspect_filter(*filter, columns, result, visit);
     return result;
 }
 
@@ -272,26 +303,28 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         node = node->children.front().get();
     }
     d::LogicalAggregate *group = nullptr;
+    Filters filters;
     if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-        // A single direct GROUP BY. HAVING and filtered inputs retain
-        // the ordinary binding path, including their empty-input rules.
         if (path.size() != 1 || node->children.size() != 1) return {};
         group = &node->Cast<d::LogicalAggregate>();
         node = node->children.front().get();
+        if (!collect_filters(node, filters)) return {};
     }
     if (node->type != Op::LOGICAL_GET || !node->children.empty()) return std::nullopt;
     auto &get = node->Cast<d::LogicalGet>();
     ColumnOrigins columns;
     if (!scan_origins(get, source_width, 0, columns)) return {};
-    if (group) return inspect_group(root, *group, columns);
+    if (group) {
+        auto shape = inspect_group(root, *group, columns);
+        if (!shape) return {};
+        for (const auto *filter : filters) inspect_filter(*filter, columns, *shape, visit);
+        return shape;
+    }
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
-            for (const auto &expr : op.expressions) {
-                result.non_null.merge(inspect_predicate(*expr, columns, result));
-                if (visit && result.predicate == Predicate::Simple)
-                    visit(*expr, [&](const d::Expression &ref) { return column_origin(ref, columns); });
-            }
+            if (op.HasProjectionMap() || op.expressions.empty()) return {};
+            inspect_filter(op, columns, result, visit);
             continue;
         }
         const auto bindings = op.GetColumnBindings();

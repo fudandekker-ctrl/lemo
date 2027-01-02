@@ -22,6 +22,8 @@ struct ProjectionColumns {
         std::optional<size_t> right_group_ordinal = {};
     };
     std::optional<Join> join = {};
+    // Whole-file samples cannot represent the population after WHERE.
+    bool filtered = false;
 };
 using ReadStatisticsInput = std::variant<std::reference_wrapper<const NativeQuery>, ProjectionColumns>;
 } // namespace lemo

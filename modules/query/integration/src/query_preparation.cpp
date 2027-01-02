@@ -322,31 +322,21 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                 if (const auto *projection = std::get_if<ProjectionInput>(&input)) {
                     const auto &source = projection->source;
                     require(bool(scope) && source.definition.snapshot.has_value(), "projection requires a pinned source");
-                    if (projection->right) {
-                        // A direct inner equality has no constant pruning domain.
-                        // Both acquisitions belong to the same abortable read scope.
-                        log_policy(0);
-                        TableCatalog fixed;
-                        for (const auto *side : {&source, projection->right}) {
-                            require(side->definition.snapshot.has_value(), "missing join snapshot");
-                            check_cancelled();
-                            auto table = resolve(side->table, side->definition.snapshot, SourceAccess::Read,
-                                scope, {}, master_scan, {}, nullptr, check_cancelled, observed);
-                            require(fixed.emplace(side->table, std::move(table)).second, "duplicate join source");
-                        }
-                        check_cancelled();
-                        return fixed;
-                    }
-                    const auto pruning = !master_scan || iceberg_partition_pruning ?
-                        projection_pruning(projection->plan, source, master_scan) : ProjectionPruning{};
-                    log_policy(pruning.partitions.empty() ? 0 : 1);
-                    check_cancelled();
-                    // A direct projection has no other side to supply join keys.
-                    auto table = resolve(source.table, source.definition.snapshot, SourceAccess::Read, scope,
-                        pruning.equality, master_scan, pruning.partitions, nullptr, check_cancelled, observed);
-                    check_cancelled();
+                    auto pruning = !master_scan || iceberg_partition_pruning ?
+                        projection_prunings(projection->plan, source, projection->right, master_scan,
+                            iceberg_join_partition_pruning) : ProjectionPrunings{};
+                    log_policy(pruning.size());
                     TableCatalog fixed;
-                    fixed.emplace(source.table, std::move(table));
+                    for (const auto *side : {&source, projection->right}) {
+                        if (!side) continue;
+                        require(side->definition.snapshot.has_value(), "missing projection snapshot");
+                        check_cancelled();
+                        const auto &filters = pruning[side->table];
+                        auto table = resolve(side->table, side->definition.snapshot, SourceAccess::Read, scope,
+                            filters.equality, master_scan, filters.partitions, nullptr, check_cancelled, observed);
+                        require(fixed.emplace(side->table, std::move(table)).second, "duplicate projection source");
+                    }
+                    check_cancelled();
                     return fixed;
                 }
                 const auto &plan = std::get<std::reference_wrapper<const NativeQuery>>(input).get();

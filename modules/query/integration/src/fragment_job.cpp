@@ -167,26 +167,30 @@ fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinSt
 
 // A grouped Join can consume the original inputs itself or read a re-keyed intermediate.
 std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
-        const ExecutionPlan &plan, uint32_t buckets, const std::optional<NativeTaskSource> &eliminated_scan) const {
+        const ExecutionPlan &plan, uint32_t buckets, const std::vector<NativeTaskSource> &eliminated_scans) const {
     using Scope = NativePartitionScope;
     const auto &result = fragment_stage(plan, plan.result_stage);
     const bool join = sources_.size() == 2;
     const bool broadcast = broadcast_.has_value();
     const bool hash = !broadcast && plan.stages.size() > 1;
     require_fragment(plan.snapshots.size() == sources_.size() && result.exchanges.empty() && !result.table_output &&
-        result.native_fragment && result.native_variants.empty() && result.tasks.empty() == bool(eliminated_scan) &&
+        result.native_fragment && result.native_variants.empty() && result.tasks.empty() == !eliminated_scans.empty() &&
         result.tasks.size() == plan.partition_count &&
         stage_output_schema(result, plan.result_port) == scalar_storage_schema(output_),
         "fragment Job changed the fixed result contract");
-    if (eliminated_scan) {
+    if (!eliminated_scans.empty()) {
         const auto &fragment = *result.native_fragment;
-        require_fragment(row_local() && plan.stages.size() == 1 && !plan.result_port &&
+        require_fragment(!shared_ && (row_local() || group_ordinal_ || join_keys_) &&
+            eliminated_scans.size() == sources_.size() && plan.stages.size() == 1 && !plan.result_port &&
             fragment.partitioning.scope == Scope::RowLocal && fragment.sources.empty() &&
             result.shuffle_reads.empty() && fragment.metrics.empty(), "invalid empty fragment Job");
-        const auto &expected = sources_.front();
-        require_fragment(plan_comparison_detail::Comparison::same(plan.snapshots.front(), expected.snapshot) &&
-            eliminated_scan->port == expected.input.port && eliminated_scan->identity == expected.input.identity &&
-            eliminated_scan->schema == expected.input.schema, "empty fragment Job changed its pinned source");
+        for (size_t i = 0; i < sources_.size(); ++i) {
+            const auto &expected = sources_[i];
+            const auto &scan = eliminated_scans[i];
+            require_fragment(plan_comparison_detail::Comparison::same(plan.snapshots[i], expected.snapshot) &&
+                scan.port == expected.input.port && scan.identity == expected.input.identity &&
+                scan.schema == expected.input.schema, "empty fragment Job changed its pinned source");
+        }
         return {};
     }
     for (const auto &task : result.tasks) {
@@ -443,6 +447,7 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
             input.right(), options.join_strategy, proof.join_keys);
         if (statistics) {
             *statistics = ProjectionColumns{input.source().table, {}, proof.group_ordinal};
+            statistics->filtered = proof.filtered;
             if (const auto *right = input.right()) {
                 const auto [left_key, right_key] = proof.join_keys.value();
                 statistics->join.emplace(ProjectionColumns::Join{right->table, left_key, right_key, {}});
@@ -521,7 +526,7 @@ CompiledQuery NativeReadPlanningApplication::finish_fragment_job(ExecutionPlan p
     CompiledQuery compiled(std::move(plan));
     compiled.validation = std::move(proof.validation);
     check();
-    const auto writers = contract.validate(compiled, partitions, proof.eliminated_scan);
+    const auto writers = contract.validate(compiled, partitions, proof.eliminated_scans);
     const auto &markers = fragment_stage(compiled, compiled.result_stage).native_fragment->metrics;
     require_fragment(counter ? markers.size() == 1 && markers.front().binding.accumulator == *counter :
         markers.empty(), "fragment Job lost its metric binding");

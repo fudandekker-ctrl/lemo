@@ -145,6 +145,8 @@ NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const
             require(join->children.size() == 1, "invalid bound join aggregate");
             join = join->children.front().get();
         }
+        while (join->type == Op::LOGICAL_FILTER && join->children.size() == 1)
+            join = join->children.front().get();
         require(join->type == Op::LOGICAL_COMPARISON_JOIN && join->children.size() == 2,
             "invalid bound join inputs");
         const auto &children = join->children;

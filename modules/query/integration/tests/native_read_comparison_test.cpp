@@ -419,7 +419,7 @@ TEST_F(NativeReadComparison, FragmentAdmissionRejectsNarrowedDuplicateOutput) {
             return physical::fixed_source_domain_partitions(domain);
         }));
     EXPECT_FALSE(proof.validation);
-    EXPECT_FALSE(proof.eliminated_scan);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
     EXPECT_EQ(calls, 0u);
 }
 
@@ -483,7 +483,7 @@ TEST_F(NativeReadComparison, FragmentExpansionPropagatesInvalidRowGroupCoverage)
         physical::InvalidPhysicalPlan);
     EXPECT_EQ(calls, 0u);
     EXPECT_FALSE(proof.validation);
-    EXPECT_FALSE(proof.eliminated_scan);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
 }
 
 TEST_F(NativeReadComparison, FragmentExpansionUsesProviderTaskIdsAndSliceOrderOnce) {
@@ -625,7 +625,7 @@ TEST_F(NativeReadComparison, CancellationDuringSplitStopsFragmentPlanningBeforeV
     EXPECT_THROW(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split, {}, scope.cancellation()), Cancelled);
     EXPECT_EQ(calls, 1u);
     EXPECT_FALSE(proof.validation);
-    EXPECT_FALSE(proof.eliminated_scan);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
     const auto next = try_compile_fragment_read(query, fixed, *runtime, 4, proof, physical::fixed_source_domain_partitions);
     EXPECT_TRUE(next && execution_plan_matches_validation(*next, proof.validation));
 }
@@ -646,7 +646,7 @@ TEST_F(NativeReadComparison, FragmentExpansionRejectsAnIncompleteSplitProvider) 
         physical::InvalidPhysicalPlan);
     EXPECT_EQ(calls, 1u);
     EXPECT_FALSE(proof.validation);
-    EXPECT_FALSE(proof.eliminated_scan);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
 }
 
 TEST_F(NativeReadComparison, OptimizedEmptyProjectionRetainsItsIdentityWithoutSplits) {
@@ -664,7 +664,7 @@ TEST_F(NativeReadComparison, OptimizedEmptyProjectionRetainsItsIdentityWithoutSp
     const auto plan = try_compile_fragment_read(query, fixed, *runtime, 4, proof, split);
     ASSERT_TRUE(plan && execution_plan_matches_validation(*plan, proof.validation));
     EXPECT_EQ(calls, 0u);
-    ASSERT_TRUE(proof.eliminated_scan);
+    ASSERT_EQ(proof.eliminated_scans.size(), 1u);
     ASSERT_EQ(plan->stages.size(), 1u);
     EXPECT_EQ(plan->partition_count, 0u);
     const auto &stage = plan->stages.front();
@@ -673,20 +673,20 @@ TEST_F(NativeReadComparison, OptimizedEmptyProjectionRetainsItsIdentityWithoutSp
     EXPECT_TRUE(stage.native_fragment->sources.empty());
     EXPECT_EQ(result_schema(*plan), expected);
     const fragment_job_detail::ReadContract contract(query, JoinStrategy::Auto);
-    EXPECT_TRUE(contract.validate(*plan, 4, proof.eliminated_scan).empty());
+    EXPECT_TRUE(contract.validate(*plan, 4, proof.eliminated_scans).empty());
     EXPECT_THROW(contract.validate(*plan, 4), std::invalid_argument);
-    auto wrong = *proof.eliminated_scan;
-    ++wrong.schema.front().id;
+    auto wrong = proof.eliminated_scans;
+    ++wrong.front().schema.front().id;
     EXPECT_THROW(contract.validate(*plan, 4, wrong), std::invalid_argument);
     auto stale = *plan;
     ++stale.snapshots.front().snapshot_id;
-    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scan), std::invalid_argument);
+    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scans), std::invalid_argument);
 
     // A subsequent decline must not inherit the empty result or its proof.
     test::query_outputs(query, {{"constant", integer_expression(1)}});
     EXPECT_FALSE(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split));
     EXPECT_FALSE(proof.validation);
-    EXPECT_FALSE(proof.eliminated_scan);
+    EXPECT_TRUE(proof.eliminated_scans.empty());
     EXPECT_EQ(calls, 0u);
 }
 
@@ -1869,7 +1869,7 @@ protected:
         }
     }
 
-    void expect_empty_delivery(const CompiledQuery &compiled) {
+    void expect_empty_delivery(const CompiledQuery &compiled, const StorageSchema &schema) {
         ASSERT_TRUE(compiled.native_job && compiled.native_job->fragment);
         ASSERT_EQ(compiled.native_job->stages.size(), 1u);
         EXPECT_TRUE(compiled.native_job->stages.front().parents.empty());
@@ -1883,7 +1883,7 @@ protected:
         EXPECT_TRUE(result.sealed_empty);
         EXPECT_TRUE(result.artifact.empty());
         EXPECT_TRUE(result.remote_files.empty());
-        const auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(expected));
+        const auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
         EXPECT_EQ(result.bytes, receipt.bytes);
         EXPECT_EQ(result.sha256, receipt.sha256);
     }
@@ -4624,7 +4624,7 @@ TEST_F(NativeReadExecutionComparison, EmptyFragmentPublishesLocalSchemaReceiptWi
     auto query = projection(table);
     query.native_blocks.front().filter = comparison_expression("=", integer_expression(1), integer_expression(0));
     const auto compiled = application->compile_fragment_job(query, {{"t", table}}, 4, [] {});
-    expect_empty_delivery(compiled);
+    expect_empty_delivery(compiled, expected);
 }
 
 TEST_F(NativeReadExecutionComparison, SameFragmentWithAndWithoutJobPreservesNullAndDuplicates) {

@@ -2129,7 +2129,7 @@ void mapped_required_read_contract() {
     check(!try_compile_fragment_read(mapped_query, {{"orders", mapped}}, *runtime, 4, proof,
         [](physical::SourcePartitionDomain) -> std::vector<physical::PhysicalSourcePartition> {
             throw std::logic_error("mapped projection requested splits without a non-null proof");
-        }) && !proof.validation && !proof.eliminated_scan, "mapped required field must retain standard nullable planning");
+        }) && !proof.validation && proof.eliminated_scans.empty(), "mapped required field must retain standard nullable planning");
     const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
         identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     bool has_mapped_input = false;

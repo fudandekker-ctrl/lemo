@@ -108,9 +108,10 @@ std::vector<NdvDemand> ndv_demands(const ReadStatisticsInput &request, const Tab
             const auto &field = source->second.schema[position];
             if (field.type == LogicalType{LogicalTypeId::BigInt})
                 record(bound->second, *source->second.snapshot, field.id, group == position, false);
-            else if (group) return {};
+            else if (group && (!projection->filtered || position == *group)) return {};
         }
-        if (group && !result.empty() && !source->second.statistics) result.front().collect_files = true;
+        if (group && !projection->filtered && !result.empty() && !source->second.statistics)
+            result.front().collect_files = true;
         return result;
     }
     const auto &query = std::get<std::reference_wrapper<const NativeQuery>>(request).get();

@@ -19,6 +19,7 @@
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/operator/logical_empty_result.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <algorithm>
 #include <set>
@@ -244,7 +245,7 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     using Predicate = DuckDBProjection::Predicate;
     const auto &table = request.table;
     const auto &output = request.output;
-    if (!table.snapshot || projection.predicate == Predicate::Other) return false;
+    if (!table.snapshot || !projection.scalar_literals || projection.predicate == Predicate::Other) return false;
     // Only typed requests have already excluded user casts and may
     // reconstruct a small BIGINT as CAST(INTEGER AS BIGINT).
     if (projection.predicate == Predicate::ConstantCast && request.origin != ProjectionOrigin::TypedRequest)
@@ -279,8 +280,14 @@ std::optional<OptimizedRead> native_query_detail::fragment::try_optimize_bound_r
             // Match visit_native_block_expressions, even if optimization
             // folds away the predicate or eliminates the scan entirely.
             auto &refs = *projection->references;
-            refs = std::move(shape->filter_columns);
-            refs.insert(refs.end(), shape->columns.begin(), shape->columns.end());
+            // Group statistics need the routing key first.
+            if (shape->grouped()) {
+                refs = std::move(shape->columns);
+                refs.insert(refs.end(), shape->filter_columns.begin(), shape->filter_columns.end());
+            } else {
+                refs = std::move(shape->filter_columns);
+                refs.insert(refs.end(), shape->columns.begin(), shape->columns.end());
+            }
         }
     }
     planner.Optimize();
@@ -760,28 +767,44 @@ std::optional<ExecutionPlan> native_query_detail::fragment::try_expand(d::Connec
     // DuckDB can prove a filter unsatisfiable, including from column
     // statistics. A scan Job cannot claim a port that no longer exists.
     using Operator = d::LogicalOperatorType;
-    const auto *root = read.logical.root.get();
-    while ((root->type == Operator::LOGICAL_PROJECTION || root->type == Operator::LOGICAL_FILTER) &&
-           root->children.size() == 1)
-        root = root->children.front().get();
+    const auto underlying = [](const d::LogicalOperator *op) {
+        while ((op->type == Operator::LOGICAL_PROJECTION || op->type == Operator::LOGICAL_FILTER) &&
+               op->children.size() == 1)
+            op = op->children.front().get();
+        return op;
+    };
+    const auto *root = underlying(read.logical.root.get());
+    // DuckDB keeps an aggregate above EMPTY_RESULT since a global aggregate
+    // can emit a row. The admitted bound grouping has exactly one nonempty
+    // grouping set, even when its key is hidden from the SELECT list.
+    if (job && job->group_ordinal && root->type == Operator::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+        root->children.size() == 1) {
+        const auto *child = underlying(root->children.front().get());
+        if (child->type == Operator::LOGICAL_EMPTY_RESULT && child->children.empty()) {
+            read.logical.root = d::make_uniq<d::LogicalEmptyResult>(std::move(read.logical.root));
+            read.logical.root->ResolveOperatorTypes();
+            root = read.logical.root.get();
+        }
+    }
     if (root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty()) {
-        // Preserve DuckDB's actual typed computation, but never manufacture
-        // a source port, split, task or output file for a removed scan.
-        if (!job || !row_local || output_rows) return std::nullopt;
-        require(sources.size() == 1 && distribution.sharing == Sharing::None &&
-            distribution.strategy == JoinStrategy::Auto && !distribution.broadcast, "invalid empty projection");
-        const auto &table = fixed.at(sources.front().identity);
-        require(table.snapshot.has_value(), "empty projection requires a fixed snapshot");
-        cancellation.check();
-        // Eliminating the scan skips splitting, not fixed row-group validation.
-        (void)fixed_source_ranges(table, table.schema);
+        if (!job || (!row_local && !job->group_ordinal && !job->join_keys) || output_rows) return std::nullopt;
+        require(sources.size() == (job->join_keys ? 2u : 1u) && distribution.sharing == Sharing::None &&
+            (job->join_keys || (distribution.strategy == JoinStrategy::Auto && !distribution.broadcast)),
+            "invalid empty projection");
+        // Eliminating the scans skips splitting, not validation or leases.
+        ExecutionPlan plan;
+        for (const auto &source : sources) {
+            cancellation.check();
+            const auto &table = fixed.at(source.identity);
+            require(table.snapshot.has_value(), "empty projection requires a fixed snapshot");
+            (void)fixed_source_ranges(table, table.schema);
+            plan.snapshots.push_back(*table.snapshot);
+        }
         cancellation.check();
         PlanStage result;
         result.native_fragment = encode_template(connection, read.logical, {}, scalar_storage_schema(output));
-        ExecutionPlan plan;
-        plan.snapshots.push_back(*table.snapshot);
         auto graph = finish_plan(std::move(plan), std::move(result));
-        job->eliminated_scan = std::move(sources.front());
+        job->eliminated_scans = std::move(sources);
         return graph;
     }
 
@@ -797,7 +820,7 @@ std::unique_ptr<BoundProjectionRead> BoundProjectionRead::try_capture(d::Logical
         const std::string &environment, const DuckDBProjection &projection, const BoundRelation &source,
         const LogicalSchema &output, const TableCatalog &fixed) {
     const auto &table = native_query_detail::require_fixed_native_source(source, fixed);
-    if (projection.join_keys || !projection.scalar_literals || !admits_projection(projection, {table, output})) return {};
+    if (projection.join_keys || !admits_projection(projection, {table, output})) return {};
     return std::unique_ptr<BoundProjectionRead>(new BoundProjectionRead(root, source, output, environment));
 }
 
@@ -874,11 +897,15 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     std::optional<size_t> routing_key;
     std::optional<size_t> right_key, left_group, right_group;
     std::optional<uint32_t> join_group;
+    bool filtered = false;
     if (right) {
         const auto &left_schema = relation.definition.schema;
         const auto &right_schema = right->definition.schema;
         const auto shape = inspect_duckdb_join(*restored.root, left_schema.size(), right_schema.size());
-        require(shape && shape->join_keys && shape->proves_required_outputs(output), "invalid transferred join");
+        require(shape && shape->join_keys && shape->scalar_literals &&
+            shape->predicate == DuckDBProjection::Predicate::Simple && shape->proves_required_outputs(output),
+            "invalid transferred join");
+        filtered = shape->filtered;
         routing_key = shape->join_keys->first;
         right_key = shape->join_keys->second;
         require(left_schema.at(*routing_key).type == LogicalType{LogicalTypeId::BigInt} &&
@@ -898,15 +925,18 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
             const auto [type, nullable] = shape->output_type(i, left_schema, &right_schema);
             require(output[i].type == type && output[i].nullable == nullable, "invalid join output");
         }
-        if (references) *references = shape->columns;
-    } else if (restored.root->children.size() == 1 &&
-        restored.root->children.front()->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        if (references) {
+            *references = shape->columns;
+            references->insert(references->end(), shape->filter_columns.begin(), shape->filter_columns.end());
+        }
+    } else {
         const auto shape = inspect_duckdb_projection(*restored.root, relation.definition.schema.size());
-        require(shape && shape->grouped(), "unexpected bound grouping");
+        require(shape.has_value(), "unexpected bound projection");
+        filtered = shape->filtered;
         if (input.transferred())
             require(admits_projection(*shape, {relation.definition, output, ProjectionOrigin::TransferredPlan}),
-                "invalid transferred grouping signature");
-        routing_key = shape->columns.front();
+                "invalid transferred projection signature");
+        if (shape->grouped()) routing_key = shape->columns.front();
     }
     // No DuckDB transaction or registration lock spans metadata I/O.
     const auto &fixed = pin ? (*pin)(*restored.root) :
@@ -922,6 +952,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     require(read && (right ? !read->group_ordinal : read->group_ordinal == routing_key),
         "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;
+    candidate.filtered = filtered;
     candidate.group_ordinal = right ? join_group : read->group_ordinal;
     native_query_detail::fragment::Distribution distribution{partitions};
     if (right) {

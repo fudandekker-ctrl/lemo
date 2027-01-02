@@ -273,7 +273,7 @@ protected:
                     auto job = compiler.compile_master_projection(input, partitions, principal, check, false);
                     EXPECT_EQ(job.snapshots.size(), 2u);
                     EXPECT_EQ(job.stages.size(), stages);
-                    EXPECT_EQ(job.stages.back().tasks.size(), 4u);
+                    EXPECT_EQ(job.stages.back().tasks.size(), stages == 1 ? 0u : 4u);
                     peer.expect_held();
                     std::lock_guard<std::mutex> lock(mutex);
                     imported = application->import_projection(input);
@@ -304,11 +304,15 @@ protected:
         EXPECT_EQ(bool(received), !stale);
     }
 
-    void authenticated_join(bool stale) {
+    TableCatalog paired_orders() {
         auto left = orders(false);
         auto right = left;
         right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
-        TableCatalog fixed{{"orders", left}, {"items", right}};
+        return {{"orders", left}, {"items", right}};
+    }
+
+    void authenticated_join(bool stale) {
+        const auto fixed = paired_orders();
         std::shared_ptr<const BoundProjectionRead> input;
         ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
             "SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.k = a.k", stale, 3, input));
@@ -554,6 +558,59 @@ TEST_F(PlanHandoff, AuthenticatedJoinUsesPinnedScansForLocalHashAndBroadcast) {
     authenticated_join(false);
 }
 
+TEST_F(PlanHandoff, FilteredJoinCountsOnlySurvivingPairsAndKeepsFilterColumns) {
+    const auto fixed = paired_orders();
+    std::shared_ptr<const BoundProjectionRead> input;
+    ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+        "SELECT b.k, COUNT(*) AS n, SUM(a.v) AS total FROM orders a JOIN items b ON a.k = b.k "
+        "WHERE a.k IS NOT NULL AND b.v IS NOT NULL GROUP BY b.k", false, 3, input));
+    ASSERT_TRUE(input);
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    options.join_strategy = JoinStrategy::Shuffle;
+    options.reuse_hash_partitioning = true;
+    ProjectionColumns columns;
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    ASSERT_TRUE(columns.join);
+    EXPECT_TRUE(columns.filtered);
+    EXPECT_EQ(columns.join->right_group_ordinal, 0u);
+    EXPECT_EQ(columns.join->ordinals, (std::vector<size_t>{0, 0, 1}));
+    EXPECT_EQ(columns.ordinals, (std::vector<size_t>{1, 0}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("filtered-join-group", job, {ExchangeKind::Hash, ExchangeKind::Hash},
+        "SELECT 1::BIGINT k, 4::BIGINT n, 12::DECIMAL(38,0) total", {}));
+}
+
+TEST_F(PlanHandoff, EliminatedGroupedJoinChecksBothSnapshotsBeforeZeroTaskDelivery) {
+    const auto fixed = paired_orders();
+    std::shared_ptr<const BoundProjectionRead> input;
+    ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+        "SELECT COUNT(*) AS n FROM orders a JOIN items b ON a.k = b.k WHERE 1 = 0 GROUP BY b.v",
+        false, 1, input));
+    ASSERT_TRUE(input && input->right());
+    FragmentReadProof proof;
+    const auto graph = compile_bound_projection(*input, fixed, *runtime, 4, proof,
+        [](physical::SourcePartitionDomain domain) {
+            ADD_FAILURE() << "optimized empty requested splits";
+            return physical::fixed_source_domain_partitions(domain);
+        });
+    ASSERT_EQ(proof.eliminated_scans.size(), 2u);
+    ASSERT_EQ(graph.snapshots.size(), 2u);
+    EXPECT_EQ(proof.group_ordinal, 3u);
+    const fragment_job_detail::ReadContract contract(input->source(), input->plan().output(), 3,
+        input->right(), JoinStrategy::Auto, std::make_pair(0u, 0u));
+    EXPECT_TRUE(contract.validate(graph, 4, proof.eliminated_scans).empty());
+    auto swapped = proof.eliminated_scans;
+    std::swap(swapped.front(), swapped.back());
+    EXPECT_THROW(contract.validate(graph, 4, swapped), std::invalid_argument);
+    auto stale = graph;
+    ++stale.snapshots.back().snapshot_id;
+    EXPECT_THROW(contract.validate(stale, 4, proof.eliminated_scans), std::invalid_argument);
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {});
+    const StorageSchema count{{1, "n", {StorageTypeId::BigInt}, false}};
+    EXPECT_EQ(result_schema(job), count);
+    ASSERT_NO_FATAL_FAILURE(expect_empty_delivery(job, count));
+}
+
 TEST_F(PlanHandoff, StaleRightSnapshotAbortsBothReadsWithoutResubmission) {
     authenticated_join(true);
 }
@@ -578,6 +635,9 @@ TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
         EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
     };
     ASSERT_NO_FATAL_FAILURE(decline("SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.v = a.k"));
+    ASSERT_NO_FATAL_FAILURE(decline("SELECT a.v FROM orders a JOIN items b ON a.k = b.k WHERE b.v IS NOT NULL"));
+    ASSERT_NO_FATAL_FAILURE(decline("SELECT SUM(a.v) AS total, b.k, SUM(a.v) AS again "
+        "FROM orders a JOIN items b ON b.v = a.k WHERE b.k IS NOT NULL GROUP BY b.k"));
     ASSERT_NO_FATAL_FAILURE(decline("SELECT SUM(a.v) AS total, b.k, SUM(a.v) AS again "
         "FROM orders a JOIN items b ON b.v = a.k GROUP BY b.k"));
     for (const auto *other : {
@@ -586,7 +646,7 @@ TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
             "SELECT a.k FROM orders a LEFT JOIN items b ON a.k = b.k",
             "SELECT a.k FROM orders a JOIN items b ON a.k < b.k",
             "SELECT a.k FROM orders a JOIN items b ON a.k = b.k AND a.v = b.v",
-            "SELECT a.v FROM orders a JOIN items b ON a.k = b.k WHERE b.v IS NOT NULL"}) {
+            "SELECT a.v FROM orders a JOIN items b ON a.k = b.k WHERE a.v = b.v"}) {
         EXPECT_TRUE(duckdb_frontend::bind_read(other, resolve, [](const auto &) {
             ADD_FAILURE() << "unexpected Join offer";
             return true;
@@ -692,6 +752,21 @@ TEST_F(PlanHandoff, GroupedSumKeepsExactResultsBeyondBigInt) {
         "SELECT 18446744073709551614::DECIMAL(38,0) AS total", {}));
 }
 
+TEST_F(PlanHandoff, FilterOnlyColumnSurvivesGroupedBindingAndCannotDriveSampling) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    const auto input = capture("SELECT k, COUNT(*) AS n FROM orders WHERE v IS NOT NULL GROUP BY k", fixed, 4, options);
+    ASSERT_TRUE(input);
+    ProjectionColumns columns;
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    EXPECT_TRUE(columns.filtered);
+    EXPECT_EQ(columns.group_ordinal, 0u);
+    EXPECT_EQ(columns.ordinals, (std::vector<size_t>{0, 0, 1}));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("filtered-group", job, {ExchangeKind::Hash},
+        "SELECT * FROM (VALUES (NULL,1),(1,2)) t(k,n)", {}));
+}
+
 TEST_F(PlanHandoff, GroupedEmptyInputProducesNoGlobalCount) {
     auto table = orders_definition();
     table.empty_source = true;
@@ -700,6 +775,45 @@ TEST_F(PlanHandoff, GroupedEmptyInputProducesNoGlobalCount) {
     ASSERT_TRUE(input);
     const auto job = application->compile_projection_job(*input, fixed, 1, [] {});
     ASSERT_NO_FATAL_FAILURE(expect_execution("empty-group", job, {}, "SELECT 0::BIGINT AS n WHERE FALSE", {}));
+}
+
+TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
+    const auto fixed = paired_orders();
+    const auto resolve = [&](const auto &) {
+        return std::vector<SourceBinding>{source_binding("orders", fixed.at("orders")),
+            source_binding("items", fixed.at("items"))};
+    };
+    for (const bool key : {true, false}) {
+        const std::string sql = "SELECT a.v AS k FROM orders a JOIN items b ON b.v = a.k WHERE ";
+        const auto wire = duckdb_frontend::bind_read(sql + (key ? "b.v = 2147483648" : "b.k IS NULL"), resolve,
+            [&](const duckdb_frontend::ProjectionBinding &offer) {
+                const auto prune = [&](bool master, bool propagate) {
+                    return projection_prunings(offer.plan, offer.source, offer.right, master, propagate);
+                };
+                const auto metadata = prune(false, true);
+                EXPECT_EQ(metadata.count("orders"), 0u);
+                if (key) {
+                    const auto &eq = metadata.at("items").equality.value();
+                    EXPECT_EQ(eq.field_id, 29u);
+                    EXPECT_EQ(eq.value, 2147483648LL);
+                } else EXPECT_TRUE(metadata.empty());
+                const auto local = prune(true, false);
+                EXPECT_EQ(local.size(), 1u);
+                const auto &domain = local.at("items").partitions.at(key ? 29 : 11);
+                EXPECT_EQ(domain.includes_null, !key);
+                const auto shared = prune(true, true);
+                EXPECT_EQ(shared.size(), key ? 2u : 1u);
+                if (key) {
+                    const auto &peer = shared.at("orders").partitions.at(11);
+                    EXPECT_FALSE(peer.includes_null);
+                    EXPECT_EQ(peer.intervals, domain.intervals);
+                    EXPECT_TRUE(peer.overlaps(2147483648LL, 2147483648LL));
+                    EXPECT_FALSE(peer.overlaps(0, 1));
+                } else EXPECT_EQ(shared.count("orders"), 0u);
+                return true;
+            });
+        EXPECT_FALSE(wire);
+    }
 }
 
 TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
@@ -717,14 +831,14 @@ TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
         const auto domains = scan_partition_domains(control, false);
         const auto equality = fixed_source_integer_equality(control);
         const auto check = [&](duckdb::LogicalOperator &root, const BoundRelation &source) {
-            const auto metadata = projection_pruning(root, source, false);
+            const auto metadata = projection_prunings(root, source, nullptr, false, false)[source.table];
             EXPECT_TRUE(metadata.partitions.empty());
             ASSERT_EQ(bool(metadata.equality), bool(equality));
             if (equality) {
                 EXPECT_EQ(metadata.equality->field_id, equality->field_id);
                 EXPECT_EQ(metadata.equality->value, equality->value);
             }
-            const auto master = projection_pruning(root, source, true);
+            const auto master = projection_prunings(root, source, nullptr, true, false)[source.table];
             EXPECT_FALSE(master.equality);
             const auto &actual = master.partitions;
             if (domains.empty()) {
@@ -769,12 +883,12 @@ TEST_F(PlanHandoff, TextDisjunctionKeepsNullAndBothExactValues) {
         "SELECT v FROM orders WHERE k = 'alpha' OR 'beta' = k OR k IS NULL",
         [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
         [&](const duckdb_frontend::ProjectionBinding &offer) {
-            const auto pruning = projection_pruning(offer.plan, offer.source, true);
+            const auto pruning = projection_prunings(offer.plan, offer.source, nullptr, true, false)[offer.source.table];
             const auto &domain = pruning.partitions.at(11);
             EXPECT_TRUE(domain.includes_null);
             EXPECT_TRUE(domain.text_values && domain.text_values->size() == 2 &&
                 domain.text_values->count("alpha") && domain.text_values->count("beta"));
-            EXPECT_FALSE(projection_pruning(offer.plan, offer.source, false).equality);
+            EXPECT_FALSE(projection_prunings(offer.plan, offer.source, nullptr, false, false)[offer.source.table].equality);
             return true;
         });
     EXPECT_FALSE(wire);
@@ -786,7 +900,7 @@ TEST_F(PlanHandoff, RestoredNullDomainNarrowsFilesAndKeepsTheRowFilter) {
     ASSERT_TRUE(input);
     TableCatalog selected = all;
     ProjectionPin pin = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
-        const auto pruning = projection_pruning(root, input->source(), true);
+        const auto pruning = projection_prunings(root, input->source(), nullptr, true, false)[input->source().table];
         const auto &domain = pruning.partitions.at(11);
         EXPECT_TRUE(domain.includes_null);
         EXPECT_TRUE(domain.intervals.empty());
@@ -1052,7 +1166,7 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
             FragmentReadProof restored;
             const auto graph = compile_bound_projection(*input, fixed, *runtime, 1, restored, split);
             EXPECT_TRUE(execution_plan_matches_validation(graph, restored.validation));
-            EXPECT_EQ(bool(restored.eliminated_scan), eliminated);
+            EXPECT_EQ(!restored.eliminated_scans.empty(), eliminated);
             EXPECT_EQ(calls, unsigned(!eliminated));
         }
 
@@ -1063,7 +1177,7 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
         const bool submitted = candidate && bool(try_compile_fragment_read(query, fixed, *runtime, 1, proof, split));
         EXPECT_EQ(submitted, admitted);
         EXPECT_EQ(bool(proof.validation), admitted);
-        EXPECT_EQ(bool(proof.eliminated_scan), eliminated);
+        EXPECT_EQ(!proof.eliminated_scans.empty(), eliminated);
         EXPECT_EQ(calls, unsigned(admitted && !eliminated));
     };
     const std::string sql = projection_sql;
@@ -1254,7 +1368,7 @@ TEST_F(PlanHandoff, OnlyExactReceiverBoundsEliminateTheScan) {
         const auto submitted = try_compile_fragment_read(query, fixed, *runtime, 1, proof, split);
         ASSERT_TRUE(submitted && proof.validation);
         EXPECT_EQ(submitted->stages.at(0).tasks.empty(), exact);
-        EXPECT_EQ(bool(proof.eliminated_scan), exact);
+        EXPECT_EQ(!proof.eliminated_scans.empty(), exact);
         EXPECT_EQ(calls, exact ? 0u : 1u);
     }
 }
@@ -1316,11 +1430,11 @@ TEST_F(PlanHandoff, OptimizedEmptyKeepsTypedResultWithoutRequestingSplits) {
     ASSERT_EQ(graph.stages.size(), 1u);
     EXPECT_TRUE(graph.stages.front().tasks.empty());
     EXPECT_EQ(result_schema(graph), expected);
-    EXPECT_TRUE(proof.eliminated_scan);
+    EXPECT_EQ(proof.eliminated_scans.size(), 1u);
     const auto job = application->compile_projection_job(*input, fixed, 1, [] {});
     ASSERT_TRUE(job.native_job && job.result_action_factory && job.validation);
     EXPECT_TRUE(job.stages.at(0).tasks.empty());
-    ASSERT_NO_FATAL_FAILURE(expect_empty_delivery(job));
+    ASSERT_NO_FATAL_FAILURE(expect_empty_delivery(job, expected));
 
     // A constant predicate cannot hide a stale snapshot or a changed ID.
     for (const bool snapshot : {true, false}) {
@@ -1334,7 +1448,7 @@ TEST_F(PlanHandoff, OptimizedEmptyKeepsTypedResultWithoutRequestingSplits) {
             EXPECT_EQ(error.phase, "source_binding");
             EXPECT_EQ(error.code, snapshot ? "stale_source_snapshot" : "stale_source_signature");
         }
-        EXPECT_FALSE(proof.eliminated_scan);
+        EXPECT_TRUE(proof.eliminated_scans.empty());
         EXPECT_FALSE(proof.validation);
     }
     EXPECT_EQ(calls, 0u);

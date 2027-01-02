@@ -35,6 +35,7 @@ struct DuckDBProjection {
     Predicate predicate = Predicate::Simple;
     // Typed NULLs can still carry a type outside the scalar encoding.
     bool scalar_literals = true;
+    bool filtered = false;
 };
 
 // Called synchronously for each top-level conjunct. Only column references
@@ -44,5 +45,5 @@ using DuckDBFilterVisitor = std::function<void(const duckdb::Expression &, const
 std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width,
     const DuckDBFilterVisitor &visit = {});
 std::optional<DuckDBProjection> inspect_duckdb_join(duckdb::LogicalOperator &,
-    size_t left_width, size_t right_width);
+    size_t left_width, size_t right_width, const DuckDBFilterVisitor &visit = {});
 } // namespace lemo

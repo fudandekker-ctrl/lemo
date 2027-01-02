@@ -123,6 +123,10 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
         scans = [e for e in records if e.get('event') == 'source_partitions']
         if sealed_empty:
             assert not scans, (sql, scans)
+            if join:
+                assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, sql
+                if sql.startswith('EXPLAIN '):
+                    assert 'input duckdb_projection' in result, result
             if sql.startswith('EXPLAIN '):
                 assert list(task_counts('\n'.join(result)).values()) == [0], result
             return result
@@ -248,6 +252,11 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
         assert len(counts) == 4 and counts[0] == counts[1] > selected, counts
         assert counts[2:] == [selected, selected], counts
 
+        grouped = ('SELECT amount, COUNT(*) AS n FROM slice_source WHERE ' + predicate + ' GROUP BY amount')
+        _, groups = run_read(instance, grouped, 'fragment', inspect_scan=inspect_scan)
+        assert sorted(groups) == sorted([row.split('\t')[0] + '\t1' for row in expected]), groups
+        assert counts[4:] == [selected, selected], counts
+
 
 @pytest.mark.parametrize('partitions,pack_files', [
     pytest.param(1, True, id='packed-local'),
@@ -333,6 +342,33 @@ def test_authenticated_join_group_uses_post_join_rows(e2e_command, field, shape,
         _, rows = run_read(instance, sql, 'fragment', join=shape, group_partitions=3)
         expected = [f'{total}\t{key}\t2\t{total}' for total, key in zip(['10', '10', '\\N', '11'], groups)]
         assert sorted(rows) == sorted(expected), (shape, rows)
+
+
+@pytest.mark.parametrize('shape,select,group,expected', [
+    pytest.param('fused', 'a.amount, b.amount', '',
+                 ['4\t4', '6\t4', '10\t10', '12\t12', '-1\t12'], id='filter-both-sides'),
+    pytest.param('regroup', 'b.amount, COUNT(*) AS n, SUM(a.amount) AS total', ' GROUP BY b.amount',
+                 ['4\t2\t10', '10\t1\t10', '12\t2\t11'], id='regroup-surviving-pairs'),
+])
+def test_authenticated_filtered_join(e2e_command, shape, select, group, expected):
+    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+        source = ' FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id'
+        predicate = ' WHERE a.amount IS NOT NULL AND b.amount IS NOT NULL'
+        _, rows = run_read(instance, 'SELECT ' + select + source + predicate + group,
+                           'fragment', join=shape, group_partitions=3)
+        assert sorted(rows) == sorted(expected), rows
+
+
+@pytest.mark.parametrize('select,group', [
+    pytest.param('a.amount', '', id='inner-join'),
+    pytest.param('COUNT(*) AS n', ' GROUP BY b.amount', id='hidden-group-key'),
+])
+def test_authenticated_contradiction_seals_join_without_worker_attempts(e2e_command, select, group):
+    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+        source = ' FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id WHERE 1 = 0'
+        _, rows = run_read(instance, 'SELECT ' + select + source + group,
+                           'fragment', sealed_empty=True, join='empty', group_partitions=3)
+        assert not rows, rows
 
 
 def test_join_without_projection_key_keeps_standard_read(master):
