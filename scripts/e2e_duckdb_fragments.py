@@ -21,7 +21,7 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False, shuffle_join=False):
+def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False, join_strategy=None):
     python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -52,8 +52,8 @@ with channel(sys.argv[1]) as peer:
             key.write(os.urandom(32))
             key.flush()
             os.environ['LEMO_DUCKDB_PLAN_KEY_FILE'] = key.name
-        if shuffle_join:
-            sources += ('--query-join-strategy', 'shuffle', '--query-hash-partition-reuse-enabled', 'on')
+        if join_strategy:
+            sources += ('--query-join-strategy', join_strategy, '--query-hash-partition-reuse-enabled', 'on')
         if not pack_files:
             sources += ('--query-source-small-file-packing-enabled', 'off')
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
@@ -119,6 +119,8 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     prepared = [e for e in records if e.get('event') == 'startup_timing'
                 and e.get('phase') == 'query.prepare_native_read']
     assert len(prepared) == (0 if route == 'fragment' else 1), (sql, prepared)
+    if route == 'standard':
+        assert not any(e.get('phase') == 'query.compile_projection' for e in records), sql
     if route == 'fragment':
         scans = [e for e in records if e.get('event') == 'source_partitions']
         if sealed_empty:
@@ -305,11 +307,31 @@ def test_authenticated_group_combines_null_keys(e2e_command, partitions, pack_fi
         assert sorted(rows) == sorted(expected), (partitions, rows)
 
 
-def check_unpacked_group_projection(statement, result, records, scan):
+def check_unpacked_projection(statement, result, records, scan):
     assert scan['query_source_small_file_packing_enabled'] == 'off', scan
     assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
     if statement.startswith('EXPLAIN '):
         assert 'input duckdb_projection' in result, result
+
+
+@pytest.mark.parametrize('strategy,route', [
+    pytest.param('shuffle', 'fragment', id='one-writer-two-readers'),
+    pytest.param('broadcast-right', 'standard', id='decline-before-submission'),
+])
+def test_shared_join_grant_preserves_single_table_admission(e2e_command, strategy, route):
+    sql = ('WITH q(x,y) AS (SELECT amount,user_id FROM slice_source) '
+           'SELECT b.x AS r, a.y AS k, a.x AS l FROM q a JOIN q b ON b.y=a.y')
+    # Each duplicate contributes on both sides. The NULL user never matches.
+    groups = {0: ['50'], 1: ['4', '6'], 2: ['10', '\\N'], 3: ['\\N', '\\N'],
+              4: ['12', '-1'], 2147483648: ['91']}
+    expected = [f'{r}\t{k}\t{l}' for k, values in groups.items() for r in values for l in values]
+    with cluster(e2e_command, planner='metadata', pack_files=False, join_strategy=strategy) as (instance, _):
+        _, rows = run_read(instance, sql, route, group_partitions=3, inspect_scan=check_unpacked_projection)
+        assert sorted(rows) == sorted(expected), rows
+        # The same single-source policy must still grant grouped reads.
+        _, counts = run_read(instance, 'SELECT user_id, COUNT(*) FROM slice_source GROUP BY user_id',
+                             'fragment', group_partitions=3, inspect_scan=check_unpacked_projection)
+        assert sorted(counts) == sorted([f'{k}\t{len(v)}' for k, v in groups.items()] + ['\\N\t1']), counts
 
 
 def test_authenticated_shared_groups_use_one_scan_and_keep_union_duplicates(e2e_command):
@@ -321,7 +343,7 @@ def test_authenticated_shared_groups_use_one_scan_and_keep_union_duplicates(e2e_
     expected = [f'{amount}\t1' for amount in (4, 6, 10, 12, -1, 50, 91)] + ['\\N\t3']
     with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
         _, rows = run_read(instance, sql, 'fragment', group_partitions=3, shared_groups=True,
-                           inspect_scan=check_unpacked_group_projection)
+                           inspect_scan=check_unpacked_projection)
         assert sorted(rows) == sorted(expected * 2 + ['7\t0', '7\t1']), rows
 
 
@@ -329,7 +351,7 @@ def test_authenticated_group_key_only_combines_nulls_across_files(e2e_command):
     # The NULL amounts for users 2 and 3 belong to different source files.
     with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
         sql = 'SELECT amount AS g FROM slice_source WHERE user_id >= 1 AND user_id <= 4 GROUP BY amount'
-        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_group_projection)
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_projection)
         assert sorted(rows) == sorted(['4', '6', '10', '12', '-1', '\\N']), rows
 
 
@@ -339,7 +361,7 @@ def test_authenticated_group_counts_only_present_values(e2e_command):
         sql = ('SELECT user_id, COUNT(*) AS n, COUNT(amount) AS present, MIN(amount) AS lo, MAX(amount) AS hi '
                'FROM slice_source WHERE user_id >= 1 AND user_id <= 4 GROUP BY user_id')
 
-        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_group_projection)
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, inspect_scan=check_unpacked_projection)
         assert sorted(rows) == sorted(['1\t2\t2\t4\t6', '2\t2\t1\t10\t10',
                                        '3\t2\t0\t\\N\t\\N', '4\t2\t2\t-1\t12']), rows
 
@@ -391,7 +413,7 @@ def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
 def test_authenticated_join_group_uses_post_join_rows(e2e_command, field, shape, groups):
     # Customer 3 has two matches, both with NULL amounts. Customer 4
     # contributes 12 and -1. A join on NULL would add an unwanted group.
-    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+    with cluster(e2e_command, authenticated=True, join_strategy='shuffle') as (instance, _):
         sql = (f'SELECT SUM(a.amount) AS total, b.{field} AS g, COUNT(*) AS n, SUM(a.amount) AS again '
                f'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.{field}')
         _, rows = run_read(instance, sql, 'fragment', join=shape, group_partitions=3)
@@ -406,7 +428,7 @@ def test_authenticated_join_group_uses_post_join_rows(e2e_command, field, shape,
                  ['4\t2\t10', '10\t1\t10', '12\t2\t11'], id='regroup-surviving-pairs'),
 ])
 def test_authenticated_filtered_join(e2e_command, shape, select, group, expected):
-    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+    with cluster(e2e_command, authenticated=True, join_strategy='shuffle') as (instance, _):
         source = ' FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id'
         predicate = ' WHERE a.amount IS NOT NULL AND b.amount IS NOT NULL'
         _, rows = run_read(instance, 'SELECT ' + select + source + predicate + group,
@@ -420,7 +442,7 @@ def test_authenticated_filtered_join(e2e_command, shape, select, group, expected
     pytest.param('COUNT(*) AS n', ' GROUP BY b.amount', id='hidden-group-key'),
 ])
 def test_authenticated_contradiction_seals_join_without_worker_attempts(e2e_command, select, group):
-    with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
+    with cluster(e2e_command, authenticated=True, join_strategy='shuffle') as (instance, _):
         source = ' FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id WHERE 1 = 0'
         _, rows = run_read(instance, 'SELECT ' + select + source + group,
                            'fragment', sealed_empty=True, join='empty', group_partitions=3)

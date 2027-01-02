@@ -50,6 +50,7 @@ public:
             const auto capture = [&](const ProjectionBinding &binding) {
                 // Physical mapping is not visible here. A required output
                 // needs either a predicate proof or the COUNT(*) contract.
+                if (binding.projection.shared_join() && !grant.shared_join_allowed()) return false;
                 if (!binding.projection.proves_required_outputs(binding.output)) return false;
                 if (context->IsCancelled()) throw NetworkError("cancelled before projection export");
                 wire::ProjectionPayload payload;

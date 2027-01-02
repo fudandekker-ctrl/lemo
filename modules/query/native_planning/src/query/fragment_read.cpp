@@ -240,6 +240,7 @@ struct ProjectionRequest {
     const TableDefinition *right = nullptr;
     // Borrowed for the synchronous Binder copy only.
     const DuckDBProjection *before_copy = nullptr;
+    bool shared_join_granted = false;
 };
 
 std::optional<DuckDBProjection> inspect_projection(d::LogicalOperator &root, const ProjectionRequest &request) {
@@ -274,8 +275,13 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
         projection.scalar_literals && projection.predicate == Predicate::ConstantCast;
     if (!table.snapshot || (!projection.supports_bound_filter() && !typed_literal)) return false;
     const auto *right = request.right;
-    if (bool(projection.join_keys) != bool(right)) return false;
     const LogicalType bigint{LogicalTypeId::BigInt};
+    if (projection.shared_join()) {
+        const auto [lhs, rhs] = *projection.join_keys;
+        if (right || request.origin == ProjectionOrigin::TypedRequest ||
+            (request.origin == ProjectionOrigin::TransferredPlan && !request.shared_join_granted) || projection.grouped() ||
+            lhs != rhs || table.schema.at(lhs).type != bigint) return false;
+    } else if (bool(projection.join_keys) != bool(right)) return false;
     if (right) {
         const auto [lhs, rhs] = *projection.join_keys;
         if (request.origin != ProjectionOrigin::TransferredPlan || !right->snapshot ||
@@ -295,13 +301,13 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
         const auto [type, nullable] = projection.output_type(i, table.schema, right ? &right->schema : nullptr);
         require(output[i].type == type, "projection type mismatch");
         if (!output[i].nullable && nullable) return false;
-        if ((right || projection.grouped()) && output[i].nullable != nullable) return false;
+        if ((projection.join_keys || projection.grouped()) && output[i].nullable != nullable) return false;
         if (projection.grouped() && output[i].id != i + 1) return false;
     }
     // DuckDB rewrites table indexes during a deep copy. The underlying
     // scan positions, grouping and public output roles must not change.
     if (const auto *before = request.before_copy) {
-        if (before->shared_grouped_union != projection.shared_grouped_union ||
+        if (before->shared != projection.shared ||
             before->join_keys != projection.join_keys || before->columns != projection.columns ||
             before->group_outputs != projection.group_outputs || before->filtered != projection.filtered ||
             before->filter_columns != projection.filter_columns) return false;
@@ -865,7 +871,7 @@ std::unique_ptr<BoundProjectionRead> BoundProjectionRead::try_capture(d::Logical
 }
 
 BoundProjectionRead::BoundProjectionRead(const VerifiedProjection &input)
-    : source_(input.source()), plan_(input), transferred_(true) {
+    : source_(input.source()), plan_(input), transferred_(true), shared_join_allowed_(input.shared_join_allowed()) {
     if (input.right()) right_ = *input.right();
 }
 
@@ -899,13 +905,14 @@ std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d
         const LogicalSchema &output, std::vector<size_t> *references) {
     auto plan = input.plan().restore(connection, native_source_definition(source), output);
     const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-    return optimize_restored_projection(connection, plan, {table, output, origin, references});
+    return optimize_restored_projection(connection, plan,
+        {table, output, origin, references, nullptr, nullptr, input.shared_join_allowed()});
 }
 
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const ProjectionSources &sources,
         NativePlanningRuntime &runtime, uint32_t partitions, FragmentReadProof &proof,
         const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation,
-        std::vector<size_t> *references, JoinStrategy strategy, bool reuse_hash_partitioning) {
+        std::vector<size_t> *references, JoinStrategy strategy, bool reuse_hash_partitioning, bool allow_shared_join) {
     proof = {};
     cancellation.check();
     require(partitions && fits_plan_partition_limit(partitions), "invalid projection partition count");
@@ -928,12 +935,15 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     auto restored = input.plan().restore(connection, proxy, output, other ? &*other : nullptr);
     cancellation.check();
     const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-    const ProjectionRequest request{relation.definition, output, origin, nullptr, right ? &right->definition : nullptr};
+    const ProjectionRequest request{relation.definition, output, origin, nullptr,
+        right ? &right->definition : nullptr, nullptr, input.shared_join_allowed()};
     const auto shape = inspect_projection(*restored.root, request);
     require(shape && admits_projection(*shape, request), "invalid bound projection signature");
+    if (shape->shared_join())
+        require(allow_shared_join && strategy != JoinStrategy::BroadcastRight, "shared join no longer admissible");
     FragmentReadProof candidate;
     candidate.filtered = shape->filtered;
-    candidate.shared_grouped_union = shape->shared_grouped_union;
+    candidate.shared = shape->shared;
     candidate.join_keys = shape->join_keys;
     std::optional<size_t> routing_key, right_key, left_group, right_group;
     if (candidate.join_keys) {
@@ -958,11 +968,14 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     scans.push_back(native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key, left_group));
     if (right) scans.push_back(native_query_detail::bind_fixed_source(connection, *right, fixed, false, {}, right_key, right_group));
     auto read = optimize_restored_projection(connection, restored, {fixed.at(relation.table), output, origin,
-        references, right ? &fixed.at(right->table) : nullptr, &*shape});
+        references, right ? &fixed.at(right->table) : nullptr, &*shape, input.shared_join_allowed()});
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     native_query_detail::fragment::Distribution distribution{partitions};
-    if (candidate.shared_grouped_union) distribution.sharing = Sharing::GroupedUnion;
+    if (candidate.shared) {
+        distribution.sharing = candidate.join_keys ? Sharing::Join : Sharing::GroupedUnion;
+        if (candidate.join_keys) distribution.strategy = strategy;
+    }
     if (right) {
         distribution.strategy = strategy;
         distribution.reuse_hash_partitioning = reuse_hash_partitioning;
@@ -970,7 +983,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
             distribution.broadcast = NativeBroadcastJoin{right->id, relation.id};
     }
     auto plan = native_query_detail::fragment::try_expand(connection, *read, std::move(scans), fixed, output,
-        distribution, split, cancellation, !right && !candidate.group_ordinal, &candidate);
+        distribution, split, cancellation, !candidate.join_keys && !candidate.group_ordinal, &candidate);
     cancellation.check();
     require(plan.has_value(), "restored projection lost its fragment");
     PlanValidationReuse reuse;

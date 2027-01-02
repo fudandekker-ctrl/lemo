@@ -61,7 +61,7 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     different_engine.mutable_projection()->set_engine("different-build");
     tickets.offer(key, different_engine, response);
     EXPECT_FALSE(response.has_projection());
-    tickets.offer(key, request, response, std::chrono::steady_clock::now() -
+    tickets.offer(key, request, response, false, std::chrono::steady_clock::now() -
         std::chrono::seconds(projection_wire::ttl_seconds));
     ASSERT_TRUE(response.has_projection());
     wire::ProjectionPayload payload;
@@ -74,6 +74,10 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     response.clear_projection();
     tickets.offer(key, request, response);
     ASSERT_TRUE(response.has_projection());
+    ASSERT_FALSE(response.projection().shared_join_allowed());
+    auto upgraded = response.projection();
+    upgraded.set_shared_join_allowed(true);
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {binding}, upgraded), std::invalid_argument);
     auto malformed = response.projection();
     malformed.set_ttl_seconds(0);
     EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {binding}, malformed), std::invalid_argument);
@@ -82,6 +86,16 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     EXPECT_NE(valid.ticket(), expired.ticket());
     EXPECT_EQ(tickets.consume(key, valid, "reader", 1, false)->source().table, "orders");
     EXPECT_THROW(tickets.consume(key, valid, "reader", 1, false), std::invalid_argument);
+
+    response.clear_projection();
+    tickets.offer(key, request, response, true);
+    ASSERT_TRUE(response.projection().shared_join_allowed());
+    projection_wire::verify_grant(key, request.projection(), {binding}, response.projection());
+    auto downgraded = response.projection();
+    downgraded.set_shared_join_allowed(false);
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {binding}, downgraded), std::invalid_argument);
+    const auto shared = projection_wire::seal(key, response.projection(), payload, false);
+    EXPECT_TRUE(tickets.consume(key, shared, "reader", 1, false)->shared_join_allowed());
 
     // An identical schema is not evidence of the same source or snapshot.
     const SourceBinding other{"items", binding.source_schema,
@@ -94,8 +108,9 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     auto reversed = request;
     reversed.mutable_sources()->SwapElements(0, 1);
     EXPECT_THROW(tickets.offer(key, reversed, response), std::invalid_argument);
-    tickets.offer(key, request, response);
+    tickets.offer(key, request, response, true);
     ASSERT_TRUE(response.has_projection());
+    EXPECT_FALSE(response.projection().shared_join_allowed());
     const auto &grant = response.projection();
     auto stale = other;
     ++stale.snapshot->snapshot_id;

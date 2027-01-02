@@ -752,6 +752,110 @@ TEST_F(PlanHandoff, DecliningAfterGroupExportKeepsTheOriginalBoundSumAndScan) {
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control));
 }
 
+TEST_F(PlanHandoff, SharedJoinBindsOneScanAndRetainsBothValueOccurrences) {
+    auto table = pinned_file(input("first", "(1,5),(2,NULL),(NULL,7)"));
+    table.files.push_back(input("last", "(1,6),(NULL,8)"));
+    for (const auto &file : table.files) table.file_statistics[file.string()].data_bytes = fs::file_size(file);
+    const TableCatalog fixed{{"orders", table}};
+    const auto sql = "WITH q(x,y) AS (SELECT v,k FROM orders) "
+                     "SELECT b.x AS r, a.y AS k, a.x AS l FROM q a JOIN q b ON b.y=a.y";
+    const auto read = capture(sql, fixed);
+    ASSERT_TRUE(read);
+    ASSERT_FALSE(read->right());
+    const auto rows = "SELECT * FROM (VALUES (5,1,5),(5,1,6),(6,1,5),(6,1,6),(NULL,2,NULL)) t(r,k,l)";
+    const auto local = application->compile_projection_job(*read, fixed, 1, [] {});
+    ASSERT_EQ(local.stages.size(), 1u);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("local-cte-join", local, {}, rows, {}));
+    NativePlanningOptions options;
+    options.join_strategy = JoinStrategy::Shuffle;
+    const auto forced = application->compile_projection_job(*read, fixed, 1, [] {}, options);
+    ASSERT_EQ(forced.stages.size(), 2u);
+    EXPECT_EQ(forced.stages.front().tasks.size(), 1u);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("forced-cte-join", forced, {ExchangeKind::Hash}, rows, {}, 1));
+    options.join_strategy = JoinStrategy::Auto;
+    options.source_small_file_packing = false;
+    ProjectionColumns stats;
+    const auto hash = application->compile_projection_job(*read, fixed, 4, [] {}, options, {}, &stats);
+    ASSERT_EQ(hash.snapshots.size(), 1u);
+    ASSERT_TRUE(stats.join);
+    EXPECT_EQ(stats.join->table, stats.table);
+    EXPECT_EQ(stats.join->left_key, 0u);
+    EXPECT_EQ(stats.join->right_key, 0u);
+    EXPECT_EQ(stats.ordinals, (std::vector<size_t>{0, 1}));
+    EXPECT_EQ(stats.join->ordinals, (std::vector<size_t>{1}));
+    ASSERT_TRUE(hash.native_job && hash.native_job->fragment);
+    ASSERT_EQ(hash.native_job->fragment->writers.size(), 1u);
+    ASSERT_EQ(hash.native_job->stages.size(), 2u);
+    EXPECT_EQ(hash.native_job->stages.back().parents, (std::vector<int32_t>{hash.native_job->stages.front().id}));
+    ASSERT_EQ(hash.stages.size(), 2u);
+    EXPECT_EQ(hash.stages.front().tasks.size(), 2u);
+    EXPECT_EQ(hash.stages.back().tasks.size(), 4u);
+    ASSERT_NO_FATAL_FAILURE(expect_shared_join(hash, ExchangeKind::Hash));
+    ASSERT_NO_FATAL_FAILURE(expect_execution("hash-cte-join", hash, {ExchangeKind::Hash}, rows, {}));
+}
+
+TEST_F(PlanHandoff, SharedJoinPolicyNeverDisablesAnOrdinarySingleScan) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const auto sql = "WITH q AS (SELECT k,v FROM orders) SELECT a.v,b.v FROM q a JOIN q b ON a.k=b.k";
+    const auto read = capture(sql, fixed);
+    ASSERT_TRUE(read);
+    for (bool broadcast : {false, true}) {
+        NativePlanningOptions options;
+        if (broadcast) options.join_strategy = JoinStrategy::BroadcastRight;
+        else options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        EXPECT_FALSE(capture(sql, fixed, 1, options));
+        EXPECT_TRUE(capture(projection_sql, fixed, 1, options));
+        unsigned pins = 0;
+        ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+            ++pins;
+            return fixed;
+        };
+        EXPECT_THROW(application->compile_projection_job(*read, pin, 1, [] {}, options), std::invalid_argument);
+        EXPECT_EQ(pins, 0u);
+    }
+}
+
+TEST_F(PlanHandoff, SingleSourceGrantWithoutSharedJoinCannotAcquireFilesOrReplay) {
+    const auto table = orders_definition();
+    const auto key = projection_key();
+    std::atomic<unsigned> imports{0}, pins{0};
+    ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+        unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
+            return std::vector<SourceBinding>{source_binding("orders", table)};
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t, size_t) { return true; },
+            [&](const VerifiedProjection &input, uint32_t partitions, const std::string &, const PlanningCheck &check) {
+                ++imports;
+                EXPECT_FALSE(input.shared_join_allowed());
+                ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+                    ++pins;
+                    throw std::logic_error("shared join reached file selection");
+                };
+                // Current policy permits the join. Only the grant forbids it.
+                return application->compile_projection_job(*application->import_projection(input), pin, partitions, check);
+            }, false});
+    ClusterClient client(master.endpoint(), 3000);
+    const auto hello = projection_wire::hello(*key, "reader", {"orders"}, 4);
+    wire::ProjectionGrant grant;
+    const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
+    projection_wire::verify_grant(*key, hello, bindings, grant);
+    ASSERT_FALSE(grant.shared_join_allowed());
+    wire::ProjectionPayload payload;
+    const auto sql = "WITH q AS (SELECT k,v FROM orders) SELECT a.v,b.v FROM q a JOIN q b ON b.k=a.k";
+    ASSERT_FALSE(duckdb_frontend::bind_read(sql, [&](const auto &) { return bindings; },
+        [&](const duckdb_frontend::ProjectionBinding &offer) {
+            payload.set_environment(offer.environment);
+            payload.add_aliases(offer.source.alias);
+            for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
+            payload.set_logical_plan(export_bound_projection(offer));
+            return true;
+        }));
+    const auto sealed = projection_wire::seal(*key, grant, payload, true);
+    EXPECT_THROW(client.explain_projection(4, "reader", sealed), std::exception);
+    EXPECT_THROW(client.explain_projection(4, "reader", sealed), std::exception);
+    EXPECT_EQ(imports.load(), 1u);
+    EXPECT_EQ(pins.load(), 0u);
+}
+
 TEST_F(PlanHandoff, SharedGroupingRestoresOneScanAndTwoBranchesAcrossTasks) {
     const TableCatalog fixed{{"orders", orders(false)}};
     const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders) "

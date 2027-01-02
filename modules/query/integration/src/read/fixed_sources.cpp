@@ -585,7 +585,7 @@ ProjectionPrunings projection_prunings(d::LogicalOperator &root, const BoundRela
                              : inspect_duckdb_projection(root, width, visit);
     if (!shape || !shape->supports_bound_filter())
         throw std::invalid_argument("unexpected bound projection during file selection");
-    if (master_scan && propagate_join_keys && shape->join_keys) {
+    if (right && master_scan && propagate_join_keys && shape->join_keys) {
         const auto a = sources.column(shape->join_keys->first);
         const auto b = sources.column(width + shape->join_keys->second);
         propagate_scan_domains(domains, {{a, {b}}, {b, {a}}});

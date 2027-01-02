@@ -426,6 +426,10 @@ struct ScopedProjectionRead::State {
 ScopedProjectionRead::ScopedProjectionRead(std::unique_ptr<State> state) : state_(std::move(state)) {}
 ScopedProjectionRead::~ScopedProjectionRead() = default;
 
+bool ScopedQueryCompiler::allows_shared_join() const {
+    return planning_options().allows_shared_join();
+}
+
 bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions, size_t sources) const {
     if (sources != 1 && (sources != 2 || planning_options().optimizer.disabled(NativeOptimizerRule::JoinOrder)))
         return false;

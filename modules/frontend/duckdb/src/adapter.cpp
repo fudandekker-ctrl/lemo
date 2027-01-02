@@ -608,15 +608,7 @@ public:
             if (op.type == Op::LOGICAL_INTERSECT) block_.kind = set_->setop_all ? K::IntersectAll : K::IntersectDistinct;
             return;
         }
-        if (op.type == Op::LOGICAL_CTE_REF) {
-            // Only reached on decline of a checked single-reader branch.
-            require(inputs_.size() == 1 && inputs_[0].child && !inputs_[0].reader, "unexpected CTE reader");
-            inputs_[0].reader = &op.Cast<d::LogicalCTERef>();
-            block_.joins.push_back({1, 0, 0, NativeJoinKind::Inner, {}});
-            block_.join_root = 1;
-            return;
-        }
-        if (op.type == Op::LOGICAL_GET || op.type == Op::LOGICAL_CROSS_PRODUCT ||
+        if (op.type == Op::LOGICAL_GET || op.type == Op::LOGICAL_CTE_REF || op.type == Op::LOGICAL_CROSS_PRODUCT ||
             op.type == Op::LOGICAL_COMPARISON_JOIN || op.type == Op::LOGICAL_ANY_JOIN) {
             block_.join_root = from(op);
             return;
@@ -698,7 +690,15 @@ public:
 
 private:
     uint32_t from(d::LogicalOperator &op) {
-        if (op.type == Op::LOGICAL_GET) {
+        if (op.type == Op::LOGICAL_CTE_REF) {
+            // Checked CTE consumers bind in FROM order. The equality may
+            // have been reversed, but the two INNER join inputs have not.
+            const auto index = block_.joins.size();
+            auto &input = inputs_.at(index);
+            require(input.child && !input.reader, "unexpected CTE reader");
+            input.reader = &op.Cast<d::LogicalCTERef>();
+            block_.joins.push_back({static_cast<uint32_t>(index + 1), 0, 0, NativeJoinKind::Inner, {}});
+        } else if (op.type == Op::LOGICAL_GET) {
             auto &scan = op.Cast<d::LogicalGet>();
             auto table = scan.GetTable();
             require(table && op.children.empty(), "unexpected scan");
@@ -1197,22 +1197,28 @@ void align_set_nulls(NativeQuery &query, SelectScope &scope, const Scopes &tree)
     }
 }
 
-// Reconnect only validated lexical edges, never a table name supplied by
-// the client. Keep the placeholder for the one authorized physical scan.
-d::unique_ptr<d::SelectStatement> shared_group_statement(const Scopes &tree) {
-    if (tree.sources.size() != 1 || tree.scopes.size() != 4) return {};
-    const auto &owner = tree.scopes.front();
+d::unique_ptr<d::QueryNode> shared_consumers(const Scopes &tree, const d::Identifier &name) {
     const auto &root = tree.scopes.back();
-    if (!owner.cte || owner.parent != 4 || owner.set_operation || owner.inputs.size() != 1 ||
-        owner.inputs[0].child || !root.set_operation || root.inputs.size() != 2 ||
-        root.inputs[0].child != 2 || root.inputs[1].child != 3) return {};
+    if (root.inputs.size() != 2) return {};
+    if (!root.set_operation) {
+        if (tree.scopes.size() != 2 || root.inputs[0].child != 1 || root.inputs[1].child != 1) return {};
+        auto body = root.statement->Cast<d::SelectStatement>().node->Copy();
+        auto &select = body->Cast<d::SelectNode>();
+        if (select.from_table->type != d::TableReferenceType::JOIN || select.where_clause ||
+            select.having || !select.groups.group_expressions.empty() || !select.modifiers.empty()) return {};
+        auto &join = select.from_table->Cast<d::JoinRef>();
+        if (join.type != d::JoinType::INNER || join.left->type != d::TableReferenceType::BASE_TABLE ||
+            join.right->type != d::TableReferenceType::BASE_TABLE) return {};
+        join.left->Cast<d::BaseTableRef>().SetQualifiedName({}, {}, name);
+        join.right->Cast<d::BaseTableRef>().SetQualifiedName({}, {}, name);
+        return body;
+    }
+    if (tree.scopes.size() != 4 || root.inputs[0].child != 2 || root.inputs[1].child != 3) return {};
     const auto &set = root.statement->Cast<d::SelectStatement>().node->Cast<d::SetOperationNode>();
     if (set.setop_type != d::SetOperationType::UNION || !set.setop_all || !set.modifiers.empty()) return {};
-    auto statement = d::make_uniq<d::SelectStatement>();
     auto body = d::make_uniq<d::SetOperationNode>();
     body->setop_type = set.setop_type;
     body->setop_all = true;
-    const d::Identifier name("__lemo_shared");
     for (size_t i = 1; i <= 2; ++i) {
         const auto &branch = tree.scopes[i];
         if (!branch.statement || branch.set_operation || branch.cte || branch.inputs.size() != 1 ||
@@ -1226,54 +1232,72 @@ d::unique_ptr<d::SelectStatement> shared_group_statement(const Scopes &tree) {
         select.from_table->Cast<d::BaseTableRef>().SetQualifiedName({}, {}, name);
         body->children.push_back(std::move(copy));
     }
+    return std::move(body);
+}
+
+// Reconnect only validated lexical edges, never a table name supplied by
+// the client. Keep the placeholder for the one authorized physical scan.
+d::unique_ptr<d::SelectStatement> shared_statement(const Scopes &tree) {
+    if (tree.sources.size() != 1 || (tree.scopes.size() != 2 && tree.scopes.size() != 4)) return {};
+    const auto &owner = tree.scopes.front();
+    if (!owner.cte || owner.parent != tree.scopes.size() || owner.set_operation ||
+        owner.inputs.size() != 1 || owner.inputs[0].child) return {};
+    const d::Identifier name("__lemo_shared");
+    auto statement = d::make_uniq<d::SelectStatement>();
+    statement->node = shared_consumers(tree, name);
+    if (!statement->node) return {};
     auto definition = d::make_uniq<d::CommonTableExpressionInfo>();
     definition->query_node = owner.statement->Cast<d::SelectStatement>().node->Copy();
     definition->aliases = owner.output_aliases;
     definition->materialized = d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
-    body->cte_map.map.insert(name, std::move(definition));
-    statement->node = std::move(body);
+    statement->node->cte_map.map.insert(name, std::move(definition));
     return statement;
 }
 
 // A declined export must not bind the SELECT again. Adapt the same bound
 // producer and reader subtrees while their original Binder is still alive.
-void adapt_shared_groups(d::ClientContext &context, Scopes &tree, const Sources &sources, d::Planner &planner,
+void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &sources, d::Planner &planner,
                          PreparedRead &read, LogicalSchema output) {
     auto &query = read.query;
     query.relational.emplace();
     auto &body = *planner.plan->children[1];
-    const auto &ref = body.children[0]->children[0]->children[0]->Cast<d::LogicalCTERef>();
+    const bool grouped = tree.scopes.back().set_operation;
+    const auto &first = *body.children[0]->children[0];
+    const auto &ref = (grouped ? *first.children[0] : first).Cast<d::LogicalCTERef>();
     const SubquerySlots slots;
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < tree.scopes.size(); ++i) {
         auto &scope = tree.scopes[i];
         auto &block = query.native_blocks.emplace_back();
         block.parent = scope.parent;
         block.ordinary_cte = scope.cte;
-        add_input(scope.inputs.front(), sources, query, block);
-        auto &plan = i ? *body.children[i - 1] : *planner.plan->children[0];
+        if (scope.set_operation) {
+            block.left = scope.inputs[0].child;
+            block.right = scope.inputs[1].child;
+            block.output_schema = output;
+            Adapter(context, query, scope.inputs, slots).convert(body);
+            break;
+        }
+        for (const auto &input : scope.inputs) add_input(input, sources, query, block);
+        auto &plan = !i ? *planner.plan->children[0] : grouped ? *body.children[i - 1] : body;
         Adapter adapter(context, query, scope.inputs, slots);
         adapter.convert(plan);
         d::vector<d::Identifier> names;
-        if (!i) {
-            names = ref.bound_columns;
-        } else {
+        if (!i) names = ref.bound_columns;
+        else if (!grouped) names = planner.names;
+        else {
             const auto &select = scope.statement->Cast<d::SelectStatement>().node->Cast<d::SelectNode>();
             for (const auto &expr : select.select_list) names.push_back(planner.binder->GetExpressionName(*expr));
         }
         d::QueryResult::DeduplicateColumns(names);
-        require(!adapter.finish(names), "unexpected shared group qualifier");
+        require(!adapter.finish(names), "unexpected shared qualifier");
     }
-    auto &root = query.native_blocks.emplace_back();
-    root.left = tree.scopes.back().inputs[0].child;
-    root.right = tree.scopes.back().inputs[1].child;
-    root.output_schema = std::move(output);
-    Adapter(context, query, tree.scopes.back().inputs, slots).convert(body);
-    read.output = root.output_schema;
+    require(query.native_blocks.back().output_schema == output, "shared result layout changed");
+    read.output = std::move(output);
     validate_native_query(query);
 }
 
-bool offer_shared_groups(Scopes &tree, const Sources &sources, const ConsumeProjection &consume, PreparedRead &read) {
-    auto statement = shared_group_statement(tree);
+bool offer_shared_read(Scopes &tree, const Sources &sources, const ConsumeProjection &consume, PreparedRead &read) {
+    auto statement = shared_statement(tree);
     if (!statement) return false;
     const auto &input = tree.scopes.front().inputs.front();
     const auto source = fixed_relation(input, sources, 1);
@@ -1287,7 +1311,7 @@ bool offer_shared_groups(Scopes &tree, const Sources &sources, const ConsumeProj
         planner.CreatePlan(std::move(statement));
         require(!!planner.plan, "missing shared plan");
         auto shape = inspect_duckdb_projection(*planner.plan, schema.size());
-        if (!shape || !shape->shared_grouped_union || !can_offer_projection(*planner.plan, input, *shape)) return;
+        if (!shape || !shape->shared || !can_offer_projection(*planner.plan, input, *shape)) return;
         require(tree.scopes.front().output_aliases.size() <= planner.plan->children[0]->expressions.size(),
             "too many CTE column aliases");
         d::QueryResult::DeduplicateColumns(planner.names);
@@ -1295,7 +1319,7 @@ bool offer_shared_groups(Scopes &tree, const Sources &sources, const ConsumeProj
         validate_schema(output);
         validate_native_binding_environment(connection, environment);
         consumed = consume({*planner.plan, environment, *shape, source, output, read.explain});
-        if (!consumed) adapt_shared_groups(*connection.context, tree, sources, planner, read, std::move(output));
+        if (!consumed) adapt_shared_read(*connection.context, tree, sources, planner, read, std::move(output));
     });
     return consumed;
 }
@@ -1338,7 +1362,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
         require(sources.size() == tree.sources.size(), "incomplete Catalog sources");
     }
     if (consume && tree.scopes.size() > 1) {
-        if (offer_shared_groups(tree, sources, consume, read)) return std::nullopt;
+        if (offer_shared_read(tree, sources, consume, read)) return std::nullopt;
         if (!query.native_blocks.empty()) return read;
     }
     d::Connection connection(binding_database());

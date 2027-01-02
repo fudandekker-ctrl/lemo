@@ -1570,7 +1570,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     valid_query_partitions(request->projection().partitions()) &&
                     projections.accepts(request->projection().partitions(), request->sources_size())) {
                 check();
-                projection_tickets.offer(*projections.key, *request, *response);
+                projection_tickets.offer(*projections.key, *request, *response, projections.shared_join_allowed);
             }
         });
     }

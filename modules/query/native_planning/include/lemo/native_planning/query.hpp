@@ -51,5 +51,9 @@ struct NativePlanningOptions {
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
     // Explicit opt-in for the isolated fragment Job only.
     bool coalesce_fragment_result = false;
+
+    bool allows_shared_join() const {
+        return join_strategy != JoinStrategy::BroadcastRight && !optimizer.disabled(NativeOptimizerRule::JoinOrder);
+    }
 };
 } // namespace lemo

@@ -15,6 +15,7 @@ class ProjectionTickets final {
         Clock::time_point expires;
         std::string principal, tag;
         uint32_t partitions;
+        bool shared_join_allowed;
         std::vector<SourceBinding> bindings;
     };
     std::mutex mutex_;
@@ -24,7 +25,7 @@ class ProjectionTickets final {
     }
 public:
     void offer(const MessageKey &key, const wire::ReadContextRequest &request,
-            wire::ReadContextResponse &response, Clock::time_point now = Clock::now()) {
+            wire::ReadContextResponse &response, bool allow_shared_join = false, Clock::time_point now = Clock::now()) {
         const auto &hello = request.projection();
         const auto count = request.sources_size();
         if (hello.engine() != native_engine_build_id || count < 1 || count > 2 ||
@@ -45,10 +46,11 @@ public:
         }
         if (count == 2 && (bindings[0].source_name == bindings[1].source_name ||
             bindings[0].snapshot->table_id == bindings[1].snapshot->table_id)) return;
+        const bool shared_join_allowed = count == 1 && allow_shared_join;
         const auto ticket = MessageKey::nonce();
         const auto tag = key.sign({projection_wire::grant_domain, hello.tag(), encode_source_binding(bindings.front()),
             count == 2 ? encode_source_binding(bindings.back()) : std::string{},
-            ticket, std::to_string(projection_wire::ttl_seconds)});
+            ticket, std::to_string(projection_wire::ttl_seconds), shared_join_allowed ? "1" : "0"});
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end();) {
             if (it->second.expires <= now) it = entries_.erase(it);
@@ -56,8 +58,9 @@ public:
         }
         if (entries_.size() >= 256) return;
         require(entries_.emplace(ticket, Entry{now + std::chrono::seconds(projection_wire::ttl_seconds),
-            request.principal(), tag, hello.partitions(), std::move(bindings)}).second);
+            request.principal(), tag, hello.partitions(), shared_join_allowed, std::move(bindings)}).second);
         auto &grant = *response.mutable_projection();
+        grant.set_shared_join_allowed(shared_join_allowed);
         grant.set_ticket(ticket);
         grant.set_tag(tag);
         grant.set_ttl_seconds(projection_wire::ttl_seconds);
@@ -79,10 +82,12 @@ public:
         }
         require(key.verify(input.tag(), {projection_wire::purpose(explain), tag, input.ticket(), input.payload()}));
         std::vector<SourceBinding> bindings;
+        bool shared_join_allowed;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto it = entries_.find(input.ticket());
             require(it != entries_.end() && it->second.expires > Clock::now() && it->second.tag == tag);
+            shared_join_allowed = it->second.shared_join_allowed;
             bindings = std::move(it->second.bindings);
             entries_.erase(it);
         }
@@ -105,7 +110,7 @@ public:
             source.definition.snapshot = std::move(binding.snapshot);
             sources.push_back(std::move(source));
         }
-        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(explain, std::move(sources),
+        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(explain, shared_join_allowed, std::move(sources),
             std::move(output), std::move(*payload.mutable_environment()), std::move(*payload.mutable_logical_plan())));
     }
 };

@@ -33,10 +33,11 @@ inline wire::ProjectionHello hello(const MessageKey &key, const std::string &pri
 
 inline void verify_grant(const MessageKey &key, const wire::ProjectionHello &hello,
         const std::vector<SourceBinding> &bindings, const wire::ProjectionGrant &grant) {
-    if (bindings.empty() || bindings.size() > 2 || grant.ttl_seconds() != ttl_seconds || grant.ticket().size() != 32 ||
+    if (bindings.empty() || bindings.size() > 2 || (grant.shared_join_allowed() && bindings.size() != 1) ||
+        grant.ttl_seconds() != ttl_seconds || grant.ticket().size() != 32 ||
         !key.verify(grant.tag(), {grant_domain, hello.tag(), encode_source_binding(bindings.front()),
             bindings.size() == 2 ? encode_source_binding(bindings.back()) : std::string{},
-            grant.ticket(), std::to_string(ttl_seconds)}))
+            grant.ticket(), std::to_string(ttl_seconds), grant.shared_join_allowed() ? "1" : "0"}))
         throw std::invalid_argument("invalid DuckDB projection grant");
 }
 

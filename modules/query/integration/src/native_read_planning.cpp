@@ -1612,8 +1612,8 @@ bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &que
     if (!fragment_policy_allows(partitions, options, selectors)) return false;
     const bool shared_join = !query.native_blocks.empty() && query.native_blocks.front().materialized &&
         query.native_blocks.back().kind == NativeQueryKind::Select;
-    if (shared_join && options.join_strategy == JoinStrategy::BroadcastRight) return false;
-    if ((shared_join || (query.relational && query.relational->relations.size() == 2)) &&
+    if (shared_join && !options.allows_shared_join()) return false;
+    if (query.relational && query.relational->relations.size() == 2 &&
         options.optimizer.disabled(NativeOptimizerRule::JoinOrder)) return false;
     return has_fragment_inputs(query, fixed);
 }

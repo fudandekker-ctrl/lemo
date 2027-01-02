@@ -1,7 +1,7 @@
 // One signed DuckDB LP contract. The Master owns source bindings and
 // validates the restored plan. The payload carries no SQL or file list.
 message ProjectionHello { reserved 1; string engine = 2; uint32 partitions = 3; bytes nonce = 4; bytes tag = 5; }
-message ProjectionGrant { reserved 1; bytes ticket = 2; uint32 ttl_seconds = 3; bytes tag = 4; }
+message ProjectionGrant { reserved 1; bytes ticket = 2; uint32 ttl_seconds = 3; bytes tag = 4; bool shared_join_allowed = 5; }
 message ProjectionPayload { repeated string aliases = 1; repeated ColumnField output = 2; bytes environment = 3; bytes logical_plan = 4; }
 message SignedProjection { bytes ticket = 1; bytes payload = 2; bytes tag = 3; }
 message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; uint32 submission_version = 6; SignedProjection projection = 7; }

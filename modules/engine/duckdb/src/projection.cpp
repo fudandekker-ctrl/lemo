@@ -226,10 +226,59 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
     return result;
 }
 
+template <class BindInput>
+std::optional<DuckDBProjection> inspect_join(d::LogicalOperator &root, size_t left_width,
+        const DuckDBFilterVisitor &visit, BindInput bind_input) {
+    using Op = d::LogicalOperatorType;
+    if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1) return {};
+    auto *node = root.children.front().get();
+    d::LogicalAggregate *group = nullptr;
+    if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        if (node->children.size() != 1) return {};
+        group = &node->Cast<d::LogicalAggregate>();
+        node = node->children.front().get();
+    }
+    Filters filters;
+    if (!collect_filters(node, filters) || node->type != Op::LOGICAL_COMPARISON_JOIN) return {};
+    auto &join = node->Cast<d::LogicalComparisonJoin>();
+    if (join.join_type != d::JoinType::INNER || join.children.size() != 2 || join.conditions.size() != 1 ||
+        join.HasProjectionMap() || !join.expressions.empty()) return {};
+    const auto &condition = join.conditions.front();
+    if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL) return {};
+    const auto direct = [](const d::Expression &value) {
+        return value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF;
+    };
+    const auto &lhs = condition.GetLHS();
+    const auto &rhs = condition.GetRHS();
+    if (!direct(lhs) || !direct(rhs) || lhs.GetReturnType() != d::LogicalType::BIGINT ||
+        rhs.GetReturnType() != d::LogicalType::BIGINT) return {};
+    ColumnOrigins columns;
+    if (!bind_input(*join.children[0], false, columns) ||
+        !bind_input(*join.children[1], true, columns)) return {};
+    // DuckDB orients the equality by child even for ON right.k = left.k.
+    const auto left = column_origin(lhs, columns), right = column_origin(rhs, columns);
+    if (left >= left_width || right < left_width) return {};
+    DuckDBProjection result;
+    if (group) {
+        auto shape = inspect_group(root, *group, columns);
+        if (!shape) return {};
+        result = std::move(*shape);
+    } else {
+        for (const auto &value : root.expressions) {
+            if (!direct(*value)) return {};
+            result.columns.push_back(column_origin(*value, columns));
+        }
+    }
+    result.join_keys.emplace(left, right - left_width);
+    result.non_null = {left, right};
+    for (const auto *filter : filters) inspect_filter(*filter, columns, result, visit);
+    return result;
+}
+
 // The reference index identifies an occurrence, the CTE index identifies
 // its owner. Only equal positions in that owner's layout can share a hash
 // exchange, even if two different positions project the same scan column.
-std::optional<DuckDBProjection> inspect_shared_groups(d::LogicalMaterializedCTE &owner, size_t width) {
+std::optional<DuckDBProjection> inspect_shared_read(d::LogicalMaterializedCTE &owner, size_t width) {
     using Op = d::LogicalOperatorType;
     using Role = DuckDBProjection::GroupOutput;
     if (owner.children.size() != 2 || !owner.correlated_columns.empty() || owner.filter_dependency ||
@@ -237,35 +286,54 @@ std::optional<DuckDBProjection> inspect_shared_groups(d::LogicalMaterializedCTE 
     auto &producer = *owner.children[0];
     auto &body = *owner.children[1];
     if (producer.type != Op::LOGICAL_PROJECTION || producer.children.size() != 1 ||
-        producer.children.front()->type != Op::LOGICAL_GET || body.type != Op::LOGICAL_UNION ||
-        body.children.size() != 2) return {};
-    const auto &set = body.Cast<d::LogicalSetOperation>();
-    if (!set.setop_all || !set.column_count || set.column_count != owner.column_count) return {};
+        producer.children.front()->type != Op::LOGICAL_GET) return {};
     auto definition = inspect_duckdb_projection(producer, width);
     if (!definition || definition->columns.empty()) return {};
-
-    DuckDBProjection result;
-    result.shared_grouped_union = true;
+    const auto count = definition->width();
     std::optional<d::TableIndex> first_reader;
+    const auto bind_reader = [&](d::LogicalOperator &child, bool right, ColumnOrigins &slots) {
+        if (child.type != Op::LOGICAL_CTE_REF) return false;
+        auto &ref = child.Cast<d::LogicalCTERef>();
+        if (ref.cte_index != owner.table_index || ref.table_index == owner.table_index ||
+            ref.is_recurring || ref.correlated_columns || !ref.children.empty() ||
+            ref.chunk_types.size() != count || ref.bound_columns.size() != count ||
+            (first_reader && *first_reader == ref.table_index)) return false;
+        first_reader = ref.table_index;
+        const auto bindings = ref.GetColumnBindings();
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            if (!ref.chunk_types[i].EqualsIncludingCollation(producer.expressions[i]->GetReturnType())) return false;
+            if (!slots.emplace(bindings[i], i + (right ? count : 0)).second) return false;
+        }
+        return true;
+    };
+    if (body.type == Op::LOGICAL_PROJECTION) {
+        if (body.children.size() != 1 || body.children.front()->type != Op::LOGICAL_COMPARISON_JOIN ||
+            body.expressions.size() != owner.column_count) return {};
+        auto result = inspect_join(body, count, {}, bind_reader);
+        if (!result || result->join_keys->first != result->join_keys->second) return {};
+        // Compare slots before mapping them to the physical scan. Preserve
+        // reader identity through the Binder copy and statistics collection.
+        const auto key = definition->columns.at(result->join_keys->first);
+        for (auto &column : result->columns)
+            column = column < count ? definition->columns.at(column) : width + definition->columns.at(column - count);
+        result->join_keys.emplace(key, key);
+        result->non_null = {key, width + key};
+        result->shared = true;
+        return result;
+    }
+    if (body.type != Op::LOGICAL_UNION || body.children.size() != 2) return {};
+    const auto &set = body.Cast<d::LogicalSetOperation>();
+    if (!set.setop_all || !set.column_count || set.column_count != owner.column_count) return {};
+    DuckDBProjection result;
+    result.shared = true;
     std::optional<size_t> key;
     for (auto &branch : body.children) {
         if (branch->type != Op::LOGICAL_PROJECTION || branch->children.size() != 1 ||
             branch->expressions.size() != set.column_count ||
             branch->children.front()->type != Op::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
         auto &group = branch->children.front()->Cast<d::LogicalAggregate>();
-        if (group.children.size() != 1 || group.children.front()->type != Op::LOGICAL_CTE_REF) return {};
-        auto &ref = group.children.front()->Cast<d::LogicalCTERef>();
-        if (ref.cte_index != owner.table_index || ref.table_index == owner.table_index ||
-            ref.is_recurring || ref.correlated_columns || !ref.children.empty() ||
-            ref.chunk_types.size() != definition->width() || ref.bound_columns.size() != definition->width() ||
-            (first_reader && *first_reader == ref.table_index)) return {};
-        first_reader = ref.table_index;
         ColumnOrigins slots;
-        const auto bindings = ref.GetColumnBindings();
-        for (size_t i = 0; i < bindings.size(); ++i) {
-            if (!ref.chunk_types[i].EqualsIncludingCollation(producer.expressions[i]->GetReturnType())) return {};
-            slots.emplace(bindings[i], i);
-        }
+        if (group.children.size() != 1 || !bind_reader(*group.children.front(), false, slots)) return {};
         auto shape = inspect_group(*branch, group, slots);
         if (!shape || (key && *key != shape->columns.front())) return {};
         key = shape->columns.front();
@@ -309,6 +377,7 @@ std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const 
         if (role == GroupOutput::NullableBigInt) return {{LogicalTypeId::BigInt}, true};
     }
     const auto ordinal = columns.at(grouped() ? 0 : output);
+    if (shared_join()) right = &source;
     const auto &field = right && ordinal >= source.size() ? right->at(ordinal - source.size()) : source.at(ordinal);
     return {field.type, field.nullable};
 }
@@ -330,54 +399,11 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
 
 std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
         size_t left_width, size_t right_width, const DuckDBFilterVisitor &visit) {
-    using Op = d::LogicalOperatorType;
-    if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1) return {};
-    auto *node = root.children.front().get();
-    d::LogicalAggregate *group = nullptr;
-    if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-        if (node->children.size() != 1) return {};
-        group = &node->Cast<d::LogicalAggregate>();
-        node = node->children.front().get();
-    }
-    Filters filters;
-    if (!collect_filters(node, filters) || node->type != Op::LOGICAL_COMPARISON_JOIN) return {};
-    auto &join = node->Cast<d::LogicalComparisonJoin>();
-    if (join.join_type != d::JoinType::INNER || join.children.size() != 2 || join.conditions.size() != 1 ||
-        join.HasProjectionMap() || !join.expressions.empty()) return {};
-    const auto &condition = join.conditions.front();
-    if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL) return {};
-    const auto direct = [](const d::Expression &value) {
-        return value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF;
-    };
-    const auto &lhs = condition.GetLHS();
-    const auto &rhs = condition.GetRHS();
-    if (!direct(lhs) || !direct(rhs) || lhs.GetReturnType() != d::LogicalType::BIGINT ||
-        rhs.GetReturnType() != d::LogicalType::BIGINT) return {};
-    ColumnOrigins columns;
-    for (size_t i = 0; i < 2; ++i) {
-        auto &child = *join.children[i];
-        if (child.type != Op::LOGICAL_GET || !child.children.empty() ||
-            !scan_origins(child.Cast<d::LogicalGet>(), i ? right_width : left_width,
-                i ? left_width : 0, columns)) return {};
-    }
-    // DuckDB orients the equality by child even for ON right.k = left.k.
-    const auto left = column_origin(lhs, columns), right = column_origin(rhs, columns);
-    if (left >= left_width || right < left_width) return {};
-    DuckDBProjection result;
-    if (group) {
-        auto shape = inspect_group(root, *group, columns);
-        if (!shape) return {};
-        result = std::move(*shape);
-    } else {
-        for (const auto &value : root.expressions) {
-            if (!direct(*value)) return {};
-            result.columns.push_back(column_origin(*value, columns));
-        }
-    }
-    result.join_keys.emplace(left, right - left_width);
-    result.non_null = {left, right};
-    for (const auto *filter : filters) inspect_filter(*filter, columns, result, visit);
-    return result;
+    return inspect_join(root, left_width, visit, [&](d::LogicalOperator &child, bool right, ColumnOrigins &columns) {
+        return child.type == d::LogicalOperatorType::LOGICAL_GET && child.children.empty() &&
+            scan_origins(child.Cast<d::LogicalGet>(), right ? right_width : left_width,
+                right ? left_width : 0, columns);
+    });
 }
 
 std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,
@@ -385,7 +411,7 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     DuckDBProjection result;
     using Op = d::LogicalOperatorType;
     if (root.type == Op::LOGICAL_MATERIALIZED_CTE)
-        return inspect_shared_groups(root.Cast<d::LogicalMaterializedCTE>(), source_width);
+        return inspect_shared_read(root.Cast<d::LogicalMaterializedCTE>(), source_width);
     if (root.type != Op::LOGICAL_PROJECTION) return std::nullopt;
     // Follow the source view/subquery through DuckDB's actual bindings.
     // A projection creates new bindings, a filter preserves its child's.

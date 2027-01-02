@@ -126,6 +126,7 @@ public:
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan, bool explain) const;
+    bool allows_shared_join() const;
     bool can_receive_projection(uint32_t partitions, size_t sources = 1) const;
     CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;

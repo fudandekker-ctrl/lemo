@@ -29,7 +29,7 @@ struct FragmentReadProof {
     std::optional<uint32_t> group_ordinal = {};
     std::optional<std::pair<size_t, size_t>> join_keys = {};
     bool filtered = false;
-    bool shared_grouped_union = false;
+    bool shared = false;
 };
 
 // An authorized receiver can pin against the restored, unoptimized LP.
@@ -43,7 +43,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const Projec
     NativePlanningRuntime &, uint32_t partitions, FragmentReadProof &,
     const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {},
     std::vector<size_t> *references = nullptr, JoinStrategy strategy = JoinStrategy::Auto,
-    bool reuse_hash_partitioning = true);
+    bool reuse_hash_partitioning = true, bool allow_shared_join = true);
 
 // Call the split provider once per surviving source. A proven empty single-
 // table projection needs no splits. Unsupported plans return nullopt before

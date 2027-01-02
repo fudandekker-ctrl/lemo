@@ -27,6 +27,7 @@ struct ClusterProjectionResolver {
     std::shared_ptr<const MessageKey> key;
     std::function<bool(uint32_t, size_t)> accepts;
     std::function<CompiledQuery(const VerifiedProjection &, uint32_t, const std::string &, const PlanningCheck &)> compile;
+    bool shared_join_allowed = false;
 };
 struct ResultJournal;
 struct QueryConsumptionOptions {

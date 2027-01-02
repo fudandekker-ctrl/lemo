@@ -56,6 +56,48 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
     EXPECT_EQ(offers, 4u);
 }
 
+TEST(DuckDBFrontend, SharedJoinKeepsBothReaderAliasesWhenTheGrantDeclines) {
+    const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders o) "
+        "SELECT b.x AS value_b, a.y, a.x AS value_a FROM q a JOIN q b ON b.y = a.y";
+    const auto control = prepare_read(sql, orders);
+    for (bool accept : {false, true}) {
+        unsigned offers = 0, resolutions = 0;
+        const auto result = bind_read(sql, [&](const auto &names) {
+            ++resolutions;
+            return orders(names);
+        }, [&](const ProjectionBinding &offer) {
+            ++offers;
+            EXPECT_FALSE(offer.right);
+            EXPECT_EQ(offer.source.alias, "o");
+            EXPECT_EQ(offer.output, control.output);
+            return accept;
+        });
+        EXPECT_EQ(offers, 1u);
+        EXPECT_EQ(resolutions, 1u);
+        ASSERT_EQ(bool(result), !accept);
+        if (result) EXPECT_EQ(encode_native_query(result->query), encode_native_query(control.query));
+    }
+}
+
+TEST(DuckDBFrontend, SharedJoinNeedsOneDefinitionAndOneIdenticalKeySlot) {
+    for (const std::string sql : {
+        "WITH q AS (SELECT v,k FROM orders) SELECT a.k FROM q a JOIN q b ON a.k=b.v",
+        "WITH q(x,y) AS (SELECT k,k FROM orders) SELECT a.x FROM q a JOIN q b ON a.x=b.y",
+        "WITH q AS (SELECT v,k FROM orders) SELECT a.k FROM q a JOIN orders b ON a.k=b.k",
+        "WITH q AS (SELECT v,k FROM orders) SELECT a.k FROM q a LEFT JOIN q b ON a.k=b.k",
+        "WITH q AS (SELECT v,k FROM orders) SELECT a.k FROM q a JOIN q b ON a.k=b.k AND a.v=b.v",
+        "WITH q AS (SELECT v,k FROM orders) SELECT a.k FROM q a JOIN q b ON a.k=b.k WHERE a.v>0",
+        "WITH q AS (SELECT v,k FROM orders) SELECT COUNT(*) FROM q a JOIN q b ON a.k=b.k GROUP BY a.k"}) {
+        SCOPED_TRACE(sql);
+        const auto read = bind_read(sql, orders, [](const ProjectionBinding &) {
+            ADD_FAILURE() << "unexpected shared join";
+            return true;
+        });
+        ASSERT_TRUE(read);
+        EXPECT_EQ(encode_native_query(read->query), encode_native_query(prepare_read(sql, orders).query));
+    }
+}
+
 TEST(DuckDBFrontend, SharedGroupsKeepOneSourceAndBothReaderBindingsOnDecline) {
     const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders o) "
         "SELECT a.x AS g, COUNT(a.y) AS n, MIN(a.y) AS m FROM q a GROUP BY a.x "

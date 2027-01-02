@@ -13,7 +13,7 @@ public:
     // A fixed projection needs no query blocks to state its independent expectations.
     ReadContract(const BoundRelation &source, LogicalSchema output, std::optional<uint32_t> group_ordinal = {},
         const BoundRelation *right = nullptr, JoinStrategy requested = JoinStrategy::Auto,
-        std::optional<std::pair<size_t, size_t>> join_keys = {}, bool shared_grouped_union = false);
+        std::optional<std::pair<size_t, size_t>> join_keys = {}, bool shared = false);
     bool shared() const { return shared_; }
     bool has_join() const { return sources_.size() == 2 || shared_join_; }
     bool row_local() const { return sources_.size() == 1 && !shared_ && !aggregation_; }

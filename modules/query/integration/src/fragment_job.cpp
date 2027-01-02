@@ -1,4 +1,5 @@
 #include "fragment_job_contract.hpp"
+#include "lemo/duckdb/projection.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/plan/projection_transfer.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -133,11 +134,18 @@ void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation
 
 fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output,
         std::optional<uint32_t> group_ordinal, const BoundRelation *right, JoinStrategy requested,
-        std::optional<std::pair<size_t, size_t>> join_keys, bool shared_grouped_union)
+        std::optional<std::pair<size_t, size_t>> join_keys, bool shared)
     : output_(std::move(output)), group_ordinal_(group_ordinal), join_keys_(join_keys), aggregation_(group_ordinal.has_value()),
-      shared_(shared_grouped_union), shared_join_(false), strategy_(JoinStrategy::Auto) {
-    require_fragment(!shared_ || (group_ordinal_ && !right && !join_keys_ &&
-        *group_ordinal_ < source.definition.schema.size()), "invalid shared grouping contract");
+      shared_(shared), shared_join_(shared && join_keys.has_value()), strategy_(JoinStrategy::Auto) {
+    if (shared_join_) {
+        require_fragment(!right && !group_ordinal_ && join_keys_->first == join_keys_->second &&
+            join_keys_->first < source.definition.schema.size() && requested != JoinStrategy::BroadcastRight,
+            "invalid shared join contract");
+        strategy_ = requested;
+    } else if (shared_) {
+        require_fragment(group_ordinal_ && !right && *group_ordinal_ < source.definition.schema.size(),
+            "invalid shared grouping contract");
+    }
     add_source(source);
     if (right) {
         require_fragment(join_keys_.has_value(), "missing bound Join keys");
@@ -427,7 +435,8 @@ std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::try_ca
         duckdb::LogicalOperator &root, const std::string &environment, const DuckDBProjection &projection,
         const BoundRelation &source, const LogicalSchema &output, const TableCatalog &fixed, uint32_t partitions,
         const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
-    if (!fragment_policy_allows(partitions, options, selectors)) return {};
+    if (!fragment_policy_allows(partitions, options, selectors) ||
+        (projection.shared_join() && !options.allows_shared_join())) return {};
     return BoundProjectionRead::try_capture(root, environment, projection, source, output, fixed);
 }
 
@@ -444,14 +453,18 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
         std::vector<size_t> references;
         auto plan = compile_bound_projection(input, sources, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(),
-            statistics ? &references : nullptr, options.join_strategy, options.reuse_hash_partitioning);
+            statistics ? &references : nullptr, options.join_strategy, options.reuse_hash_partitioning,
+            options.allows_shared_join());
         const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal,
-            input.right(), options.join_strategy, proof.join_keys, proof.shared_grouped_union);
+            input.right(), options.join_strategy, proof.join_keys, proof.shared);
         if (statistics) {
             *statistics = ProjectionColumns{input.source().table, {}, proof.group_ordinal};
             statistics->filtered = proof.filtered;
-            if (const auto *right = input.right()) {
-                const auto [left_key, right_key] = proof.join_keys.value();
+            if (proof.join_keys) {
+                // Both sides of a shared read keep their own statistics
+                // ordinals, but point at the same pinned table and snapshot.
+                const auto *right = proof.shared ? &input.source() : input.right();
+                const auto [left_key, right_key] = *proof.join_keys;
                 statistics->join.emplace(ProjectionColumns::Join{right->table, left_key, right_key, {}});
                 const auto width = input.source().definition.schema.size();
                 if (statistics->group_ordinal && *statistics->group_ordinal >= width) {

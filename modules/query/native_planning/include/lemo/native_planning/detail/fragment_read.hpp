@@ -12,6 +12,7 @@ public:
     explicit BoundProjectionRead(const VerifiedProjection &);
     static std::unique_ptr<BoundProjectionRead> try_capture(duckdb::LogicalOperator &, const std::string &environment,
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output, const TableCatalog &fixed);
+    bool shared_join_allowed() const { return shared_join_allowed_; }
     bool transferred() const { return transferred_; }
     const BoundRelation &source() const { return source_; }
     const BoundRelation *right() const { return right_ ? &*right_ : nullptr; }
@@ -24,6 +25,7 @@ private:
     std::optional<BoundRelation> right_;
     NativeProjectionPlan plan_;
     bool transferred_ = false;
+    bool shared_join_allowed_ = false;
 };
 } // namespace lemo
 
