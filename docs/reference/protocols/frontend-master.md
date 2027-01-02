@@ -50,9 +50,9 @@ NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格�
 
 [前端](../../../modules/frontend/duckdb/src/service.cpp)和 Master 用 `LEMO_DUCKDB_PLAN_KEY_FILE` 指向同一份独立密钥。单表与双表共用[一套消息](../../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc)，不协商 LP 版本。提交外层的 `submission_version` 区分普通计划与认证载荷。该认证只用于受信前端的 LP 交接，不替代来源授权或通道保护。
 
-1. ReadContext 的请求认证覆盖引擎构建标识、主体、有序来源、分区数和随机数。Master 只有在策略允许且取得固定快照时才能签发凭证。双来源必须是两个不同的表。[共享 CTE 双分组](../../development/develop-execute.md#bound-cte-groups)只计定义中的一个来源，两个读口的绑定留在 LP 内。绑定大小上限为 64 KiB。
-2. [凭证](../../../modules/query/runtime/master/src/query/projection_tickets.hpp)绑定本次来源及快照，限签发它的 Master 实例使用，有效期 30 秒，最多同时保留 256 张。签发时不占用读取租约。无密钥、未获凭证或形态不支持时，前端在提交前沿用普通绑定。已接纳的形态若导出载荷超过 512 KiB，从同一次绑定生成普通请求。
-3. SignedProjection 认证本次凭证、调用用途和完整载荷。载荷含同序别名、公开列、绑定环境及 LP。Master 在解析载荷前验证并一次性消费凭证，恢复 LP 前重新授权。认证错误、过期、重放或恢复失败均报错。带凭证的 ExplainPlan 和 SubmitCursorPlan 均不自动重发，不能在提交后改送普通请求。
+1. ReadContext 的请求认证覆盖引擎构建标识、主体、有序来源、分区数和随机数。Master 只有在策略允许且取得固定快照时才能签发凭证。双来源必须是两个不同的表。[共享 CTE 双分组与自连接](../../development/develop-execute.md#bound-cte-groups)只计定义中的一个来源，两个读口的绑定留在 LP 内。绑定大小上限为 64 KiB。
+2. [凭证](../../../modules/query/runtime/master/src/query/projection_tickets.hpp)绑定本次来源及快照，限签发它的 Master 实例使用，有效期 30 秒，最多同时保留 256 张。签发时不占用读取租约。`ProjectionGrant.shared_join_allowed` 的真假均纳入签名，Master 留存签发值。仅单来源、允许 JoinOrder 且未强制右侧广播时可置真。为假时仍可提交普通单表或共享分组 LP。前端和 Master 须同步升级，旧签名无法通过认证。无密钥、未获凭证或形态不支持时，前端在提交前沿用普通绑定。已接纳的形态若导出载荷超过 512 KiB，从同一次绑定生成普通请求。
+3. SignedProjection 认证本次凭证、调用用途和完整载荷。载荷含同序别名、公开列、绑定环境及 LP。Master 在解析载荷前验证并一次性消费凭证，恢复 LP 前重新授权。共享自连接还需在选取文件前核对签发值和当前策略。认证错误、过期、重放或恢复失败均报错。带凭证的 ExplainPlan 和 SubmitCursorPlan 均不自动重发，不能在提交后改送普通请求。
 
 ### 固定来源与读取上下文
 
