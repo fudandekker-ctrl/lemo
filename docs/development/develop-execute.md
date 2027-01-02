@@ -16,7 +16,7 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
-| [EXEC-12](#exec-12) 旧链依赖 | 命中片段时跳过标准准备，[输出和文件裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages) 和 [AQE](#aqe-read-replay) 复用已校验的任务图 | 第二至第四批待验收。继续核对写入输入和事务边界 |
+| [EXEC-12](#exec-12) 旧链依赖 | [输出和裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)、[AQE](#aqe-read-replay) 与[表写](#write-plan-reuse)复用已校验的任务图 | 第二至第五批待验收。继续核对普通提交中的关系块转换和再次绑定 |
 | [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 的双分组及自连接](#bound-cte-groups)已接入绑定 LP | 待验收认证、策略回退、结果和交付失败 |
 
 ### 后续迁移顺序
@@ -246,7 +246,22 @@ WHERE amount IS NOT NULL
 
 **丢块恢复。** [DAGScheduler](../../modules/query/runtime/master/src/query/dag_scheduler.cpp)按失败输入和直接父依赖确认丢失输出。片段首次派发后重试复用已安装的读取区间。[提交修订](../../modules/query/runtime/master/src/recovery/execution_context.cpp)仍复核选中输出对象、代次和 Attempt。本批不改变恢复流程和状态归属。
 
-**依据与验收。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `CoalesceShufflePartitions.apply`、`collectCoalesceGroups`、`AdaptiveQueryExecSuite` 空输入和显式分区数用例，以及 `DAGScheduler` 的 FetchFailed 处理和 `DAGSchedulerSuite` 补算用例。沿用兼容分组、无变化时保留原图和失效后按选中输出补算的约束。Lemo 用自身的计划快照和按 Task 绑定的读范围。[dataset](../../modules/query/runtime/master/tests/dataset_test.cpp)新增未变化及非法请求、两级窄依赖、跨 Stage 稀疏编号与统计验证用例。[片段交付](../../modules/query/integration/tests/native_read_comparison_test.cpp)已有共享读取、单侧丢块和过期安装用例。未编译或运行，未测量性能。下一步核对写入输入和事务边界。
+**依据与验收。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `CoalesceShufflePartitions.apply`、`collectCoalesceGroups`、`AdaptiveQueryExecSuite` 空输入和显式分区数用例，以及 `DAGScheduler` 的 FetchFailed 处理和 `DAGSchedulerSuite` 补算用例。沿用兼容分组、无变化时保留原图和失效后按选中输出补算的约束。Lemo 用自身的计划快照和按 Task 绑定的读范围。[dataset](../../modules/query/runtime/master/tests/dataset_test.cpp)新增未变化及非法请求、两级窄依赖、跨 Stage 稀疏编号与统计验证用例。[片段交付](../../modules/query/integration/tests/native_read_comparison_test.cpp)已有共享读取、单侧丢块和过期安装用例。未编译或运行，未测量性能。写入输入见[第五批](#write-plan-reuse)。
+
+<a id="write-plan-reuse"></a>
+### 第五批 · 在已有任务图上绑定表写
+
+[写入准备](../../modules/query/integration/src/query_write_preparation.cpp)直接使用已绑定的语句输入。只有保留原文件的导入需要补充 Parquet 物理读取 Schema，才复制该查询。写入仍使用标准规划，尚未接入前端 LP 认证提交。
+
+| 变更 | 保留的约束 |
+|---|---|
+| `99293be4f`、`92ef3e1a2` 删除两处整图复制、临时输出描述和端口重建 | [输出绑定](../../modules/query/lowering/physical/src/output.cpp)把完整 TableOutput 放在原结果 Stage 上。拒绝时撤回该输出。已有 Job 必须匹配原定义，没有 Job 时核对输入证明或重新校验。无源空结果仅在独占的写入准备中适配，失败后丢弃并结束生命周期 |
+| `d594a69bd` 复用[已校验计算](../../modules/query/plan/src/validation_build.inc) | 读写使用不同的任务模板。每个变体的片段必须与缓存完全一致才能共用计算。写入的字段、存储映射、目的地、分区与 UPDATE 标记仍须通过[任务绑定校验](../../modules/cluster/protocol/include/lemo/protocol/detail/task_binding_validation.hpp) |
+| `3cab161b8` 删除普通写入的查询副本，转移目标 Schema | 不改变源快照、getSplit、准备 Job、选中 Attempt 和[事务交接](../design/managed-tables.md#与前端计算的交接) |
+
+**上游依据。** Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DataWritingCommand.query` 和 `logicalPlanOutputWithNames` 使用已分析的子查询，按位置绑定输出名称。`CreateTableAsSelectSuite` 覆盖写入失败时 Job 中止。Lemo 复用 DuckDB 计算并单独绑定目标字段 ID，事务提交与中止仍由现有元数据链处理。
+
+**待验收。** [query_write_preparation](../../modules/query/integration/tests/query_write_preparation_test.cpp)覆盖错误目的地、过期输入、失效片段及读写模板隔离。[Dataset.NativeRange](../../modules/query/runtime/master/tests/dataset_test.cpp)核对多阶段输出绑定与拒绝。[导入夹具](../../scripts/e2e_deployment.py)核对保留文件和缺失字段 ID。未编译、未运行用例。下一步按未接纳的查询形态检查普通提交是否仍需转换关系块和再次绑定。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP
@@ -293,13 +308,7 @@ WHERE amount IS NOT NULL
 
 Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_fragment/src/fragment_sources.cpp)保存端口、身份、列名、类型及切片标记，恢复时与连接注册表核对。[片段输入校验](../../modules/query/native_fragment/src/fragment_restore.cpp)检查实际扫描、列绑定与端口。[现有测试](../../modules/query/native_fragment/tests/input_contract_test.cpp)覆盖过期身份、错误布局和重试时复验。代理自身没有完整的 Catalog 快照、字段 ID、公开可空性及授权证明。现有 [ReadContract](../../modules/query/integration/src/fragment_job.cpp)在编译前从请求独立取得这些信息，不能只从待验 LP 反推期望值。
 
-### 早期方案取舍与实验（认证交接前）
-
-| 选择 | 可以验证或获得什么 | 代价与限制 |
-|---|---|---|
-| 继续现行协议 | 保留标准链、错误处理、兼容调用方和已验证的回切 | 仍有关系块转换与 Master 再次绑定。EXEC-12 已独立延迟标准准备 |
-| 在前端绑定时使用受控来源代理，交接优化前的 LP | 最有机会保留 DuckDB 列绑定与表达式，Master 用固定统计做优化 | 推荐只在测试内验证。要证明目标 Binder 编号、函数与语义环境可恢复，且不会带入空表统计。生产入口还涉及协议、模块依赖和未接纳路径 |
-| 把业务 SQL 交给 Master 统一绑定 | 可以集中解析与绑定 | 改变前端权限、作用域、输出 Schema 和提交职责，超出现行[前端合同](../design/frontend.md#duckdb-frontend)，本轮不采用 |
+### 跨实例恢复的实验依据
 
 [PlanHandoff](../../modules/query/integration/tests/duckdb_plan_handoff.hpp) 在 `native_read_execution_comparison` 中用具名用例验证交接。现有前端 `prepare_read` 和片段 Job 提供执行对照，手写预期以双向 `EXCEPT ALL` 检查行与重复次数。实验没有修改[前端运行库](../../modules/frontend/duckdb/runtime.cmake)。
 
@@ -413,13 +422,7 @@ Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_
 
 设计基线 `2dfb0d00b` 已进入本地 `develop-execute`，相对 `4a3956fa9` 只改文档。该基线的 `documentation` 检查通过 12 项，报告标识为 `20261229T030351Z-d61d20c5`。当时默认读入口仍走 Catalyst、SparkPlan 和 RDD。现行默认路径见 [EXEC-11](#exec-11)。
 
-| 已确定的边界 | 仍须用证据回答的问题 |
-|---|---|
-| [DuckDB LP 统一关系计算表示](../design/planning.md#duckdb-distributed-planning)，保留前端权限、方言和固定来源 | 现有绑定信息能否无损恢复？哪些扩展确实必要？ |
-| [分布式 PP 由片段和 Exchange 组成](../design/physical-plan.md#fragment-dag)，片段可以包含多条本地 Pipeline | 哪些输入保证足以省掉交换？局部优化会不会破坏端口约定？ |
-| [按分区依赖展开任务](../design/planning/compilation.md#fragment-task-mapping)，运行时继续负责选中输出和恢复 | 是否还需要独立 RDD 或执行计划（EP）表示？哪些信息只在这些层中存在？ |
-
-本 Epic 按能力迁移默认规划入口并删除已无调用方的旧表示。当前从固定来源的普通读开始，公共协议、表写入迁移和全量 SQL 兼容分别决策。现有能力与未实现目标分开记录，不能以代码减少量推断性能收益。
+当前按[统一关系表示](../design/planning.md#duckdb-distributed-planning)、[片段和 Exchange](../design/physical-plan.md#fragment-dag)、[分区与任务](../design/planning/compilation.md#fragment-task-mapping)组织执行。现行入口与未完成项见[整体进度](#overall-progress)。
 
 <a id="evidence"></a>
 ## 首批实验
@@ -443,21 +446,9 @@ python3 scripts/run_tests.py --tests fragment_read module_boundaries documentati
 测试使用固定预期和双向 `EXCEPT ALL` 比较无序行袋。覆盖范围限于分支入口，无生产 SQL 前端、多机网络、全量 SQL、上游测试或性能结论。
 
 <a id="sequence"></a>
-## 如何展开
+## EXEC-00 至 EXEC-07 的设计与实验记录
 
-```mermaid
-flowchart TD
-    A["EXEC-00 设计基线"] -. 提供依据 .-> B["EXEC-01 查明片段接入点"]
-    B --> C["EXEC-02 单片段跨实例执行"]
-    C --> D["EXEC-03 分组交换"]
-    D --> E["EXEC-04 双输入与连续交换"]
-    D --> F["EXEC-05 共享输出与恢复"]
-    E --> G["EXEC-06 读取修订"]
-    F --> G
-    G --> H["EXEC-07 架构取舍"]
-```
-
-下列任务保留完整验收目标。首批结果见[实测记录](#evidence)。每步可以单独交付反例。若反例表明必须改变状态权威、公共协议或执行阶段，先记录最小替代和影响，再决定后续范围。
+[首批实测](#evidence)和后续对照各自限定代码版本与查询形态。当前工作顺序见[整体计划](#overall-progress)。
 
 <a id="exec-00"></a>
 ### EXEC-00 · 明确计算与编排的边界
