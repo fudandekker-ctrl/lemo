@@ -1710,6 +1710,31 @@ void aggregates(d::Connection &connection) {
         "SUM and its slot use DuckDB HUGEINT; only the public projection uses the existing NUMERIC bridge");
     validate_native_analyzer_read_plan(connection,sum_project);
     validate_native_optimizer_read_plan(connection,sum_project,c::OptimizerReadPhase::Before);
+    // Two exports of the same aggregate separated by untouched keys. Both
+    // casts must read their own slot, and the result order must survive.
+    auto repeated_sum = sum_query;
+    const auto total_ref = test::aggregate_reference({LogicalTypeId::Decimal,38,0}, 1);
+    test::query_outputs(repeated_sum, {{"first_key", key}, {"first_total", total_ref},
+                                       {"second_key", key}, {"second_total", total_ref}, {"last_key", key}});
+    const auto exported = planning_cast<const c::Project>(build_readable_query(connection, repeated_sum));
+    check(bool(exported), "repeated SUM requires a public projection");
+    const auto slots = exported->child()->output();
+    const auto aliases = exported->project_list();
+    const auto &names = repeated_sum.native_blocks.front().output_schema;
+    check(slots.size() == names.size() && aliases.size() == names.size(), "repeated SUM export width");
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto alias = planning_cast<const c::Alias>(aliases[i]);
+        check(alias && alias->name() == names[i].name, "repeated SUM export order");
+        auto child = alias->child();
+        if (i == 1 || i == 3) {
+            const auto cast = planning_cast<const c::Cast>(child);
+            check(cast && cast->native_binding() && cast->data_type() == d::LogicalType::DECIMAL(38,0),
+                "each repeated SUM needs the bound export cast");
+            child = cast->child();
+        }
+        const auto slot = planning_cast<const c::Attribute>(child);
+        check(slot && slot->expr_id() == slots[i]->expr_id(), "public projection changed the native input slot");
+    }
     auto folded_cast=CatalystExpressionCompiler(connection,c::AttributeSeq(sum_aggregate->child()->output())).bind_cast(
         planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)));
     auto folded=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{

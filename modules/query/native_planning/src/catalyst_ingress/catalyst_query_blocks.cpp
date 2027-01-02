@@ -433,24 +433,34 @@ static bool wide_integer_export(const c::AttributePtr &attribute, const d::Logic
         !attribute->type_annotations() && target == d::LogicalType::DECIMAL(38, 0);
 }
 
-c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan) {
-    auto access=execution::CurrentAccess::get();
-    const auto output=plan->output();
+c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block, c::LogicalPlan::Ptr plan) {
+    auto access = execution::CurrentAccess::get();
+    const auto output = plan->output();
+    std::optional<CatalystExpressionCompiler> compiler;
     c::Project::ProjectList projected;
-    bool changed=false;
-    for(size_t i=0;i<output.size();++i) {
-        c::Expression::Ptr value=output[i];
-        const auto target=decode_duckdb_type(block.output_schema[i].type);
+    const auto append = [&](c::Expression::Ptr value) {
+        const auto &field = block.output_schema[projected.size()];
+        projected.push_back(c::NodeFactory<c::Alias>::make(access, value, field.name));
+    };
+    for (size_t i = 0; i < output.size(); ++i) {
+        c::Expression::Ptr value = output[i];
+        const auto target = decode_duckdb_type(block.output_schema[i].type);
         if (wide_integer_export(output[i], target)) {
-            value = align_scalar_result(value, c::AnnotatedType(target),
-                CatalystExpressionCompiler(connection_, c::AttributeSeq(output)));
-            changed=true;
+            // Allocate output identities only when an export Project is needed.
+            // Earlier columns still belong to the same public result, in order.
+            if (!compiler) {
+                compiler.emplace(connection_, c::AttributeSeq(output));
+                projected.reserve(output.size());
+                for (size_t j = 0; j < i; ++j) append(output[j]);
+            }
+            value = align_scalar_result(value, c::AnnotatedType(target), *compiler);
         }
         require(value->data_type().EqualsIncludingCollation(target),
             "Catalyst ingress expression type disagrees with PG output");
-        projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
+        if (compiler) append(value);
     }
-    return changed ? c::NodeFactory<c::Project>::make(access,std::move(projected),plan) : plan;
+    if (!compiler) return plan;
+    return c::NodeFactory<c::Project>::make(access, std::move(projected), plan);
 }
 
 c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
@@ -458,7 +468,9 @@ c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::L
     auto access=execution::CurrentAccess::get();
     const auto output=child->output();
     require(output.size()==block.output_schema.size() && native_targets.size()==output.size(),"Catalyst ingress set branch width");
+    std::optional<CatalystExpressionCompiler> compiler;
     c::Project::ProjectList projected;
+    projected.reserve(output.size());
     for (size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
         const auto &native=native_targets[i];
@@ -469,7 +481,8 @@ c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::L
                 !(c::AnnotatedType(value->data_type(),value->type_annotations())==native)) {
             auto cast=c::NodeFactory<c::Cast>::make(access,value,target);
             cast=cast->with_target_annotations(native.annotations);
-            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(cast);
+            if (!compiler) compiler.emplace(connection_, c::AttributeSeq(output));
+            value = compiler->bind_cast(cast);
         }
         projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
     }
