@@ -2,8 +2,6 @@
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
 
-namespace duckdb { class Planner; }
-
 namespace lemo {
 struct DuckDBProjection;
 
@@ -41,23 +39,7 @@ namespace fragment {
 struct OptimizedRead {
     NativeLogicalPlan logical;
     duckdb::shared_ptr<duckdb::Binder> binder;
-    // Captured before optimization can reorder or remove columns.
-    std::optional<uint32_t> group_ordinal = {};
 };
-
-enum class ProjectionOrigin { BoundPlan, TransferredPlan, TypedRequest };
-
-struct ProjectionRequest {
-    const TableDefinition &table;
-    const LogicalSchema &output;
-    ProjectionOrigin origin = ProjectionOrigin::BoundPlan;
-    std::vector<size_t> *references = nullptr;
-};
-
-// Run in the binder's transaction after verifying input and result identities.
-// For projection Jobs, check the bound plan before DuckDB can simplify it.
-std::optional<OptimizedRead> try_optimize_bound_read(duckdb::Planner &, std::string environment,
-    std::optional<ProjectionRequest> projection);
 
 // Inputs and semantic settings belong to the receiving connection.
 std::optional<OptimizedRead> restore_projection(duckdb::Connection &, const BoundProjectionRead &,

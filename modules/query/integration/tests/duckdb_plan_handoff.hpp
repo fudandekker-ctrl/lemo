@@ -580,6 +580,33 @@ TEST_F(PlanHandoff, FilteredJoinCountsOnlySurvivingPairsAndKeepsFilterColumns) {
         "SELECT 1::BIGINT k, 4::BIGINT n, 12::DECIMAL(38,0) total", {}));
 }
 
+TEST_F(PlanHandoff, ReorderedSameTypeJoinColumnsAfterPinCannotReachSplitting) {
+    const auto fixed = paired_orders();
+    std::shared_ptr<const BoundProjectionRead> input;
+    ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+        "SELECT a.v AS x, b.v AS y FROM orders a JOIN items b ON a.k = b.k", false, 3, input));
+    ASSERT_TRUE(input);
+    unsigned pins = 0, splits = 0;
+    ProjectionPin changed = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+        ++pins;
+        std::swap(root.expressions.at(0), root.expressions.at(1));
+        return fixed;
+    };
+    FragmentReadProof proof;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++splits;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    EXPECT_THROW(compile_bound_projection(*input, changed, *runtime, 4, proof, split), std::invalid_argument);
+    EXPECT_EQ(pins, 1u);
+    EXPECT_EQ(splits, 0u);
+    EXPECT_FALSE(proof.validation);
+    // The pin saw a temporary restored tree, never the owned submission.
+    const auto original = compile_bound_projection(*input, fixed, *runtime, 4, proof, split);
+    EXPECT_TRUE(execution_plan_matches_validation(original, proof.validation));
+    EXPECT_EQ(splits, 2u);
+}
+
 TEST_F(PlanHandoff, JoinColumnAggregatesKeepAllNullGroupsAfterRepartitioning) {
     const auto fixed = paired_orders();
     std::shared_ptr<const BoundProjectionRead> input;
