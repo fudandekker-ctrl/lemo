@@ -123,6 +123,10 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     # standard planning environment. This Master creates per-query roots.
     # Both EXPLAIN and execution have positive controls on the standard path.
     timings = [e for e in records if e.get('event') == 'startup_timing']
+    # Exactly one ordinary request check, including on a late decline.
+    # An authenticated LP never passes through NativeQuery.
+    entry = [e['phase'] for e in timings if e.get('phase') in ('query.check_native_read', 'query.compile_projection')]
+    assert len(entry) == 1, (sql, route, entry)
     for phase in ('query.prepare_native_read', 'spark_read.request_capture',
                   'spark_read.owner_setup', 'spark_read.roots_setup'):
         observed = [e for e in timings if e.get('phase') == phase]

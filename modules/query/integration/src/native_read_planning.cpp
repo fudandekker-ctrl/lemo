@@ -1606,25 +1606,32 @@ bool NativeReadPlanningApplication::fragment_policy_allows(uint32_t partitions,
         !options.optimizer.disabled(NativeOptimizerRule::UnusedColumns);
 }
 
-bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
-        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
-        const PartitionFileSelectors &selectors) const {
+bool NativeReadPlanningApplication::fragment_rules_allow(const NativeQuery &query, uint32_t partitions,
+        const NativePlanningOptions &options, const PartitionFileSelectors &selectors) const {
     if (!fragment_policy_allows(partitions, options, selectors)) return false;
     const bool shared_join = !query.native_blocks.empty() && query.native_blocks.front().materialized &&
         query.native_blocks.back().kind == NativeQueryKind::Select;
     if (shared_join && !options.allows_shared_join()) return false;
-    if (query.relational && query.relational->relations.size() == 2 &&
-        options.optimizer.disabled(NativeOptimizerRule::JoinOrder)) return false;
-    return has_fragment_inputs(query, fixed);
+    return !query.relational || query.relational->relations.size() != 2 ||
+        !options.optimizer.disabled(NativeOptimizerRule::JoinOrder);
 }
 
-std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(const NativeQuery &query,
+bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
+        const PartitionFileSelectors &selectors) const {
+    return fragment_rules_allow(query, partitions, options, selectors) &&
+        native_query_detail::CheckedRead(query).has_fragment_inputs(fixed);
+}
+
+std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(
+        const native_query_detail::CheckedRead &checked,
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors, const PlanningCheck &check) const {
     return native_read_errors([&]() -> std::optional<CompiledQuery> {
         check();
-        if (!is_fragment_candidate(query, fixed, partitions, options, selectors)) return std::nullopt;
-        return compile_fragment_candidate(query, fixed, partitions, check, false, options);
+        if (!fragment_rules_allow(checked.query(), partitions, options, selectors) ||
+            !checked.has_fragment_inputs(fixed)) return std::nullopt;
+        return compile_fragment_candidate(checked, fixed, partitions, check, false, options);
     }, &check);
 }
 
@@ -1645,14 +1652,16 @@ int64_t initial_broadcast_threshold(const NativePlanningOptions &options) {
 }
 }
 
-void native_preparation_detail::check_read_request(const NativeQuery &query, uint32_t partitions,
+native_query_detail::CheckedRead native_preparation_detail::check_read_request(
+        const NativeQuery &query, uint32_t partitions,
         const NativePlanningOptions &options, bool exchange_reuse_enabled) {
     if (options.source_layout)
         throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
-    validate_native_query(query);
+    const native_query_detail::CheckedRead checked(query);
     if (!valid_query_partitions(partitions))
         throw std::invalid_argument(query_partitions_error);
     trace_read_policy(options, exchange_reuse_enabled);
+    return checked;
 }
 
 void native_preparation_detail::trace_read_policy(const NativePlanningOptions &options, bool exchange_reuse_enabled) {

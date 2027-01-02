@@ -12,8 +12,6 @@ namespace lemo {
 
 class BoundProjectionRead;
 struct DuckDBProjection;
-// Check request structure and pinned inputs before binding the DuckDB plan.
-bool has_fragment_inputs(const NativeQuery &, const TableCatalog &);
 
 // Internal read compiler for already authorized, pinned sources. The caller
 // retains the read lease through execution. No SQL parsing or catalog lookup.
@@ -32,6 +30,24 @@ struct FragmentReadProof {
     bool filtered = false;
     bool shared = false;
 };
+
+namespace native_query_detail {
+// A synchronous borrow of one immutable request. This checks the wire
+// structure only. Pins, policy and the actual bound LP are still checked
+// by their respective owners. Never retain this across a planning attempt.
+class CheckedRead {
+public:
+    explicit CheckedRead(const NativeQuery &query);
+    CheckedRead(const NativeQuery &&) = delete;
+    const NativeQuery &query() const { return query_; }
+    bool has_fragment_inputs(const TableCatalog &) const;
+    std::optional<ExecutionPlan> try_compile_fragment(const TableCatalog &, NativePlanningRuntime &,
+        uint32_t buckets, FragmentReadProof &, const physical::SourceDomainSplitProvider &,
+        std::optional<TaskMetricsBinding>, const NativePlanningCancellation &, JoinStrategy, bool reuse_hash) const;
+private:
+    const NativeQuery &query_;
+};
+} // namespace native_query_detail
 
 // Both references expire when the synchronous pin returns. The projection
 // was checked against this restored tree, before picking any files.

@@ -517,19 +517,22 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
         uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
     check();
-    require_fragment(is_fragment_candidate(query, fixed, partitions, options, {}),
-        "fragment Job requires an eligible pinned projection, grouping or equi-join");
-    auto job = compile_fragment_candidate(query, fixed, partitions, check, count_output_rows, options);
+    constexpr auto ineligible = "fragment Job requires an eligible pinned projection, grouping or equi-join";
+    require_fragment(fragment_rules_allow(query, partitions, options, {}), ineligible);
+    const native_query_detail::CheckedRead checked(query);
+    require_fragment(checked.has_fragment_inputs(fixed), ineligible);
+    auto job = compile_fragment_candidate(checked, fixed, partitions, check, count_output_rows, options);
     require_fragment(job.has_value(), "fragment Job requires an admitted plan");
     return std::move(*job);
 }
 
-std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_candidate(const NativeQuery &query,
-        const TableCatalog &fixed, uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
+std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_candidate(
+        const native_query_detail::CheckedRead &checked, const TableCatalog &fixed,
+        uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
     NativePlanningCancellationScope cancellation_scope(check);
     const auto cancellation = cancellation_scope.cancellation();
-    const fragment_job_detail::ReadContract contract(query, options.join_strategy);
+    const fragment_job_detail::ReadContract contract(checked.query(), options.join_strategy);
     require_fragment(!count_output_rows || contract.row_local(),
         "output metric requires a row-local projection");
     auto compile = [&]() -> std::optional<CompiledQuery> {
@@ -545,12 +548,12 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
                 auto scope = request.activate_captured();
                 duckdb::Connection connection(runtime_->database());
                 auto subscription = cancellation.subscribe(connection);
-                configure_native_query_dialect(connection, query);
+                configure_native_query_dialect(connection, checked.query());
                 rows = bind_native_output_rows_metric(connection, counter);
             });
         }
         FragmentReadProof proof;
-        auto plan = try_compile_fragment_read(query, fixed, *runtime_, partitions, proof,
+        auto plan = checked.try_compile_fragment(fixed, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), std::move(rows),
             cancellation, contract.strategy(),
             options.reuse_hash_partitioning);

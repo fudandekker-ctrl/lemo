@@ -128,10 +128,12 @@ public:
     bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
     friend class ScopedQueryCompiler;
-    std::optional<CompiledQuery> try_compile_scoped_fragment(const NativeQuery &, const TableCatalog &,
+    bool fragment_rules_allow(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
+        const PartitionFileSelectors &) const;
+    std::optional<CompiledQuery> try_compile_scoped_fragment(const native_query_detail::CheckedRead &, const TableCatalog &,
         uint32_t partitions, const NativePlanningOptions &, const PartitionFileSelectors &, const PlanningCheck &) const;
-    std::optional<CompiledQuery> compile_fragment_candidate(const NativeQuery &, const TableCatalog &, uint32_t partitions,
-        const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
+    std::optional<CompiledQuery> compile_fragment_candidate(const native_query_detail::CheckedRead &, const TableCatalog &,
+        uint32_t partitions, const PlanningCheck &, bool count_output_rows, const NativePlanningOptions &) const;
     CompiledQuery finish_fragment_job(ExecutionPlan, FragmentReadProof, const fragment_job_detail::ReadContract &,
         uint32_t partitions, const PlanningCheck &, const NativePlanningOptions &, std::optional<int64_t> counter) const;
     // Only the scoped compiler has the current authorization and fixed input
@@ -162,7 +164,7 @@ physical::SourceDomainSplitProvider fragment_split_provider(const NativePlanning
 // the same configured policy, once per selected planning route.
 void trace_read_policy(const NativePlanningOptions &, bool exchange_reuse_enabled);
 // Only the standard route materializes SQLConf, its callback and planning IDs.
-void check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
+native_query_detail::CheckedRead check_read_request(const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
     bool exchange_reuse_enabled);
 NativeReadQueryPreparation prepare_standard_read(uint32_t partitions, const NativePlanningOptions &,
     bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only);

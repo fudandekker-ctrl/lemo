@@ -423,6 +423,36 @@ TEST_F(NativeReadComparison, FragmentAdmissionRejectsNarrowedDuplicateOutput) {
     EXPECT_EQ(calls, 0u);
 }
 
+TEST_F(NativeReadComparison, FragmentValidationCannotSurviveAnIndependentRequest) {
+    const auto table = pinned_file("/fixed/a.parquet");
+    const TableCatalog fixed{{"t", table}};
+    auto query = projection(table);
+    unsigned calls = 0;
+    const auto split = [&](physical::SourcePartitionDomain domain) {
+        ++calls;
+        return physical::fixed_source_domain_partitions(domain);
+    };
+    FragmentReadProof proof;
+    ASSERT_TRUE(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split));
+    ASSERT_TRUE(proof.validation);
+    ASSERT_EQ(calls, 1u);
+    // The same object now has a different public name from its expression.
+    // Candidate shape and pinned files alone cannot establish validity.
+    auto &field = query.native_blocks.front().output_schema.back();
+    const auto original = field.name;
+    field.name = "unbound";
+    EXPECT_THROW(application->is_fragment_candidate(query, fixed, 4, {}, {}), std::invalid_argument);
+    EXPECT_THROW(application->compile_fragment_job(query, fixed, 4, [] {}), std::invalid_argument);
+    EXPECT_THROW(compile_fragment_read(query, fixed, *runtime, 4), std::invalid_argument);
+    EXPECT_THROW(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split), std::invalid_argument);
+    EXPECT_FALSE(proof.validation);
+    EXPECT_EQ(calls, 1u);
+    field.name = original;
+    ASSERT_TRUE(try_compile_fragment_read(query, fixed, *runtime, 4, proof, split));
+    EXPECT_TRUE(proof.validation);
+    EXPECT_EQ(calls, 2u);
+}
+
 TEST_F(NativeReadComparison, FragmentAdmissionDoesNotConsumePendingPruning) {
     const auto table = pinned_file("/fixed/a.parquet");
     const auto query = projection(table);
