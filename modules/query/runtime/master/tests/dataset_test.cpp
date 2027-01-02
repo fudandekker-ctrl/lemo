@@ -1050,6 +1050,60 @@ void expect_sparse_shared_reads(const ExecutionPlan &candidate) {
     }
 }
 
+TEST(Dataset, ReplayUnchangedReadGroupsRetainsSnapshotAndValidation) {
+    const auto plan = sparse_map_plan(false);
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto original = proof;
+    const auto base = make_plan_snapshot_from_validation(plan, "unchanged", proof);
+    ASSERT_TRUE(base->plan().stages.back().shuffle_reads.empty());
+    const SourceShuffleReadBoundaries same{2, 1, {0, 1, 2, 3}};
+    std::string reason;
+    EXPECT_EQ(replay_source_shuffle_read_boundaries(base, {same}, proof, &reason), base);
+    EXPECT_EQ(reason, "source-read-layout-unchanged");
+    EXPECT_FALSE(replay_source_shuffle_read_boundaries(base, {same, same}, proof, &reason));
+    EXPECT_EQ(reason, "duplicate-source-read-group");
+    EXPECT_FALSE(replay_source_shuffle_read_boundaries(base, {same, {9, 1, {0, 3}}}, proof, &reason));
+    EXPECT_EQ(reason, "source-replay-has-a-foreign-Stage");
+    EXPECT_FALSE(replay_source_shuffle_read_boundaries(base, {{2, 9, {0, 3}}}, proof, &reason));
+    EXPECT_EQ(reason, "uncertified-source-read-group");
+    EXPECT_EQ(proof, original);
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+}
+
+TEST(Dataset, ReplayConsumerUsesTheReboundSparseMapDomain) {
+    const auto plan = sparse_map_plan(false);
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto original = proof;
+    const auto base = make_plan_snapshot_from_validation(plan, "rebound", proof);
+    const SourceShuffleReadBoundaries maps{1, 1, {0, 2, 3}};
+    std::string reason;
+    // The first Stage has changed by the time the invalid second request is seen.
+    EXPECT_FALSE(replay_source_shuffle_read_boundaries(base, {maps, {2, 1, {0, 2}}}, proof, &reason));
+    EXPECT_EQ(reason, "source-boundaries-do-not-cover-original-reducers");
+    EXPECT_EQ(proof, original);
+    // Submit consumer first. Topology still dictates the replay order.
+    const auto replay = replay_source_shuffle_read_boundaries(base, {{2, 1, {0, 1, 3}}, maps}, proof, &reason);
+    ASSERT_TRUE(replay) << reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+    ASSERT_EQ(replay->plan().stages.at(1).tasks.size(), 2u);
+    const auto &tasks = replay->plan().stages.at(2).tasks;
+    ASSERT_EQ(tasks.size(), 2u);
+    for (uint32_t i = 0; i < 2; ++i) {
+        ASSERT_EQ(tasks[i].inputs.size(), 1u);
+        const auto &input = tasks[i].inputs.front();
+        ASSERT_TRUE(input.producer && input.shuffle);
+        EXPECT_EQ(input.producer->stage_id, 1u);
+        EXPECT_EQ(input.producer->task_id, 29u);
+        EXPECT_EQ(input.producer->partition, i);
+        EXPECT_EQ(*input.shuffle, (SharedShuffleRead{0, 2, i == 0 ? 1u : 3u}));
+    }
+}
+
 void check_sparse_map_rebinding(bool declared) {
     const auto plan = sparse_map_plan(declared);
     ASSERT_EQ(plan.stages.back().shuffle_reads.size(), declared ? 1u : 0u);

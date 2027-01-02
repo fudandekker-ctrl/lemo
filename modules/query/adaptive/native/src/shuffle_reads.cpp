@@ -320,15 +320,23 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
     std::map<uint32_t,std::map<uint32_t,const SourceShuffleReadBoundaries *>> selected;
     for (const auto &request : requests) if (!selected[request.stage].emplace(request.group,&request).second)
         return skip("duplicate-source-read-group");
-    auto plan = base->plan();
-    bool changed = false;
+    // The installed graph stays immutable. Only a real change needs a
+    // writable copy, and only descendants already rebound by an earlier
+    // request need their read groups derived again before replay.
+    std::optional<ExecutionPlan> candidate;
+    size_t pending = selected.size();
     std::set<uint32_t> altered;
     for (auto stage_id : base->topological_order()) {
         const auto requested = selected.find(stage_id);
         if (requested == selected.end()) continue;
-        auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage) { return stage.id == stage_id; });
-        require(sink != plan.stages.end(),"source replay Stage missing");
-        const auto analysis = analyze_physical_shuffle_reads(plan, *sink);
+        --pending;
+        const auto &current = candidate ? *candidate : base->plan();
+        const auto reader = std::find_if(current.stages.begin(), current.stages.end(),
+            [&](const auto &stage) { return stage.id == stage_id; });
+        require(reader != current.stages.end(), "source replay Stage missing");
+        std::optional<PhysicalShuffleReadAnalysis> rebound;
+        if (altered.count(stage_id)) rebound = analyze_physical_shuffle_reads(current, *reader);
+        const auto &analysis = rebound ? *rebound : base->shuffle_read_analysis(stage_id);
         std::map<uint32_t,const PhysicalShuffleReadGroup *> groups;
         for (const auto &group : analysis.groups) groups.emplace(group.id,&group);
         std::map<uint32_t,std::vector<uint32_t>> merges;
@@ -346,10 +354,10 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
             const bool empty_read = boundaries == std::vector<uint32_t>{0,0};
             if (empty_domain || empty_read) {
                 if (group.tasks.empty()) return skip("empty-source-group-has-no-template");
-                const auto task = std::find_if(sink->tasks.begin(),sink->tasks.end(),[&](const auto &value) {
+                const auto task = std::find_if(reader->tasks.begin(),reader->tasks.end(),[&](const auto &value) {
                     return value.id == group.tasks.front();
                 });
-                require(task != sink->tasks.end(),"source replay group lost its Task");
+                require(task != reader->tasks.end(),"source replay group lost its Task");
                 for (const auto &read : group.inputs) {
                     const auto port = std::find_if(task->input_ports.begin(),task->input_ports.end(),[&](const auto &value) {
                         return value.port == read.port;
@@ -357,10 +365,10 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
                     require(port != task->input_ports.end() && !port->inputs.empty(),"source empty read lost its input");
                     const auto &input = task->inputs.at(port->inputs.front());
                     if (!input.producer) return skip("source-empty-read-has-no-producer");
-                    const auto producer = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
+                    const auto producer = std::find_if(current.stages.begin(),current.stages.end(),[&](const auto &value) {
                         return value.id == input.producer->stage_id;
                     });
-                    if (producer == plan.stages.end() || !producer->tasks.empty()) return skip("source-empty-read-has-real-mappers");
+                    if (producer == current.stages.end() || !producer->tasks.empty()) return skip("source-empty-read-has-real-mappers");
                 }
                 for (auto id : group.tasks) if (empty_domain || id != group.tasks.front()) removed.insert(id);
                 if (empty_read) {
@@ -388,16 +396,20 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
             revised = true;
         }
         if (!revised) continue;
+        const auto position = static_cast<size_t>(reader - current.stages.begin());
+        if (!candidate) candidate.emplace(base->plan());
+        auto &plan = *candidate;
+        auto &sink = plan.stages.at(position);
         altered.insert(stage_id);
         std::vector<std::vector<uint32_t>> task_groups;
         // Earlier replay steps may have rebound this Stage. Keep its actual
         // pre-merge Tasks alive for both assembly and descendant rebinding.
-        const auto original = std::move(sink->tasks);
+        const auto original = std::move(sink.tasks);
         auto originals = index_tasks(original);
         const auto lookup = [&](uint32_t id) -> const PlanTask & { return *originals.at(id); };
-        if (!assemble_coalesced_tasks(original, *sink, merges, removed, task_groups, lookup))
+        if (!assemble_coalesced_tasks(original, sink, merges, removed, task_groups, lookup))
             return skip("source-read-input-budget");
-        for (auto &task : sink->tasks) if (const auto empty=empty_tasks.find(task.id);empty!=empty_tasks.end()) {
+        for (auto &task : sink.tasks) if (const auto empty=empty_tasks.find(task.id);empty!=empty_tasks.end()) {
             std::vector<PlanInput> inputs;
             inputs.swap(task.inputs);
             for (auto &port : task.input_ports) {
@@ -414,15 +426,14 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
             }
         }
         std::string refusal;
-        if (!rebind_source_task_domain(plan, base->topological_order(), *sink, std::move(originals), task_groups, altered, refusal)) {
+        if (!rebind_source_task_domain(plan, base->topological_order(), sink, std::move(originals), task_groups, altered, refusal)) {
             if(reason)*reason=std::move(refusal);
             return {};
         }
-        changed = true;
     }
-    for (const auto &entry : selected) if (std::none_of(plan.stages.begin(),plan.stages.end(),[&](const auto &stage) { return stage.id==entry.first; }))
-        return skip("source-replay-has-a-foreign-Stage");
-    if (!changed) { if (reason) *reason = "source-read-layout-unchanged"; return base; }
+    if (pending) return skip("source-replay-has-a-foreign-Stage");
+    if (!candidate) { if (reason) *reason = "source-read-layout-unchanged"; return base; }
+    auto &plan = *candidate;
     for (auto &stage : plan.stages) if (altered.count(stage.id) && (!stage.shuffle_reads.empty() || selected.count(stage.id)))
         stage.shuffle_reads = analyze_physical_shuffle_reads(plan,stage).groups;
     if (reason) *reason = "source-read-layout-replayed";
