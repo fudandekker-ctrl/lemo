@@ -320,19 +320,19 @@ def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
         assert sorted(rows) == sorted(expected), rows
 
 
-def test_authenticated_join_group_uses_post_join_rows(e2e_command):
+@pytest.mark.parametrize('field,shape,groups', [
+    pytest.param('user_id', 'fused', ['1', '2', '3', '4'], id='reuse-right-join-key'),
+    pytest.param('amount', 'regroup', ['4', '10', '\\N', '12'], id='repartition-right-amount'),
+])
+def test_authenticated_join_group_uses_post_join_rows(e2e_command, field, shape, groups):
     # Customer 3 has two matches, both with NULL amounts. Customer 4
     # contributes 12 and -1. A join on NULL would add an unwanted group.
     with cluster(e2e_command, authenticated=True, shuffle_join=True) as (instance, _):
-        for field, shape, groups in [
-            ('user_id', 'fused', ['1', '2', '3', '4']),
-            ('amount', 'regroup', ['4', '10', '\\N', '12']),
-        ]:
-            sql = (f'SELECT SUM(a.amount) AS total, b.{field} AS g, COUNT(*) AS n, SUM(a.amount) AS again '
-                   f'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.{field}')
-            _, rows = run_read(instance, sql, 'fragment', join=shape, group_partitions=3)
-            expected = [f'{total}\t{key}\t2\t{total}' for total, key in zip(['10', '10', '\\N', '11'], groups)]
-            assert sorted(rows) == sorted(expected), (shape, rows)
+        sql = (f'SELECT SUM(a.amount) AS total, b.{field} AS g, COUNT(*) AS n, SUM(a.amount) AS again '
+               f'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.{field}')
+        _, rows = run_read(instance, sql, 'fragment', join=shape, group_partitions=3)
+        expected = [f'{total}\t{key}\t2\t{total}' for total, key in zip(['10', '10', '\\N', '11'], groups)]
+        assert sorted(rows) == sorted(expected), (shape, rows)
 
 
 def test_join_without_projection_key_keeps_standard_read(master):
