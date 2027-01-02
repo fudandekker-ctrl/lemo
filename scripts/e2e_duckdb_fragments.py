@@ -21,7 +21,8 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False, join_strategy=None):
+def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False, join_strategy=None,
+            optimizer_rule=None):
     python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -54,6 +55,8 @@ with channel(sys.argv[1]) as peer:
             os.environ['LEMO_DUCKDB_PLAN_KEY_FILE'] = key.name
         if join_strategy:
             sources += ('--query-join-strategy', join_strategy, '--query-hash-partition-reuse-enabled', 'on')
+        if optimizer_rule:
+            sources += ('--query-optimizer-rule', optimizer_rule)
         if not pack_files:
             sources += ('--query-source-small-file-packing-enabled', 'off')
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
@@ -314,18 +317,19 @@ def check_unpacked_projection(statement, result, records, scan):
         assert 'input duckdb_projection' in result, result
 
 
-@pytest.mark.parametrize('strategy,route', [
-    pytest.param('shuffle', 'fragment', id='one-writer-two-readers'),
-    pytest.param('broadcast-right', 'standard', id='decline-before-submission'),
+@pytest.mark.parametrize('policy,route', [
+    pytest.param(dict(join_strategy='shuffle'), 'fragment', id='one-writer-two-readers'),
+    pytest.param(dict(join_strategy='broadcast-right'), 'standard', id='decline-forced-broadcast'),
+    pytest.param(dict(optimizer_rule='join-order=off'), 'standard', id='decline-disabled-join-order'),
 ])
-def test_shared_join_grant_preserves_single_table_admission(e2e_command, strategy, route):
+def test_shared_join_grant_preserves_single_table_admission(e2e_command, policy, route):
     sql = ('WITH q(x,y) AS (SELECT amount,user_id FROM slice_source) '
            'SELECT b.x AS r, a.y AS k, a.x AS l FROM q a JOIN q b ON b.y=a.y')
     # Each duplicate contributes on both sides. The NULL user never matches.
     groups = {0: ['50'], 1: ['4', '6'], 2: ['10', '\\N'], 3: ['\\N', '\\N'],
               4: ['12', '-1'], 2147483648: ['91']}
     expected = [f'{r}\t{k}\t{l}' for k, values in groups.items() for r in values for l in values]
-    with cluster(e2e_command, planner='metadata', pack_files=False, join_strategy=strategy) as (instance, _):
+    with cluster(e2e_command, planner='metadata', pack_files=False, **policy) as (instance, _):
         _, rows = run_read(instance, sql, route, group_partitions=3, inspect_scan=check_unpacked_projection)
         assert sorted(rows) == sorted(expected), rows
         # The same single-source policy must still grant grouped reads.

@@ -242,7 +242,7 @@ WHERE amount IS NOT NULL
 
 **上游依据。** DuckDB 2.0.0 的 `bind_cte_node.cpp`、`bind_basetableref.cpp` 与 `plan_setop.cpp` 分别维护定义、引用及集合对位。`serialize_logical_operator.cpp` 保存 CTE 编号和物化属性，`logical_operator_deep_copy.cpp` 同步重映射引用与定义，`cte_inlining.cpp` 保留强制物化。核对 `test/sql/cte/materialized/test_cte_materialized.test` 和 `test/optimizer/materialized_cte_sibling_column_pruning.test`。另核对了 `plan_joinref.cpp` 的 `CreateJoinCondition`、`plan_cte.cpp` 和 `test/sql/cte/materialized/test_cte_hash_join_exchange.test`。沿用 DuckDB 的独立引用编号和等式左右归一化。JoinOrder 限制只影响 Lemo 的交接选择。这里仅对已证明可共享的直接投影固定物化，计算保留在 DuckDB，跨任务复用 Lemo 现有 Exchange。未执行上游测试。
 
-**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)对照别名、拒绝与普通请求。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖引用错绑、公开列可空性、单任务和多任务结果。[凭证用例](../../modules/query/runtime/master/tests/coordinator_admission_test.cpp)覆盖标志篡改和重放。跨实例用例还检查无权提交与策略变化均不选择文件。[进程用例](../../scripts/e2e_duckdb_fragments.py)核对一次扫描、合并依赖、分组与自连接的 NULL 和重复键语义，以及强制广播下自连接和单表分组的不同路径。本批未编译或运行。
+**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)对照别名、拒绝与普通请求。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖引用错绑、公开列可空性、单任务和多任务结果。[凭证用例](../../modules/query/runtime/master/tests/coordinator_admission_test.cpp)覆盖标志篡改和重放。跨实例用例还检查无权提交与策略变化均不选择文件。[进程用例](../../scripts/e2e_duckdb_fragments.py)核对一次扫描、合并依赖、分组与自连接的 NULL 和重复键语义，以及强制广播或关闭 JoinOrder 时自连接和单表分组的不同路径。本批未编译或运行。
 
 ### 普通提交为什么仍需再次绑定
 
