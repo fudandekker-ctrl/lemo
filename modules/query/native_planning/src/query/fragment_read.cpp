@@ -309,7 +309,7 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     if (const auto *before = request.before_copy) {
         if (before->shared != projection.shared ||
             before->join_keys != projection.join_keys || before->columns != projection.columns ||
-            before->group_outputs != projection.group_outputs || before->filtered != projection.filtered ||
+            before->group_outputs != projection.group_outputs || before->filters.size() != projection.filters.size() ||
             before->filter_columns != projection.filter_columns) return false;
     }
     // Recompute the proof from the receiver's tree before optimization.
@@ -942,7 +942,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     if (shape->shared_join())
         require(allow_shared_join && strategy != JoinStrategy::BroadcastRight, "shared join no longer admissible");
     FragmentReadProof candidate;
-    candidate.filtered = shape->filtered;
+    candidate.filtered = !shape->filters.empty();
     candidate.shared = shape->shared;
     candidate.join_keys = shape->join_keys;
     std::optional<size_t> routing_key, right_key, left_group, right_group;
@@ -959,7 +959,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         else right_group = group - width;
     }
     // No DuckDB transaction or registration lock spans metadata I/O.
-    const auto &fixed = pin ? (*pin)(*restored.root) :
+    const auto &fixed = pin ? (*pin)(*restored.root, *shape) :
         std::get<std::reference_wrapper<const TableCatalog>>(sources).get();
     cancellation.check();
     // Recheck the entire bound identity and install receiver statistics

@@ -8,8 +8,8 @@
 #include "lemo/plan/native_query.hpp"
 #include "lemo/table/scan.hpp"
 
-namespace duckdb { class LogicalOperator; }
 namespace lemo {
+struct DuckDBProjection;
 class MetadataReadScope;
 TableDefinition fixed_metadata_source(const MetadataRead &);
 enum class SourceAccess { Describe, Read };
@@ -46,7 +46,7 @@ struct ProjectionPruning {
     std::optional<MetadataIntegerEquality> equality;
 };
 using ProjectionPrunings = std::map<std::string, ProjectionPruning>;
-ProjectionPrunings projection_prunings(duckdb::LogicalOperator &, const BoundRelation &left,
+ProjectionPrunings projection_prunings(const DuckDBProjection &, const BoundRelation &left,
     const BoundRelation *right, bool master_scan, bool propagate_join_keys);
 
 ScanDomains scan_partition_domains(const NativeQuery &, bool propagate_join_keys);

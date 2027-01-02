@@ -415,13 +415,28 @@ std::optional<__int128> bound_partition_key(const d::Value &value) {
 using Kind = d::ExpressionType;
 using Class = d::ExpressionClass;
 
+using ScanColumn = std::pair<std::string, uint32_t>;
+
+struct ProjectionSourcesView {
+    const DuckDBProjection &projection;
+    const BoundRelation &left;
+    const BoundRelation *right;
+
+    ScanColumn column(size_t ordinal) const {
+        const auto width = left.definition.schema.size();
+        if (right && ordinal >= width)
+            return {right->table, right->definition.schema.at(ordinal - width).id};
+        return {left.table, left.definition.schema.at(ordinal).id};
+    }
+};
+
 struct BoundComparison {
     size_t ordinal;
     std::string operation;
     d::Value value;
 };
 
-std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const DuckDBColumnOrigin &origin) {
+std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const ProjectionSourcesView &sources) {
     if (expr.GetExpressionClass() != Class::BOUND_FUNCTION) return {};
     std::string operation;
     switch (expr.GetExpressionType()) {
@@ -446,7 +461,8 @@ std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const
         if (is_duckdb_widened_bigint_literal(cast)) {
             const auto &value = child.Cast<d::BoundConstantExpression>().GetValue();
             if (value.IsNull() || column->GetReturnType() != d::LogicalType::BIGINT) return {};
-            return BoundComparison{origin(*column), std::move(operation), value.DefaultCastAs(d::LogicalType::BIGINT)};
+            return BoundComparison{sources.projection.filter_ordinal(*column), std::move(operation),
+                value.DefaultCastAs(d::LogicalType::BIGINT)};
         }
         if (!child.GetReturnType().EqualsIncludingCollation(cast.GetReturnType())) return {};
         literal = &child;
@@ -454,7 +470,7 @@ std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const
     if (literal->GetExpressionClass() != Class::BOUND_CONSTANT) return {};
     const auto &value = literal->Cast<d::BoundConstantExpression>().GetValue();
     if (value.IsNull() || !column->GetReturnType().EqualsIncludingCollation(value.type())) return {};
-    return BoundComparison{origin(*column), std::move(operation), value};
+    return BoundComparison{sources.projection.filter_ordinal(*column), std::move(operation), value};
 }
 
 std::optional<PartitionDomain> bound_domain(const BoundComparison &comparison) {
@@ -472,29 +488,14 @@ std::optional<PartitionDomain> bound_domain(const BoundComparison &comparison) {
     return comparison_domain(type, comparison.operation, *key);
 }
 
-using ScanColumn = std::pair<std::string, uint32_t>;
-
-struct ProjectionSourcesView {
-    const BoundRelation &left;
-    const BoundRelation *right;
-
-    ScanColumn column(size_t ordinal) const {
-        const auto width = left.definition.schema.size();
-        if (right && ordinal >= width)
-            return {right->table, right->definition.schema.at(ordinal - width).id};
-        return {left.table, left.definition.schema.at(ordinal).id};
-    }
-};
-
-ScanDomains bound_scan_domains(const d::Expression &expr, const DuckDBColumnOrigin &origin,
-        const ProjectionSourcesView &sources) {
+ScanDomains bound_scan_domains(const d::Expression &expr, const ProjectionSourcesView &sources) {
     const auto type = expr.GetExpressionType();
     if (type == Kind::CONJUNCTION_AND || type == Kind::CONJUNCTION_OR) {
         if (expr.GetExpressionClass() != Class::BOUND_CONJUNCTION) return {};
         ScanDomains result;
         bool first = true;
         for (const auto &child : expr.Cast<d::BoundConjunctionExpression>().GetChildren()) {
-            auto branch = bound_scan_domains(*child, origin, sources);
+            auto branch = bound_scan_domains(*child, sources);
             if (first || type == Kind::CONJUNCTION_AND) intersect_scan_domains(result, std::move(branch));
             else result = union_scan_domains(result, branch);
             if (type == Kind::CONJUNCTION_OR && result.empty()) break;
@@ -508,10 +509,10 @@ ScanDomains bound_scan_domains(const d::Expression &expr, const DuckDBColumnOrig
         if (expr.GetExpressionClass() != Class::BOUND_OPERATOR) return {};
         const auto &args = expr.Cast<d::BoundOperatorExpression>().GetChildren();
         if (args.size() != 1 || args.front()->GetExpressionClass() != Class::BOUND_COLUMN_REF) return {};
-        ordinal = origin(*args.front());
+        ordinal = sources.projection.filter_ordinal(*args.front());
         domain = null_domain(args.front()->GetReturnType().id(), type == Kind::OPERATOR_IS_NULL);
     } else {
-        const auto comparison = bound_comparison(expr, origin);
+        const auto comparison = bound_comparison(expr, sources);
         if (!comparison) return {};
         ordinal = comparison->ordinal;
         domain = bound_domain(*comparison);
@@ -557,37 +558,30 @@ void propagate_scan_domains(ScanDomains &domains, const EqualScanColumns &equali
 
 } // namespace
 
-ProjectionPrunings projection_prunings(d::LogicalOperator &root, const BoundRelation &left,
+ProjectionPrunings projection_prunings(const DuckDBProjection &projection, const BoundRelation &left,
         const BoundRelation *right, bool master_scan, bool propagate_join_keys) {
     if (right && left.table == right->table) throw std::invalid_argument("duplicate projection source");
-    const ProjectionSourcesView sources{left, right};
+    if (!projection.supports_bound_filter() || bool(right) != (projection.join_keys && !projection.shared))
+        throw std::invalid_argument("unexpected bound projection during file selection");
     ProjectionPrunings result;
-    ScanDomains domains;
-    size_t conjuncts = 0;
-    const DuckDBFilterVisitor visit = [&](const d::Expression &expr, const DuckDBColumnOrigin &origin) {
-        if (master_scan) {
-            intersect_scan_domains(domains, bound_scan_domains(expr, origin, sources));
-            return;
-        }
+    if (projection.filters.empty()) return result;
+    const ProjectionSourcesView sources{projection, left, right};
+    if (!master_scan) {
         // The metadata RPC accepts only one direct BIGINT equality.
-        if (++conjuncts > 1) {
-            result.clear();
-            return;
-        }
-        const auto match = bound_comparison(expr, origin);
+        if (projection.filters.size() != 1) return result;
+        const auto match = bound_comparison(*projection.filters.front(), sources);
         if (match && match->operation == "=" && match->value.type().id() == Id::BIGINT) {
             const auto [table, field] = sources.column(match->ordinal);
             result[table].equality = MetadataIntegerEquality{field, match->value.GetValue<int64_t>()};
         }
-    };
-    const auto width = left.definition.schema.size();
-    const auto shape = right ? inspect_duckdb_join(root, width, right->definition.schema.size(), visit)
-                             : inspect_duckdb_projection(root, width, visit);
-    if (!shape || !shape->supports_bound_filter())
-        throw std::invalid_argument("unexpected bound projection during file selection");
-    if (right && master_scan && propagate_join_keys && shape->join_keys) {
-        const auto a = sources.column(shape->join_keys->first);
-        const auto b = sources.column(width + shape->join_keys->second);
+        return result;
+    }
+    ScanDomains domains;
+    for (const auto *filter : projection.filters)
+        intersect_scan_domains(domains, bound_scan_domains(*filter, sources));
+    if (right && propagate_join_keys) {
+        const auto a = sources.column(projection.join_keys->first);
+        const auto b = sources.column(left.definition.schema.size() + projection.join_keys->second);
         propagate_scan_domains(domains, {{a, {b}}, {b, {a}}});
     }
     for (auto &[table, fields] : domains) result[table].partitions = std::move(fields);

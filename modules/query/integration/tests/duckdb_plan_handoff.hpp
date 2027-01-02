@@ -571,8 +571,25 @@ TEST_F(PlanHandoff, FilteredJoinCountsOnlySurvivingPairsAndKeepsFilterColumns) {
     options.source_small_file_packing = false;
     options.join_strategy = JoinStrategy::Shuffle;
     options.reuse_hash_partitioning = true;
+    unsigned pins = 0;
+    ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &projection) -> const TableCatalog & {
+        ++pins;
+        // Metadata cannot consume a conjunction. Master can use both sides,
+        // including the column that is absent from the grouped SELECT list.
+        EXPECT_TRUE(projection_prunings(projection, input->source(), input->right(), false, true).empty());
+        const auto direct = projection_prunings(projection, input->source(), input->right(), true, false);
+        EXPECT_EQ(direct.at("orders").partitions.size(), 1u);
+        EXPECT_FALSE(direct.at("orders").partitions.at(11).includes_null);
+        EXPECT_EQ(direct.at("items").partitions.size(), 1u);
+        EXPECT_FALSE(direct.at("items").partitions.at(29).includes_null);
+        const auto inferred = projection_prunings(projection, input->source(), input->right(), true, true);
+        EXPECT_EQ(inferred.at("items").partitions.size(), 2u);
+        EXPECT_FALSE(inferred.at("items").partitions.at(11).includes_null);
+        return fixed;
+    };
     ProjectionColumns columns;
-    const auto job = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    const auto job = application->compile_projection_job(*input, pin, 4, [] {}, options, {}, &columns);
+    EXPECT_EQ(pins, 1u);
     ASSERT_TRUE(columns.join);
     EXPECT_TRUE(columns.filtered);
     EXPECT_EQ(columns.join->right_group_ordinal, 0u);
@@ -589,7 +606,7 @@ TEST_F(PlanHandoff, ReorderedSameTypeJoinColumnsAfterPinCannotReachSplitting) {
         "SELECT a.v AS x, b.v AS y FROM orders a JOIN items b ON a.k = b.k", false, 3, input));
     ASSERT_TRUE(input);
     unsigned pins = 0, splits = 0;
-    ProjectionPin changed = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+    ProjectionPin changed = [&](duckdb::LogicalOperator &root, const DuckDBProjection &) -> const TableCatalog & {
         ++pins;
         std::swap(root.expressions.at(0), root.expressions.at(1));
         return fixed;
@@ -834,7 +851,7 @@ TEST_F(PlanHandoff, SharedJoinPolicyNeverDisablesAnOrdinarySingleScan) {
         peer.expect_no_read();
 
         unsigned pins = 0;
-        ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+        ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
             ++pins;
             return fixed;
         };
@@ -854,7 +871,7 @@ TEST_F(PlanHandoff, SingleSourceGrantWithoutSharedJoinCannotAcquireFilesOrReplay
             [&](const VerifiedProjection &input, uint32_t partitions, const std::string &, const PlanningCheck &check) {
                 ++imports;
                 EXPECT_FALSE(input.shared_join_allowed());
-                ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+                ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
                     ++pins;
                     throw std::logic_error("shared join reached file selection");
                 };
@@ -1152,7 +1169,7 @@ TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
         const auto wire = duckdb_frontend::bind_read(sql + (key ? "3 = b.v" : "b.k IS NULL"), resolve,
             [&](const duckdb_frontend::ProjectionBinding &offer) {
                 const auto prune = [&](bool master, bool propagate) {
-                    return projection_prunings(offer.plan, offer.source, offer.right, master, propagate);
+                    return projection_prunings(offer.projection, offer.source, offer.right, master, propagate);
                 };
                 const auto metadata = prune(false, true);
                 EXPECT_EQ(metadata.count("orders"), 0u);
@@ -1195,15 +1212,15 @@ TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
         const auto control = frontend(table, sql);
         const auto domains = scan_partition_domains(control, false);
         const auto equality = fixed_source_integer_equality(control);
-        const auto check = [&](duckdb::LogicalOperator &root, const BoundRelation &source) {
-            const auto metadata = projection_prunings(root, source, nullptr, false, false)[source.table];
+        const auto check = [&](const DuckDBProjection &projection, const BoundRelation &source) {
+            const auto metadata = projection_prunings(projection, source, nullptr, false, false)[source.table];
             EXPECT_TRUE(metadata.partitions.empty());
             ASSERT_EQ(bool(metadata.equality), bool(equality));
             if (equality) {
                 EXPECT_EQ(metadata.equality->field_id, equality->field_id);
                 EXPECT_EQ(metadata.equality->value, equality->value);
             }
-            const auto master = projection_prunings(root, source, nullptr, true, false)[source.table];
+            const auto master = projection_prunings(projection, source, nullptr, true, false)[source.table];
             EXPECT_FALSE(master.equality);
             const auto &actual = master.partitions;
             if (domains.empty()) {
@@ -1222,7 +1239,7 @@ TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
         const auto wire = duckdb_frontend::bind_read(sql,
             [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
             [&](const duckdb_frontend::ProjectionBinding &offer) {
-                check(offer.plan, offer.source);
+                check(offer.projection, offer.source);
                 input = application->try_capture_projection(offer.plan, offer.environment, offer.projection,
                     offer.source, offer.output, fixed, 1, {}, {});
                 return bool(input);
@@ -1230,9 +1247,9 @@ TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
         ASSERT_FALSE(wire);
         ASSERT_TRUE(input);
         unsigned pins = 0;
-        ProjectionPin pin = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+        ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &projection) -> const TableCatalog & {
             ++pins;
-            check(root, input->source());
+            check(projection, input->source());
             return fixed;
         };
         const auto job = application->compile_projection_job(*input, pin, 1, [] {});
@@ -1248,12 +1265,12 @@ TEST_F(PlanHandoff, TextDisjunctionKeepsNullAndBothExactValues) {
         "SELECT v FROM orders WHERE k = 'alpha' OR 'beta' = k OR k IS NULL",
         [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
         [&](const duckdb_frontend::ProjectionBinding &offer) {
-            const auto pruning = projection_prunings(offer.plan, offer.source, nullptr, true, false)[offer.source.table];
+            const auto pruning = projection_prunings(offer.projection, offer.source, nullptr, true, false)[offer.source.table];
             const auto &domain = pruning.partitions.at(11);
             EXPECT_TRUE(domain.includes_null);
             EXPECT_TRUE(domain.text_values && domain.text_values->size() == 2 &&
                 domain.text_values->count("alpha") && domain.text_values->count("beta"));
-            EXPECT_FALSE(projection_prunings(offer.plan, offer.source, nullptr, false, false)[offer.source.table].equality);
+            EXPECT_FALSE(projection_prunings(offer.projection, offer.source, nullptr, false, false)[offer.source.table].equality);
             return true;
         });
     EXPECT_FALSE(wire);
@@ -1264,8 +1281,8 @@ TEST_F(PlanHandoff, RestoredNullDomainNarrowsFilesAndKeepsTheRowFilter) {
     const auto input = capture("SELECT v AS k, v AS a, v AS b FROM orders WHERE k IS NULL", all);
     ASSERT_TRUE(input);
     TableCatalog selected = all;
-    ProjectionPin pin = [&](duckdb::LogicalOperator &root) -> const TableCatalog & {
-        const auto pruning = projection_prunings(root, input->source(), nullptr, true, false)[input->source().table];
+    ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &projection) -> const TableCatalog & {
+        const auto pruning = projection_prunings(projection, input->source(), nullptr, true, false)[input->source().table];
         const auto &domain = pruning.partitions.at(11);
         EXPECT_TRUE(domain.includes_null);
         EXPECT_TRUE(domain.intervals.empty());
@@ -1298,7 +1315,7 @@ TEST_F(PlanHandoff, CancelledOrStalePinCannotReachSplitting) {
         ++splits;
         return physical::fixed_source_domain_partitions(domain);
     };
-    ProjectionPin stale_pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+    ProjectionPin stale_pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
         ++pins;
         return stale;
     };
@@ -1306,7 +1323,7 @@ TEST_F(PlanHandoff, CancelledOrStalePinCannotReachSplitting) {
     EXPECT_FALSE(proof.validation);
     CancellationSource cancel;
     NativePlanningCancellationScope scope(CancellationContext{}.with(cancel.token()));
-    ProjectionPin cancelled_pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+    ProjectionPin cancelled_pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
         ++pins;
         cancel.cancel();
         return fixed;
@@ -1364,7 +1381,7 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
         }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t, size_t) { return true; },
             [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
                 ++imports;
-                ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
+                ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
                     ++pins;
                     throw std::logic_error("invalid grouped signature reached acquisition");
                 };
@@ -1734,7 +1751,7 @@ TEST_F(PlanHandoff, OnlyExactReceiverBoundsEliminateTheScan) {
             return physical::fixed_source_domain_partitions(domain);
         };
         FragmentReadProof restored_proof;
-        ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & { return fixed; };
+        ProjectionPin pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & { return fixed; };
         const auto restored = compile_bound_projection(*input, pin, *runtime, 1, restored_proof, split);
         EXPECT_EQ(restored.stages.at(0).tasks.empty(), exact);
         EXPECT_EQ(calls, exact ? 0u : 1u);

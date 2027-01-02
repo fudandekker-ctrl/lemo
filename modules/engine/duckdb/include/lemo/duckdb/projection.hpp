@@ -1,18 +1,25 @@
 #pragma once
 #include "lemo/common/table_types.hpp"
 #include <cstddef>
-#include <functional>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace duckdb { class Expression; class LogicalOperator; }
 
 namespace lemo {
-// Facts about an unoptimized projection, independent of catalog and routing.
+// Synchronous view of a bound LP. Filter references belong to this tree
+// only. Never store the view in a submission, a pinned catalog or a Job.
 // Positions refer to the original scan schema, not SELECT-list positions.
 struct DuckDBProjection {
+    DuckDBProjection() = default;
+    DuckDBProjection(DuckDBProjection &&) = default;
+    DuckDBProjection &operator=(DuckDBProjection &&) = default;
+    DuckDBProjection(const DuckDBProjection &) = delete;
+    DuckDBProjection &operator=(const DuckDBProjection &) = delete;
+
     enum class Predicate { Simple, ConstantCast, Other };
     // Direct output ordinals for a row projection. For a grouped read,
     // collect references in statistics order (key, projected keys, aggregate inputs).
@@ -40,20 +47,24 @@ struct DuckDBProjection {
     Predicate predicate = Predicate::Simple;
     // Typed NULLs can still carry a type outside the scalar encoding.
     bool scalar_literals = true;
-    bool filtered = false;
+    // Keep the original conjuncts for file selection. Multiple projections
+    // can rename the same field, so bind each occurrence where it was seen.
+    std::vector<const duckdb::Expression *> filters;
+    size_t filter_ordinal(const duckdb::Expression &ref) const { return filter_origins_.at(&ref); }
+    void add_filter_column(const duckdb::Expression &ref, size_t ordinal) {
+        filter_columns.push_back(ordinal);
+        filter_origins_.emplace(&ref, ordinal);
+    }
     bool supports_bound_filter() const { return scalar_literals && predicate == Predicate::Simple; }
+private:
+    std::unordered_map<const duckdb::Expression *, size_t> filter_origins_;
 };
 
 // Prove that the bound conversion is the built-in lossless INTEGER to
 // BIGINT conversion of a constant. Never unwrap a cast on a scan column.
 bool is_duckdb_widened_bigint_literal(const duckdb::Expression &);
 
-// Called synchronously for each top-level conjunct. Only column references
-// in this predicate can be passed to the resolver. Neither may escape.
-using DuckDBColumnOrigin = std::function<size_t(const duckdb::Expression &)>;
-using DuckDBFilterVisitor = std::function<void(const duckdb::Expression &, const DuckDBColumnOrigin &)>;
-std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width,
-    const DuckDBFilterVisitor &visit = {});
+std::optional<DuckDBProjection> inspect_duckdb_projection(duckdb::LogicalOperator &, size_t source_width);
 std::optional<DuckDBProjection> inspect_duckdb_join(duckdb::LogicalOperator &,
-    size_t left_width, size_t right_width, const DuckDBFilterVisitor &visit = {});
+    size_t left_width, size_t right_width);
 } // namespace lemo

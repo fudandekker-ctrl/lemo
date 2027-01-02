@@ -11,6 +11,7 @@ namespace duckdb { class LogicalOperator; }
 namespace lemo {
 
 class BoundProjectionRead;
+struct DuckDBProjection;
 // Check request structure and pinned inputs before binding the DuckDB plan.
 bool has_fragment_inputs(const NativeQuery &, const TableCatalog &);
 
@@ -32,10 +33,9 @@ struct FragmentReadProof {
     bool shared = false;
 };
 
-// An authorized receiver can pin against the restored, unoptimized LP.
-// The callback is synchronous and returns the caller's lease-backed catalog.
-// Already pinned callers supply that catalog directly.
-using ProjectionPin = std::function<const TableCatalog &(duckdb::LogicalOperator &)>;
+// Both references expire when the synchronous pin returns. The projection
+// was checked against this restored tree, before picking any files.
+using ProjectionPin = std::function<const TableCatalog &(duckdb::LogicalOperator &, const DuckDBProjection &)>;
 using ProjectionSources = std::variant<std::reference_wrapper<const TableCatalog>, ProjectionPin>;
 
 // A committed handoff cannot decline into a second compilation.

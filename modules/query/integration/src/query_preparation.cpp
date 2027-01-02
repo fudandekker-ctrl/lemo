@@ -324,7 +324,7 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                     const auto &source = projection->source;
                     require(bool(scope) && source.definition.snapshot.has_value(), "projection requires a pinned source");
                     auto pruning = !master_scan || iceberg_partition_pruning ?
-                        projection_prunings(projection->plan, source, projection->right, master_scan,
+                        projection_prunings(projection->shape, source, projection->right, master_scan,
                             iceberg_join_partition_pruning) : ProjectionPrunings{};
                     log_policy(pruning.size());
                     TableCatalog fixed;
@@ -472,8 +472,8 @@ CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProje
     native_preparation_detail::trace_read_policy(state->options, options_.source_exchange_reuse);
     StartupTrace timing("master", "query.compile_projection");
     return ScopedProjectionRead(std::move(state)).compile(check,
-        [&](duckdb::LogicalOperator &root, ScopedProjectionRead::State &read) {
-            return fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{input.source(), root, input.right()},
+        [&](const DuckDBProjection &projection, ScopedProjectionRead::State &read) {
+            return fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{input.source(), projection, input.right()},
                 SourceAccess::Read, check, read.scope, {}, master_scan, nullptr, read.lookup ? &read.reads : nullptr);
         });
 }
@@ -492,7 +492,7 @@ std::unique_ptr<ScopedProjectionRead> ScopedQueryCompiler::try_prepare_master_pr
     if (!state) return {};
     // Local capture still owns a live Binder. Pin synchronously, never
     // retain the caller's plan in the pending read.
-    state->fixed = fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{source, plan},
+    state->fixed = fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{source, projection},
         SourceAccess::Read, check, state->scope, {}, master_scan, nullptr, state->lookup ? &state->reads : nullptr);
     state->input = application_->try_capture_projection(plan, environment, projection, source, output,
         state->fixed, partitions, state->options, {});
@@ -506,7 +506,7 @@ CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check) {
 }
 
 CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check,
-        const std::function<TableCatalog(duckdb::LogicalOperator &, State &)> &pin) {
+        const std::function<TableCatalog(const DuckDBProjection &, State &)> &pin) {
     // Consume even on cancellation. Once accepted, a native failure must
     // never trigger a second submission or reopen a different snapshot.
     auto state = std::move(state_);
@@ -518,10 +518,10 @@ CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check,
     };
     ProjectionSources sources = std::cref(state->fixed);
     if (pin) {
-        sources = ProjectionPin([&](duckdb::LogicalOperator &root) -> const TableCatalog & {
+        sources = ProjectionPin([&](duckdb::LogicalOperator &, const DuckDBProjection &projection) -> const TableCatalog & {
             check();
             require(state->fixed.empty(), "projection input already pinned");
-            state->fixed = pin(root, *state);
+            state->fixed = pin(projection, *state);
             prepare_files();
             return state->fixed;
         });

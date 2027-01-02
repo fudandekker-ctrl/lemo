@@ -51,7 +51,7 @@ private:
     friend class ScopedQueryCompiler;
     struct ProjectionInput {
         const BoundRelation &source;
-        duckdb::LogicalOperator &plan;
+        const DuckDBProjection &shape;
         const BoundRelation *right = nullptr;
     };
     using Input = std::variant<std::reference_wrapper<const NativeQuery>, ProjectionInput>;
@@ -101,7 +101,7 @@ private:
     struct State;
     explicit ScopedProjectionRead(std::unique_ptr<State>);
     CompiledQuery compile(const PlanningCheck &,
-        const std::function<TableCatalog(duckdb::LogicalOperator &, State &)> &pin);
+        const std::function<TableCatalog(const DuckDBProjection &, State &)> &pin);
     std::unique_ptr<State> state_;
 };
 

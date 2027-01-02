@@ -52,7 +52,7 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
     using C = d::ExpressionClass;
     if (kind == Predicate::Other) return {};
     if (expr.GetExpressionClass() == C::BOUND_COLUMN_REF) {
-        projection.filter_columns.push_back(column_origin(expr, columns));
+        projection.add_filter_column(expr, column_origin(expr, columns));
         return {};
     }
     const bool cast_literal = d::BoundCastExpression::IsCast(expr);
@@ -92,7 +92,7 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
         d::ExpressionIterator::EnumerateChildren(expr, [&](const d::Expression &child) {
             if (child.GetExpressionClass() == C::BOUND_COLUMN_REF) {
                 const auto position = column_origin(child, columns);
-                projection.filter_columns.push_back(position);
+                projection.add_filter_column(child, position);
                 if (type != T::OPERATOR_IS_NULL) required.insert(position);
             } else {
                 // A nested Boolean expression can be false while non-null.
@@ -135,9 +135,7 @@ bool collect_filters(d::LogicalOperator *&node, Filters &filters) {
     return true;
 }
 
-void inspect_filter(const d::LogicalOperator &op, const ColumnOrigins &columns, DuckDBProjection &result,
-        const DuckDBFilterVisitor &visit) {
-    result.filtered = true;
+void inspect_filter(const d::LogicalOperator &op, const ColumnOrigins &columns, DuckDBProjection &result) {
     for (const auto &expr : op.expressions) {
         const auto first = result.filter_columns.size();
         result.non_null.merge(inspect_predicate(*expr, columns, result));
@@ -147,8 +145,7 @@ void inspect_filter(const d::LogicalOperator &op, const ColumnOrigins &columns, 
             for (size_t i = first + 1; i < result.filter_columns.size(); ++i)
                 if (result.filter_columns[i] != result.filter_columns[first]) result.predicate = Predicate::Other;
         }
-        if (visit && result.predicate == Predicate::Simple)
-            visit(*expr, [&](const d::Expression &ref) { return column_origin(ref, columns); });
+        result.filters.push_back(expr.get());
     }
 }
 
@@ -228,7 +225,7 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
 
 template <class BindInput>
 std::optional<DuckDBProjection> inspect_join(d::LogicalOperator &root, size_t left_width,
-        const DuckDBFilterVisitor &visit, BindInput bind_input) {
+        BindInput bind_input) {
     using Op = d::LogicalOperatorType;
     if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1) return {};
     auto *node = root.children.front().get();
@@ -271,7 +268,7 @@ std::optional<DuckDBProjection> inspect_join(d::LogicalOperator &root, size_t le
     }
     result.join_keys.emplace(left, right - left_width);
     result.non_null = {left, right};
-    for (const auto *filter : filters) inspect_filter(*filter, columns, result, visit);
+    for (const auto *filter : filters) inspect_filter(*filter, columns, result);
     return result;
 }
 
@@ -309,7 +306,7 @@ std::optional<DuckDBProjection> inspect_shared_read(d::LogicalMaterializedCTE &o
     if (body.type == Op::LOGICAL_PROJECTION) {
         if (body.children.size() != 1 || body.children.front()->type != Op::LOGICAL_COMPARISON_JOIN ||
             body.expressions.size() != owner.column_count) return {};
-        auto result = inspect_join(body, count, {}, bind_reader);
+        auto result = inspect_join(body, count, bind_reader);
         if (!result || result->join_keys->first != result->join_keys->second) return {};
         // Compare slots before mapping them to the physical scan. Preserve
         // reader identity through the Binder copy and statistics collection.
@@ -398,16 +395,15 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
 }
 
 std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
-        size_t left_width, size_t right_width, const DuckDBFilterVisitor &visit) {
-    return inspect_join(root, left_width, visit, [&](d::LogicalOperator &child, bool right, ColumnOrigins &columns) {
+        size_t left_width, size_t right_width) {
+    return inspect_join(root, left_width, [&](d::LogicalOperator &child, bool right, ColumnOrigins &columns) {
         return child.type == d::LogicalOperatorType::LOGICAL_GET && child.children.empty() &&
             scan_origins(child.Cast<d::LogicalGet>(), right ? right_width : left_width,
                 right ? left_width : 0, columns);
     });
 }
 
-std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,
-        const DuckDBFilterVisitor &visit) {
+std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width) {
     DuckDBProjection result;
     using Op = d::LogicalOperatorType;
     if (root.type == Op::LOGICAL_MATERIALIZED_CTE)
@@ -437,14 +433,14 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     if (group) {
         auto shape = inspect_group(root, *group, columns);
         if (!shape) return {};
-        for (const auto *filter : filters) inspect_filter(*filter, columns, *shape, visit);
+        for (const auto *filter : filters) inspect_filter(*filter, columns, *shape);
         return shape;
     }
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         auto &op = **it;
         if (op.type == Op::LOGICAL_FILTER) {
             if (op.HasProjectionMap() || op.expressions.empty()) return {};
-            inspect_filter(op, columns, result, visit);
+            inspect_filter(op, columns, result);
             continue;
         }
         const auto bindings = op.GetColumnBindings();
