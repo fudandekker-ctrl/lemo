@@ -509,6 +509,8 @@ TEST_F(NativeReadComparison, EarlyProjectionDeclineRetainsSourceAndCancellationC
         return try_compile_fragment_read(query, {{"t", table}}, *runtime, 4, proof, split, {}, cancel);
     };
     EXPECT_FALSE(attempt());
+    EXPECT_FALSE(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}));
+    EXPECT_THROW(application->compile_fragment_job(query, {{"t", table}}, 4, [] {}, true), std::invalid_argument);
     ++table.snapshot->snapshot_id;
     EXPECT_THROW(attempt(), NativeQueryPlanningError);
     --table.snapshot->snapshot_id;
@@ -518,6 +520,7 @@ TEST_F(NativeReadComparison, EarlyProjectionDeclineRetainsSourceAndCancellationC
     table.statistics->rows_known = true;
     table.statistics->rows = 1;
     EXPECT_THROW(attempt(), std::invalid_argument);
+    EXPECT_THROW(application->is_fragment_candidate(query, {{"t", table}}, 4, {}, {}), std::invalid_argument);
     CancellationSource stop;
     NativePlanningCancellationScope scope(CancellationContext{}.with(stop.token()));
     stop.cancel();

@@ -31,13 +31,6 @@ struct FragmentReadProof {
     bool shared = false;
 };
 
-namespace native_query_detail {
-bool has_fragment_inputs(const CheckedRead &, const TableCatalog &);
-std::optional<ExecutionPlan> try_compile_fragment(const CheckedRead &, const TableCatalog &,
-    NativePlanningRuntime &, uint32_t buckets, FragmentReadProof &, const physical::SourceDomainSplitProvider &,
-    std::optional<TaskMetricsBinding>, const NativePlanningCancellation &, JoinStrategy, bool reuse_hash);
-} // namespace native_query_detail
-
 // Both references expire when the synchronous pin returns. The projection
 // was checked against this restored tree, before picking any files.
 using ProjectionPin = std::function<const TableCatalog &(duckdb::LogicalOperator &, const DuckDBProjection &)>;

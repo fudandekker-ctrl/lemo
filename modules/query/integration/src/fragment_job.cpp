@@ -1,4 +1,5 @@
 #include "fragment_job_contract.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/duckdb/projection.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/plan/projection_transfer.hpp"
@@ -158,6 +159,7 @@ fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, Log
 }
 
 fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinStrategy requested) {
+    StartupTrace timing("master", "fragment.capture_contract");
     const auto &root = query.native_blocks.back();
     output_ = root.output_schema;
     aggregation_ = root.aggregation;
@@ -513,6 +515,14 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
     return compile();
 }
 
+bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
+        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
+        const PartitionFileSelectors &selectors) const {
+    return fragment_rules_allow(query, partitions, options, selectors) &&
+        native_query_detail::fragment::TypedRead::candidate(
+            native_query_detail::CheckedRead(query), fixed, partitions, {}).has_value();
+}
+
 CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQuery &query, const TableCatalog &fixed,
         uint32_t partitions, const PlanningCheck &check, bool count_output_rows,
         const NativePlanningOptions &options) const {
@@ -520,7 +530,6 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
     constexpr auto ineligible = "fragment Job requires an eligible pinned projection, grouping or equi-join";
     require_fragment(fragment_rules_allow(query, partitions, options, {}), ineligible);
     const native_query_detail::CheckedRead checked(query);
-    require_fragment(native_query_detail::has_fragment_inputs(checked, fixed), ineligible);
     auto job = compile_fragment_candidate(checked, fixed, partitions, check, count_output_rows, options);
     require_fragment(job.has_value(), "fragment Job requires an admitted plan");
     return std::move(*job);
@@ -532,9 +541,11 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
         const NativePlanningOptions &options) const {
     NativePlanningCancellationScope cancellation_scope(check);
     const auto cancellation = cancellation_scope.cancellation();
+    const auto read = native_query_detail::fragment::TypedRead::candidate(checked, fixed, partitions, cancellation);
+    if (!read) return std::nullopt;
+    require_fragment(!count_output_rows || read->row_local(), "output metric requires a row-local projection");
+    // Freeze independent expectations before any compilation or split callback.
     const fragment_job_detail::ReadContract contract(checked.query(), options.join_strategy);
-    require_fragment(!count_output_rows || contract.row_local(),
-        "output metric requires a row-local projection");
     auto compile = [&]() -> std::optional<CompiledQuery> {
         // Only an explicitly requested SQL counter needs the existing
         // aggregate expression binder. No planning graph escapes this frame.
@@ -553,10 +564,8 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
             });
         }
         FragmentReadProof proof;
-        auto plan = native_query_detail::try_compile_fragment(checked, fixed, *runtime_, partitions, proof,
-            native_preparation_detail::fragment_split_provider(options, partitions), std::move(rows),
-            cancellation, contract.strategy(),
-            options.reuse_hash_partitioning);
+        auto plan = read->compile(*runtime_, proof, native_preparation_detail::fragment_split_provider(options, partitions),
+            std::move(rows), cancellation, contract.strategy(), options.reuse_hash_partitioning);
         if (!plan) return std::nullopt;
         return finish_fragment_job(std::move(*plan), std::move(proof), contract, partitions, check, options,
             counter ? std::optional<int64_t>(counter->id()) : std::nullopt);

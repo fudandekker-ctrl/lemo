@@ -38,6 +38,29 @@ NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, 
     std::optional<size_t> group_key = {});
 
 namespace fragment {
+// Synchronous view of a structurally eligible request. Never retain it in
+// a Job. The DuckDB plan still has to pass admission before expansion.
+class TypedRead {
+public:
+    // Job entry points additionally restrict source shapes and require snapshots.
+    static std::optional<TypedRead> candidate(CheckedRead, const TableCatalog &, uint32_t buckets,
+        const NativePlanningCancellation &);
+    static std::optional<TypedRead> admit(CheckedRead, const TableCatalog &, uint32_t buckets,
+        const NativePlanningCancellation &);
+    bool row_local() const { return row_local_; }
+    std::optional<ExecutionPlan> compile(NativePlanningRuntime &, FragmentReadProof &,
+        const physical::SourceDomainSplitProvider &, std::optional<TaskMetricsBinding>,
+        const NativePlanningCancellation &, JoinStrategy, bool reuse_hash) const;
+
+private:
+    TypedRead(CheckedRead read, const TableCatalog &fixed, uint32_t buckets, bool row_local)
+        : read_(read), fixed_(fixed), buckets_(buckets), row_local_(row_local) {}
+    CheckedRead read_;
+    const TableCatalog &fixed_;
+    uint32_t buckets_;
+    bool row_local_;
+};
+
 struct OptimizedRead {
     NativeLogicalPlan logical;
     duckdb::shared_ptr<duckdb::Binder> binder;

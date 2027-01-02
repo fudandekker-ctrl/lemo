@@ -129,6 +129,8 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     entry = [e['phase'] for e in timings if e.get('phase') in ('query.check_native_read', 'query.compile_projection')]
     assert len(entry) == 1, (sql, route, entry)
     attempts = sum(e.get('phase') == 'fragment.compile_read' for e in timings)
+    contracts = sum(e.get('phase') == 'fragment.capture_contract' for e in timings)
+    assert contracts == attempts, (sql, entry, contracts, attempts)
     if early_decline:
         assert entry == ['query.check_native_read'] and attempts == 0, (sql, entry, attempts)
     elif route == 'fragment':

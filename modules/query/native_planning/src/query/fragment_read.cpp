@@ -200,7 +200,7 @@ void check_shared_read(const NativeQuery &query) {
     }
 }
 
-void check_read(const NativeQuery &query) {
+bool check_read(const NativeQuery &query, uint32_t buckets) {
     require(query.relational && !query.native_blocks.empty() &&
         query.native_root == query.native_blocks.size(), "expected an executable read");
     const auto &block = query.native_blocks.front();
@@ -224,6 +224,8 @@ void check_read(const NativeQuery &query) {
         const auto &join = block.joins.at(block.join_root - 1);
         require(join.kind == NativeJoinKind::Inner && join.left && join.right, "expected an inner join");
     }
+    require(buckets && fits_plan_partition_limit(buckets), "invalid shuffle bucket count");
+    return ports.size() == 1 && query.native_blocks.size() == 1 && !block.aggregation && !block.materialized;
 }
 
 using native_query_detail::fragment::OptimizedRead;
@@ -757,26 +759,10 @@ ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &rea
 std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const native_query_detail::CheckedRead &checked,
         const TableCatalog &fixed, NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy,
         const p::SourceDomainSplitProvider &get_splits, std::optional<TaskMetricsBinding> output_rows,
-        const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning) {
+        const NativePlanningCancellation &cancellation, bool reuse_hash_partitioning, bool row_local) {
     const auto &query = checked.query();
-    check_read(query);
-    require(shuffle_buckets && fits_plan_partition_limit(shuffle_buckets), "invalid shuffle bucket count");
     const auto &block = query.native_blocks.front();
     const auto &root_block = query.native_blocks.back();
-    const auto &relations = query.relational->relations;
-    const bool row_local = relations.size() == 1 && query.native_blocks.size() == 1 &&
-        !block.aggregation && !block.materialized;
-    // Typed projection Jobs require direct columns even before optimization.
-    // Keep the general fragment compiler and the authenticated LP independent.
-    if (job && row_local && strategy == JoinStrategy::Auto && (needs_compatibility_filter(block.filter) ||
-            std::any_of(block.projections.begin(), block.projections.end(), [](const auto &item) {
-                return item.expression->kind != ExpressionKind::Column;
-            }))) {
-        cancellation.check();
-        native_query_detail::check_fixed_source(relations.front(), fixed);
-        return std::nullopt;
-    }
-
     StartupTrace timing("master", "fragment.compile_read");
     d::Connection connection(runtime.database());
     auto subscription = cancellation.subscribe(connection);
@@ -998,8 +984,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     return std::move(*plan);
 }
 
-bool native_query_detail::has_fragment_inputs(const CheckedRead &checked, const TableCatalog &fixed) {
-    const auto &query = checked.query();
+static bool has_fragment_inputs(const NativeQuery &query, const TableCatalog &fixed) {
     if (!query.relational || query.native_blocks.empty() ||
         query.native_root != query.native_blocks.size()) return false;
     const auto &relations = query.relational->relations;
@@ -1034,8 +1019,9 @@ bool native_query_detail::has_fragment_inputs(const CheckedRead &checked, const 
 ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog &fixed,
         NativePlanningRuntime &runtime, uint32_t shuffle_buckets, JoinStrategy strategy) {
     const native_query_detail::CheckedRead checked(query);
+    const bool row_local = check_read(query, shuffle_buckets);
     auto plan = build_fragment_read(nullptr, checked, fixed, runtime, shuffle_buckets, strategy,
-        physical::fixed_source_domain_partitions, {}, {}, true);
+        physical::fixed_source_domain_partitions, {}, {}, true, row_local);
     require(plan.has_value(), "optimized empty result has no fragment source");
     validate_plan(*plan);
     return std::move(*plan);
@@ -1048,18 +1034,45 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
         JoinStrategy strategy, bool reuse_hash_partitioning) {
     // Reset before validation too, including when the constructor throws.
     proof = {};
-    return native_query_detail::try_compile_fragment(native_query_detail::CheckedRead(query), fixed, runtime,
-        shuffle_buckets, proof, split, std::move(output_rows), cancellation, strategy, reuse_hash_partitioning);
+    auto read = native_query_detail::fragment::TypedRead::admit(native_query_detail::CheckedRead(query),
+        fixed, shuffle_buckets, cancellation);
+    if (!read) {
+        require(strategy == JoinStrategy::Auto, "invalid join strategy");
+        return std::nullopt;
+    }
+    return read->compile(runtime, proof, split, std::move(output_rows), cancellation, strategy, reuse_hash_partitioning);
 }
 
-std::optional<ExecutionPlan> native_query_detail::try_compile_fragment(const CheckedRead &checked,
-        const TableCatalog &fixed, NativePlanningRuntime &runtime, uint32_t shuffle_buckets, FragmentReadProof &proof,
+namespace native_query_detail::fragment {
+std::optional<TypedRead> TypedRead::candidate(CheckedRead read, const TableCatalog &fixed, uint32_t buckets,
+        const NativePlanningCancellation &cancellation) {
+    if (!has_fragment_inputs(read.query(), fixed)) return std::nullopt;
+    return admit(read, fixed, buckets, cancellation);
+}
+
+std::optional<TypedRead> TypedRead::admit(CheckedRead read, const TableCatalog &fixed, uint32_t buckets,
+        const NativePlanningCancellation &cancellation) {
+    const auto &query = read.query();
+    const bool local = check_read(query, buckets);
+    const auto &block = query.native_blocks.front();
+    if (local && (needs_compatibility_filter(block.filter) ||
+            std::any_of(block.projections.begin(), block.projections.end(), [](const auto &item) {
+                return item.expression->kind != ExpressionKind::Column;
+            }))) {
+        cancellation.check();
+        check_fixed_source(query.relational->relations.front(), fixed);
+        cancellation.check();
+        return std::nullopt;
+    }
+    return TypedRead(read, fixed, buckets, local);
+}
+
+std::optional<ExecutionPlan> TypedRead::compile(NativePlanningRuntime &runtime, FragmentReadProof &proof,
         const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows,
-        const NativePlanningCancellation &cancellation, JoinStrategy strategy, bool reuse_hash_partitioning) {
-    proof = {};
+        const NativePlanningCancellation &cancellation, JoinStrategy strategy, bool reuse_hash_partitioning) const {
     FragmentReadProof candidate;
-    auto plan = build_fragment_read(&candidate, checked, fixed, runtime, shuffle_buckets, strategy, split,
-        std::move(output_rows), cancellation, reuse_hash_partitioning);
+    auto plan = build_fragment_read(&candidate, read_, fixed_, runtime, buckets_, strategy, split,
+        std::move(output_rows), cancellation, reuse_hash_partitioning, row_local_);
     cancellation.check();
     if (!plan) return std::nullopt;
     PlanValidationReuse reuse;
@@ -1067,5 +1080,5 @@ std::optional<ExecutionPlan> native_query_detail::try_compile_fragment(const Che
     proof = std::move(candidate);
     return plan;
 }
-
+} // namespace native_query_detail::fragment
 } // namespace lemo

@@ -1616,21 +1616,13 @@ bool NativeReadPlanningApplication::fragment_rules_allow(const NativeQuery &quer
         !options.optimizer.disabled(NativeOptimizerRule::JoinOrder);
 }
 
-bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &query,
-        const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
-        const PartitionFileSelectors &selectors) const {
-    return fragment_rules_allow(query, partitions, options, selectors) &&
-        native_query_detail::has_fragment_inputs(native_query_detail::CheckedRead(query), fixed);
-}
-
 std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(
         const native_query_detail::CheckedRead &checked,
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors, const PlanningCheck &check) const {
     return native_read_errors([&]() -> std::optional<CompiledQuery> {
         check();
-        if (!fragment_rules_allow(checked.query(), partitions, options, selectors) ||
-            !native_query_detail::has_fragment_inputs(checked, fixed)) return std::nullopt;
+        if (!fragment_rules_allow(checked.query(), partitions, options, selectors)) return std::nullopt;
         return compile_fragment_candidate(checked, fixed, partitions, check, false, options);
     }, &check);
 }
