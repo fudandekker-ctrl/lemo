@@ -9,6 +9,7 @@
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -94,7 +95,7 @@ public:
     Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder, QueryBindings &bindings,
             execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values = {})
         : connection_(connection), read_builder_(std::move(read_builder)), bindings_(bindings), inline_values_(inline_values) {}
-    c::LogicalPlan::Ptr build(const NativeQuery &query);
+    c::LogicalPlan::Ptr build(const native_query_detail::CheckedRead &checked);
 private:
     void consume_entries(size_t count);
     NativeQueryDialect dialect() const {

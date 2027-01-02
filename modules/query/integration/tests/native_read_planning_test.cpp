@@ -2119,6 +2119,14 @@ void mapped_required_read_contract() {
         identity(), session_identity(), [] {}, scalar_storage_schema(schema));
     check(!ordinary_plan.public_schema.fields.front().nullable,
         "an actual non-null source proof must retain its result nullability");
+    // Standalone standard compilation cannot inherit the previous call's
+    // admission just because the query object and source are unchanged.
+    mapped_query.native_analysis_only = true;
+    rejects<ClusterQueryError>([&] {
+        application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
+            identity(), session_identity(), [] {}, scalar_storage_schema(schema));
+    });
+    mapped_query.native_analysis_only = false;
     mapped.parquet_read_schema = scalar_storage_schema(schema);
     check(mapped_query.relational->relations.front().definition.parquet_read_schema.empty(),
         "frontend descriptor should not carry the physical Parquet mapping");

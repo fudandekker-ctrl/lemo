@@ -693,7 +693,7 @@ CompiledQuery ScopedQueryCompiler::compile(const NativeQuery &plan, uint32_t par
             // These single-source diagnostics must not enter the reusable read key.
             if (!file_groups.empty() && fixed.size() == 1)
                 fixed.begin()->second.observed_file_groups = std::move(file_groups);
-            auto lowered = spark_read_application->compile_with_recipe(plan, std::move(fixed),
+            auto lowered = spark_read_application->compile_with_recipe(checked, std::move(fixed),
                 std::move(preparation.conf), std::move(preparation.configure), preparation.identity,
                 preparation.session, check_cancelled, scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema),
                 fixed_jobs ? &*fixed_jobs : nullptr, table_write, false, recipe.get());
@@ -715,13 +715,17 @@ CompiledQuery ScopedQueryCompiler::compile(const NativeQuery &plan, uint32_t par
                      read_manager, spark_read_application, selectors, versions = std::move(versions)]
                     (const PlanningCheck &check, PlanningJobExecutor &jobs) {
                         MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
-                        auto retry = prepare_native_read_query(plan, partitions, native_options,
+                        // A retry owns a new request check, even for the same captured snapshot.
+                        const auto retry_read = native_preparation_detail::check_read_request(
+                            plan, partitions, native_options, source_exchange_reuse);
+                        auto retry = native_preparation_detail::prepare_standard_read(partitions, native_options,
                             source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
                         const bool dynamic_pruning = retry.conf->dynamic_partition_pruning_enabled();
                         bind_independent_partition_pruning(retry, fixed, selectors);
-                        auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
+                        auto original = spark_read_application->compile_with_recipe(retry_read, fixed, std::move(retry.conf),
                             std::move(retry.configure), retry.identity, retry.session, check,
-                            scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema), &retry_jobs, false, true);
+                            scalar_storage_schema(plan.native_blocks.at(plan.native_root - 1).output_schema),
+                            &retry_jobs, false, true, nullptr);
                         bind_broadcast_scan_preparation(original, selectors, dynamic_pruning, native_options.optimizer);
                         return retry_jobs.bind_fixed_read(std::move(original.query));
                     });

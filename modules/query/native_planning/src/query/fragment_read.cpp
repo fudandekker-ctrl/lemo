@@ -8,7 +8,6 @@
 #include "lemo/duckdb/projection.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/plan/capacity.hpp"
-#include "lemo/common/startup_trace.hpp"
 #include "../shared/fixed_source.hpp"
 #include "query_internal.hpp"
 #include "cte_scopes.hpp"
@@ -988,13 +987,8 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     return std::move(*plan);
 }
 
-native_query_detail::CheckedRead::CheckedRead(const NativeQuery &query) : query_(query) {
-    StartupTrace timing("master", "query.check_native_read");
-    validate_native_query(query_);
-}
-
-bool native_query_detail::CheckedRead::has_fragment_inputs(const TableCatalog &fixed) const {
-    const auto &query = query_;
+bool native_query_detail::has_fragment_inputs(const CheckedRead &checked, const TableCatalog &fixed) {
+    const auto &query = checked.query();
     if (!query.relational || query.native_blocks.empty() ||
         query.native_root != query.native_blocks.size()) return false;
     const auto &relations = query.relational->relations;
@@ -1043,17 +1037,17 @@ std::optional<ExecutionPlan> try_compile_fragment_read(const NativeQuery &query,
         JoinStrategy strategy, bool reuse_hash_partitioning) {
     // Reset before validation too, including when the constructor throws.
     proof = {};
-    return native_query_detail::CheckedRead(query).try_compile_fragment(fixed, runtime, shuffle_buckets, proof,
-        split, std::move(output_rows), cancellation, strategy, reuse_hash_partitioning);
+    return native_query_detail::try_compile_fragment(native_query_detail::CheckedRead(query), fixed, runtime,
+        shuffle_buckets, proof, split, std::move(output_rows), cancellation, strategy, reuse_hash_partitioning);
 }
 
-std::optional<ExecutionPlan> native_query_detail::CheckedRead::try_compile_fragment(const TableCatalog &fixed,
-        NativePlanningRuntime &runtime, uint32_t shuffle_buckets, FragmentReadProof &proof,
+std::optional<ExecutionPlan> native_query_detail::try_compile_fragment(const CheckedRead &checked,
+        const TableCatalog &fixed, NativePlanningRuntime &runtime, uint32_t shuffle_buckets, FragmentReadProof &proof,
         const physical::SourceDomainSplitProvider &split, std::optional<TaskMetricsBinding> output_rows,
-        const NativePlanningCancellation &cancellation, JoinStrategy strategy, bool reuse_hash_partitioning) const {
+        const NativePlanningCancellation &cancellation, JoinStrategy strategy, bool reuse_hash_partitioning) {
     proof = {};
     FragmentReadProof candidate;
-    auto plan = build_fragment_read(&candidate, *this, fixed, runtime, shuffle_buckets, strategy, split,
+    auto plan = build_fragment_read(&candidate, checked, fixed, runtime, shuffle_buckets, strategy, split,
         std::move(output_rows), cancellation, reuse_hash_partitioning);
     cancellation.check();
     if (!plan) return std::nullopt;

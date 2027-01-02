@@ -143,29 +143,32 @@ c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const Native
         NativeQueryTable::ReadBuilder read_builder) {
     check_query_dialect(connection, query);
     QueryBindings bindings;
-    return Builder(connection, std::move(read_builder), bindings).build(query);
+    return Builder(connection, std::move(read_builder), bindings).build(native_query_detail::CheckedRead(query));
 }
-static c::LogicalPlan::Ptr build_bound_query(NativePlanningConnection connection, const NativeQuery &query,
-        NativeQueryTable::ReadBuilder read_builder, const TableCatalog *fixed) {
+static c::LogicalPlan::Ptr build_bound_query(NativePlanningConnection connection,
+        const native_query_detail::CheckedRead &checked, NativeQueryTable::ReadBuilder read_builder,
+        const TableCatalog *fixed) {
     require(bool(connection),"Catalyst bound ingress requires its controlled native Connection");
-    check_query_dialect(*connection.get(), query);
+    check_query_dialect(*connection.get(), checked.query());
     auto access=execution::CurrentAccess::get();
     auto values=c::NodeFactory<NativeInlineTableEvaluator>::make(access,connection);
     QueryBindings bindings;
     bindings.fixed = fixed;
-    return Builder(*connection.get(), std::move(read_builder), bindings, values).build(query);
+    return Builder(*connection.get(), std::move(read_builder), bindings, values).build(checked);
 }
 
 c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
-    return build_bound_query(std::move(connection), query, std::move(read_builder), nullptr);
+    return build_bound_query(std::move(connection), native_query_detail::CheckedRead(query),
+                             std::move(read_builder), nullptr);
 }
 
-c::LogicalPlan::Ptr NativeFixedCatalogValue::build_query(NativePlanningConnection connection, const NativeQuery &query,
-        NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partitions) const {
+c::LogicalPlan::Ptr NativeFixedCatalogValue::build_query(NativePlanningConnection connection,
+        const native_query_detail::CheckedRead &checked, NativeFixedSplitProvider split, bool share_fixed_scans,
+        NativeFixedPartitionCatalog partitions) const {
     auto access = execution::CurrentAccess::get();
     auto builder = read_builder(access, std::move(split), share_fixed_scans, std::move(partitions));
-    return build_bound_query(std::move(connection), query, std::move(builder), &get());
+    return build_bound_query(std::move(connection), checked, std::move(builder), &get());
 }
 
 }

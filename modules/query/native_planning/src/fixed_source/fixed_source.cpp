@@ -1,4 +1,5 @@
 #include "../shared/fixed_source.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/plan/fixed_statistics.hpp"
 #include <duckdb/common/identifier.hpp>
@@ -12,6 +13,11 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw p::InvalidPhysicalPlan(message);
 }
 }
+CheckedRead::CheckedRead(const NativeQuery &query) : query_(query) {
+    StartupTrace timing("master", "query.check_native_read");
+    validate_native_query(query_);
+}
+
 const TableDefinition &require_fixed_native_source(const BoundRelation &relation,
     const TableCatalog &fixed, bool analysis_only) {
     const auto found=fixed.find(relation.table);

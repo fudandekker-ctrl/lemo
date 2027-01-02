@@ -52,8 +52,8 @@
 
 namespace lemo::catalyst_ingress_detail {
 
-c::LogicalPlan::Ptr Builder::build(const NativeQuery &query) {
-    validate_native_query(query);
+c::LogicalPlan::Ptr Builder::build(const native_query_detail::CheckedRead &checked) {
+    const auto &query = checked.query();
     const auto *relations = bound_relations(query);
     require(relations, "Catalyst ingress fixed relations are missing");
     for (const auto &relation : *relations)

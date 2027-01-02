@@ -520,7 +520,7 @@ CompiledQuery NativeReadPlanningApplication::compile_fragment_job(const NativeQu
     constexpr auto ineligible = "fragment Job requires an eligible pinned projection, grouping or equi-join";
     require_fragment(fragment_rules_allow(query, partitions, options, {}), ineligible);
     const native_query_detail::CheckedRead checked(query);
-    require_fragment(checked.has_fragment_inputs(fixed), ineligible);
+    require_fragment(native_query_detail::has_fragment_inputs(checked, fixed), ineligible);
     auto job = compile_fragment_candidate(checked, fixed, partitions, check, count_output_rows, options);
     require_fragment(job.has_value(), "fragment Job requires an admitted plan");
     return std::move(*job);
@@ -553,7 +553,7 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::compile_fragment_can
             });
         }
         FragmentReadProof proof;
-        auto plan = checked.try_compile_fragment(fixed, *runtime_, partitions, proof,
+        auto plan = native_query_detail::try_compile_fragment(checked, fixed, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), std::move(rows),
             cancellation, contract.strategy(),
             options.reuse_hash_partitioning);

@@ -138,7 +138,7 @@ private:
         uint32_t partitions, const PlanningCheck &, const NativePlanningOptions &, std::optional<int64_t> counter) const;
     // Only the scoped compiler has the current authorization and fixed input
     // proof. General callers cannot attach a previously compiled definition.
-    NativeReadCompilationResult compile_with_recipe(const NativeQuery &, TableCatalog,
+    NativeReadCompilationResult compile_with_recipe(const native_query_detail::CheckedRead &, TableCatalog,
         std::shared_ptr<sql::internal::SQLConf>, Configure, physical::PlanIdentity,
         physical::SessionId, const PlanningCheck &, const std::optional<StorageSchema> &,
         PlanningJobExecutor *, bool table_write, bool bypass_cache, const NativeResultRecipe *,

@@ -9,6 +9,19 @@
 namespace duckdb { class Connection; class LogicalType; }
 namespace lemo {
 class NativePlanningRuntime;
+namespace native_query_detail {
+// A synchronous borrow of one immutable request. This checks the wire
+// structure only. Pins, policy and the actual bound LP are still checked
+// by their respective owners. Never retain this across a planning attempt.
+class CheckedRead {
+public:
+    explicit CheckedRead(const NativeQuery &query);
+    CheckedRead(const NativeQuery &&) = delete;
+    const NativeQuery &query() const { return query_; }
+private:
+    const NativeQuery &query_;
+};
+} // namespace native_query_detail
 // Only on a fresh query connection, before the planning environment is frozen.
 void configure_native_query_dialect(duckdb::Connection &, const NativeQuery &);
 // Bind explicit partition literals with the same kernel as table writes, then

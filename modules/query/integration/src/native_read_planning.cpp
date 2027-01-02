@@ -1620,7 +1620,7 @@ bool NativeReadPlanningApplication::is_fragment_candidate(const NativeQuery &que
         const TableCatalog &fixed, uint32_t partitions, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors) const {
     return fragment_rules_allow(query, partitions, options, selectors) &&
-        native_query_detail::CheckedRead(query).has_fragment_inputs(fixed);
+        native_query_detail::has_fragment_inputs(native_query_detail::CheckedRead(query), fixed);
 }
 
 std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_fragment(
@@ -1630,7 +1630,7 @@ std::optional<CompiledQuery> NativeReadPlanningApplication::try_compile_scoped_f
     return native_read_errors([&]() -> std::optional<CompiledQuery> {
         check();
         if (!fragment_rules_allow(checked.query(), partitions, options, selectors) ||
-            !checked.has_fragment_inputs(fixed)) return std::nullopt;
+            !native_query_detail::has_fragment_inputs(checked, fixed)) return std::nullopt;
         return compile_fragment_candidate(checked, fixed, partitions, check, false, options);
     }, &check);
 }
@@ -1778,7 +1778,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<StorageSchema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
 
-    return compile_with_recipe(query, std::move(fixed), std::move(query_conf), std::move(configure),
+    const auto checked = native_read_errors([&] { return native_query_detail::CheckedRead(query); });
+    return compile_with_recipe(checked, std::move(fixed), std::move(query_conf), std::move(configure),
         identity, session, check_cancelled, storage_output_schema, jobs, table_write, bypass_cache, nullptr);
 }
 
@@ -1788,17 +1789,21 @@ CompiledQuery NativeReadPlanningApplication::compile_ndv(const TableDefinition &
     NativePlanningOptions options;
     options.runtime = runtime_;
     options.adaptive_coalesce = options.adaptive_broadcast = options.adaptive_skew = false;
-    auto prep = prepare_native_read_query(scan, LEMO_QUERY_PARTITIONS_DEFAULT, options, false, false, false);
-    return compile_with_recipe(scan, {{"ndv_input", fixed}}, std::move(prep.conf), std::move(prep.configure),
+    const auto checked = native_preparation_detail::check_read_request(scan, LEMO_QUERY_PARTITIONS_DEFAULT, options, false);
+    auto prep = native_preparation_detail::prepare_standard_read(
+        LEMO_QUERY_PARTITIONS_DEFAULT, options, false, false, false, true);
+    return compile_with_recipe(checked, {{"ndv_input", fixed}}, std::move(prep.conf), std::move(prep.configure),
         prep.identity, prep.session, check, {}, nullptr, false, true, nullptr, ordinal).query;
 }
 
-NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(const NativeQuery &query, TableCatalog fixed,
+NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(
+        const native_query_detail::CheckedRead &checked, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<StorageSchema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache,
         const NativeResultRecipe *recipe, std::optional<size_t> ndv_ordinal) const {
 
+    const auto &query = checked.query();
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             lemo::diagnose_compilation("query.compile.admission",__FILE__,__LINE__,[] {return "configuration/source/identity/cancellation admission";},[] {
@@ -1871,7 +1876,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile_with_recipe(c
                                 return physical::fixed_source_domain_partitions(domain);
                             });
                     NativeFixedCatalogValue sources(std::move(fixed), std::move(configuration.fixed_costs));
-                    return sources.build_query(connection, query, std::move(split), share,
+                    return sources.build_query(connection, checked, std::move(split), share,
                         std::move(configuration.fixed_partition_values));
                 };
                 c::LogicalPlan::Ptr logical;

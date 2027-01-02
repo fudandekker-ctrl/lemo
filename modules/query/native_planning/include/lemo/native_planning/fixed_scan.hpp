@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/plan/fixed_column_costs.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/fixed_split_provider.hpp"
 
 namespace lemo {
@@ -12,7 +13,8 @@ public:
         : data_(std::make_shared<const Data>(Data{std::move(catalog), std::move(costs)})) {}
     const TableCatalog &get() const { return data_->catalog; }
     // The same pin supplies table mapping and scan preparation.
-    catalyst::LogicalPlan::Ptr build_query(NativePlanningConnection, const NativeQuery &, NativeFixedSplitProvider,
+    catalyst::LogicalPlan::Ptr build_query(NativePlanningConnection, const native_query_detail::CheckedRead &,
+        NativeFixedSplitProvider,
         bool share_fixed_scans, NativeFixedPartitionCatalog) const;
     NativeQueryTable::ReadBuilder read_builder(catalyst::PlanningOwnerAccess &, NativeFixedSplitProvider,
         bool share_fixed_scans, NativeFixedPartitionCatalog) const;
