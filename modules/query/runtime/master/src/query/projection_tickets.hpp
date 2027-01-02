@@ -26,7 +26,7 @@ public:
     void offer(const MessageKey &key, const wire::ReadContextRequest &request,
             wire::ReadContextResponse &response, Clock::time_point now = Clock::now()) {
         const auto &hello = request.projection();
-        if (hello.version() != projection_wire::version || hello.engine() != native_engine_build_id ||
+        if (hello.engine() != native_engine_build_id ||
             request.sources_size() != 1 || response.bindings_size() != 1 ||
             !response.bindings(0).has_snapshot() ||
             response.bindings(0).ByteSizeLong() > projection_wire::max_binding) return;
@@ -47,7 +47,6 @@ public:
         require(entries_.emplace(ticket, Entry{now + std::chrono::seconds(projection_wire::ttl_seconds),
             request.principal(), tag, hello.partitions(), std::move(binding)}).second);
         auto &grant = *response.mutable_projection();
-        grant.set_version(projection_wire::version);
         grant.set_ticket(ticket);
         grant.set_tag(tag);
         grant.set_ttl_seconds(projection_wire::ttl_seconds);

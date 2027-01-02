@@ -216,7 +216,7 @@ protected:
 
         if (!grant_available) return;
         // Bypass the frontend eligibility check with a genuine grant and genuine
-        // serialized LP. Even an unmapped receiver must enforce the v3 contract.
+        // serialized LP. Even an unmapped receiver must enforce the output contract.
         ClusterClient client(master.endpoint(), 3000);
         const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
         wire::ProjectionGrant grant;
@@ -283,7 +283,7 @@ protected:
         const auto sql = grouped ? "SELECT COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k" :
             std::string(projection_sql) + (master_scan ? " WHERE v IS NOT NULL" : " WHERE 2147483648 = v");
         duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + sql, result);
-        EXPECT_NE(result.str().find("input duckdb_projection_v3"), std::string::npos);
+        EXPECT_NE(result.str().find("input duckdb_projection"), std::string::npos);
         EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
         EXPECT_EQ(contexts.load(), 1u);
         EXPECT_EQ(imports.load(), 1u);
@@ -628,7 +628,7 @@ TEST_F(PlanHandoff, RequiredGroupKeyCannotUseCountsNonNullProof) {
     check_rejected_transfer("SELECT COUNT(*) AS n, v AS g, SUM(k) AS total FROM orders GROUP BY v");
 }
 
-TEST_F(PlanHandoff, GroupWithoutV3GrantUsesTheOrdinaryBindingOnce) {
+TEST_F(PlanHandoff, GroupWithoutGrantUsesTheOrdinaryBindingOnce) {
     check_rejected_transfer("SELECT k, COUNT(*) AS n, SUM(v) AS total FROM orders GROUP BY k", false);
 }
 

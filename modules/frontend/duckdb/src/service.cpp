@@ -72,7 +72,7 @@ public:
                     return master_.read_context(options_.role, names);
                 const auto hello = projection_wire::hello(*key, options_.role, names.front(), partitions);
                 auto bindings = master_.read_context(options_.role, names, &hello, &grant);
-                if (grant.ByteSizeLong() && grant.version() == projection_wire::version) {
+                if (grant.ByteSizeLong()) {
                     if (bindings.front().source_name != names.front() || !bindings.front().snapshot)
                         throw std::invalid_argument("invalid DuckDB projection binding");
                     projection_wire::verify_grant(*key, hello, bindings.front(), grant);

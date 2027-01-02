@@ -191,7 +191,7 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
             filtered = ' WHERE ' in statement
             assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
             if statement.startswith('EXPLAIN '):
-                assert 'input duckdb_projection_v3' in result, result
+                assert 'input duckdb_projection' in result, result
             acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
             assert acquisition['snapshot_only'] == int(planner == 'master'), acquisition
             assert acquisition['has_predicate'] == int(filtered and planner == 'metadata'), acquisition
@@ -236,7 +236,7 @@ def test_authenticated_group_combines_null_keys(e2e_command, partitions, pack_fi
             assert scan['before_packing'] == scan['scan_partitions'], scan
         assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
         if statement.startswith('EXPLAIN '):
-            assert 'input duckdb_projection_v3' in result, result
+            assert 'input duckdb_projection' in result, result
         acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
         assert not acquisition['has_predicate'] and not acquisition['snapshot_only'], acquisition
 
