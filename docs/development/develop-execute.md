@@ -16,7 +16,7 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
-| [EXEC-12](#exec-12) 旧链依赖 | [输出和裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)、[AQE](#aqe-read-replay) 与[表写](#write-plan-reuse)复用已校验的任务图 | 第二至第五批待验收。继续核对普通提交中的关系块转换和再次绑定 |
+| [EXEC-12](#exec-12) 旧链依赖 | [输出和裁剪](#bound-column-reuse)复用 LP 检查结果，[Job](#fragment-job-stages)、[AQE](#aqe-read-replay) 与[表写](#write-plan-reuse)复用已校验的任务图 | [前端交接和 Master 恢复](#bound-submission)已收敛。第二至第六批待验收 |
 | [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 的双分组及自连接](#bound-cte-groups)已接入绑定 LP | 待验收认证、策略回退、结果和交付失败 |
 
 ### 后续迁移顺序
@@ -212,7 +212,7 @@ WHERE amount IS NOT NULL
 <a id="bound-column-reuse"></a>
 ### 第二批 · 复用绑定列和过滤条件
 
-**前端输出。** [绑定适配](../../modules/frontend/duckdb/src/adapter.cpp)在提交前放弃已核对的双表内等值 Join 直接投影时，只转换 FROM 和 WHERE 子树。按左表宽度拆分输出位置，再按各自输入取得字段 ID、类型和可空性。分组、外连接及未核对输入顺序的查询沿用完整转换。普通请求只保存根块的结果 Schema。[认证提交](../../modules/frontend/duckdb/src/service.cpp)完成签名后，将同一组编码列转入游标响应。EXPLAIN 不携带结果列，超限回退不提前写入响应。
+**前端输出。** 单表和双表投影的提交前处理见[第六批](#bound-submission)。普通请求只保存根块的结果 Schema。[认证提交](../../modules/frontend/duckdb/src/service.cpp)完成签名后，将同一组编码列转入游标响应。EXPLAIN 不携带结果列，超限回退不提前写入响应。
 
 **固定来源。** [计划检查](../../modules/engine/duckdb/src/projection.cpp)按每个过滤表达式所在位置记录列绑定。[文件裁剪](../../modules/query/integration/src/read/fixed_sources.cpp)同步使用该树上的原始谓词和列位置，不再重新识别投影、聚合与 Join。元数据端仍只接收单个 BIGINT 等值条件，Master 自行规划扫描时仍由原策略决定是否跨 Join 键传播。借用的表达式仅在原树有效时读取，不进入凭证、表描述、统计记录或任务图。Master 恢复后独立检查，绑定真实文件后再核对 Binder 副本。跨树比较列位置和条件数量，不比较表达式地址。
 
@@ -261,7 +261,20 @@ WHERE amount IS NOT NULL
 
 **上游依据。** Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DataWritingCommand.query` 和 `logicalPlanOutputWithNames` 使用已分析的子查询，按位置绑定输出名称。`CreateTableAsSelectSuite` 覆盖写入失败时 Job 中止。Lemo 复用 DuckDB 计算并单独绑定目标字段 ID，事务提交与中止仍由现有元数据链处理。
 
-**待验收。** [query_write_preparation](../../modules/query/integration/tests/query_write_preparation_test.cpp)覆盖错误目的地、过期输入、失效片段及读写模板隔离。[Dataset.NativeRange](../../modules/query/runtime/master/tests/dataset_test.cpp)核对多阶段输出绑定与拒绝。[导入夹具](../../scripts/e2e_deployment.py)核对保留文件和缺失字段 ID。未编译、未运行用例。下一步按未接纳的查询形态检查普通提交是否仍需转换关系块和再次绑定。
+**待验收。** [query_write_preparation](../../modules/query/integration/tests/query_write_preparation_test.cpp)覆盖错误目的地、过期输入、失效片段及读写模板隔离。[Dataset.NativeRange](../../modules/query/runtime/master/tests/dataset_test.cpp)核对多阶段输出绑定与拒绝。[导入夹具](../../scripts/e2e_deployment.py)核对保留文件和缺失字段 ID。未编译、未运行用例。
+
+<a id="bound-submission"></a>
+### 第六批 · 复用绑定结果，统一 LP 导出和恢复
+
+| 阶段 | 已删除的重复处理 | 保留的约束 |
+|---|---|---|
+| `9d12583c0` [前端](../../modules/frontend/duckdb/src/adapter.cpp)和[列检查](../../modules/engine/duckdb/src/projection.cpp) | 无交接凭证时跳过单表 LP 检查。单表和 Join 按 SELECT 顺序读取直接列，不再为根投影构建列绑定映射。单表、双表和共享 CTE 共用交接入口 | 交接成功不建关系块。提交前放弃交接时，沿用已检查的输出和原 Binder。直接列复用源位置，聚合按绑定引用区分 MIN、MAX 及重复输出。中间投影仍按层更新列绑定 |
+| `2525ed298` [扫描替换](../../modules/query/native_fragment/src/fragment_sources.cpp)和[恢复](../../modules/query/native_fragment/src/fragment_restore.cpp) | 删除双表两端各自寻找 Join 的逻辑和恢复后按子树重新收集端口的步骤 | 先核对两侧扫描，再临时替换。导出失败或返回时恢复原树。Master 在接收端核对来源、字段和左右端口次序，结构相同也不能互换 |
+| `6d65f1457` [接收端优化](../../modules/query/native_planning/src/query/fragment_read.cpp) | 删除仅供用例调用的单表恢复入口 | 真实来源统计在恢复后安装。优化前按原树核对 Binder 副本，环境不一致直接拒绝 |
+
+**上游依据。** 对照仓库固定的 DuckDB 2.0.0 源码包。核对了 `plan_select_node.cpp`、`plan_joinref.cpp` 和 LogicalGet、LogicalProjection、LogicalJoin、LogicalAggregate 的 `GetColumnBindings`。直接使用绑定位置和聚合引用。按 `LogicalOperator::Copy`、`LogicalOperatorDeepCopy` 和 `Planner::Optimize` 区分序列化、重新分配表索引和优化。查阅了 `test_group_by_alias.test`、`test_group_by_error.test`、`cte_colname_issue_10074.test`、`test_plan_serialization.cpp` 和 `cte_statistics_propagation.test`。Lemo 另行校验 Catalog 身份、接收端环境、端口和公开类型，保留整数 SUM 的 DECIMAL(38,0) 输出。
+
+**待验收。** [前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)覆盖无凭证与放弃交接后的请求一致性、字段身份及分组 Join 的聚合引用。[跨实例用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)覆盖导出失败恢复、端口互换、扫描估算和设置不一致。未编译、未运行。下一步核对普通读在片段未接纳后，哪些 Master 绑定和标准规划准备仍重复。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP
