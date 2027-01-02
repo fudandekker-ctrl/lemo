@@ -119,9 +119,14 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
         time.sleep(.05)
     for event in ('cbo_policy', 'limit_candidates', 'physical_policy'):
         assert sum(e.get('event') == event for e in records) == 1, (sql, event)
-    prepared = [e for e in records if e.get('event') == 'startup_timing'
-                and e.get('phase') == 'query.prepare_native_read']
-    assert len(prepared) == (0 if route == 'fragment' else 1), (sql, prepared)
+    # A skipped SQLConf alone cannot show that we avoided building the
+    # standard planning environment. This Master creates per-query roots.
+    # Both EXPLAIN and execution have positive controls on the standard path.
+    timings = [e for e in records if e.get('event') == 'startup_timing']
+    for phase in ('query.prepare_native_read', 'spark_read.request_capture',
+                  'spark_read.owner_setup', 'spark_read.roots_setup'):
+        observed = [e for e in timings if e.get('phase') == phase]
+        assert len(observed) == (0 if route == 'fragment' else 1), (sql, route, phase, observed)
     if route == 'standard':
         assert not any(e.get('phase') == 'query.compile_projection' for e in records), sql
     if route == 'fragment':

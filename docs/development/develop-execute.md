@@ -227,7 +227,9 @@ WHERE amount IS NOT NULL
 
 **上游依据。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DAGScheduler.scala` 中 Stage 创建、`getShuffleDependenciesAndResourceProfiles`、`handleTaskCompletion` 和 `updateAccumulators`，以及 `DAGSchedulerSuite.scala` 中共享 Shuffle、跨窄依赖寻找直接父级及重新提交后的累加器用例。保留直接依赖去重和结果不重复计数的约束。片段路径从受检端口取得依赖，无需重建 RDD 血缘。
 
-**待验收。** [读对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)覆盖来源逆序、末个 Task 缩短读取范围、空结果、模板身份及重试计数。[交接对照](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)核对绑定结果对应的 Stage。未编译或运行用例。下一步沿共享规划宿主的创建与释放，区分普通片段、显式指标和回退请求需要的资源。
+**规划堆的实际使用方。** [生产 Master](../../modules/application/src/cluster.cpp)通过[应用工厂](../../modules/query/integration/src/native_read_application.cpp)创建读应用，不传共享规划堆。[标准规划](../../modules/query/integration/src/native_read_planning.cpp)在 `compile_with_recipe` 内按查询创建宿主和协作者，局部根句柄先于宿主释放。显式传入共享宿主时，`fragment_policy_allows` 排除普通片段路径，[读取准备](../../modules/query/integration/src/query_preparation.cpp)保留缓存失效后所需的固定来源。不能直接移除共享宿主分支。
+
+**待验收。** [读对照](../../modules/query/integration/tests/native_read_comparison_test.cpp)覆盖来源逆序、末个 Task 缩短读取范围、空结果、模板身份及重试计数。[交接对照](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)核对绑定结果对应的 Stage。[进程用例](../../scripts/e2e_duckdb_fragments.py)为每条 EXPLAIN 和执行请求分别检查标准准备、请求上下文捕获、宿主选择和默认根对象创建。当前夹具中片段路径预期各零次，标准路径预期各一次。计数不覆盖显式行数指标的局部绑定，也不证明宿主关闭时机。未编译或运行用例。下一步按缓存失效和 AQE 修订的实际消费者核对哪些依赖还需要 RDD 血缘。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP
