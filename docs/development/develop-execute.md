@@ -75,7 +75,7 @@ python3 scripts/run_tests.py --tests native_read_comparison native_read_executio
 |---|---|---|
 | `has_fragment_inputs`、`check_read` | 现有范围、确定性、规则开关和来源检查 | 入口筛选候选请求，单表 Job 的最终形态判断见 [EXEC-13](#exec-13) |
 | `build_fragment_read` | 输出 Schema、引用身份、广播构建侧、共享定义与独立读口 | 构造 DuckDB 查询时固定结果列和分布角色，后续展开仅接收优化树与绑定信息。Join 和 CTE 保留入口角色判断 |
-| `ReadContract::validate` 与 Job 构建 | 任务覆盖、端口、直接父集合、输出位置和指标归属 | 按[独立合同](#exec-10)校验已通过计划检查的图和直接父依赖 |
+| `ReadContract::compile_stages` 与 Job 构建 | 任务覆盖、端口、直接父集合、输出位置和指标归属 | 按[独立合同](#exec-10)校验已通过计划检查的图和直接父依赖 |
 
 **上游依据。** 核读固定 DuckDB v2.0.0 的 [Planner::CreatePlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L191-L210)、[基表绑定](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/tableref/bind_basetableref.cpp#L182-L219)和 [ClientContext::ExtractPlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp#L472-L499)。Binder 产生名称、类型和逻辑树。直接提取计划还会优化并解析列绑定，不能假定其结果与当前片段切分用的树处于相同阶段。未找到表时可能尝试替代扫描，因此继续限制来源并使用显式绑定。[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp#L21-L75)在连接上下文中复制并再次优化，不能证明前端临时表可在 Master 恢复。未运行上游测试。
 

@@ -524,11 +524,11 @@ protected:
         auto changed = input->source();
         ++changed.definition.snapshot->snapshot_id;
         const fragment_job_detail::ReadContract stale(changed, logical_scalar_schema(expected));
-        EXPECT_THROW(stale.validate(graph, partitions), std::invalid_argument);
+        EXPECT_THROW(stale.compile_stages(graph, partitions), std::invalid_argument);
         changed = input->source();
         changed.definition.schema.at(1).id = 99;
         const fragment_job_detail::ReadContract other_field(changed, logical_scalar_schema(expected));
-        EXPECT_THROW(other_field.validate(graph, partitions), std::invalid_argument);
+        EXPECT_THROW(other_field.compile_stages(graph, partitions), std::invalid_argument);
         ASSERT_NO_FATAL_FAILURE(expect_local_delivery("restored", graph, expected_rows));
 
         // Compile the independent frontend control only after worker delivery.
