@@ -558,13 +558,13 @@ Expression input_column(const NativeQueryInput &input, uint32_t slot, const Logi
 // DuckDB names and types are positional. Nullability belongs to the original
 // catalog field even when an alias hides its name or the field is repeated.
 LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &source,
-                                const DuckDBProjection &projection) {
+                                const DuckDBProjection &projection, const LogicalSchema *right = nullptr) {
     require(planner.names.size() == projection.width() && planner.types.size() == planner.names.size(),
             "unexpected projection width");
     LogicalSchema output;
     output.reserve(planner.names.size());
     for (size_t i = 0; i < planner.names.size(); ++i) {
-        const auto [type, nullable] = projection.output_type(i, source);
+        const auto [type, nullable] = projection.output_type(i, source, right);
         if (!projection.grouped())
             require(encode_duckdb_type(planner.types[i]) == type, "projection type mismatch");
         output.push_back({static_cast<uint32_t>(i + 1), planner.names[i].GetIdentifierName(), type, nullable});
@@ -1199,8 +1199,14 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
     auto &query = read.query;
     query.native_root = tree.collect(std::move(statement));
     Sources sources;
+    const auto &inputs = tree.scopes.at(query.native_root - 1).inputs;
+    const bool pair = tree.scopes.size() == 1 && inputs.size() == 2 && tree.sources.size() == 2 &&
+        !inputs[0].child && !inputs[1].child && !inputs[0].null_extended && !inputs[1].null_extended;
     if (!tree.sources.empty()) {
-        auto bindings = resolve({tree.sources.begin(), tree.sources.end()});
+        // Preserve SQL child order in the single authenticated ReadContext.
+        std::vector<std::string> names(tree.sources.begin(), tree.sources.end());
+        if (pair) names = {inputs[0].source, inputs[1].source};
+        auto bindings = resolve(names);
         for (auto &source : bindings) {
             validate_source_binding(source);
             require(source.snapshot && tree.sources.count(source.source_name), "expected matching fixed Catalog source");
@@ -1210,13 +1216,17 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
     }
     d::Connection connection(binding_database());
     for (auto &scope : tree.scopes) {
-        std::optional<BoundRelation> source;
+        std::optional<BoundRelation> source, right;
         SubquerySlots slots;
-        if (tree.scopes.size() == 1 && scope.inputs.size() == 1 && !scope.inputs.front().child) {
+        if (pair || (tree.scopes.size() == 1 && scope.inputs.size() == 1 && !scope.inputs.front().child)) {
             // Delay creating even the first wire block until the consumer declines.
             const auto &ref = scope.inputs.front();
             source = fixed_relation(ref, sources, 1);
             install_schema(connection, ref.placeholder, source->definition.schema);
+            if (pair) {
+                right = fixed_relation(scope.inputs.back(), sources, 2);
+                install_schema(connection, scope.inputs.back().placeholder, right->definition.schema);
+            }
         } else {
             if (!query.relational) query.relational.emplace();
             auto &block = query.native_blocks.emplace_back();
@@ -1253,26 +1263,35 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             d::QueryResult::DeduplicateColumns(planner.names);
             std::optional<DuckDBProjection> projection;
             if (source) {
-                projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
+                if (!right) projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
+                else if (consume) projection = inspect_duckdb_join(*planner.plan,
+                    source->definition.schema.size(), right->definition.schema.size());
                 // The checked SUM cast belongs to the receiver's signature.
                 // An explicit SQL cast still goes through the full adapter.
                 if (projection && projection->grouped() && (!consume ||
                     std::any_of(planner.plan->expressions.begin(), planner.plan->expressions.end(),
                         [](const auto &expr) { return d::BoundCastExpression::IsCast(*expr); }))) projection.reset();
                 if (projection) {
-                    auto output = projection_output(planner, source->definition.schema, *projection);
+                    auto output = projection_output(planner, source->definition.schema, *projection,
+                        right ? &right->definition.schema : nullptr);
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
+                        if (right)
+                            require(can_offer_projection(*planner.plan->children.front()->children.back(),
+                                scope.inputs.back(), *projection), "unexpected right scan");
                         // A consumed LP bypasses validate_native_query.
                         validate_schema(output);
                         validate_native_binding_environment(connection, environment);
-                        consumed = consume({*planner.plan, environment, *projection, *source, output, read.explain});
+                        consumed = consume({*planner.plan, environment, *projection, *source, output, read.explain,
+                            right ? &*right : nullptr});
                         if (consumed) return;
                     }
-                    if (!projection->grouped()) read.output = std::move(output);
+                    if (right) projection.reset();
+                    else if (!projection->grouped()) read.output = std::move(output);
                 }
                 query.relational.emplace();
                 query.native_blocks.emplace_back();
                 add_relation(query, std::move(*source));
+                if (right) add_relation(query, std::move(*right));
             }
             auto &block = query.native_blocks.back();
             Adapter adapter(*connection.context, query, scope.inputs, slots);

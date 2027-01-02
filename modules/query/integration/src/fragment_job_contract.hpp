@@ -11,7 +11,9 @@ class ReadContract {
 public:
     ReadContract(const NativeQuery &query, JoinStrategy requested);
     // A fixed projection needs no query blocks to state its independent expectations.
-    ReadContract(const BoundRelation &source, LogicalSchema output, std::optional<uint32_t> group_ordinal = {});
+    ReadContract(const BoundRelation &source, LogicalSchema output, std::optional<uint32_t> group_ordinal = {},
+        const BoundRelation *right = nullptr, JoinStrategy requested = JoinStrategy::Auto,
+        std::optional<std::pair<size_t, size_t>> join_keys = {});
     bool shared() const { return shared_; }
     bool has_join() const { return sources_.size() == 2 || shared_join_; }
     bool row_local() const { return sources_.size() == 1 && !shared_ && !aggregation_; }
@@ -31,6 +33,7 @@ private:
     std::vector<Source> sources_;
     LogicalSchema output_;
     std::optional<uint32_t> group_ordinal_;
+    std::optional<std::pair<size_t, size_t>> join_keys_;
     bool aggregation_, shared_, shared_join_;
     JoinStrategy strategy_;
     std::optional<NativeBroadcastJoin> broadcast_;

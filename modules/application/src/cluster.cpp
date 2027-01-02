@@ -623,8 +623,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     const std::string &principal,const lemo::PlanningCheck &check,lemo::PlanningJobExecutor &jobs) {
                 return lower_with_scope.compile_master_read(query, partitions, principal, check, master_iceberg_scan, &jobs);
             }, {lemo::projection_wire::configured_key(),
-                [lower_with_scope](uint32_t partitions) {
-                    return lower_with_scope.can_receive_projection(partitions);
+                [lower_with_scope](uint32_t partitions, size_t count) {
+                    return lower_with_scope.can_receive_projection(partitions, count);
                 },
                 [lower_with_scope, master_iceberg_scan](const lemo::VerifiedProjection &input, uint32_t partitions,
                         const std::string &principal, const lemo::PlanningCheck &check) {

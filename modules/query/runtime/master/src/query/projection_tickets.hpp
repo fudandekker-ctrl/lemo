@@ -15,7 +15,7 @@ class ProjectionTickets final {
         Clock::time_point expires;
         std::string principal, tag;
         uint32_t partitions;
-        SourceBinding source;
+        std::vector<SourceBinding> bindings;
     };
     std::mutex mutex_;
     std::map<std::string, Entry> entries_;
@@ -26,17 +26,28 @@ public:
     void offer(const MessageKey &key, const wire::ReadContextRequest &request,
             wire::ReadContextResponse &response, Clock::time_point now = Clock::now()) {
         const auto &hello = request.projection();
-        if (hello.engine() != native_engine_build_id ||
-            request.sources_size() != 1 || response.bindings_size() != 1 ||
-            !response.bindings(0).has_snapshot() ||
-            response.bindings(0).ByteSizeLong() > projection_wire::max_binding) return;
+        const auto count = request.sources_size();
+        if (hello.engine() != native_engine_build_id || count < 1 || count > 2 ||
+            response.bindings_size() != count) return;
         require(valid_query_partitions(hello.partitions()) && hello.nonce().size() == 32 &&
             key.verify(hello.tag(), {projection_wire::hello_domain, hello.engine(), request.principal(),
-                request.sources(0), std::to_string(hello.partitions()), hello.nonce()}));
-        auto binding = protobuf::from_wire(response.bindings(0));
-        require(binding.source_name == request.sources(0));
+                request.sources(0), count == 2 ? request.sources(1) : std::string{},
+                std::to_string(hello.partitions()), hello.nonce()}));
+        std::vector<SourceBinding> bindings;
+        size_t bytes = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto &source = response.bindings(i);
+            bytes += source.ByteSizeLong();
+            if (!source.has_snapshot() || bytes > projection_wire::max_binding) return;
+            auto binding = protobuf::from_wire(source);
+            require(binding.source_name == request.sources(i));
+            bindings.push_back(std::move(binding));
+        }
+        if (count == 2 && (bindings[0].source_name == bindings[1].source_name ||
+            bindings[0].snapshot->table_id == bindings[1].snapshot->table_id)) return;
         const auto ticket = MessageKey::nonce();
-        const auto tag = key.sign({projection_wire::grant_domain, hello.tag(), encode_source_binding(binding),
+        const auto tag = key.sign({projection_wire::grant_domain, hello.tag(), encode_source_binding(bindings.front()),
+            count == 2 ? encode_source_binding(bindings.back()) : std::string{},
             ticket, std::to_string(projection_wire::ttl_seconds)});
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = entries_.begin(); it != entries_.end();) {
@@ -45,7 +56,7 @@ public:
         }
         if (entries_.size() >= 256) return;
         require(entries_.emplace(ticket, Entry{now + std::chrono::seconds(projection_wire::ttl_seconds),
-            request.principal(), tag, hello.partitions(), std::move(binding)}).second);
+            request.principal(), tag, hello.partitions(), std::move(bindings)}).second);
         auto &grant = *response.mutable_projection();
         grant.set_ticket(ticket);
         grant.set_tag(tag);
@@ -67,12 +78,12 @@ public:
             tag = it->second.tag;
         }
         require(key.verify(input.tag(), {projection_wire::purpose(explain), tag, input.ticket(), input.payload()}));
-        SourceBinding binding;
+        std::vector<SourceBinding> bindings;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto it = entries_.find(input.ticket());
             require(it != entries_.end() && it->second.expires > Clock::now() && it->second.tag == tag);
-            binding = std::move(it->second.source);
+            bindings = std::move(it->second.bindings);
             entries_.erase(it);
         }
         wire::ProjectionPayload payload;
@@ -85,9 +96,16 @@ public:
             output.push_back(std::move(field));
         }
         validate_schema(output);
-        BoundRelation source{1, binding.source_name, payload.alias(), TableDefinition({}, binding.source_schema)};
-        source.definition.snapshot = std::move(binding.snapshot);
-        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(explain, std::move(source),
+        require(payload.aliases_size() == static_cast<int>(bindings.size()));
+        std::vector<BoundRelation> sources;
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            auto &binding = bindings[i];
+            BoundRelation source{static_cast<uint32_t>(i + 1), binding.source_name,
+                payload.aliases(static_cast<int>(i)), TableDefinition({}, binding.source_schema)};
+            source.definition.snapshot = std::move(binding.snapshot);
+            sources.push_back(std::move(source));
+        }
+        return std::shared_ptr<const VerifiedProjection>(new VerifiedProjection(explain, std::move(sources),
             std::move(output), std::move(*payload.mutable_environment()), std::move(*payload.mutable_logical_plan())));
     }
 };

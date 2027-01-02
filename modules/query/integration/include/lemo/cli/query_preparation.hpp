@@ -52,6 +52,7 @@ private:
     struct ProjectionInput {
         const BoundRelation &source;
         duckdb::LogicalOperator &plan;
+        const BoundRelation *right = nullptr;
     };
     using Input = std::variant<std::reference_wrapper<const NativeQuery>, ProjectionInput>;
     using Resolve = std::function<TableCatalog(Input, SourceAccess,
@@ -125,7 +126,7 @@ public:
         duckdb::LogicalOperator &, const std::string &environment, const DuckDBProjection &,
         const BoundRelation &, const LogicalSchema &output, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan, bool explain) const;
-    bool can_receive_projection(uint32_t partitions) const;
+    bool can_receive_projection(uint32_t partitions, size_t sources = 1) const;
     CompiledQuery compile_master_projection(const VerifiedProjection &, uint32_t partitions,
         const std::string &principal, const PlanningCheck &, bool master_scan) const;
     // The isolated resolver also admits the experimental multi-stage shapes.

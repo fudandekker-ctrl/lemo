@@ -18,20 +18,24 @@ inline std::shared_ptr<const MessageKey> configured_key() {
 }
 
 inline wire::ProjectionHello hello(const MessageKey &key, const std::string &principal,
-        const std::string &source, uint32_t partitions) {
+        const std::vector<std::string> &sources, uint32_t partitions) {
+    if (sources.empty() || sources.size() > 2 || sources.back().empty())
+        throw std::invalid_argument("invalid DuckDB source count");
     wire::ProjectionHello result;
     result.set_engine(native_engine_build_id);
     result.set_partitions(partitions);
     result.set_nonce(MessageKey::nonce());
-    result.set_tag(key.sign({hello_domain, result.engine(), principal, source,
+    result.set_tag(key.sign({hello_domain, result.engine(), principal, sources.front(),
+        sources.size() == 2 ? sources.back() : std::string{},
         std::to_string(partitions), result.nonce()}));
     return result;
 }
 
 inline void verify_grant(const MessageKey &key, const wire::ProjectionHello &hello,
-        const SourceBinding &binding, const wire::ProjectionGrant &grant) {
-    if (grant.ttl_seconds() != ttl_seconds || grant.ticket().size() != 32 ||
-        !key.verify(grant.tag(), {grant_domain, hello.tag(), encode_source_binding(binding),
+        const std::vector<SourceBinding> &bindings, const wire::ProjectionGrant &grant) {
+    if (bindings.empty() || bindings.size() > 2 || grant.ttl_seconds() != ttl_seconds || grant.ticket().size() != 32 ||
+        !key.verify(grant.tag(), {grant_domain, hello.tag(), encode_source_binding(bindings.front()),
+            bindings.size() == 2 ? encode_source_binding(bindings.back()) : std::string{},
             grant.ticket(), std::to_string(ttl_seconds)}))
         throw std::invalid_argument("invalid DuckDB projection grant");
 }

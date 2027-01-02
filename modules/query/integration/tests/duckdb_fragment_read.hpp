@@ -220,8 +220,8 @@ protected:
         ClusterProjectionResolver projections;
         if (authenticated) {
             projections.key = projection_key();
-            projections.accepts = [&](uint32_t partitions) {
-                return compiler.can_receive_projection(partitions);
+            projections.accepts = [&](uint32_t partitions, size_t count) {
+                return compiler.can_receive_projection(partitions, count);
             };
             projections.compile = [&](const VerifiedProjection &input, uint32_t partitions,
                     const std::string &principal, const PlanningCheck &check) {

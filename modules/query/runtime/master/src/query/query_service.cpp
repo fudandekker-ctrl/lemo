@@ -1568,7 +1568,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto value=handle("read_context",call,{},check);*response=value.context;
             if (projections.key && request->has_projection() &&
                     valid_query_partitions(request->projection().partitions()) &&
-                    projections.accepts(request->projection().partitions())) {
+                    projections.accepts(request->projection().partitions(), request->sources_size())) {
                 check();
                 projection_tickets.offer(*projections.key, *request, *response);
             }

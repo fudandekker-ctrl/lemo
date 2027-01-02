@@ -505,6 +505,30 @@ TEST(DistributedNdv, ProjectionUsesPinnedFieldIdsWithoutCreatingJoinOrGroupKeys)
     EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
 }
 
+TEST(DistributedNdv, BoundJoinKeepsEachSidesKeyAndSnapshotWithoutGroupSampling) {
+    const LogicalSchema schema{{11, "k", {LogicalTypeId::BigInt}, true},
+                               {29, "v", {LogicalTypeId::BigInt}, true}};
+    TableCatalog fixed{{"orders", TableDefinition({}, schema)}, {"items", TableDefinition({}, schema)}};
+    fixed.at("orders").snapshot = SourceSnapshot{"orders-id", 7, "orders.json", 31};
+    fixed.at("items").snapshot = SourceSnapshot{"items-id", 8, "items.json", 44};
+    const std::map<std::string, MetadataTable> tables{{"orders", {"local", "default", "orders"}},
+                                                      {"items", {"local", "default", "items"}}};
+    ProjectionColumns columns{"orders", {1, 1}, {}, ProjectionColumns::Join{"items", 0, 1, {1, 0}}};
+    const auto demands = ndv_demands(columns, fixed, tables);
+    ASSERT_EQ(demands.size(), 4u);
+    EXPECT_EQ(demands[0].field, 11u);
+    EXPECT_EQ(demands[0].snapshot.snapshot_id, 31);
+    EXPECT_EQ(demands[1].field, 29u);
+    EXPECT_EQ(demands[1].snapshot.snapshot_id, 44);
+    for (size_t i = 0; i < demands.size(); ++i) {
+        EXPECT_EQ(demands[i].key, i < 2);
+        EXPECT_EQ(demands[i].join_key, i < 2);
+        EXPECT_FALSE(demands[i].collect_files);
+    }
+    columns.join->right_key = 2;
+    EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
+}
+
 TEST(DistributedNdv, BoundGroupKeyRetainsFileSamplingWithoutPromotingSumInputs) {
     const LogicalSchema schema{{11, "k", {LogicalTypeId::BigInt}, true},
                                {29, "v", {LogicalTypeId::BigInt}, true}};

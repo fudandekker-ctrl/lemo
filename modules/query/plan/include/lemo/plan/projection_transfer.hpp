@@ -15,6 +15,7 @@ struct BoundProjectionView {
     const BoundRelation &source;
     const LogicalSchema &output;
     bool explain;
+    const BoundRelation *right = nullptr;
 };
 
 class ProjectionTickets;
@@ -24,17 +25,18 @@ class ProjectionTickets;
 class VerifiedProjection final {
 public:
     bool explain() const { return explain_; }
-    const BoundRelation &source() const { return source_; }
+    const BoundRelation &source() const { return sources_.front(); }
+    const BoundRelation *right() const { return sources_.size() == 2 ? &sources_.back() : nullptr; }
     const LogicalSchema &output() const { return output_; }
     const std::string &environment() const { return environment_; }
     const std::string &plan() const { return plan_; }
 private:
     friend class ProjectionTickets;
-    VerifiedProjection(bool explain, BoundRelation source, LogicalSchema output, std::string environment, std::string plan)
-        : explain_(explain), source_(std::move(source)), output_(std::move(output)), environment_(std::move(environment)),
+    VerifiedProjection(bool explain, std::vector<BoundRelation> sources, LogicalSchema output, std::string environment, std::string plan)
+        : explain_(explain), sources_(std::move(sources)), output_(std::move(output)), environment_(std::move(environment)),
           plan_(std::move(plan)) {}
     bool explain_;
-    BoundRelation source_;
+    std::vector<BoundRelation> sources_;
     LogicalSchema output_;
     std::string environment_, plan_;
 };

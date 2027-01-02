@@ -109,7 +109,7 @@ NativeTaskSource register_source(d::Connection &connection, NativeTaskSource log
                     .field("evidence",statistics_unavailable_name(fixed.statistics->column_evidence.unavailable));
                 return;
             }
-            if (routing_key == index) record.field("reason", "direct_group_routing_key");
+            if (routing_key == index) record.field("reason", "direct_routing_key");
             const auto &column=found->second;
             record.field("has_minimum",uint64_t(column.minimum.has_value()))
                 .field("has_maximum",uint64_t(column.maximum.has_value()))

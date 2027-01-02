@@ -8,6 +8,7 @@
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <stdexcept>
 
 namespace lemo {
@@ -25,6 +26,17 @@ size_t column_origin(const d::Expression &expr, const ColumnOrigins &columns) {
     const auto found = columns.find(ref.Binding());
     require(!ref.Depth() && found != columns.end(), "invalid local column binding");
     return found->second;
+}
+
+bool scan_origins(d::LogicalGet &get, size_t width, size_t offset, ColumnOrigins &columns) {
+    if (get.GetColumnIds().empty()) return false;
+    for (const auto &binding : get.GetColumnBindings()) {
+        const auto &id = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
+        if (!id.HasPrimaryIndex() || id.IsVirtualColumn() || id.HasChildren()) return false;
+        require(id.GetPrimaryIndex() < width, "invalid scan column");
+        require(columns.emplace(binding, offset + id.GetPrimaryIndex()).second, "duplicate scan binding");
+    }
+    return true;
 }
 
 using NonNullColumns = std::set<size_t>;
@@ -168,13 +180,15 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
 }
 } // namespace
 
-std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const LogicalSchema &source) const {
+std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const LogicalSchema &source,
+        const LogicalSchema *right) const {
     if (grouped()) {
         const auto role = group_outputs.at(output);
         if (role == GroupOutput::Sum) return {{LogicalTypeId::Decimal, 38, 0}, true};
         if (role == GroupOutput::Count) return {{LogicalTypeId::BigInt}, false};
     }
-    const auto &field = source.at(columns.at(grouped() ? 0 : output));
+    const auto ordinal = columns.at(grouped() ? 0 : output);
+    const auto &field = right && ordinal >= source.size() ? right->at(ordinal - source.size()) : source.at(ordinal);
     return {field.type, field.nullable};
 }
 
@@ -185,6 +199,43 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
         if (grouped() ? group_outputs.at(i) != GroupOutput::Count : !non_null.count(columns.at(i))) return false;
     }
     return true;
+}
+
+std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
+        size_t left_width, size_t right_width) {
+    using Op = d::LogicalOperatorType;
+    if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1 ||
+        root.children.front()->type != Op::LOGICAL_COMPARISON_JOIN) return {};
+    auto &join = root.children.front()->Cast<d::LogicalComparisonJoin>();
+    if (join.join_type != d::JoinType::INNER || join.children.size() != 2 || join.conditions.size() != 1 ||
+        !join.left_projection_map.empty() || !join.right_projection_map.empty() || !join.expressions.empty()) return {};
+    const auto &condition = join.conditions.front();
+    if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL) return {};
+    const auto direct = [](const d::Expression &value) {
+        return value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF;
+    };
+    const auto &lhs = condition.GetLHS();
+    const auto &rhs = condition.GetRHS();
+    if (!direct(lhs) || !direct(rhs) || lhs.GetReturnType() != d::LogicalType::BIGINT ||
+        rhs.GetReturnType() != d::LogicalType::BIGINT) return {};
+    ColumnOrigins columns;
+    for (size_t i = 0; i < 2; ++i) {
+        auto &child = *join.children[i];
+        if (child.type != Op::LOGICAL_GET || !child.children.empty() ||
+            !scan_origins(child.Cast<d::LogicalGet>(), i ? right_width : left_width,
+                i ? left_width : 0, columns)) return {};
+    }
+    // DuckDB orients the equality by child even for ON right.k = left.k.
+    const auto left = column_origin(lhs, columns), right = column_origin(rhs, columns);
+    if (left >= left_width || right < left_width) return {};
+    DuckDBProjection result;
+    result.join_keys.emplace(left, right - left_width);
+    result.non_null = {left, right};
+    for (const auto &value : root.expressions) {
+        if (!direct(*value)) return {};
+        result.columns.push_back(column_origin(*value, columns));
+    }
+    return result;
 }
 
 std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,
@@ -211,14 +262,8 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     }
     if (node->type != Op::LOGICAL_GET || !node->children.empty()) return std::nullopt;
     auto &get = node->Cast<d::LogicalGet>();
-    if (get.GetColumnIds().empty()) return std::nullopt;
     ColumnOrigins columns;
-    for (const auto &binding : get.GetColumnBindings()) {
-        const auto &id = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
-        if (!id.HasPrimaryIndex() || id.IsVirtualColumn() || id.HasChildren()) return std::nullopt;
-        require(id.GetPrimaryIndex() < source_width, "invalid scan column");
-        columns.emplace(binding, id.GetPrimaryIndex());
-    }
+    if (!scan_origins(get, source_width, 0, columns)) return {};
     if (group) return inspect_group(root, *group, columns);
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         auto &op = **it;

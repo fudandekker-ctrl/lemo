@@ -16,12 +16,14 @@ public:
         const DuckDBProjection &, const BoundRelation &, const LogicalSchema &output, const TableCatalog &fixed);
     bool transferred() const { return transferred_; }
     const BoundRelation &source() const { return source_; }
+    const BoundRelation *right() const { return right_ ? &*right_ : nullptr; }
     const NativeProjectionPlan &plan() const { return plan_; }
 
 private:
     BoundProjectionRead(duckdb::LogicalOperator &, const BoundRelation &, const LogicalSchema &,
         const std::string &environment);
     BoundRelation source_;
+    std::optional<BoundRelation> right_;
     NativeProjectionPlan plan_;
     bool transferred_ = false;
 };

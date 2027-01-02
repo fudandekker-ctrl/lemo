@@ -51,7 +51,7 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     wire::ReadContextRequest request;
     request.set_principal("reader");
     request.add_sources("orders");
-    *request.mutable_projection() = projection_wire::hello(key, "reader", "orders", 1);
+    *request.mutable_projection() = projection_wire::hello(key, "reader", {"orders"}, 1);
     wire::ReadContextResponse response;
     const SourceBinding binding{"orders", {{1, "k", {LogicalTypeId::BigInt}, true}},
         SourceSnapshot{"orders-id", 7, "file:///orders.metadata.json", 31}};
@@ -65,6 +65,7 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
         std::chrono::seconds(projection_wire::ttl_seconds));
     ASSERT_TRUE(response.has_projection());
     wire::ProjectionPayload payload;
+    payload.add_aliases("orders");
     payload.set_environment("fixture");
     payload.set_logical_plan("opaque");
     *payload.add_output() = protobuf::to_wire(binding.source_schema.front());
@@ -75,12 +76,49 @@ TEST_F(MasterQueryRegistry, ProjectionGrantExpiresBeforePayloadAdmission) {
     ASSERT_TRUE(response.has_projection());
     auto malformed = response.projection();
     malformed.set_ttl_seconds(0);
-    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), binding, malformed), std::invalid_argument);
-    projection_wire::verify_grant(key, request.projection(), binding, response.projection());
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {binding}, malformed), std::invalid_argument);
+    projection_wire::verify_grant(key, request.projection(), {binding}, response.projection());
     const auto valid = projection_wire::seal(key, response.projection(), payload, false);
     EXPECT_NE(valid.ticket(), expired.ticket());
     EXPECT_EQ(tickets.consume(key, valid, "reader", 1, false)->source().table, "orders");
     EXPECT_THROW(tickets.consume(key, valid, "reader", 1, false), std::invalid_argument);
+
+    // An identical schema is not evidence of the same source or snapshot.
+    const SourceBinding other{"items", binding.source_schema,
+        SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44}};
+    request.add_sources("items");
+    *response.add_bindings() = protobuf::to_wire(other);
+    response.clear_projection();
+    EXPECT_THROW(tickets.offer(key, request, response), std::invalid_argument);
+    *request.mutable_projection() = projection_wire::hello(key, "reader", {"orders", "items"}, 1);
+    auto reversed = request;
+    reversed.mutable_sources()->SwapElements(0, 1);
+    EXPECT_THROW(tickets.offer(key, reversed, response), std::invalid_argument);
+    tickets.offer(key, request, response);
+    ASSERT_TRUE(response.has_projection());
+    const auto &grant = response.projection();
+    auto stale = other;
+    ++stale.snapshot->snapshot_id;
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {binding, stale}, grant),
+        std::invalid_argument);
+    EXPECT_THROW(projection_wire::verify_grant(key, request.projection(), {other, binding}, grant),
+        std::invalid_argument);
+    projection_wire::verify_grant(key, request.projection(), {binding, other}, grant);
+    const auto missing_alias = projection_wire::seal(key, grant, payload, false);
+    EXPECT_THROW(tickets.consume(key, missing_alias, "reader", 1, false), std::invalid_argument);
+    payload.add_aliases("i");
+    const auto reused = projection_wire::seal(key, grant, payload, false);
+    EXPECT_THROW(tickets.consume(key, reused, "reader", 1, false), std::invalid_argument);
+    response.clear_projection();
+    tickets.offer(key, request, response);
+    const auto both = projection_wire::seal(key, response.projection(), payload, false);
+    const auto admitted = tickets.consume(key, both, "reader", 1, false);
+    ASSERT_TRUE(admitted->right());
+    EXPECT_EQ(admitted->source().table, "orders");
+    EXPECT_EQ(admitted->right()->table, "items");
+    EXPECT_EQ(admitted->right()->alias, "i");
+    EXPECT_EQ(admitted->right()->definition.snapshot->snapshot_id, 44);
+    EXPECT_THROW(tickets.consume(key, both, "reader", 1, false), std::invalid_argument);
 }
 
 TEST_F(MasterQueryRegistry, ExecutionAndQueueBoundariesExcludeTerminalQueries) {

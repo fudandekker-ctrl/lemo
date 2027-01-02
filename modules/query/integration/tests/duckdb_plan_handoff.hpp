@@ -200,7 +200,7 @@ protected:
             }, {}, [&](const auto &, const auto &, const PlanningCheck &) {
                 ++contexts;
                 return std::vector<SourceBinding>{source_binding("orders", table)};
-            }, {}, {}, {}, {}, {}, {}, {key, [grant_available](uint32_t) { return grant_available; },
+            }, {}, {}, {}, {}, {}, {}, {key, [grant_available](uint32_t, size_t) { return grant_available; },
                 [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
                     ++imports;
                     return application->compile_projection_job(*application->import_projection(input), fixed, count, check);
@@ -218,16 +218,16 @@ protected:
         // Bypass the frontend eligibility check with a genuine grant and genuine
         // serialized LP. Even an unmapped receiver must enforce the output contract.
         ClusterClient client(master.endpoint(), 3000);
-        const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+        const auto hello = projection_wire::hello(*key, "reader", {"orders"}, 1);
         wire::ProjectionGrant grant;
         const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
         ASSERT_EQ(bindings.size(), 1u);
-        projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+        projection_wire::verify_grant(*key, hello, bindings, grant);
         wire::ProjectionPayload payload;
         ASSERT_FALSE(duckdb_frontend::bind_read(sql, [&](const auto &) { return bindings; },
             [&](const duckdb_frontend::ProjectionBinding &offer) {
                 payload.set_environment(offer.environment);
-                payload.set_alias(offer.source.alias);
+                payload.add_aliases(offer.source.alias);
                 for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
                 payload.set_logical_plan(export_bound_projection(offer));
                 return true;
@@ -236,6 +236,99 @@ protected:
         EXPECT_THROW(client.explain_projection(1, "reader", sealed), std::exception);
         EXPECT_EQ(imports.load(), 1u);
         EXPECT_EQ(conversions.load(), 1u);
+    }
+
+    void authenticated_join(bool stale) {
+        auto left = orders(false);
+        auto right = left;
+        right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
+        TableCatalog fixed{{"orders", left}, {"items", right}};
+        if (stale) ++right.snapshot->snapshot_id;
+        FixedReadPeer peer(root / "join-journal", fixed);
+        auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
+        ReadTrace reads;
+        const auto compiler = scoped_compiler(manager, scoped_sources(peer, reads, true), reads, {},
+            false, JoinStrategy::Shuffle, peer.catalog(), false, {true, false, 128ULL << 20, 4ULL << 20});
+        const auto key = projection_key();
+        std::atomic<unsigned> contexts{0}, imports{0};
+        std::shared_ptr<const BoundProjectionRead> imported;
+        std::mutex mutex;
+        ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
+            unexpected_read, {}, [&](const auto &names, const auto &principal, const PlanningCheck &check) {
+                check();
+                ++contexts;
+                EXPECT_EQ(principal, "reader");
+                EXPECT_EQ(names, (std::vector<std::string>{"orders", "items"}));
+                return std::vector<SourceBinding>{source_binding("orders", left), source_binding("items", right)};
+            }, {}, {}, {}, {}, {}, {}, {key,
+                [&](uint32_t partitions, size_t count) { return compiler.can_receive_projection(partitions, count); },
+                [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
+                        const PlanningCheck &check) {
+                    ++imports;
+                    EXPECT_TRUE(input.explain());
+                    EXPECT_EQ(input.source().table, "orders");
+                    if (!input.right()) throw std::logic_error("missing right side");
+                    EXPECT_EQ(input.right()->table, "items");
+                    EXPECT_EQ(input.right()->definition.snapshot->snapshot_id, stale ? 45 : 44);
+                    auto job = compiler.compile_master_projection(input, partitions, principal, check, false);
+                    EXPECT_EQ(job.snapshots.size(), 2u);
+                    EXPECT_EQ(job.stages.size(), 3u);
+                    EXPECT_EQ(job.stages.back().tasks.size(), 4u);
+                    peer.expect_held();
+                    std::lock_guard<std::mutex> lock(mutex);
+                    imported = application->import_projection(input);
+                    return job;
+                }});
+        manager->activate([](const auto &, const auto &, auto) {
+            throw std::logic_error("EXPLAIN must not register a Worker");
+        }, master.endpoint().str());
+        duckdb_frontend::Server frontend({{"127.0.0.1", 0}, master.endpoint(), root / "frontend",
+            "reader", {"orders", "items"}, {}, 4, export_bound_projection, key});
+        std::ostringstream result;
+        const auto explain = [&] {
+            duckdb_frontend::run_query(frontend.endpoint().str(),
+                "EXPLAIN SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.k = a.k", result);
+        };
+        if (stale) {
+            EXPECT_THROW(explain(), std::exception);
+        } else {
+            explain();
+            EXPECT_NE(result.str().find("input duckdb_projection"), std::string::npos);
+            EXPECT_NE(result.str().find("read_path fragment"), std::string::npos);
+        }
+        EXPECT_EQ(contexts.load(), 1u);
+        EXPECT_EQ(imports.load(), 1u);
+        EXPECT_EQ(reads.authorizations.load(), 1u);
+        peer.expect_released();
+        if (stale) return;
+        // The same authenticated tree must tolerate a different receiver
+        // split policy and distribution without consulting the frontend.
+        std::shared_ptr<const BoundProjectionRead> input;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            input = std::move(imported);
+        }
+        ASSERT_TRUE(input);
+        const std::string expected = "SELECT * FROM (VALUES (3,1,3),(3,1,3),(3,1,3),(3,1,3),(NULL,2,NULL)) t(v,k,v2)";
+        const auto packed = application->compile_projection_job(*input, fixed, 1, [] {});
+        ASSERT_EQ(packed.stages.size(), 1u);
+        ASSERT_NO_FATAL_FAILURE(expect_execution("bound-local", packed, {}, expected, {}));
+        NativePlanningOptions options;
+        options.source_small_file_packing = false;
+        options.join_strategy = JoinStrategy::Shuffle;
+        ProjectionColumns columns;
+        const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+        ASSERT_TRUE(columns.join);
+        EXPECT_EQ(columns.table, "orders");
+        EXPECT_EQ(columns.join->table, "items");
+        EXPECT_EQ(columns.ordinals, (std::vector<size_t>{0, 1}));
+        EXPECT_EQ(columns.join->ordinals, (std::vector<size_t>{1}));
+        ASSERT_NO_FATAL_FAILURE(expect_execution("bound-hash", hash, {ExchangeKind::Hash, ExchangeKind::Hash},
+            expected, {}));
+        options.join_strategy = JoinStrategy::BroadcastRight;
+        const auto broadcast = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+        ASSERT_NO_FATAL_FAILURE(expect_execution("bound-broadcast", broadcast, {ExchangeKind::Broadcast},
+            expected, {}));
     }
 
     void authenticated_explain(bool master_scan, bool grouped = false) {
@@ -256,7 +349,7 @@ protected:
                 EXPECT_EQ(names, std::vector<std::string>{"orders"});
                 return std::vector<SourceBinding>{source_binding("orders", table)};
             }, {}, {}, {}, {}, {}, {}, {key,
-                [&](uint32_t partitions) { return compiler.can_receive_projection(partitions); },
+                [&](uint32_t partitions, size_t count) { return compiler.can_receive_projection(partitions, count); },
                 [&](const VerifiedProjection &input, uint32_t partitions, const std::string &principal,
                         const PlanningCheck &check) {
                     ++imports;
@@ -358,6 +451,44 @@ protected:
         ASSERT_NO_FATAL_FAILURE(expect_local_delivery("control", control, expected_rows));
     }
 };
+
+TEST_F(PlanHandoff, AuthenticatedJoinUsesPinnedScansForLocalHashAndBroadcast) {
+    authenticated_join(false);
+}
+
+TEST_F(PlanHandoff, StaleRightSnapshotAbortsBothReadsWithoutResubmission) {
+    authenticated_join(true);
+}
+
+TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
+    auto left = orders_definition(), right = left;
+    right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
+    const auto resolve = [&](const auto &) {
+        return std::vector<SourceBinding>{source_binding("orders", left), source_binding("items", right)};
+    };
+    const std::string sql = "SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.v = a.k";
+    const auto control = duckdb_frontend::prepare_read(sql, resolve);
+    unsigned exports = 0;
+    const auto read = duckdb_frontend::bind_read(sql, resolve, [&](const auto &offer) {
+        ++exports;
+        EXPECT_FALSE(export_bound_projection(offer).empty());
+        return false;
+    });
+    EXPECT_EQ(exports, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(read->output, control.output);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+    for (const auto *other : {
+            "SELECT a.k FROM orders a LEFT JOIN items b ON a.k = b.k",
+            "SELECT a.k FROM orders a JOIN items b ON a.k < b.k",
+            "SELECT a.k FROM orders a JOIN items b ON a.k = b.k AND a.v = b.v",
+            "SELECT a.v FROM orders a JOIN items b ON a.k = b.k WHERE b.v IS NOT NULL"}) {
+        EXPECT_TRUE(duckdb_frontend::bind_read(other, resolve, [](const auto &) {
+            ADD_FAILURE() << "unexpected Join offer";
+            return true;
+        }));
+    }
+}
 
 TEST_F(PlanHandoff, DecliningAfterGroupExportKeepsTheOriginalBoundSumAndScan) {
     const auto table = orders_definition();
@@ -643,7 +774,7 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
     ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
         unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
             return std::vector<SourceBinding>{source_binding("orders", table)};
-        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t, size_t) { return true; },
             [&](const VerifiedProjection &input, uint32_t count, const std::string &, const PlanningCheck &check) {
                 ++imports;
                 ProjectionPin pin = [&](duckdb::LogicalOperator &) -> const TableCatalog & {
@@ -653,16 +784,16 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
                 return application->compile_projection_job(*application->import_projection(input), pin, count, check);
             }});
     ClusterClient client(master.endpoint(), 3000);
-    const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+    const auto hello = projection_wire::hello(*key, "reader", {"orders"}, 1);
     wire::ProjectionGrant grant;
     const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
     ASSERT_EQ(bindings.size(), 1u);
-    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+    projection_wire::verify_grant(*key, hello, bindings, grant);
     wire::ProjectionPayload payload;
     ASSERT_FALSE(duckdb_frontend::bind_read("SELECT COUNT(*) AS n, k FROM orders GROUP BY k",
         [&](const auto &) { return bindings; }, [&](const duckdb_frontend::ProjectionBinding &offer) {
             payload.set_environment(offer.environment);
-            payload.set_alias(offer.source.alias);
+            payload.add_aliases(offer.source.alias);
             for (const auto &field : offer.output) *payload.add_output() = protobuf::to_wire(field);
             payload.set_logical_plan(export_bound_projection(offer));
             return true;
@@ -686,21 +817,22 @@ TEST_F(PlanHandoff, AuthenticatedRpcRejectsMixedAndReplayedPlansBeforePlanning) 
     ClusterQueryService master({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000,
         unexpected_read, {}, [&](const auto &, const auto &, const PlanningCheck &) {
             return std::vector<SourceBinding>{source_binding("orders", table)};
-        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t) { return true; },
+        }, {}, {}, {}, {}, {}, {}, {key, [](uint32_t, size_t) { return true; },
             [&](const VerifiedProjection &, uint32_t, const std::string &, const PlanningCheck &) -> CompiledQuery {
                 ++imports;
                 throw ClusterQueryError("42501", "denied after authentication");
             }});
     ClusterClient client(master.endpoint(), 3000);
-    const auto hello = projection_wire::hello(*key, "reader", "orders", 1);
+    const auto hello = projection_wire::hello(*key, "reader", {"orders"}, 1);
     wire::ProjectionGrant grant;
     const auto bindings = client.read_context("reader", {"orders"}, &hello, &grant);
     ASSERT_EQ(bindings.size(), 1u);
-    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+    projection_wire::verify_grant(*key, hello, bindings, grant);
     auto stale = bindings.front();
     ++stale.snapshot->snapshot_id;
-    EXPECT_THROW(projection_wire::verify_grant(*key, hello, stale, grant), std::invalid_argument);
+    EXPECT_THROW(projection_wire::verify_grant(*key, hello, {stale}, grant), std::invalid_argument);
     wire::ProjectionPayload payload;
+    payload.add_aliases("orders");
     payload.set_environment("fixture");
     payload.set_logical_plan("opaque to the transport");
     for (const auto &field : logical_scalar_schema(expected)) *payload.add_output() = protobuf::to_wire(field);

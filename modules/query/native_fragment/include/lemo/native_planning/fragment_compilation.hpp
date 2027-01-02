@@ -74,12 +74,12 @@ class VerifiedProjection;
 class NativeProjectionPlan {
 public:
     NativeProjectionPlan(duckdb::LogicalOperator &, const NativeFragmentSource &,
-        LogicalSchema output, std::string environment);
+        LogicalSchema output, std::string environment, const NativeFragmentSource *right = nullptr);
     explicit NativeProjectionPlan(const VerifiedProjection &);
     std::string release_bytes() && { return std::move(bytes_); }
     const LogicalSchema &output() const { return output_; }
     NativeLogicalPlan restore(duckdb::Connection &, const NativeFragmentSource &,
-        const LogicalSchema &expected) const;
+        const LogicalSchema &expected, const NativeFragmentSource *right = nullptr) const;
 
 private:
     LogicalSchema output_;

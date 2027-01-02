@@ -53,7 +53,8 @@ public:
                 if (!binding.projection.proves_required_outputs(binding.output)) return false;
                 if (context->IsCancelled()) throw NetworkError("cancelled before projection export");
                 wire::ProjectionPayload payload;
-                payload.set_alias(binding.source.alias);
+                payload.add_aliases(binding.source.alias);
+                if (binding.right) payload.add_aliases(binding.right->alias);
                 payload.set_environment(binding.environment);
                 for (const auto &field : binding.output) *payload.add_output() = protobuf::to_wire(field);
                 payload.set_logical_plan(options_.exporter(binding));
@@ -68,14 +69,15 @@ public:
                     if (options_.managed_schema.empty() && !options_.sources.count(name))
                         throw std::invalid_argument("DuckDB frontend source is not authorized: " + name);
                 }
-                if (!key || !options_.exporter || names.size() != 1)
+                if (!key || !options_.exporter || names.size() > 2)
                     return master_.read_context(options_.role, names);
-                const auto hello = projection_wire::hello(*key, options_.role, names.front(), partitions);
+                const auto hello = projection_wire::hello(*key, options_.role, names, partitions);
                 auto bindings = master_.read_context(options_.role, names, &hello, &grant);
                 if (grant.ByteSizeLong()) {
-                    if (bindings.front().source_name != names.front() || !bindings.front().snapshot)
-                        throw std::invalid_argument("invalid DuckDB projection binding");
-                    projection_wire::verify_grant(*key, hello, bindings.front(), grant);
+                    for (size_t i = 0; i < names.size(); ++i)
+                        if (bindings[i].source_name != names[i] || !bindings[i].snapshot)
+                            throw std::invalid_argument("invalid DuckDB projection binding");
+                    projection_wire::verify_grant(*key, hello, bindings, grant);
                     consume = capture;
                 }
                 return bindings;

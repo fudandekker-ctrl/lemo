@@ -25,7 +25,7 @@ class MessageKey;
 class VerifiedProjection;
 struct ClusterProjectionResolver {
     std::shared_ptr<const MessageKey> key;
-    std::function<bool(uint32_t)> accepts;
+    std::function<bool(uint32_t, size_t)> accepts;
     std::function<CompiledQuery(const VerifiedProjection &, uint32_t, const std::string &, const PlanningCheck &)> compile;
 };
 struct ResultJournal;

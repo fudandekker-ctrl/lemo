@@ -132,10 +132,17 @@ void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation
 }
 
 fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output,
-        std::optional<uint32_t> group_ordinal)
-    : output_(std::move(output)), group_ordinal_(group_ordinal), aggregation_(group_ordinal.has_value()),
+        std::optional<uint32_t> group_ordinal, const BoundRelation *right, JoinStrategy requested,
+        std::optional<std::pair<size_t, size_t>> join_keys)
+    : output_(std::move(output)), group_ordinal_(group_ordinal), join_keys_(join_keys), aggregation_(group_ordinal.has_value()),
       shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
     add_source(source);
+    if (right) {
+        require_fragment(!aggregation_ && join_keys_.has_value(), "missing bound Join keys");
+        add_source(*right);
+        strategy_ = requested;
+        if (requested == JoinStrategy::BroadcastRight) broadcast_ = NativeBroadcastJoin{right->id, source.id};
+    }
 }
 
 fragment_job_detail::ReadContract::ReadContract(const NativeQuery &query, JoinStrategy requested) {
@@ -215,6 +222,16 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
         // A complete local Join may group on any key without a partitioning proof.
         require_fragment(contract.scope == scope || (fused && !hash && contract.scope == Scope::Single),
             "fragment Job changed the computation scope");
+        if (join_keys_) {
+            const auto matches = [&](const NativeTaskSource &source, size_t position) {
+                return position < source.schema.size() &&
+                    std::any_of(contract.keys.begin(), contract.keys.end(), [&](const auto &key) {
+                        return key.port == source.port && key.field == position;
+                    });
+            };
+            require_fragment(contract.keys.size() == 2 && matches(sources_[0].input, join_keys_->first) &&
+                matches(sources_[1].input, join_keys_->second), "fragment Job changed the bound Join keys");
+        }
         if (group_ordinal_) {
             const auto &input = sources_.front().input;
             require_fragment(*group_ordinal_ < input.schema.size() && contract.keys.size() == 1 &&
@@ -373,10 +390,17 @@ private:
 
 std::string export_bound_projection(const BoundProjectionView &binding) {
     const auto &source = binding.source;
-    require_fragment(source.id == 1 && source.definition.snapshot.has_value(), "expected a bound single source");
+    require_fragment(source.id == 1 && source.definition.snapshot.has_value(), "expected a bound source");
+    std::optional<NativeFragmentSource> right;
+    if (binding.right) {
+        const auto &other = *binding.right;
+        require_fragment(other.id == 2 && other.table != source.table && other.definition.snapshot.has_value(),
+            "expected a distinct second bound source");
+        right = native_source_definition({other.id, other.table, scalar_storage_schema(other.definition.schema)});
+    }
     return NativeProjectionPlan(binding.plan,
         native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
-        binding.output, binding.environment).release_bytes();
+        binding.output, binding.environment, right ? &*right : nullptr).release_bytes();
 }
 
 std::shared_ptr<const BoundProjectionRead> NativeReadPlanningApplication::import_projection(
@@ -396,18 +420,31 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
         const ProjectionSources &sources, uint32_t partitions, const PlanningCheck &check, const NativePlanningOptions &options,
         const PartitionFileSelectors &selectors, ProjectionColumns *statistics) const {
     check();
-    require_fragment(fragment_policy_allows(partitions, options, selectors), "projection policy changed after capture");
+    require_fragment(fragment_policy_allows(partitions, options, selectors) &&
+        (!input.right() || !options.optimizer.disabled(NativeOptimizerRule::JoinOrder)),
+        "projection policy changed after capture");
     const auto compile = [&] {
         NativePlanningCancellationScope scope(check);
         FragmentReadProof proof;
         std::vector<size_t> references;
         auto plan = compile_bound_projection(input, sources, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(),
-            statistics ? &references : nullptr);
-        const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal);
-        const auto group = proof.group_ordinal;
+            statistics ? &references : nullptr, options.join_strategy);
+        const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal,
+            input.right(), options.join_strategy, proof.join_keys);
+        if (statistics) {
+            *statistics = ProjectionColumns{input.source().table, {}, proof.group_ordinal};
+            if (const auto *right = input.right()) {
+                const auto [left_key, right_key] = proof.join_keys.value();
+                statistics->join.emplace(ProjectionColumns::Join{right->table, left_key, right_key, {}});
+                const auto width = input.source().definition.schema.size();
+                for (const auto ordinal : references) {
+                    if (ordinal < width) statistics->ordinals.push_back(ordinal);
+                    else statistics->join->ordinals.push_back(ordinal - width);
+                }
+            } else statistics->ordinals = std::move(references);
+        }
         auto job = finish_fragment_job(std::move(plan), std::move(proof), contract, partitions, check, options, {});
-        if (statistics) *statistics = ProjectionColumns{input.source().table, std::move(references), group};
         return job;
     };
     if (util::ThreadContext::is_bound()) return compile();

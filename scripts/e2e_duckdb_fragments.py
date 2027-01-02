@@ -21,7 +21,7 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command, *, planner=None, pack_files=True):
+def cluster(e2e_command, *, planner=None, pack_files=True, authenticated=False):
     python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -47,6 +47,7 @@ with channel(sys.argv[1]) as peer:
                  for i, name in enumerate(('user_id', 'amount'), 1)])
 ''', catalog], cwd=Path(__file__).resolve().parent, check=True, timeout=30)
             sources = ('--query-iceberg-scan-planner', planner, '--master-extension-directory', extensions)
+        if planner or authenticated:
             key = stack.enter_context(tempfile.NamedTemporaryFile(dir=root))
             key.write(os.urandom(32))
             key.flush()
@@ -69,7 +70,7 @@ def history(root):
     return [json.loads(line) for line in path.read_text().split('\n')[:-1] if line.startswith('{')]
 
 
-def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions):
+def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -103,6 +104,16 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
             if sql.startswith('EXPLAIN '):
                 assert list(task_counts('\n'.join(result)).values()) == [0], result
             return result
+        if join:
+            assert len(scans) == 2, (sql, scans)
+            for scan in scans:
+                assert scan['query_partitions'] == 1 and scan['scan_partitions'] == 1, scan
+                assert scan['query_source_small_file_packing_enabled'] == 'on', scan
+            assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, sql
+            if sql.startswith('EXPLAIN '):
+                assert 'input duckdb_projection' in result, result
+                assert list(task_counts('\n'.join(result)).values()) == [1], result
+            return result
         assert len(scans) == 1, (sql, scans)
         scan, = scans
         if inspect_scan:
@@ -133,20 +144,20 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
     return result
 
 
-def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None):
+def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=False):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
     before = set(journals.glob('master-*/q-*.pb'))
     workers = set(journals.glob('worker-*/a-*.pb'))
     installed = len([e for e in history(root) if 'read_path' in e])
-    with frontend_pool(instance, partitions=group_partitions) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions)
+    with frontend_pool(instance, partitions=1 if join else group_partitions) as peers:
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions, join)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions)
+        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -273,7 +284,19 @@ def test_group_without_projection_key_keeps_standard_read(master):
     assert sorted(rows) == sorted(['1\t2', '2\t2', '3\t2', '4\t2', '\\N\t1', '0\t1'])
 
 
-def test_join_keeps_standard_read(master):
+def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
+    # The second table has one row per matching key. NULL keys on both
+    # sides must not match, and swapped inputs have different amounts.
+    sql = ('SELECT b.amount, a.user_id, a.amount FROM slice_source a '
+           'JOIN "showdb.slice_source" b ON b.user_id = a.user_id')
+    with cluster(e2e_command, authenticated=True) as (instance, _):
+        _, rows = run_read(instance, sql, 'fragment', join=True)
+        expected = ['4\t1\t4', '4\t1\t6', '10\t2\t10', '10\t2\t\\N',
+                    '\\N\t3\t\\N', '\\N\t3\t\\N', '12\t4\t12', '12\t4\t-1']
+        assert sorted(rows) == sorted(expected), rows
+
+
+def test_join_without_projection_key_keeps_standard_read(master):
     _, rows = run_read(master, 'SELECT a.user_id, b.amount FROM slice_source a '
                       'JOIN "showdb.slice_source" b ON a.user_id = b.user_id', 'standard')
     assert sorted(rows) == sorted(['1\t4', '2\t10', '3\t\\N', '4\t12'] * 2)

@@ -322,6 +322,21 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                 if (const auto *projection = std::get_if<ProjectionInput>(&input)) {
                     const auto &source = projection->source;
                     require(bool(scope) && source.definition.snapshot.has_value(), "projection requires a pinned source");
+                    if (projection->right) {
+                        // A direct inner equality has no constant pruning domain.
+                        // Both acquisitions belong to the same abortable read scope.
+                        log_policy(0);
+                        TableCatalog fixed;
+                        for (const auto *side : {&source, projection->right}) {
+                            require(side->definition.snapshot.has_value(), "missing join snapshot");
+                            check_cancelled();
+                            auto table = resolve(side->table, side->definition.snapshot, SourceAccess::Read,
+                                scope, {}, master_scan, {}, nullptr, check_cancelled, observed);
+                            require(fixed.emplace(side->table, std::move(table)).second, "duplicate join source");
+                        }
+                        check_cancelled();
+                        return fixed;
+                    }
                     const auto pruning = !master_scan || iceberg_partition_pruning ?
                         projection_pruning(projection->plan, source, master_scan) : ProjectionPruning{};
                     log_policy(pruning.partitions.empty() ? 0 : 1);
@@ -421,7 +436,9 @@ struct ScopedProjectionRead::State {
 ScopedProjectionRead::ScopedProjectionRead(std::unique_ptr<State> state) : state_(std::move(state)) {}
 ScopedProjectionRead::~ScopedProjectionRead() = default;
 
-bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions) const {
+bool ScopedQueryCompiler::can_receive_projection(uint32_t partitions, size_t sources) const {
+    if (sources != 1 && (sources != 2 || planning_options().optimizer.disabled(NativeOptimizerRule::JoinOrder)))
+        return false;
     return read_manager_ && application_ && fixed_sources_.metadata_reads_ &&
         application_->fragment_policy_allows(partitions, planning_options(), {});
 }
@@ -453,6 +470,7 @@ std::unique_ptr<ScopedProjectionRead::State> ScopedQueryCompiler::begin_projecti
 CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProjection &input,
         uint32_t partitions, const std::string &principal, const PlanningCheck &check, bool master_scan) const {
     check();
+    if (input.right()) require(can_receive_projection(partitions, 2), "join no longer admissible");
     auto state = begin_projection(input.source(), partitions, principal, check, input.explain());
     require(bool(state), "projection no longer admissible");
     state->input = application_->import_projection(input);
@@ -460,7 +478,7 @@ CompiledQuery ScopedQueryCompiler::compile_master_projection(const VerifiedProje
     StartupTrace timing("master", "query.compile_projection");
     return ScopedProjectionRead(std::move(state)).compile(check,
         [&](duckdb::LogicalOperator &root, ScopedProjectionRead::State &read) {
-            return fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{input.source(), root},
+            return fixed_sources_.resolve_(FixedQuerySources::ProjectionInput{input.source(), root, input.right()},
                 SourceAccess::Read, check, read.scope, {}, master_scan, nullptr, read.lookup ? &read.reads : nullptr);
         });
 }
@@ -517,7 +535,7 @@ CompiledQuery ScopedProjectionRead::compile(const PlanningCheck &check,
     if (statistics) {
         const ReadStatisticsInput input = std::move(columns);
         if (state->lookup) {
-            // Group samples are observational. Single-source reads have no join costs.
+            // Observations cannot change a distribution fixed by the accepted LP.
             try { state->lookup(input, state->fixed, state->reads, check, nullptr); }
             catch (...) { check(); }
             check();

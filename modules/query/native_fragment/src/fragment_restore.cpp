@@ -117,7 +117,7 @@ NativeProjectionPlan::NativeProjectionPlan(const VerifiedProjection &input)
     : output_(input.output()), environment_(input.environment()), bytes_(input.plan()) {}
 
 NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const NativeFragmentSource &source,
-        const LogicalSchema &expected) const {
+        const LogicalSchema &expected, const NativeFragmentSource *right) const {
     check_version();
     validate_native_binding_environment(connection, environment_);
     require(output_ == expected, "bound projection output changed");
@@ -127,11 +127,25 @@ NativeLogicalPlan NativeProjectionPlan::restore(d::Connection &connection, const
         plan.names.emplace_back(field.name);
         plan.types.push_back(decode_duckdb_type(field.type));
     }
+    std::vector<NativeFragmentSource> inputs{source};
+    if (right) inputs.push_back(*right);
     connection.context->RunFunctionInTransaction([&] {
-        check_source(source, registered_source(*connection.context, source.port));
+        for (const auto &input : inputs)
+            check_source(input, registered_source(*connection.context, input.port));
         plan.root = decode_plan_bytes(connection, bytes_);
     });
-    validate_native_fragment_inputs(connection, plan, {source});
+    validate_native_fragment_inputs(connection, plan, inputs);
+    if (right) {
+        // Port membership alone cannot distinguish exchanged same-schema scans.
+        require(plan.root->children.size() == 1 && plan.root->children.front()->children.size() == 2,
+            "invalid bound join inputs");
+        const auto &children = plan.root->children.front()->children;
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            const auto ports = native_fragment_sources(*children[i]);
+            require(ports.size() == 1, "invalid join scan");
+            check_source(inputs[i], ports.front());
+        }
+    }
     return plan;
 }
 
