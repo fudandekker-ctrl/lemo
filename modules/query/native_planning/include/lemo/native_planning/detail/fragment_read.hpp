@@ -37,11 +37,6 @@ inline NativeTaskSource bound_task_source(const BoundRelation &relation) {
     return {relation.id, relation.table, scalar_storage_schema(relation.definition.schema)};
 }
 
-// Register exactly one already authorized relation against the fixed catalog
-// on this connection. The caller retains the read lease.
-NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, const TableCatalog &,
-    bool analysis_only, const NativePlanningOptions &);
-
 // Register a schema-only proxy for LP restoration. Once the receiver pins
 // the table, install its statistics and hand the same fields to expansion.
 // The connection and bound relation outlive this synchronous compilation.

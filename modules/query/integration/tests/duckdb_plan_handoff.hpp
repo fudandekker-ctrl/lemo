@@ -1991,9 +1991,9 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     ASSERT_TRUE(input);
     duckdb::DuckDB database(nullptr);
     duckdb::Connection receiver(database);
-    const auto source = native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
+    native_query_detail::RestoredScan source(receiver, input->source());
     const auto restore = [&] {
-        return input->plan().restore(receiver, native_source_definition(source), logical_scalar_schema(expected));
+        return input->plan().restore(receiver, source.proxy(), logical_scalar_schema(expected));
     };
     ASSERT_FALSE(receiver.Query("SET default_order = 'DESC'")->HasError());
     EXPECT_THROW(restore(), std::invalid_argument);
@@ -2001,6 +2001,7 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     auto restored = restore();
     const auto shape = inspect_duckdb_projection(*restored.root, fixed.at("orders").schema.size());
     ASSERT_TRUE(shape);
+    (void)std::move(source).bind(fixed);
     ASSERT_TRUE(native_query_detail::fragment::optimize_restored_projection(receiver, restored, *input, *shape, fixed));
 }
 } // namespace
