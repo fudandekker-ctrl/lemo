@@ -62,11 +62,16 @@ NonNullColumns inspect_predicate(const d::Expression &expr, const ColumnOrigins 
     // value-changing casts distinct from those two forms.
     if (cast_literal) {
         const auto &cast = expr.Cast<d::BoundFunctionExpression>();
+        if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast)) {
+            kind = Predicate::Other;
+            return {};
+        }
         const auto &child = d::BoundCastExpression::Child(cast);
-        if (d::BoundCastExpression::IsTryCast(cast) || child.GetExpressionClass() != C::BOUND_CONSTANT)
+        if (child.GetExpressionClass() != C::BOUND_CONSTANT)
             kind = Predicate::Other;
         else if (!child.GetReturnType().EqualsIncludingCollation(expr.GetReturnType()) &&
-                 !child.Cast<d::BoundConstantExpression>().GetValue().IsNull())
+                 !child.Cast<d::BoundConstantExpression>().GetValue().IsNull() &&
+                 !is_duckdb_widened_bigint_literal(expr))
             kind = Predicate::ConstantCast;
         return {};
     }
@@ -208,6 +213,22 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
     return result;
 }
 } // namespace
+
+bool is_duckdb_widened_bigint_literal(const d::Expression &expr) {
+    using Cast = d::BoundCastExpression;
+    if (expr.GetReturnType() != d::LogicalType::BIGINT || !Cast::IsCast(expr)) return false;
+    const auto &cast = expr.Cast<d::BoundFunctionExpression>();
+    if (!Cast::HasValidBindData(cast) || Cast::IsTryCast(cast)) return false;
+    const auto &child = Cast::Child(cast);
+    if (child.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
+        child.GetReturnType() != d::LogicalType::INTEGER) return false;
+    // Comparison binding uses the connection's casts. IsDefaultCast only
+    // records the binding source, so compare the actual implementation.
+    const auto builtin = Cast::AddDefaultCastToType(child.Copy(), d::LogicalType::BIGINT);
+    const auto &bound = Cast::GetBoundCast(cast);
+    return Cast::IsCast(*builtin) && !bound.GetCastData() && !bound.HasInitLocalState() &&
+        bound.Equals(Cast::GetBoundCast(builtin->Cast<d::BoundFunctionExpression>()));
+}
 
 std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const LogicalSchema &source,
         const LogicalSchema *right) const {

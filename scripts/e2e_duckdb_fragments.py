@@ -385,9 +385,14 @@ def test_cte_keeps_standard_read(master):
     assert sorted(rows) == ROWS
 
 
-def test_cast_literal_keeps_standard_read(master):
-    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE amount = 5', 'standard')
-    assert rows == []
+def test_widened_integer_literal_uses_fragment(master):
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE amount = 4', 'fragment')
+    assert rows == ['1']
+
+
+def test_cast_on_column_keeps_standard_read(master):
+    _, rows = run_read(master, 'SELECT user_id FROM slice_source WHERE CAST(amount AS INTEGER) = 4', 'standard')
+    assert rows == ['1']
 
 
 def test_filtered_fragment_retains_empty_file(master):

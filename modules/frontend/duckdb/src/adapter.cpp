@@ -576,7 +576,7 @@ bool can_offer_projection(const d::LogicalOperator &root, const InputRef &input,
                           const DuckDBProjection &projection, bool right = false) {
     // Special encodings and unsupported types must still go through the
     // adapter, even if the optimizer could fold a typed NULL away.
-    if (!projection.scalar_literals || projection.predicate != DuckDBProjection::Predicate::Simple) return false;
+    if (!projection.supports_bound_filter()) return false;
     const auto *node = &root;
     while (!node->children.empty())
         node = (right ? node->children.back() : node->children.front()).get();

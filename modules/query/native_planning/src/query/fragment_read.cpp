@@ -233,23 +233,31 @@ using native_query_detail::fragment::Sharing;
 using native_query_detail::fragment::ProjectionOrigin;
 using native_query_detail::fragment::ProjectionRequest;
 
-// Compatibility-only calls can have no DuckDB function with that name.
-// Check nested calls before binding. A wire cast also cannot be distinguished
-// after binding from a cast synthesized by ConstantExpression::FromValue.
+// Keep dialect-specific calls out of binding. The ordinary submission
+// preserves the cast inserted for e.g. BIGINT_column = 5. Only admit that
+// exact literal shape here and recheck the implementation on the bound LP.
 bool needs_compatibility_binding(const Expression &value) {
-    return value && (value->kind == ExpressionKind::Scalar || value->kind == ExpressionKind::Cast ||
-        std::any_of(value->children.begin(), value->children.end(), needs_compatibility_binding));
+    if (!value) return false;
+    if (value->kind == ExpressionKind::Scalar) return true;
+    if (value->kind == ExpressionKind::Cast) {
+        if (!value->name.empty() || value->type != LogicalType{LogicalTypeId::BigInt} ||
+            value->children.size() != 1) return true;
+        const auto &child = value->children.front();
+        return !child || child->kind != ExpressionKind::Integer || !child->children.empty() ||
+            child->type != LogicalType{LogicalTypeId::Integer};
+    }
+    return std::any_of(value->children.begin(), value->children.end(), needs_compatibility_binding);
 }
 
 bool admits_projection(const DuckDBProjection &projection, const ProjectionRequest &request) {
     using Predicate = DuckDBProjection::Predicate;
     const auto &table = request.table;
     const auto &output = request.output;
-    if (!table.snapshot || !projection.scalar_literals || projection.predicate == Predicate::Other) return false;
-    // Only typed requests have already excluded user casts and may
-    // reconstruct a small BIGINT as CAST(INTEGER AS BIGINT).
-    if (projection.predicate == Predicate::ConstantCast && request.origin != ProjectionOrigin::TypedRequest)
-        return false;
+    // Other literal conversions can be synthesized by the typed request
+    // builder. Never extend that exception to a supplied bound plan.
+    const bool typed_literal = request.origin == ProjectionOrigin::TypedRequest &&
+        projection.scalar_literals && projection.predicate == Predicate::ConstantCast;
+    if (!table.snapshot || (!projection.supports_bound_filter() && !typed_literal)) return false;
     require(output.size() == projection.width(), "projection width mismatch");
     if (projection.grouped()) {
         if (request.origin == ProjectionOrigin::TypedRequest) return false;
@@ -902,8 +910,8 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         const auto &left_schema = relation.definition.schema;
         const auto &right_schema = right->definition.schema;
         const auto shape = inspect_duckdb_join(*restored.root, left_schema.size(), right_schema.size());
-        require(shape && shape->join_keys && shape->scalar_literals &&
-            shape->predicate == DuckDBProjection::Predicate::Simple && shape->proves_required_outputs(output),
+        require(shape && shape->join_keys && shape->supports_bound_filter() &&
+            shape->proves_required_outputs(output),
             "invalid transferred join");
         filtered = shape->filtered;
         routing_key = shape->join_keys->first;

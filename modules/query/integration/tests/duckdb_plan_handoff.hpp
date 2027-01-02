@@ -806,7 +806,7 @@ TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
     };
     for (const bool key : {true, false}) {
         const std::string sql = "SELECT a.v AS k FROM orders a JOIN items b ON b.v = a.k WHERE ";
-        const auto wire = duckdb_frontend::bind_read(sql + (key ? "b.v = 2147483648" : "b.k IS NULL"), resolve,
+        const auto wire = duckdb_frontend::bind_read(sql + (key ? "3 = b.v" : "b.k IS NULL"), resolve,
             [&](const duckdb_frontend::ProjectionBinding &offer) {
                 const auto prune = [&](bool master, bool propagate) {
                     return projection_prunings(offer.plan, offer.source, offer.right, master, propagate);
@@ -816,7 +816,7 @@ TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
                 if (key) {
                     const auto &eq = metadata.at("items").equality.value();
                     EXPECT_EQ(eq.field_id, 29u);
-                    EXPECT_EQ(eq.value, 2147483648LL);
+                    EXPECT_EQ(eq.value, 3);
                 } else EXPECT_TRUE(metadata.empty());
                 const auto local = prune(true, false);
                 EXPECT_EQ(local.size(), 1u);
@@ -828,7 +828,7 @@ TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
                     const auto &peer = shared.at("orders").partitions.at(11);
                     EXPECT_FALSE(peer.includes_null);
                     EXPECT_EQ(peer.intervals, domain.intervals);
-                    EXPECT_TRUE(peer.overlaps(2147483648LL, 2147483648LL));
+                    EXPECT_TRUE(peer.overlaps(3, 3));
                     EXPECT_FALSE(peer.overlaps(0, 1));
                 } else EXPECT_EQ(shared.count("orders"), 0u);
                 return true;
@@ -840,7 +840,8 @@ TEST_F(PlanHandoff, PruningUsesJoinBindingsAndOnlyPropagatesEnabledEquiKeys) {
 TEST_F(PlanHandoff, OriginalAndRestoredFiltersAgreeWithStaticFilePruning) {
     const auto table = orders(false);
     const TableCatalog fixed{{"orders", table}};
-    for (const auto *predicate : {"k = 2147483648", "2147483648 = k", "k IS NULL", "v IS NOT NULL",
+    for (const auto *predicate : {"k = 1", "2 = k", "k = -7", "k = 2147483647",
+            "1 <= k AND k < 3", "k = 1 OR k IS NULL", "k = 2147483648", "2147483648 = k", "k IS NULL", "v IS NOT NULL",
             "2147483648 < k AND k <= 2147483650", "k IS NULL OR k > 2147483648",
             "k > 9223372036854775807", "k = 2147483648 AND v IS NULL",
             "k IS NULL OR v IS NULL", "k IS NULL OR k < v", "k IS NULL AND k IS NOT NULL",
@@ -1208,7 +1209,10 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
     compare(sql + " WHERE 1 = 1", true);
     compare(sql + " WHERE v < 2147483648", true); // BIGINT literal against BIGINT
     compare(sql + " WHERE CAST(NULL AS BIGINT) IS NULL", true);
-    compare(sql + " WHERE v = 2", false); // implicit cast before folding
+    compare(sql + " WHERE v = 2", true);
+    compare(sql + " WHERE 2 <= v AND v < 4", true);
+    compare(sql + " WHERE v = 2 AND v = 3", true, true);
+    compare(sql + " WHERE v = CAST(2.5 AS BIGINT)", false);
     compare(sql + " WHERE CAST(v AS INTEGER) > 1", false);
     compare(sql + " WHERE abs(v) > k", false);
     compare("SELECT k, v AS a, v + k AS b FROM orders", false);

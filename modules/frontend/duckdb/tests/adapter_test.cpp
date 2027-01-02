@@ -127,7 +127,8 @@ TEST(DuckDBFrontend, UnsupportedPredicateCannotBypassTheAdapterThroughConsumptio
     const std::string sql = "SELECT k FROM orders WHERE CAST(NULL AS INTERVAL) IS NULL";
     EXPECT_THROW(prepare_read(sql, orders), std::invalid_argument);
     EXPECT_THROW(bind_read(sql, orders, consume), std::invalid_argument);
-    EXPECT_TRUE(bind_read("SELECT k FROM orders WHERE v = 5", orders, consume));
+    EXPECT_TRUE(bind_read("SELECT k FROM orders WHERE CAST(v AS INTEGER) = 5", orders, consume));
+    EXPECT_TRUE(bind_read("SELECT k FROM orders WHERE v = CAST(5.5 AS BIGINT)", orders, consume));
     EXPECT_EQ(calls, 0u);
     EXPECT_FALSE(bind_read("SELECT k FROM orders WHERE CAST(NULL AS BIGINT) IS NULL", orders, consume));
     EXPECT_EQ(calls, 1u);
@@ -146,7 +147,9 @@ TEST(DuckDBFrontend, BindingFailureAndConsumerFailureNeverRetry) {
 }
 
 TEST(DuckDBFrontend, BigIntComparisonPreservesBoundLiteralCast) {
-    auto read = prepare_read("SELECT k FROM orders WHERE v = 5", orders);
+    const std::string sql = "SELECT k FROM orders WHERE v = 5";
+    EXPECT_FALSE(bind_read(sql, orders, [](const ProjectionBinding &) { return true; }));
+    auto read = prepare_read(sql, orders);
     auto query = decode_native_query(encode_native_query(read.query));
     const auto &filter = query.native_blocks.at(0).filter;
     ASSERT_TRUE(filter);

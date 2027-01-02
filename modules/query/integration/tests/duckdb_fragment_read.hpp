@@ -11,7 +11,7 @@ namespace {
 // Only the Master fixture chooses the route. No SQL or dialect dispatch.
 class DuckDBFragmentRead : public NativeFragmentArchive {
 protected:
-    enum class Case { Standard, StandardGroups, Packed, Groups, Ordered, Disabled, CastFilter, Empty, Denied, Stale, CancelSelected, DeliveryFailure };
+    enum class Case { Standard, StandardGroups, Packed, Groups, Ordered, Disabled, WidenLiteral, CastFilter, Empty, Denied, Stale, CancelSelected, DeliveryFailure };
 
     static TableDefinition orders_definition() {
         TableDefinition table({}, {{11, "k", {LogicalTypeId::BigInt}, true},
@@ -162,7 +162,8 @@ protected:
         const bool fail = scenario == Case::DeliveryFailure;
         const bool success = !denied && !stale && !cancel && !fail;
         const bool empty = scenario == Case::Empty;
-        const bool fragment = scenario == Case::Packed || scenario == Case::Groups || fail || cancel;
+        const bool fragment = scenario == Case::Packed || scenario == Case::Groups ||
+            scenario == Case::WidenLiteral || fail || cancel;
         auto table = orders(groups);
         const auto binding = source_binding("orders", table);
         if (stale) ++table.snapshot->snapshot_id;
@@ -251,7 +252,8 @@ protected:
             "reader", {"orders"}, {}, groups ? 4u : 1u, export_bound_projection, projections.key});
         std::string sql = "SELECT k, v AS a, v AS b FROM orders WHERE v IS NOT NULL";
         if (scenario == Case::Ordered) sql += " ORDER BY k NULLS FIRST LIMIT 2";
-        if (scenario == Case::CastFilter) sql = "SELECT k, v AS a, v AS b FROM orders WHERE v >= 2";
+        if (scenario == Case::WidenLiteral) sql = "SELECT k, v AS a, v AS b FROM orders WHERE v >= 2";
+        if (scenario == Case::CastFilter) sql = "SELECT k, v AS a, v AS b FROM orders WHERE CAST(v AS INTEGER) >= 2";
         if (empty) sql = "SELECT k, v AS a, v AS b FROM orders WHERE 1 = 0";
         if (denied) sql = "SELECT k FROM forbidden";
         std::ostringstream output;
@@ -381,7 +383,10 @@ TEST_F(DuckDBFragmentRead, AuthenticatedProjectionDrainsCancelledSelection) {
 TEST_F(DuckDBFragmentRead, AuthenticatedProjectionDoesNotRetryFailedDelivery) {
     execute_sql(Case::DeliveryFailure, Entry::Authenticated);
 }
-TEST_F(DuckDBFragmentRead, AuthenticatedFrontendDeclinesImplicitCastBeforeSubmission) {
+TEST_F(DuckDBFragmentRead, AuthenticatedFrontendTransfersWidenedIntegerLiteral) {
+    execute_sql(Case::WidenLiteral, Entry::Authenticated);
+}
+TEST_F(DuckDBFragmentRead, AuthenticatedFrontendDeclinesColumnCastBeforeSubmission) {
     execute_sql(Case::CastFilter, Entry::Authenticated);
 }
 TEST_F(DuckDBFragmentRead, DisabledRuleKeepsSingleCompatibilitySubmission) {
@@ -400,7 +405,10 @@ TEST_F(DuckDBFragmentRead, MasterDisabledPruningKeepsStandardRead) {
 TEST_F(DuckDBFragmentRead, MasterOptimizedEmptySealsFragmentWithoutDispatch) {
     execute_sql(Case::Empty, Entry::Master);
 }
-TEST_F(DuckDBFragmentRead, MasterDeclinesImplicitCastOnTheSameRequest) {
+TEST_F(DuckDBFragmentRead, MasterAdmitsWidenedIntegerLiteralOnOrdinarySubmission) {
+    execute_sql(Case::WidenLiteral, Entry::Master);
+}
+TEST_F(DuckDBFragmentRead, MasterDeclinesColumnCastOnTheSameRequest) {
     execute_sql(Case::CastFilter, Entry::Master);
 }
 TEST_F(DuckDBFragmentRead, MasterStaleSnapshotAbortsBeforeDispatch) {

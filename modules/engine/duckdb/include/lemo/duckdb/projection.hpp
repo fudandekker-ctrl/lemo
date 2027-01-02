@@ -36,7 +36,12 @@ struct DuckDBProjection {
     // Typed NULLs can still carry a type outside the scalar encoding.
     bool scalar_literals = true;
     bool filtered = false;
+    bool supports_bound_filter() const { return scalar_literals && predicate == Predicate::Simple; }
 };
+
+// Prove that the bound conversion is the built-in lossless INTEGER to
+// BIGINT conversion of a constant. Never unwrap a cast on a scan column.
+bool is_duckdb_widened_bigint_literal(const duckdb::Expression &);
 
 // Called synchronously for each top-level conjunct. Only column references
 // in this predicate can be passed to the resolver. Neither may escape.

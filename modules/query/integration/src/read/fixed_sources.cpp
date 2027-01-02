@@ -418,7 +418,7 @@ using Class = d::ExpressionClass;
 struct BoundComparison {
     size_t ordinal;
     std::string operation;
-    const d::Value &value;
+    d::Value value;
 };
 
 std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const DuckDBColumnOrigin &origin) {
@@ -440,8 +440,17 @@ std::optional<BoundComparison> bound_comparison(const d::Expression &expr, const
         reverse_comparison(operation);
     }
     if (column->GetExpressionClass() != Class::BOUND_COLUMN_REF) return {};
-    if (d::BoundCastExpression::IsCast(*literal))
-        literal = &d::BoundCastExpression::Child(literal->Cast<d::BoundFunctionExpression>());
+    if (d::BoundCastExpression::IsCast(*literal)) {
+        const auto &cast = literal->Cast<d::BoundFunctionExpression>();
+        const auto &child = d::BoundCastExpression::Child(cast);
+        if (is_duckdb_widened_bigint_literal(cast)) {
+            const auto &value = child.Cast<d::BoundConstantExpression>().GetValue();
+            if (value.IsNull() || column->GetReturnType() != d::LogicalType::BIGINT) return {};
+            return BoundComparison{origin(*column), std::move(operation), value.DefaultCastAs(d::LogicalType::BIGINT)};
+        }
+        if (!child.GetReturnType().EqualsIncludingCollation(cast.GetReturnType())) return {};
+        literal = &child;
+    }
     if (literal->GetExpressionClass() != Class::BOUND_CONSTANT) return {};
     const auto &value = literal->Cast<d::BoundConstantExpression>().GetValue();
     if (value.IsNull() || !column->GetReturnType().EqualsIncludingCollation(value.type())) return {};
@@ -574,7 +583,7 @@ ProjectionPrunings projection_prunings(d::LogicalOperator &root, const BoundRela
     const auto width = left.definition.schema.size();
     const auto shape = right ? inspect_duckdb_join(root, width, right->definition.schema.size(), visit)
                              : inspect_duckdb_projection(root, width, visit);
-    if (!shape || !shape->scalar_literals || shape->predicate != DuckDBProjection::Predicate::Simple)
+    if (!shape || !shape->supports_bound_filter())
         throw std::invalid_argument("unexpected bound projection during file selection");
     if (master_scan && propagate_join_keys && shape->join_keys) {
         const auto a = sources.column(shape->join_keys->first);
