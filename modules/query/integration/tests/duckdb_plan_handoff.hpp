@@ -728,6 +728,18 @@ TEST_F(PlanHandoff, GroupedJoinRequiresOrderedPortsAndPreservesTheBinderAfterExp
     unsigned calls = 0;
     const auto read = duckdb_frontend::bind_read(sql, resolve, [&](const auto &offer) {
         ++calls;
+        const auto &outputs = offer.plan.expressions;
+        const auto *first = outputs.at(0).get();
+        const auto *again = outputs.at(2).get();
+        // An equal wire request alone can hide a leftover cast to the
+        // public DECIMAL type. Inspect both original SUM references here.
+        const auto check_sums = [&] {
+            ASSERT_EQ(outputs.at(0).get(), first);
+            ASSERT_EQ(outputs.at(2).get(), again);
+            EXPECT_EQ(first->GetReturnType(), duckdb::LogicalType::HUGEINT);
+            EXPECT_EQ(again->GetReturnType(), duckdb::LogicalType::HUGEINT);
+        };
+        check_sums();
         auto wrong = right;
         std::swap(wrong.names.at(0), wrong.names.at(1));
         EXPECT_THROW((void)NativeProjectionPlan(offer.plan, left, offer.output, offer.environment, &wrong),
@@ -737,7 +749,9 @@ TEST_F(PlanHandoff, GroupedJoinRequiresOrderedPortsAndPreservesTheBinderAfterExp
         output.back().type = {LogicalTypeId::BigInt};
         EXPECT_THROW((void)NativeProjectionPlan(offer.plan, left, output, offer.environment, &right),
                      std::invalid_argument);
+        check_sums();
         const NativeProjectionPlan plan(offer.plan, left, offer.output, offer.environment, &right);
+        check_sums();
         // The same two registered ports and identical schemas are insufficient.
         EXPECT_THROW(plan.restore(receiver, right, offer.output, &left), std::invalid_argument);
         EXPECT_TRUE(plan.restore(receiver, left, offer.output, &right).root);
