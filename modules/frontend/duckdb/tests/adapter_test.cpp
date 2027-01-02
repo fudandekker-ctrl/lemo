@@ -56,6 +56,54 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
     EXPECT_EQ(offers, 4u);
 }
 
+TEST(DuckDBFrontend, SharedGroupsKeepOneSourceAndBothReaderBindingsOnDecline) {
+    const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders o) "
+        "SELECT a.x AS g, COUNT(a.y) AS n, MIN(a.y) AS m FROM q a GROUP BY a.x "
+        "UNION ALL SELECT b.x AS h, COUNT(*) AS total, MAX(b.y) AS hi FROM q b GROUP BY b.x";
+    const LogicalSchema expected{{1, "g", {LogicalTypeId::BigInt}, true},
+                                 {2, "n", {LogicalTypeId::BigInt}, false},
+                                 {3, "m", {LogicalTypeId::BigInt}, true}};
+    const auto control = prepare_read(sql, orders);
+    for (const bool accept : {true, false}) {
+        unsigned resolutions = 0, offers = 0;
+        const auto read = bind_read("EXPLAIN " + sql, [&](const auto &names) {
+            ++resolutions;
+            return orders(names);
+        }, [&](const ProjectionBinding &binding) {
+            ++offers;
+            EXPECT_TRUE(binding.explain);
+            EXPECT_FALSE(binding.right);
+            EXPECT_EQ(binding.source.alias, "o");
+            EXPECT_EQ(binding.output, expected);
+            return accept;
+        });
+        EXPECT_EQ(resolutions, 1u);
+        EXPECT_EQ(offers, 1u);
+        ASSERT_EQ(bool(read), !accept);
+        if (!read) continue;
+        EXPECT_EQ(read->output, expected);
+        EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+    }
+}
+
+TEST(DuckDBFrontend, SharedGroupsRequireTwoMatchingReaderKeysAndUnionAll) {
+    for (const std::string sql : {
+        "WITH q AS (SELECT k,v FROM orders) SELECT k FROM q GROUP BY k UNION ALL SELECT v FROM q GROUP BY v",
+        "WITH q(x,y) AS (SELECT k,k FROM orders) SELECT x FROM q GROUP BY x UNION ALL SELECT y FROM q GROUP BY y",
+        "WITH q AS (SELECT k FROM orders) SELECT k FROM q GROUP BY k UNION SELECT k FROM q GROUP BY k",
+        "WITH q AS (SELECT k FROM orders) SELECT k FROM q GROUP BY k UNION ALL SELECT k FROM q",
+        "WITH q AS (SELECT k FROM orders) SELECT k FROM q GROUP BY k UNION ALL SELECT k FROM orders GROUP BY k",
+        "WITH q AS (SELECT k FROM orders) SELECT SUM(k) FROM q GROUP BY k UNION ALL SELECT SUM(k) FROM q GROUP BY k"}) {
+        SCOPED_TRACE(sql);
+        const auto read = bind_read(sql, orders, [](const ProjectionBinding &) {
+            ADD_FAILURE() << "offered an incompatible shared plan";
+            return true;
+        });
+        ASSERT_TRUE(read);
+        EXPECT_EQ(encode_native_query(read->query), encode_native_query(prepare_read(sql, orders).query));
+    }
+}
+
 TEST(DuckDBFrontend, GroupedOfferPreservesRepeatedAliasesAndDeclinesIntoOriginalBinding) {
     const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";
     const LogicalSchema expected{{1, "s", {LogicalTypeId::Decimal, 38, 0}, true},

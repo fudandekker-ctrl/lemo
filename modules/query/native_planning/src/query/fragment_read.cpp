@@ -301,7 +301,8 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
     // DuckDB rewrites table indexes during a deep copy. The underlying
     // scan positions, grouping and public output roles must not change.
     if (const auto *before = request.before_copy) {
-        if (before->join_keys != projection.join_keys || before->columns != projection.columns ||
+        if (before->shared_grouped_union != projection.shared_grouped_union ||
+            before->join_keys != projection.join_keys || before->columns != projection.columns ||
             before->group_outputs != projection.group_outputs || before->filtered != projection.filtered ||
             before->filter_columns != projection.filter_columns) return false;
     }
@@ -932,6 +933,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     require(shape && admits_projection(*shape, request), "invalid bound projection signature");
     FragmentReadProof candidate;
     candidate.filtered = shape->filtered;
+    candidate.shared_grouped_union = shape->shared_grouped_union;
     candidate.join_keys = shape->join_keys;
     std::optional<size_t> routing_key, right_key, left_group, right_group;
     if (candidate.join_keys) {
@@ -960,6 +962,7 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     native_query_detail::fragment::Distribution distribution{partitions};
+    if (candidate.shared_grouped_union) distribution.sharing = Sharing::GroupedUnion;
     if (right) {
         distribution.strategy = strategy;
         distribution.reuse_hash_partitioning = reuse_hash_partitioning;

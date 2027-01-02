@@ -29,6 +29,7 @@ struct FragmentReadProof {
     std::optional<uint32_t> group_ordinal = {};
     std::optional<std::pair<size_t, size_t>> join_keys = {};
     bool filtered = false;
+    bool shared_grouped_union = false;
 };
 
 // An authorized receiver can pin against the restored, unoptimized LP.

@@ -92,7 +92,7 @@ def check_join_graph(result, scans, shape, partitions):
         assert tasks[final] == partitions and producer_stages(text, final) == {joined}, text
 
 
-def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join):
+def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups):
     binary, root, _, _ = instance
     # This fixture owns the Master and submits one request at a time. Exclude
     # seed writes, prior reads and the previous process after a restart.
@@ -161,16 +161,23 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
             tasks = task_counts(text)
             if group_partitions is not None and scan['scan_partitions'] > 1:
                 writer, = source_stages(text)
-                reader, = set(tasks) - {writer}
                 assert tasks[writer] == scan['scan_partitions'], (tasks, scan)
-                assert tasks[reader] == group_partitions, (tasks, scan)
-                assert producer_stages(text, reader) == {writer}, text
+                downstream = set(tasks) - {writer}
+                assert all(tasks[s] == group_partitions for s in downstream), (tasks, scan)
+                readers = {s for s in downstream if producer_stages(text, s) == {writer}}
+                if shared_groups:
+                    assert len(readers) == 2, text
+                    final, = downstream - readers
+                    assert producer_stages(text, final) == readers, text
+                else:
+                    assert len(readers) == 1 and downstream == readers, text
             else:
                 assert list(tasks.values()) == [scan['scan_partitions']], scan
     return result
 
 
-def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=None):
+def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, group_partitions=None, join=None,
+             shared_groups=False):
     binary, root, _, _ = instance
     journals = root / 'warehouse/data/result-journals'
     assert journals.is_dir(), journals
@@ -180,12 +187,12 @@ def run_read(instance, sql, route, *, sealed_empty=False, inspect_scan=None, gro
     if join == 'local':
         group_partitions = 1
     with frontend_pool(instance, partitions=group_partitions) as peers:
-        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions, join)
+        explanation = submit_once(instance, peers, 'EXPLAIN ' + sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups)
         assert 'planning_path native' in explanation, explanation
         assert ('read_path fragment' in explanation) == (route == 'fragment'), explanation
         assert set(journals.glob('master-*/q-*.pb')) == before
         assert set(journals.glob('worker-*/a-*.pb')) == workers
-        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join)
+        rows = submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_partitions, join, shared_groups)
 
     record, = set(journals.glob('master-*/q-*.pb')) - before
     request = record.stem[2:]
@@ -303,6 +310,19 @@ def check_unpacked_group_projection(statement, result, records, scan):
     assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
     if statement.startswith('EXPLAIN '):
         assert 'input duckdb_projection' in result, result
+
+
+def test_authenticated_shared_groups_use_one_scan_and_keep_union_duplicates(e2e_command):
+    sql = ('WITH q(x,y) AS (SELECT amount,user_id FROM slice_source) '
+           'SELECT a.x AS g, COUNT(a.y) AS n FROM q a GROUP BY a.x '
+           'UNION ALL SELECT b.x, COUNT(*) FROM q b GROUP BY b.x')
+    # Only amount 7 has a NULL user_id. Both readers must emit the same
+    # NULL-amount group, even though it spans more than one source file.
+    expected = [f'{amount}\t1' for amount in (4, 6, 10, 12, -1, 50, 91)] + ['\\N\t3']
+    with cluster(e2e_command, planner='metadata', pack_files=False) as (instance, _):
+        _, rows = run_read(instance, sql, 'fragment', group_partitions=3, shared_groups=True,
+                           inspect_scan=check_unpacked_group_projection)
+        assert sorted(rows) == sorted(expected * 2 + ['7\t0', '7\t1']), rows
 
 
 def test_authenticated_group_key_only_combines_nulls_across_files(e2e_command):

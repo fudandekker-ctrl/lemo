@@ -133,9 +133,11 @@ void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation
 
 fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, LogicalSchema output,
         std::optional<uint32_t> group_ordinal, const BoundRelation *right, JoinStrategy requested,
-        std::optional<std::pair<size_t, size_t>> join_keys)
+        std::optional<std::pair<size_t, size_t>> join_keys, bool shared_grouped_union)
     : output_(std::move(output)), group_ordinal_(group_ordinal), join_keys_(join_keys), aggregation_(group_ordinal.has_value()),
-      shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
+      shared_(shared_grouped_union), shared_join_(false), strategy_(JoinStrategy::Auto) {
+    require_fragment(!shared_ || (group_ordinal_ && !right && !join_keys_ &&
+        *group_ordinal_ < source.definition.schema.size()), "invalid shared grouping contract");
     add_source(source);
     if (right) {
         require_fragment(join_keys_.has_value(), "missing bound Join keys");
@@ -444,7 +446,7 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
             native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(),
             statistics ? &references : nullptr, options.join_strategy, options.reuse_hash_partitioning);
         const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal,
-            input.right(), options.join_strategy, proof.join_keys);
+            input.right(), options.join_strategy, proof.join_keys, proof.shared_grouped_union);
         if (statistics) {
             *statistics = ProjectionColumns{input.source().table, {}, proof.group_ordinal};
             statistics->filtered = proof.filtered;

@@ -5,6 +5,8 @@
 #include "lemo/table/scan.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
+#include <duckdb/planner/operator/logical_cteref.hpp>
+#include "lemo/duckdb/projection.hpp"
 
 namespace {
 class PlanHandoff : public DuckDBFragmentRead {
@@ -750,6 +752,96 @@ TEST_F(PlanHandoff, DecliningAfterGroupExportKeepsTheOriginalBoundSumAndScan) {
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control));
 }
 
+TEST_F(PlanHandoff, SharedGroupingRestoresOneScanAndTwoBranchesAcrossTasks) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders) "
+        "SELECT a.x AS g, COUNT(a.y) AS n, MIN(a.y) AS m FROM q a GROUP BY a.x "
+        "UNION ALL SELECT b.x, COUNT(*), MAX(b.y) FROM q b GROUP BY b.x";
+    const auto input = capture(sql, fixed);
+    ASSERT_TRUE(input);
+    EXPECT_FALSE(input->right());
+    const auto control = frontend(fixed.at("orders"), sql);
+    EXPECT_EQ(input->plan().output(), control.native_blocks.back().output_schema);
+    // k is NULL at v=2. At v=3 and v=NULL the two branches coincide.
+    const auto rows = "SELECT * FROM (VALUES (2,0,NULL),(2,1,NULL),(3,2,1),(3,2,1),"
+                      "(NULL,1,2),(NULL,1,2)) t(g,n,m)";
+    const auto local = application->compile_projection_job(*input, fixed, 1, [] {});
+    ASSERT_EQ(local.stages.size(), 1u);
+    ASSERT_NO_FATAL_FAILURE(expect_execution("shared-local", local, {}, rows, {}));
+
+    NativePlanningOptions options;
+    options.source_small_file_packing = false;
+    ProjectionColumns columns;
+    const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+    EXPECT_EQ(columns.group_ordinal, 1u);
+    EXPECT_EQ(columns.ordinals, (std::vector<size_t>{1, 1, 0, 0, 1, 1, 0}));
+    ASSERT_EQ(hash.snapshots.size(), 1u);
+    ASSERT_EQ(hash.stages.size(), 4u);
+    ASSERT_TRUE(hash.native_job && hash.native_job->fragment);
+    ASSERT_EQ(hash.native_job->fragment->writers.size(), 1u);
+    ASSERT_EQ(hash.native_job->stages.size(), 2u);
+    EXPECT_EQ(hash.native_job->stages.back().parents,
+        (std::vector<int32_t>{hash.native_job->stages.front().id}));
+    EXPECT_EQ(hash.stages.front().tasks.size(), 2u);
+    for (size_t i = 1; i <= 2; ++i) {
+        ASSERT_EQ(hash.stages[i].tasks.size(), 4u);
+        for (const auto &task : hash.stages[i].tasks) {
+            ASSERT_EQ(task.inputs.size(), 1u);
+            ASSERT_TRUE(task.inputs[0].producer);
+            EXPECT_EQ(task.inputs[0].producer->stage_id, hash.stages.front().id);
+            EXPECT_EQ(task.inputs[0].producer->partition, task.id);
+        }
+    }
+    ASSERT_NO_FATAL_FAILURE(expect_execution("shared-hash", hash, {ExchangeKind::Hash}, rows, {}));
+}
+
+TEST_F(PlanHandoff, SharedReaderIdentityIsCheckedIndependentlyOfItsColumnTypes) {
+    const auto table = orders_definition();
+    unsigned offers = 0;
+    const auto read = duckdb_frontend::bind_read(
+        "WITH q AS (SELECT k,v FROM orders) SELECT COUNT(*) FROM q GROUP BY k "
+        "UNION ALL SELECT COUNT(v) FROM q GROUP BY k",
+        [&](const auto &) { return std::vector<SourceBinding>{source_binding("orders", table)}; },
+        [&](const duckdb_frontend::ProjectionBinding &offer) {
+            ++offers;
+            const auto inspect = [&] { return inspect_duckdb_projection(offer.plan, table.schema.size()); };
+            auto &branches = offer.plan.children.at(1)->children;
+            auto &a = branches.at(0)->children.at(0)->children.at(0)->Cast<duckdb::LogicalCTERef>();
+            auto &b = branches.at(1)->children.at(0)->children.at(0)->Cast<duckdb::LogicalCTERef>();
+            const auto owner = b.cte_index;
+            const auto reader = b.table_index;
+            EXPECT_TRUE(inspect());
+            b.cte_index = a.table_index;
+            EXPECT_FALSE(inspect());
+            b.cte_index = owner;
+            b.table_index = a.table_index;
+            EXPECT_FALSE(inspect());
+            b.table_index = reader;
+            EXPECT_TRUE(inspect());
+            return true;
+        });
+    EXPECT_FALSE(read);
+    EXPECT_EQ(offers, 1u);
+}
+
+TEST_F(PlanHandoff, DeclinedSharedExportPreservesTheOrdinaryCteAndBothAliases) {
+    const auto table = orders_definition();
+    const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders) "
+        "SELECT COUNT(a.y) AS n FROM q a GROUP BY a.x UNION ALL SELECT MAX(b.y) AS m FROM q b GROUP BY b.x";
+    unsigned offers = 0;
+    const auto read = duckdb_frontend::bind_read(sql, [&](const auto &) {
+        return std::vector<SourceBinding>{source_binding("orders", table)};
+    }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+        ++offers;
+        EXPECT_FALSE(export_bound_projection(offer).empty());
+        EXPECT_TRUE(offer.output.at(0).nullable);
+        return false;
+    });
+    ASSERT_EQ(offers, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(frontend(table, sql)));
+}
+
 TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     TableCatalog fixed{{"orders", orders(false)}};
     const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";
@@ -1186,7 +1278,10 @@ TEST_F(PlanHandoff, SignedGroupCannotSwapCountAndKeyNullabilityBeforeAcquisition
         "SELECT COUNT(v) AS n, MIN(v) AS lo FROM orders GROUP BY k"));
     ASSERT_NO_FATAL_FAILURE(reject({"orders", "items"},
         "SELECT COUNT(a.v) AS n, MAX(b.v) AS hi FROM orders a JOIN items b ON a.k = b.k GROUP BY b.k"));
-    EXPECT_EQ(imports.load(), 5u);
+    ASSERT_NO_FATAL_FAILURE(reject({"orders"},
+        "WITH q AS (SELECT v,k FROM orders) SELECT COUNT(*), v FROM q GROUP BY v "
+        "UNION ALL SELECT COUNT(k), v FROM q GROUP BY v"));
+    EXPECT_EQ(imports.load(), 6u);
     EXPECT_EQ(pins.load(), 0u);
 }
 

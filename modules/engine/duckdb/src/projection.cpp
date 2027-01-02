@@ -8,6 +8,9 @@
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_cteref.hpp>
+#include <duckdb/planner/operator/logical_materialized_cte.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <stdexcept>
 
@@ -222,6 +225,63 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
     result.columns.insert(result.columns.end(), arguments.begin(), arguments.end());
     return result;
 }
+
+// The reference index identifies an occurrence, the CTE index identifies
+// its owner. Only equal positions in that owner's layout can share a hash
+// exchange, even if two different positions project the same scan column.
+std::optional<DuckDBProjection> inspect_shared_groups(d::LogicalMaterializedCTE &owner, size_t width) {
+    using Op = d::LogicalOperatorType;
+    using Role = DuckDBProjection::GroupOutput;
+    if (owner.children.size() != 2 || !owner.correlated_columns.empty() || owner.filter_dependency ||
+        owner.materialize != d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS) return {};
+    auto &producer = *owner.children[0];
+    auto &body = *owner.children[1];
+    if (producer.type != Op::LOGICAL_PROJECTION || producer.children.size() != 1 ||
+        producer.children.front()->type != Op::LOGICAL_GET || body.type != Op::LOGICAL_UNION ||
+        body.children.size() != 2) return {};
+    const auto &set = body.Cast<d::LogicalSetOperation>();
+    if (!set.setop_all || !set.column_count || set.column_count != owner.column_count) return {};
+    auto definition = inspect_duckdb_projection(producer, width);
+    if (!definition || definition->columns.empty()) return {};
+
+    DuckDBProjection result;
+    result.shared_grouped_union = true;
+    std::optional<d::TableIndex> first_reader;
+    std::optional<size_t> key;
+    for (auto &branch : body.children) {
+        if (branch->type != Op::LOGICAL_PROJECTION || branch->children.size() != 1 ||
+            branch->expressions.size() != set.column_count ||
+            branch->children.front()->type != Op::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
+        auto &group = branch->children.front()->Cast<d::LogicalAggregate>();
+        if (group.children.size() != 1 || group.children.front()->type != Op::LOGICAL_CTE_REF) return {};
+        auto &ref = group.children.front()->Cast<d::LogicalCTERef>();
+        if (ref.cte_index != owner.table_index || ref.table_index == owner.table_index ||
+            ref.is_recurring || ref.correlated_columns || !ref.children.empty() ||
+            ref.chunk_types.size() != definition->width() || ref.bound_columns.size() != definition->width() ||
+            (first_reader && *first_reader == ref.table_index)) return {};
+        first_reader = ref.table_index;
+        ColumnOrigins slots;
+        const auto bindings = ref.GetColumnBindings();
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            if (!ref.chunk_types[i].EqualsIncludingCollation(producer.expressions[i]->GetReturnType())) return {};
+            slots.emplace(bindings[i], i);
+        }
+        auto shape = inspect_group(*branch, group, slots);
+        if (!shape || (key && *key != shape->columns.front())) return {};
+        key = shape->columns.front();
+        for (const auto slot : shape->columns) result.columns.push_back(definition->columns.at(slot));
+        // Only BIGINT slots. A UNION output is required only if both
+        // branches prove it. MIN/MAX always admit NULL, COUNT never does.
+        for (size_t i = 0; i < shape->width(); ++i) {
+            const auto role = shape->group_outputs[i];
+            if (role == Role::Sum) return {};
+            if (i == result.group_outputs.size()) result.group_outputs.push_back(role);
+            else if (role == Role::NullableBigInt || result.group_outputs[i] == Role::Count)
+                result.group_outputs[i] = role;
+        }
+    }
+    return result;
+}
 } // namespace
 
 bool is_duckdb_widened_bigint_literal(const d::Expression &expr) {
@@ -324,6 +384,8 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
         const DuckDBFilterVisitor &visit) {
     DuckDBProjection result;
     using Op = d::LogicalOperatorType;
+    if (root.type == Op::LOGICAL_MATERIALIZED_CTE)
+        return inspect_shared_groups(root.Cast<d::LogicalMaterializedCTE>(), source_width);
     if (root.type != Op::LOGICAL_PROJECTION) return std::nullopt;
     // Follow the source view/subquery through DuckDB's actual bindings.
     // A projection creates new bindings, a filter preserves its child's.

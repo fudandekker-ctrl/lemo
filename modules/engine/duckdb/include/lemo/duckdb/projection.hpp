@@ -23,6 +23,9 @@ struct DuckDBProjection {
     // Only the output contract matters here. MIN and MAX share one role.
     enum class GroupOutput { Key, Count, Sum, NullableBigInt };
     std::vector<GroupOutput> group_outputs;
+    // Two grouped UNION ALL consumers of a single materialized definition.
+    // columns holds both branches' source references, in branch order.
+    bool shared_grouped_union = false;
     bool grouped() const { return !group_outputs.empty(); }
     size_t width() const { return grouped() ? group_outputs.size() : columns.size(); }
     // Public type and nullability follow the bound output position.

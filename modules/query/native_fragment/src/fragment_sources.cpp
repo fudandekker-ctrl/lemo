@@ -298,9 +298,15 @@ NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const Nativ
     validate_schema(output_);
     check_version();
     using Op = d::LogicalOperatorType;
-    require(root.type == Op::LOGICAL_PROJECTION && root.children.size() == 1 && !environment_.empty(),
+    // A materialized definition owns the sole physical scan. Its two
+    // LogicalCTERefs are local bindings and must survive serialization.
+    const bool shared = root.type == Op::LOGICAL_MATERIALIZED_CTE;
+    if (shared) require(!right && root.children.size() == 2, "expected a single shared definition");
+    auto &projection = shared ? *root.children.front() : root;
+    require(projection.type == Op::LOGICAL_PROJECTION && projection.children.size() == 1 && !environment_.empty(),
         "expected a bound projection");
-    auto *slot = &root.children.front();
+    auto *slot = &projection.children.front();
+    if (shared) require((*slot)->type == Op::LOGICAL_GET, "expected a shared scan projection");
     const bool grouped = (*slot)->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY;
     // Restore both scans if the second substitution or serialization fails,
     // and on a declined export before the original Binder resumes.
