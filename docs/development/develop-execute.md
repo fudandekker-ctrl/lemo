@@ -68,13 +68,13 @@ python3 scripts/run_tests.py --tests native_read_comparison native_read_executio
 
 1. [Execute](../../modules/frontend/duckdb/src/service.cpp) 以服务角色校验来源，通过 `ReadContext` 取得固定描述。[prepare_read](../../modules/frontend/duckdb/src/adapter.cpp) 按作用域创建独立占位表，调用 DuckDB Binder，把未优化树映射为 NativeQuery。普通查询按结果位置返回字段并请求游标。EXPLAIN 单独规划。提交应答丢失不能重发 SQL。WaitQuery 返回繁忙时只能按[原查询编号](../reference/protocols/frontend-master.md)重试等待。
 2. [标准 Master](../../modules/application/src/cluster.cpp) 的两个读回调都调用 [compile_master_read](../../modules/query/integration/src/query_preparation.cpp)。普通读和 EXPLAIN 默认优先尝试[单表片段](#exec-11)。通用 `operator()` 仍走 `Route::Standard`，`compile_isolated_read` 单独保留实验范围。普通执行共用 `bind_final_read`。
-3. [资格检查](../../modules/query/integration/src/native_read_planning.cpp)保留规则开关、来源布局、选择器和共享规划所有者的限制。[build_fragment_read](../../modules/query/native_planning/src/query/fragment_read.cpp) 先排除需要标准规划的计算列及过滤类型转换。继续编译时绑定真实扫描端口，重建 QueryNode，优化并解析类型。仅在需要扫描时经 `fragment_split_provider` 调用原分片策略。同一文件可分给多个任务，多个文件也能分给一个任务。
-4. [compile_eligible_fragment](../../modules/query/integration/src/fragment_job.cpp) 组装 Job 并检查结果和直接父依赖。提交成功后仍由原服务负责结果游标和归档。前端收到相同的行不能证明哪条规划路径被选中。
+3. 普通读先由 [fragment_rules_allow](../../modules/query/integration/src/native_read_planning.cpp) 检查规则开关、来源布局、选择器和共享规划所有者。[compile_fragment_candidate](../../modules/query/integration/src/fragment_job.cpp) 调用 [TypedRead::admit](../../modules/query/native_planning/src/query/fragment_read.cpp) 核对来源和请求形态，提前排除计算列及需要标准规划的过滤。通过后才保存 Job 合同。随后 `build_fragment_read` 绑定实际扫描端口并构造 QueryNode，交给 DuckDB 优化和解析类型。
+4. 认证 LP 从 [compile_projection_job](../../modules/query/integration/src/fragment_job.cpp) 进入恢复流程。两种入口仅在需要扫描时经 `fragment_split_provider` 调用原分片策略。同一文件可分给多个任务，多个文件也能分给一个任务。两者都在 `finish_fragment_job` 中核对结果和直接父依赖并组装 Job。提交成功后仍由原服务负责结果游标和归档。前端收到相同的行不能证明哪条规划路径被选中。
 
 | 规划位置 | 必须保留的依据 | 当前边界 |
 |---|---|---|
-| `TypedRead::admit` | 现有范围、规则开关和来源检查 | [普通读 Job](#job-admission)共用候选筛选，单表 Job 的最终形态判断见 [EXEC-13](#exec-13) |
-| `build_fragment_read` | 输出 Schema、引用身份、广播构建侧、共享定义与独立读口 | 构造 DuckDB 查询时固定结果列和分布角色，后续展开仅接收优化树与绑定信息。Join 和 CTE 保留入口角色判断 |
+| `fragment_rules_allow` 与 `TypedRead::admit` | 规则开关、来源和请求形态 | [普通读 Job](#job-admission)共用候选筛选，单表 Job 的最终形态判断见 [EXEC-13](#exec-13) |
+| `build_fragment_read` | 输出 Schema、引用身份、广播构建侧、共享定义与独立读口 | 绑定时保留分布角色，调用分片提供者前固定结果字段。Join 和 CTE 保留入口角色判断 |
 | `ReadContract::compile_stages` 与 Job 构建 | 任务覆盖、端口、直接父集合、输出位置和指标归属 | 按[独立合同](#exec-10)校验已通过计划检查的图和直接父依赖 |
 
 **上游依据。** 核读固定 DuckDB v2.0.0 的 [Planner::CreatePlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L191-L210)、[基表绑定](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/tableref/bind_basetableref.cpp#L182-L219)和 [ClientContext::ExtractPlan](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp#L472-L499)。Binder 产生名称、类型和逻辑树。直接提取计划还会优化并解析列绑定，不能假定其结果与当前片段切分用的树处于相同阶段。未找到表时可能尝试替代扫描，因此继续限制来源并使用显式绑定。[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp#L21-L75)在连接上下文中复制并再次优化，不能证明前端临时表可在 Master 恢复。未运行上游测试。
@@ -354,7 +354,7 @@ WHERE amount IS NOT NULL
 
 核对固定 DuckDB v2.0.0。[Planner](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp#L191-L210)由 Binder 取得逻辑树、名称和类型。[LogicalGet](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp#L343-L445)按表函数恢复绑定数据。普通 [TableScanDeserialize](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/table_scan.cpp#L1149-L1186)在目标 ClientContext 按限定名查目录。目标连接没有此前的临时表，单凭同名同类型的表也无法证明快照和字段 ID 相同。上游[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp#L21-L75)即使附加另一数据库，复制与再优化仍用同一个连接。未执行上游测试。
 
-Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_fragment/src/fragment_sources.cpp)保存端口、身份、列名、类型及切片标记，恢复时与连接注册表核对。[片段输入校验](../../modules/query/native_fragment/src/fragment_restore.cpp)检查实际扫描、列绑定与端口。[现有测试](../../modules/query/native_fragment/tests/input_contract_test.cpp)覆盖过期身份、错误布局和重试时复验。代理自身没有完整的 Catalog 快照、字段 ID、公开可空性及授权证明。现有 [ReadContract](../../modules/query/integration/src/fragment_job.cpp)在编译前从请求独立取得这些信息，不能只从待验 LP 反推期望值。
+Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_fragment/src/fragment_sources.cpp)保存端口、身份、列名、类型及切片标记，恢复时与连接注册表核对。[片段输入校验](../../modules/query/native_fragment/src/fragment_restore.cpp)检查实际扫描、列绑定与端口。[现有测试](../../modules/query/native_fragment/tests/input_contract_test.cpp)覆盖过期身份、错误布局和重试时复验。代理自身没有完整的 Catalog 快照、字段 ID、公开可空性及授权证明。普通读在片段编译前从请求构造 [ReadContract](../../modules/query/integration/src/fragment_job.cpp)。认证路径提前固定来源和公开结果，在 `compile_bound_projection` 成功后结合已核验的分组键和连接角色构造合同。两种入口均从图外取得预期字段和快照，授权由外层负责。
 
 ### 跨实例恢复的实验依据
 
