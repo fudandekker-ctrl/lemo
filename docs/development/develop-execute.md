@@ -383,15 +383,15 @@ Lemo 已有更接近目标的机制。[来源代理](../../modules/query/native_
 
 ### 第四批 · 由绑定后的 LP 决定是否展开单表 Job
 
-[候选筛选](../../modules/query/integration/src/native_read_planning.cpp)只核对请求、策略和来源。单表路径删除了旧的谓词白名单和从投影表达式推断输出可空性的逻辑。原协议还要检查列引用上的可空标记，DuckDB 的 ColumnBinding 不带该字段。构造 QueryNode 前排除提交的 Cast 与 Scalar，包括嵌套调用。否则显式转换可能和重建字面量时生成的转换混淆，或把兼容链专用的函数名交给 DuckDB 绑定。共享 CTE、分组和 Join 保留各自的准入条件。裸片段编译仍允许独立实验使用更宽的表达式范围。
+[候选筛选](../../modules/query/integration/src/native_read_planning.cpp)只核对请求、策略和来源。单表路径删除了旧的谓词白名单和从投影表达式推断输出可空性的逻辑。原协议还要检查列引用上的可空标记，DuckDB 的 ColumnBinding 不带该字段。[普通读提前筛选](#typed-admission)排除计算投影、过滤中的 Scalar 和不符合下表字面量约定的 Cast，包括嵌套调用。共享 CTE、分组和 Join 保留各自的准入条件。裸片段编译仍允许独立实验使用更宽的表达式范围。
 
 [try_optimize_bound_read](../../modules/query/native_planning/src/query/fragment_read.cpp) 接收两种已有绑定。Master 使用本次 CreatePlan 的 Planner，跨实例实验在 B 的 Planner 上重编号并安装恢复的 LP。两者在同一处判断资格，再调用 Planner::Optimize。接收方无需为资格判断额外绑定一次 SQL。授权、固定快照、输入签名和结果列由调用方独立提供或校验。
 
 | 检查点 | 判定与后果 |
 |---|---|
-| 优化前的投影和过滤 | 仅接纳单一扫描上的直接列、常量比较、列比较、空值检查及 AND / OR 组合。计算投影、其他函数、实际改变值类型的转换、排序和 LIMIT 未接纳。不能先把表达式折叠成常量再决定 |
+| 优化前的投影和过滤 | 仅接纳单一扫描上的直接列、常量比较、列比较、空值检查及 AND / OR 组合。计算投影、其他函数、列上的类型转换、排序和 LIMIT 未接纳。不能先把表达式折叠成常量再决定 |
 | 列来源 | 按扫描的 GetColumnIds 找到固定列。每层投影用输入绑定产生新的输出绑定，过滤保留子节点绑定。按最终槽位逐列核对类型和可空性，允许重排和多次引用同一列。映射列没有独立非空证明时不能承诺非空 |
-| 字面量 | DuckDB 对整数和字符串字面量可能生成同类型转换。独立 LP 按现有前端约定接受同类型常量和定型 NULL，排除 TRY_CAST。已排除提交转换的结构化请求还允许重建值时生成的常量转换，例如把 0 还原为 BIGINT。SQL 中 BIGINT 列与 INTEGER 常量之间的转换仍未接纳 |
+| 字面量 | 允许同类型常量、定型 NULL 和 INTEGER 字面量到 BIGINT 的无损拓宽。后者由[绑定检查](../../modules/engine/duckdb/src/projection.cpp)核对 DuckDB 内置转换实现，排除 TRY_CAST。普通请求重建已声明类型的常量另按 `TypedRequest` 规则检查。见[配置示例](../reference/configuration.md#single-table-fragments) |
 | 晚期未接纳 | 优化前不满足条件时在 getSplit 前返回，清除旧校验凭据。现行 Master 继续在本次授权和快照下使用原请求做兼容规划，不重交。绑定、取消、来源和分片错误继续传播 |
 
 **上游依据。** 核读 DuckDB v2.0.0 的 [LogicalGet](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp)、[LogicalProjection](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_projection.cpp)、[LogicalFilter](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_filter.cpp)、[Planner](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/planner.cpp)、[比较绑定](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/binder/expression/bind_comparison_expression.cpp)、[类型转换](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/expression/bound_cast_expression.cpp)、[整数用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/binder/integer_literal_binding.test)、[值到表达式](https://github.com/duckdb/duckdb/blob/v2.0.0/src/parser/expression/value_expression.cpp)、[字面量往返用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/common/test_value_to_expression.cpp)和[计划复制用例](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_plan_serialization.cpp)。复用上游的绑定和优化策略，Lemo 仅限定可按切片独立计算的范围并复核固定来源与公开结果。未执行上游测试。
