@@ -88,7 +88,9 @@ void bind_table_write_output_impl(CompiledQuery &query, TableOutput output,
     // a source-free empty result, and it discards the input on failure.
     auto job = query.native_job ? std::make_shared<NativeJobCompilation>(*query.native_job) : nullptr;
     if (empty_write_runtime) bind_empty_table_write_input(query, *empty_write_runtime);
-    auto definition = table_output_detail::bind(query, std::move(output), job ? job->definition : nullptr);
+    auto baseline = job ? job->definition : query.validation;
+    if (!job && !execution_plan_matches_validation(query, baseline)) baseline.reset();
+    auto definition = table_output_detail::bind(query, std::move(output), baseline);
     if (job) {
         job->action = NativeJobCompilation::Action::TableWrite;
         job->definition = definition;

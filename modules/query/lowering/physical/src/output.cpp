@@ -6,7 +6,11 @@
 namespace lemo {
 std::shared_ptr<const ExecutionPlanValidation> table_output_detail::bind(ExecutionPlan &plan, TableOutput output,
         const std::shared_ptr<const ExecutionPlanValidation> &read_definition) {
-    if (!read_definition) validate_output_action(plan, false);
+    // Standalone callers have no Job proof. Keep the mandatory read
+    // validation so the writer can reuse the unchanged producer stages.
+    auto baseline = read_definition;
+    PlanValidationReuse reuse;
+    if (!baseline) validate_plan_reusing(plan, {}, baseline, reuse);
     auto result = std::find_if(plan.stages.begin(), plan.stages.end(),
         [&](const auto &stage) { return stage.id == plan.result_stage; });
     if (result == plan.stages.end() || result->table_output || !result->exchanges.empty() ||
@@ -17,10 +21,9 @@ std::shared_ptr<const ExecutionPlanValidation> table_output_detail::bind(Executi
     // Keep the actual ports and validate the full target against them,
     // including the managed destination and any UPDATE marker.
     std::shared_ptr<const ExecutionPlanValidation> definition;
-    PlanValidationReuse reuse;
     result->table_output.emplace(std::move(output));
     try {
-        validate_plan_reusing(plan, read_definition, definition, reuse);
+        validate_plan_reusing(plan, baseline, definition, reuse);
     } catch (...) {
         result->table_output.reset();
         throw;

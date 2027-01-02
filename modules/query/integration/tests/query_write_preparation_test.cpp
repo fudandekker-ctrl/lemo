@@ -295,6 +295,38 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     EXPECT_EQ(query.native_job->action, NativeJobCompilation::Action::TableWrite);
 }
 
+TEST(QueryWritePreparation, StaleReadCannotAuthorizeTheWriter) {
+    CompiledQuery query(test::native_shuffle_tasks({"a", "b"}, 2));
+    PlanValidationReuse reuse;
+    validate_plan_reusing(query, {}, query.validation, reuse);
+    const auto original = query.validation;
+    auto job = std::make_shared<NativeJobCompilation>();
+    job->definition = original;
+    query.native_job = job;
+    TableOutput output{0, logical_scalar_schema(query.stages.back().native_fragment->output_schema)};
+    auto &input = query.stages.front().tasks.front().inputs.front();
+    input.uri = "file:///different-input.parquet";
+    EXPECT_THROW(bind_table_write_output(query, output), std::invalid_argument);
+    EXPECT_FALSE(query.stages.back().table_output);
+    EXPECT_EQ(query.native_job, job);
+    EXPECT_EQ(query.validation, original);
+
+    // An unbound graph still needs validation. A stale hint cannot rescue
+    // a missing producer, or conceal a valid but changed scan.
+    query.native_job.reset();
+    auto &tasks = query.stages.front().tasks;
+    const auto last = tasks.back();
+    tasks.pop_back();
+    EXPECT_THROW(bind_table_write_output(query, output), std::invalid_argument);
+    EXPECT_FALSE(query.stages.back().table_output);
+    EXPECT_EQ(query.validation, original);
+    tasks.push_back(last);
+    bind_table_write_output(query, output);
+    EXPECT_TRUE(execution_plan_matches_validation(query, query.validation));
+    EXPECT_NE(validated_task_base(*query.validation, 0, 0), nullptr);
+    EXPECT_EQ(query.stages.front().tasks.front().inputs.front().uri, "file:///different-input.parquet");
+}
+
 TEST(QueryWritePreparation, WriterReusesCheckedComputationsAndPreservesReadBindings) {
     CompiledQuery query(test::native_shuffle_tasks({"a", "b"}, 3));
     PlanValidationReuse reuse;
