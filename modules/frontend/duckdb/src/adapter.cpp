@@ -406,20 +406,17 @@ void add_relation(NativeQuery &query, BoundRelation relation) {
     query.relational->relations.push_back(std::move(relation));
 }
 
-void add_input(const InputRef &ref, const Sources &sources, NativeQuery &query, NativeQueryBlock &block) {
-    if (ref.child) {
-        auto &input = block.inputs.emplace_back();
-        input.alias = ref.alias;
-        input.query = ref.child;
-        input.schema = query.native_blocks.at(ref.child - 1).output_schema;
-    } else {
-        add_relation(query, fixed_relation(ref, sources, static_cast<uint32_t>(query.relational->relations.size() + 1)));
-    }
+void add_child(const InputRef &ref, NativeQuery &query, NativeQueryBlock &block) {
+    auto &input = block.inputs.emplace_back();
+    input.alias = ref.alias;
+    input.query = ref.child;
+    input.schema = query.native_blocks.at(ref.child - 1).output_schema;
 }
 
 void install_input(d::Connection &connection, const InputRef &ref, const Sources &sources,
                    NativeQuery &query, NativeQueryBlock &block) {
-    add_input(ref, sources, query, block);
+    if (ref.child) add_child(ref, query, block);
+    else add_relation(query, fixed_relation(ref, sources, static_cast<uint32_t>(query.relational->relations.size() + 1)));
     install_schema(connection, ref.placeholder, block.inputs.back().schema);
 }
 
@@ -578,17 +575,26 @@ LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &
     return output;
 }
 
-bool can_offer_projection(const d::LogicalOperator &root, const InputRef &input,
-                          const DuckDBProjection &projection, bool right = false) {
-    // Special encodings and unsupported types must still go through the
-    // adapter, even if the optimizer could fold a typed NULL away.
-    if (!projection.supports_bound_filter()) return false;
+void check_projection_source(const d::LogicalOperator &root, const InputRef &input, bool right) {
     const auto *node = &root;
     while (!node->children.empty())
         node = (right ? node->children.back() : node->children.front()).get();
     const auto table = node->Cast<d::LogicalGet>().GetTable();
     require(table && table->name.GetIdentifierName() == input.placeholder, "unexpected projection source");
-    return true;
+}
+
+// Only an eligible LP reaches the consumer. Leave the checked schema with
+// the caller on decline, before the Binder or the source definitions expire.
+bool offer_projection(d::Connection &connection, d::Planner &planner, const std::string &environment,
+        const SelectScope &scope, const DuckDBProjection &shape, const BoundRelation &source,
+        const BoundRelation *right, bool explain, const ConsumeProjection &consume, LogicalSchema &output) {
+    check_projection_source(*planner.plan, scope.inputs.front(), false);
+    if (right) check_projection_source(*planner.plan, scope.inputs.back(), true);
+    output = projection_output(planner, source.definition.schema, shape, right ? &right->definition.schema : nullptr);
+    // A consumed LP bypasses validate_native_query.
+    validate_schema(output);
+    validate_native_binding_environment(connection, environment);
+    return consume({*planner.plan, environment, shape, source, output, explain, right});
 }
 
 // Consume the unoptimized, bound tree while the Binder and its catalog
@@ -598,7 +604,7 @@ public:
     Adapter(d::ClientContext &context, NativeQuery &query, std::vector<InputRef> &inputs, const SubquerySlots &slots)
         : context_(context), query_(query), block_(query.native_blocks.back()), inputs_(inputs), slots_(slots) {}
 
-    void convert(d::LogicalOperator &op) {
+    void convert(d::LogicalOperator &op, const DuckDBProjection *checked = nullptr) {
         if (op.type == Op::LOGICAL_UNION || op.type == Op::LOGICAL_INTERSECT || op.type == Op::LOGICAL_EXCEPT) {
             require(block_.left && block_.right && op.children.size() == 2, "unexpected set operator");
             set_ = &op.Cast<d::LogicalSetOperation>();
@@ -634,7 +640,20 @@ public:
             window(op.Cast<d::LogicalWindow>());
             break;
         case Op::LOGICAL_PROJECTION:
-            outputs_ = expressions(op.expressions);
+            if (checked && !checked->grouped()) {
+                // The inspected root uses SQL input order. Only the root
+                // receives this view, never an inner projection or filter.
+                const auto width = block_.inputs.front().schema.size();
+                for (auto ordinal : checked->columns) {
+                    const uint32_t slot = ordinal < width ? 0 : 1;
+                    const auto &input = block_.inputs.at(slot);
+                    const auto &field = input.schema.at(slot ? ordinal - width : ordinal);
+                    outputs_.push_back(input_column(input, slot, field, false));
+                }
+            } else {
+                // Aggregate roles alone cannot distinguish MIN from MAX.
+                outputs_ = expressions(op.expressions);
+            }
             projection_ = &op.Cast<d::LogicalProjection>();
             break;
         case Op::LOGICAL_DISTINCT: {
@@ -679,11 +698,15 @@ public:
         require(projection_ && names.size() == outputs_.size() &&
                 std::all_of(inputs_.begin(), inputs_.end(), [](const auto &input) { return input.scan || input.reader; }),
                 "unexpected result layout");
+        const bool checked = !block_.output_schema.empty();
+        require(!checked || block_.output_schema.size() == names.size(), "unexpected checked output width");
         for (size_t i = 0; i < names.size(); ++i) {
             const auto &name = names[i].GetIdentifierName();
             const auto &value = outputs_[i];
             block_.projections.push_back({name, value});
-            block_.output_schema.push_back({static_cast<uint32_t>(i + 1), name, value->type, value->nullable});
+            // validate_native_query checks names and types, but not nullability.
+            if (checked) require(block_.output_schema[i].nullable == value->nullable, "projection nullability changed");
+            else block_.output_schema.push_back({static_cast<uint32_t>(i + 1), name, value->type, value->nullable});
         }
         return qualify_;
     }
@@ -1256,8 +1279,8 @@ d::unique_ptr<d::SelectStatement> shared_statement(const Scopes &tree) {
 
 // A declined export must not bind the SELECT again. Adapt the same bound
 // producer and reader subtrees while their original Binder is still alive.
-void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &sources, d::Planner &planner,
-                         PreparedRead &read, const LogicalSchema &output) {
+void adapt_shared_read(d::ClientContext &context, Scopes &tree, d::Planner &planner,
+                       PreparedRead &read, LogicalSchema output, BoundRelation source) {
     auto &query = read.query;
     query.relational.emplace();
     auto &body = *planner.plan->children[1];
@@ -1270,14 +1293,18 @@ void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &s
         auto &block = query.native_blocks.emplace_back();
         block.parent = scope.parent;
         block.ordinary_cte = scope.cte;
+        if (&scope == &tree.scopes.back()) block.output_schema = std::move(output);
         if (scope.set_operation) {
             block.left = scope.inputs[0].child;
             block.right = scope.inputs[1].child;
-            block.output_schema = output;
             Adapter(context, query, scope.inputs, slots).convert(body);
             break;
         }
-        for (const auto &input : scope.inputs) add_input(input, sources, query, block);
+        if (!i) {
+            add_relation(query, std::move(source));
+        } else {
+            for (const auto &input : scope.inputs) add_child(input, query, block);
+        }
         auto &plan = !i ? *planner.plan->children[0] : grouped ? *body.children[i - 1] : body;
         Adapter adapter(context, query, scope.inputs, slots);
         adapter.convert(plan);
@@ -1291,7 +1318,6 @@ void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &s
         d::QueryResult::DeduplicateColumns(names);
         require(!adapter.finish(names), "unexpected shared qualifier");
     }
-    require(query.native_blocks.back().output_schema == output, "shared result layout changed");
     validate_native_query(query);
 }
 
@@ -1299,7 +1325,7 @@ bool offer_shared_read(Scopes &tree, const Sources &sources, const ConsumeProjec
     auto statement = shared_statement(tree);
     if (!statement) return false;
     const auto &input = tree.scopes.front().inputs.front();
-    const auto source = fixed_relation(input, sources, 1);
+    auto source = fixed_relation(input, sources, 1);
     const auto &schema = source.definition.schema;
     d::Connection connection(binding_database());
     install_schema(connection, input.placeholder, schema);
@@ -1310,15 +1336,14 @@ bool offer_shared_read(Scopes &tree, const Sources &sources, const ConsumeProjec
         planner.CreatePlan(std::move(statement));
         require(!!planner.plan, "missing shared plan");
         auto shape = inspect_duckdb_projection(*planner.plan, schema.size());
-        if (!shape || !shape->shared || !can_offer_projection(*planner.plan, input, *shape)) return;
+        if (!shape || !shape->shared || !shape->supports_bound_filter()) return;
         require(tree.scopes.front().output_aliases.size() <= planner.plan->children[0]->expressions.size(),
             "too many CTE column aliases");
         d::QueryResult::DeduplicateColumns(planner.names);
-        auto output = projection_output(planner, schema, *shape);
-        validate_schema(output);
-        validate_native_binding_environment(connection, environment);
-        consumed = consume({*planner.plan, environment, *shape, source, output, read.explain});
-        if (!consumed) adapt_shared_read(*connection.context, tree, sources, planner, read, output);
+        LogicalSchema output;
+        consumed = offer_projection(connection, planner, environment, tree.scopes.front(), *shape, source,
+                                    nullptr, read.explain, consume, output);
+        if (!consumed) adapt_shared_read(*connection.context, tree, planner, read, std::move(output), std::move(source));
     });
     return consumed;
 }
@@ -1360,6 +1385,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
         }
         require(sources.size() == tree.sources.size(), "incomplete Catalog sources");
     }
+    const bool single = tree.scopes.size() == 1 && inputs.size() == 1 && !inputs.front().child;
     if (consume && tree.scopes.size() > 1) {
         if (offer_shared_read(tree, sources, consume, read)) return std::nullopt;
         if (!query.native_blocks.empty()) return read;
@@ -1368,7 +1394,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
     for (auto &scope : tree.scopes) {
         std::optional<BoundRelation> source, right;
         SubquerySlots slots;
-        if (pair || (tree.scopes.size() == 1 && scope.inputs.size() == 1 && !scope.inputs.front().child)) {
+        if (consume && (single || pair)) {
             // Delay creating even the first wire block until the consumer declines.
             const auto &ref = scope.inputs.front();
             source = fixed_relation(ref, sources, 1);
@@ -1394,7 +1420,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             }
             slots = install_subqueries(scope, tree, sources, query, block);
         }
-        const auto environment = source && consume ? capture_native_binding_environment(connection) : std::string{};
+        const auto environment = source ? capture_native_binding_environment(connection) : std::string{};
         bool consumed = false;
         connection.context->RunFunctionInTransaction([&] {
             d::Planner planner(*connection.context);
@@ -1412,35 +1438,21 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             std::copy(scope.output_aliases.begin(), scope.output_aliases.end(), planner.names.begin());
             d::QueryResult::DeduplicateColumns(planner.names);
             std::optional<DuckDBProjection> projection;
-            LogicalSchema direct_output;
+            LogicalSchema output;
             if (source) {
-                if (!right) projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
-                else if (consume) projection = inspect_duckdb_join(*planner.plan,
-                    source->definition.schema.size(), right->definition.schema.size());
-                // The checked SUM cast belongs to the receiver's signature.
-                // An explicit SQL cast still goes through the full adapter.
-                if (projection && projection->grouped() && (!consume ||
-                    std::any_of(planner.plan->expressions.begin(), planner.plan->expressions.end(),
-                        [](const auto &expr) { return d::BoundCastExpression::IsCast(*expr); }))) projection.reset();
-                if (projection) {
-                    auto output = projection_output(planner, source->definition.schema, *projection,
-                        right ? &right->definition.schema : nullptr);
-                    const bool offer = consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection);
-                    if (offer) {
-                        if (right) {
-                            require(can_offer_projection(*planner.plan, scope.inputs.back(), *projection, true),
-                                "unexpected right scan");
-                        }
-                        // A consumed LP bypasses validate_native_query.
-                        validate_schema(output);
-                        validate_native_binding_environment(connection, environment);
-                        consumed = consume({*planner.plan, environment, *projection, *source, output, read.explain,
-                            right ? &*right : nullptr});
-                        if (consumed) return;
-                    }
-                    // A checked INNER join uses SQL input order. Keep the
-                    // general adapter for unverified sides and aggregates.
-                    if (!projection->grouped() && (!right || offer)) direct_output = std::move(output);
+                const auto width = source->definition.schema.size();
+                projection = right ? inspect_duckdb_join(*planner.plan, width, right->definition.schema.size())
+                                   : inspect_duckdb_projection(*planner.plan, width);
+                // The receiver may add a SUM cast. Explicit casts and
+                // unsupported literal encodings still require full adaptation.
+                if (projection && projection->supports_bound_filter() &&
+                    !(projection->grouped() && std::any_of(planner.plan->expressions.begin(),
+                        planner.plan->expressions.end(), [](const auto &expr) {
+                            return d::BoundCastExpression::IsCast(*expr);
+                        }))) {
+                    consumed = offer_projection(connection, planner, environment, scope, *projection, *source,
+                                                right ? &*right : nullptr, read.explain, consume, output);
+                    if (consumed) return;
                 }
                 query.relational.emplace();
                 query.native_blocks.emplace_back();
@@ -1449,21 +1461,6 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             }
             auto &block = query.native_blocks.back();
             Adapter adapter(*connection.context, query, scope.inputs, slots);
-            if (!direct_output.empty()) {
-                // Only the FROM and WHERE subtree remains to be adapted.
-                // Ordinals are left then right, independent of aliases and field IDs.
-                adapter.convert(*planner.plan->children.front());
-                block.output_schema = std::move(direct_output);
-                const auto width = block.inputs.front().schema.size();
-                for (size_t i = 0; i < block.output_schema.size(); ++i) {
-                    const auto ordinal = projection->columns.at(i);
-                    const uint32_t slot = ordinal < width ? 0 : 1;
-                    const auto &input = block.inputs.at(slot);
-                    const auto &field = input.schema.at(slot ? ordinal - width : ordinal);
-                    block.projections.push_back({block.output_schema[i].name, input_column(input, slot, field, false)});
-                }
-                return;
-            }
             if (scope.set_operation) {
                 const auto &left = query.native_blocks.at(block.left - 1).output_schema;
                 const auto &right = query.native_blocks.at(block.right - 1).output_schema;
@@ -1472,7 +1469,9 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                         encode_duckdb_type(planner.types.at(i)), left.at(i).nullable || right.at(i).nullable});
                 }
             }
-            adapter.convert(*planner.plan);
+            const auto *checked = output.empty() ? nullptr : &*projection;
+            if (checked) block.output_schema = std::move(output);
+            adapter.convert(*planner.plan, checked);
             if (!scope.set_operation) {
                 auto predicate = adapter.finish(planner.names);
                 require(bool(predicate) == scope.qualify, "unexpected QUALIFY layout");

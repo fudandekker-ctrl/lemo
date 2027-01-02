@@ -223,6 +223,17 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
     return result;
 }
 
+// Only intermediate projections need a new binding map. The root's
+// expressions already have SELECT order, including repeated references.
+bool direct_columns(const d::LogicalOperator &op, const ColumnOrigins &columns, std::vector<size_t> &ordinals) {
+    ordinals.reserve(op.expressions.size());
+    for (const auto &expr : op.expressions) {
+        if (expr->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        ordinals.push_back(column_origin(*expr, columns));
+    }
+    return true;
+}
+
 template <class BindInput>
 std::optional<DuckDBProjection> inspect_join(d::LogicalOperator &root, size_t left_width,
         BindInput bind_input) {
@@ -260,12 +271,7 @@ std::optional<DuckDBProjection> inspect_join(d::LogicalOperator &root, size_t le
         auto shape = inspect_group(root, *group, columns);
         if (!shape) return {};
         result = std::move(*shape);
-    } else {
-        for (const auto &value : root.expressions) {
-            if (!direct(*value)) return {};
-            result.columns.push_back(column_origin(*value, columns));
-        }
-    }
+    } else if (!direct_columns(root, columns, result.columns)) return {};
     result.join_keys.emplace(left, right - left_width);
     result.non_null = {left, right};
     for (const auto *filter : filters) inspect_filter(*filter, columns, result);
@@ -412,7 +418,8 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     // Follow the source view/subquery through DuckDB's actual bindings.
     // A projection creates new bindings, a filter preserves its child's.
     std::vector<d::LogicalOperator *> path;
-    auto *node = &root;
+    if (root.children.size() != 1) return {};
+    auto *node = root.children.front().get();
     while (node->type == Op::LOGICAL_PROJECTION || node->type == Op::LOGICAL_FILTER) {
         if (node->children.size() != 1) return std::nullopt;
         path.push_back(node);
@@ -421,7 +428,7 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
     d::LogicalAggregate *group = nullptr;
     Filters filters;
     if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-        if (path.size() != 1 || node->children.size() != 1) return {};
+        if (!path.empty() || node->children.size() != 1) return {};
         group = &node->Cast<d::LogicalAggregate>();
         node = node->children.front().get();
         if (!collect_filters(node, filters)) return {};
@@ -444,15 +451,12 @@ std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &ro
             continue;
         }
         const auto bindings = op.GetColumnBindings();
-        ColumnOrigins projected;
-        for (size_t i = 0; i < op.expressions.size(); ++i) {
-            const auto &expr = *op.expressions[i];
-            if (expr.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return std::nullopt;
-            projected.emplace(bindings.at(i), column_origin(expr, columns));
-        }
-        columns = std::move(projected);
+        if (!direct_columns(op, columns, result.columns)) return {};
+        columns.clear();
+        for (size_t i = 0; i < result.columns.size(); ++i) columns.emplace(bindings.at(i), result.columns[i]);
+        result.columns.clear();
     }
-    for (const auto &binding : root.GetColumnBindings()) result.columns.push_back(columns.at(binding));
+    if (!direct_columns(root, columns, result.columns)) return {};
     return result;
 }
 } // namespace lemo

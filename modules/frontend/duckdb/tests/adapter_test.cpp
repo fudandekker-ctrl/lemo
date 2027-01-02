@@ -42,6 +42,8 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
             if (!read) continue;
             EXPECT_EQ(read->output(), expected);
             EXPECT_EQ(read->explain, explain);
+            const auto ordinary = prepare_read(text, [&](const auto &) { return std::vector<SourceBinding>{source}; });
+            EXPECT_EQ(encode_native_query(read->query), encode_native_query(ordinary.query));
             const auto query = decode_native_query(encode_native_query(read->query));
             const auto &root = query.native_blocks.at(0);
             EXPECT_EQ(root.output_schema, expected);
@@ -90,6 +92,46 @@ TEST(DuckDBFrontend, DeclinedJoinReusesBoundPositionsAcrossUnequalInputs) {
         EXPECT_EQ(column->relation_id, sides[i]);
         EXPECT_EQ(column->column_id, fields[i]);
     }
+}
+
+TEST(DuckDBFrontend, DeclinedGroupedJoinKeepsAggregateBindingsWithIdenticalOutputTypes) {
+    const auto resolve = [](const std::vector<std::string> &names) {
+        EXPECT_EQ(names, (std::vector<std::string>{"orders", "items"}));
+        auto items = table("items");
+        items.snapshot->table_id = "items-id";
+        return std::vector<SourceBinding>{table("orders"), items};
+    };
+    const auto sql = "SELECT MAX(a.v) AS x, b.v AS g, MIN(a.v) AS x, COUNT(b.k) AS n, MAX(a.v) AS again "
+                     "FROM orders a JOIN items b ON b.k = a.k WHERE b.v IS NOT NULL GROUP BY b.v";
+    const LogicalSchema expected{{1, "x", {LogicalTypeId::BigInt}, true},
+                                 {2, "g", {LogicalTypeId::BigInt}, true},
+                                 {3, "x_1", {LogicalTypeId::BigInt}, true},
+                                 {4, "n", {LogicalTypeId::BigInt}, false},
+                                 {5, "again", {LogicalTypeId::BigInt}, true}};
+    unsigned offers = 0;
+    const auto read = bind_read(sql, resolve, [&](const ProjectionBinding &binding) {
+        ++offers;
+        EXPECT_EQ(binding.output, expected);
+        return false;
+    });
+    ASSERT_EQ(offers, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(read->output(), expected);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(prepare_read(sql, resolve).query));
+    const auto &block = read->query.native_blocks.front();
+    ASSERT_EQ(block.projections.size(), expected.size());
+    const auto &key = block.projections[1].expression;
+    ASSERT_TRUE(key);
+    EXPECT_EQ(key->relation_id, 2u);
+    EXPECT_EQ(key->column_id, 29u);
+    const auto function = [&](size_t i) {
+        const auto &ref = block.projections.at(i).expression;
+        return block.aggregates.at(ref->integer - 1).function;
+    };
+    EXPECT_EQ(function(0), "max");
+    EXPECT_EQ(function(2), "min");
+    EXPECT_EQ(function(3), "count");
+    EXPECT_EQ(function(4), "max");
 }
 
 TEST(DuckDBFrontend, SharedJoinKeepsBothReaderAliasesWhenTheGrantDeclines) {
