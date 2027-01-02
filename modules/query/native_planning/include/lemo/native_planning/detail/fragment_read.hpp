@@ -43,9 +43,10 @@ struct OptimizedRead {
     duckdb::shared_ptr<duckdb::Binder> binder;
 };
 
-// Inputs and semantic settings belong to the receiving connection.
-std::optional<OptimizedRead> restore_projection(duckdb::Connection &, const BoundProjectionRead &,
-    const NativeTaskSource &, const TableDefinition &, const LogicalSchema &output,
+// The view belongs to this restored tree. Recheck the receiver's Binder
+// copy against it and the fixed sources before running DuckDB optimization.
+std::optional<OptimizedRead> optimize_restored_projection(duckdb::Connection &, NativeLogicalPlan &,
+    const BoundProjectionRead &, const DuckDBProjection &, const TableCatalog &,
     std::vector<size_t> *references = nullptr);
 
 // Only the existing CTE layouts need reader roles from the submitted query.

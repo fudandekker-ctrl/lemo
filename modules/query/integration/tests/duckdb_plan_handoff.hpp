@@ -1759,9 +1759,16 @@ TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
         table.statistics.emplace().rows = rows;
         duckdb::DuckDB database(nullptr);
         duckdb::Connection receiver(database);
-        const auto source = native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
-        const auto read = native_query_detail::fragment::restore_projection(receiver, *input, source, table,
-            logical_scalar_schema(expected));
+        const auto proxy = native_source_definition({1, "orders", scalar_storage_schema(table.schema)});
+        register_native_fragment_source(receiver, proxy);
+        auto restored = input->plan().restore(receiver, proxy, logical_scalar_schema(expected));
+        const auto shape = inspect_duckdb_projection(*restored.root, table.schema.size());
+        ASSERT_TRUE(shape);
+        // As in compile_bound_projection, estimates arrive only after the
+        // LP is restored and inspected, on the same connection and port.
+        native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
+        const auto read = native_query_detail::fragment::optimize_restored_projection(
+            receiver, restored, *input, *shape, fixed);
         ASSERT_TRUE(read);
         const auto *scan = read->logical.root.get();
         while (scan->children.size() == 1) scan = scan->children.front().get();
@@ -1953,13 +1960,15 @@ TEST_F(PlanHandoff, SemanticEnvironmentMismatchPrecedesOptimization) {
     duckdb::DuckDB database(nullptr);
     duckdb::Connection receiver(database);
     const auto source = native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
-    const auto optimize = [&] {
-        return native_query_detail::fragment::restore_projection(receiver, *input, source,
-            fixed.at("orders"), logical_scalar_schema(expected));
+    const auto restore = [&] {
+        return input->plan().restore(receiver, native_source_definition(source), logical_scalar_schema(expected));
     };
     ASSERT_FALSE(receiver.Query("SET default_order = 'DESC'")->HasError());
-    EXPECT_THROW(optimize(), std::invalid_argument);
+    EXPECT_THROW(restore(), std::invalid_argument);
     ASSERT_FALSE(receiver.Query("RESET default_order")->HasError());
-    ASSERT_TRUE(optimize());
+    auto restored = restore();
+    const auto shape = inspect_duckdb_projection(*restored.root, fixed.at("orders").schema.size());
+    ASSERT_TRUE(shape);
+    ASSERT_TRUE(native_query_detail::fragment::optimize_restored_projection(receiver, restored, *input, *shape, fixed));
 }
 } // namespace

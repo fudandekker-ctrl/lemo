@@ -883,8 +883,12 @@ BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRe
     source_.definition.snapshot = source.definition.snapshot;
 }
 
-static std::optional<OptimizedRead> optimize_restored_projection(d::Connection &connection,
-        NativeLogicalPlan &plan, const ProjectionRequest &request) {
+std::optional<OptimizedRead> native_query_detail::fragment::optimize_restored_projection(d::Connection &connection,
+        NativeLogicalPlan &plan, const BoundProjectionRead &input, const DuckDBProjection &before_copy,
+        const TableCatalog &fixed, std::vector<size_t> *references) {
+    const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
+    const ProjectionRequest request{fixed.at(input.source().table), input.plan().output(), origin, references,
+        input.right() ? &fixed.at(input.right()->table) : nullptr, &before_copy, input.shared_join_allowed()};
     std::optional<OptimizedRead> read;
     connection.context->RunFunctionInTransaction([&] {
         // Allocate every imported table index through the receiver's Binder
@@ -898,15 +902,6 @@ static std::optional<OptimizedRead> optimize_restored_projection(d::Connection &
     });
     validate_native_binding_environment(connection, plan.binding_environment);
     return read;
-}
-
-std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d::Connection &connection,
-        const BoundProjectionRead &input, const NativeTaskSource &source, const TableDefinition &table,
-        const LogicalSchema &output, std::vector<size_t> *references) {
-    auto plan = input.plan().restore(connection, native_source_definition(source), output);
-    const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
-    return optimize_restored_projection(connection, plan,
-        {table, output, origin, references, nullptr, nullptr, input.shared_join_allowed()});
 }
 
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const ProjectionSources &sources,
@@ -967,8 +962,8 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     std::vector<NativeTaskSource> scans;
     scans.push_back(native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key, left_group));
     if (right) scans.push_back(native_query_detail::bind_fixed_source(connection, *right, fixed, false, {}, right_key, right_group));
-    auto read = optimize_restored_projection(connection, restored, {fixed.at(relation.table), output, origin,
-        references, right ? &fixed.at(right->table) : nullptr, &*shape, input.shared_join_allowed()});
+    auto read = native_query_detail::fragment::optimize_restored_projection(
+        connection, restored, input, *shape, fixed, references);
     cancellation.check();
     require(read.has_value(), "restored projection no longer meets the accepted contract");
     native_query_detail::fragment::Distribution distribution{partitions};
