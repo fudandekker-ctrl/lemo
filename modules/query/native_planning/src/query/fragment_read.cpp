@@ -355,6 +355,7 @@ NativeTaskFragment encode_template(d::Connection &connection, NativeLogicalPlan 
         std::vector<NativeTaskSource> sources, StorageSchema output,
         std::optional<NativeBroadcastJoin> broadcast = {}) {
     std::vector<NativeFragmentSource> inputs;
+    inputs.reserve(sources.size());
     for (const auto &source : sources) inputs.push_back(native_source_definition(source));
     validate_native_fragment_inputs(connection, plan, inputs);
     auto fragment = broadcast
@@ -520,13 +521,14 @@ PlanStage detach_shared(d::Connection &connection, OptimizedRead &read, std::vec
     const auto schema = native_intermediate_schema(definition->children[0]->types);
     auto producer = producer_plan(std::move(definition->children[0]), schema, read.logical.binding_environment);
     PlanStage stage;
-    stage.native_fragment = encode_template(connection, producer, sources, schema);
+    const auto reserved = sources.front().port;
+    stage.native_fragment = encode_template(connection, producer, std::move(sources), schema);
     require(stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal,
         "shared producer requires independent source partitions");
     stage.tasks = std::move(tasks);
 
-    const auto reserved = sources.front().port;
     sources.clear();
+    sources.reserve(paths.size());
     d::ColumnBindingReplacer replacer;
     for (const auto &path : paths) {
         auto &slot = *scope::at(root, path);
@@ -543,7 +545,7 @@ PlanStage detach_shared(d::Connection &connection, OptimizedRead &read, std::vec
 // Both references consume the same source partition in the same task.
 // The existing region codec restores one local CTE owner and two readers.
 PlanStage local_union(PlanStage producer, NativeTaskFragment consumer) {
-    const auto inputs = producer.native_fragment->sources;
+    auto inputs = producer.native_fragment->sources;
     const auto port = inputs.front().port;
     NativeTaskRegion region;
     region.nodes.push_back({1, std::move(*producer.native_fragment), {{port, 0, port, {}}}, true});
@@ -553,7 +555,7 @@ PlanStage local_union(PlanStage producer, NativeTaskFragment consumer) {
     branches.fragment = std::move(consumer);
     region.nodes.push_back(std::move(branches));
     region.outputs = {{0, 2}};
-    producer.native_fragment = make_native_region_base(std::move(region), inputs)->fragment();
+    producer.native_fragment = make_native_region_base(std::move(region), std::move(inputs))->fragment();
     return producer;
 }
 
@@ -635,16 +637,17 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     replacer.VisitOperator(*read.logical.root);
     read.logical.root->ResolveOperatorTypes();
     PlanStage result;
-    result.native_fragment = encode_template(connection, read.logical, inputs, std::move(output));
+    result.native_fragment = encode_template(connection, read.logical, std::move(inputs), std::move(output));
+    const auto &readers = result.native_fragment->sources;
     require(result.native_fragment->partitioning.scope == NativePartitionScope::UnionLocal,
         "missing partition-local UNION ALL proof");
     for (uint32_t bucket = 0; bucket < buckets; ++bucket) {
         PlanTask task;
         task.id = bucket;
-        for (uint32_t i = 0; i < inputs.size(); ++i) {
+        for (uint32_t i = 0; i < readers.size(); ++i) {
             const auto &parent = plan.stages.at(i + 1);
             task.inputs.push_back({{}, ProducerPartition{parent.id, bucket, 0, 0}});
-            task.input_ports.push_back({inputs[i].port, {i}, PartitionReadKind::Narrow, 0});
+            task.input_ports.push_back({readers[i].port, {i}, PartitionReadKind::Narrow, 0});
         }
         task.output_ports.emplace_back();
         result.tasks.push_back(std::move(task));
@@ -655,14 +658,14 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 // The optimized tree owns computation. Task expansion can only see bound
 // ports, fixed storage facts, the result schema and distribution choices.
 PlanStage expand_fragment_read(d::Connection &connection, OptimizedRead &read, ExecutionPlan &plan,
-        std::vector<NativeTaskSource> sources, const TableCatalog &fixed, StorageSchema output,
+        std::vector<NativeTaskSource> scans, const TableCatalog &fixed, StorageSchema output,
         const Distribution &distribution, const p::SourceDomainSplitProvider &get_splits,
         const NativePlanningCancellation &cancellation) {
     const auto &[shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning] = distribution;
     std::vector<std::vector<PlanTask>> splits;
-    splits.reserve(sources.size());
+    splits.reserve(scans.size());
     std::set<std::string> seen;
-    for (const auto &source : sources) {
+    for (const auto &source : scans) {
         const auto &table = fixed.at(source.identity);
         if (table.snapshot && seen.insert(source.identity).second) plan.snapshots.push_back(*table.snapshot);
         splits.push_back(source_tasks(table, source.port, get_splits));
@@ -672,29 +675,31 @@ PlanStage expand_fragment_read(d::Connection &connection, OptimizedRead &read, E
 
     const bool complete = std::all_of(splits.begin(), splits.end(), [](const auto &tasks) { return tasks.size() == 1; });
     const bool shared = sharing != Sharing::None && (!complete || strategy == JoinStrategy::Shuffle);
-    const auto reserved = shared ? sources.front().port : 0;
+    const auto reserved = shared ? scans.front().port : 0;
     std::optional<PlanStage> producer_stage;
-    if (shared) producer_stage = detach_shared(connection, read, sources, std::move(splits.front()));
+    if (shared) producer_stage = detach_shared(connection, read, scans, std::move(splits.front()));
     std::optional<NativeTaskFragment> group;
-    const bool distributed_join = sources.size() == 2 && (!shared || sharing == Sharing::Join) &&
+    const bool distributed_join = scans.size() == 2 && (!shared || sharing == Sharing::Join) &&
         (!complete || strategy != JoinStrategy::Auto);
     // Broadcast probe splits have no inherited Hash guarantee. Match
     // EnsureRequirements for computed Hash properties over multiple buckets.
     const bool reuse_join_distribution = !broadcast && (shuffle_buckets == 1 || reuse_hash_partitioning);
     auto *boundary = distributed_join ? group_boundary(*read.logical.root, reuse_join_distribution) : nullptr;
     if (shared && sharing == Sharing::GroupedUnion) {
-        return grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
+        return grouped_union(connection, read, plan, std::move(*producer_stage), scans, std::move(output),
             shuffle_buckets);
     }
     if (boundary) {
-        const NativeTaskSource source{free_port(sources, reserved), "join_result",
+        const NativeTaskSource source{free_port(scans, reserved), "join_result",
             native_intermediate_schema(boundary->children.front()->types)};
         auto producer = detach_input(connection, read, *boundary, source);
-        result.native_fragment = encode_template(connection, producer, sources, source.schema, broadcast);
+        result.native_fragment = encode_template(connection, producer, std::move(scans), source.schema, broadcast);
         group = encode_template(connection, read.logical, {source}, std::move(output));
     } else {
-        result.native_fragment = encode_template(connection, read.logical, sources, std::move(output), broadcast);
+        result.native_fragment = encode_template(connection, read.logical, std::move(scans), std::move(output), broadcast);
     }
+    // The encoded fragment owns the input order used to match the splits.
+    const auto &sources = result.native_fragment->sources;
     const auto &contract = result.native_fragment->partitioning;
     if (shared && sharing == Sharing::Union) {
         require(contract.scope == NativePartitionScope::UnionLocal, "missing partition-local UNION ALL proof");

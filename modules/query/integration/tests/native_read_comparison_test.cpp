@@ -967,6 +967,16 @@ TEST_F(NativeReadComparison, JoinJobPreservesEachSourceSplitAndExplicitStrategy)
         const auto &job = *plan.native_job;
         ASSERT_EQ(job.stages.size(), broadcast ? 2u : 3u);
         ASSERT_EQ(job.fragment->writers.size(), job.stages.size() - 1);
+        const auto &result = plan.stages.at(plan.result_stage);
+        ASSERT_TRUE(result.native_fragment);
+        const auto &scans = result.native_fragment->sources;
+        ASSERT_EQ(scans.size(), 2u);
+        EXPECT_EQ(scans[0].port, 8u);
+        EXPECT_EQ(scans[0].identity, "customers");
+        EXPECT_EQ(scans[0].schema, scalar_storage_schema(customers.schema));
+        EXPECT_EQ(scans[1].port, 9u);
+        EXPECT_EQ(scans[1].identity, "orders");
+        EXPECT_EQ(scans[1].schema, scalar_storage_schema(orders.schema));
         ASSERT_EQ(job.stages.back().parents.size(), job.stages.size() - 1);
         // Derive the expected order from actual read ports, independently
         // of the reversed Catalog registration and the Job's dense ids.
