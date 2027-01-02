@@ -1257,7 +1257,7 @@ d::unique_ptr<d::SelectStatement> shared_statement(const Scopes &tree) {
 // A declined export must not bind the SELECT again. Adapt the same bound
 // producer and reader subtrees while their original Binder is still alive.
 void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &sources, d::Planner &planner,
-                         PreparedRead &read, LogicalSchema output) {
+                         PreparedRead &read, const LogicalSchema &output) {
     auto &query = read.query;
     query.relational.emplace();
     auto &body = *planner.plan->children[1];
@@ -1292,7 +1292,6 @@ void adapt_shared_read(d::ClientContext &context, Scopes &tree, const Sources &s
         require(!adapter.finish(names), "unexpected shared qualifier");
     }
     require(query.native_blocks.back().output_schema == output, "shared result layout changed");
-    read.output = std::move(output);
     validate_native_query(query);
 }
 
@@ -1319,7 +1318,7 @@ bool offer_shared_read(Scopes &tree, const Sources &sources, const ConsumeProjec
         validate_schema(output);
         validate_native_binding_environment(connection, environment);
         consumed = consume({*planner.plan, environment, *shape, source, output, read.explain});
-        if (!consumed) adapt_shared_read(*connection.context, tree, sources, planner, read, std::move(output));
+        if (!consumed) adapt_shared_read(*connection.context, tree, sources, planner, read, output);
     });
     return consumed;
 }
@@ -1413,6 +1412,7 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             std::copy(scope.output_aliases.begin(), scope.output_aliases.end(), planner.names.begin());
             d::QueryResult::DeduplicateColumns(planner.names);
             std::optional<DuckDBProjection> projection;
+            LogicalSchema direct_output;
             if (source) {
                 if (!right) projection = inspect_duckdb_projection(*planner.plan, source->definition.schema.size());
                 else if (consume) projection = inspect_duckdb_join(*planner.plan,
@@ -1425,7 +1425,8 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                 if (projection) {
                     auto output = projection_output(planner, source->definition.schema, *projection,
                         right ? &right->definition.schema : nullptr);
-                    if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
+                    const bool offer = consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection);
+                    if (offer) {
                         if (right) {
                             require(can_offer_projection(*planner.plan, scope.inputs.back(), *projection, true),
                                 "unexpected right scan");
@@ -1437,8 +1438,9 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                             right ? &*right : nullptr});
                         if (consumed) return;
                     }
-                    if (right) projection.reset();
-                    else if (!projection->grouped()) read.output = std::move(output);
+                    // A checked INNER join uses SQL input order. Keep the
+                    // general adapter for unverified sides and aggregates.
+                    if (!projection->grouped() && (!right || offer)) direct_output = std::move(output);
                 }
                 query.relational.emplace();
                 query.native_blocks.emplace_back();
@@ -1447,15 +1449,18 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
             }
             auto &block = query.native_blocks.back();
             Adapter adapter(*connection.context, query, scope.inputs, slots);
-            if (projection && !projection->grouped()) {
-                // The legacy transport still needs column references and a
-                // filter. Do not translate the SELECT list a second time.
+            if (!direct_output.empty()) {
+                // Only the FROM and WHERE subtree remains to be adapted.
+                // Ordinals are left then right, independent of aliases and field IDs.
                 adapter.convert(*planner.plan->children.front());
-                block.output_schema = read.output;
-                const auto &input = block.inputs.front();
-                for (size_t i = 0; i < read.output.size(); ++i) {
-                    const auto &field = input.schema.at(projection->columns[i]);
-                    block.projections.push_back({read.output[i].name, input_column(input, 0, field, false)});
+                block.output_schema = std::move(direct_output);
+                const auto width = block.inputs.front().schema.size();
+                for (size_t i = 0; i < block.output_schema.size(); ++i) {
+                    const auto ordinal = projection->columns.at(i);
+                    const uint32_t slot = ordinal < width ? 0 : 1;
+                    const auto &input = block.inputs.at(slot);
+                    const auto &field = input.schema.at(slot ? ordinal - width : ordinal);
+                    block.projections.push_back({block.output_schema[i].name, input_column(input, slot, field, false)});
                 }
                 return;
             }
@@ -1477,7 +1482,6 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
         if (consumed) return std::nullopt;
     }
     validate_native_query(query);
-    if (read.output.empty()) read.output = query.native_blocks.at(query.native_root - 1).output_schema;
     return read;
 }
 

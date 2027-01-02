@@ -86,7 +86,7 @@ protected:
             const auto wire = prepare();
             ASSERT_TRUE(wire);
             ASSERT_FALSE(pending);
-            EXPECT_EQ(wire->output.front().nullable, scenario != ScopedCase::Mapped);
+            EXPECT_EQ(wire->output().front().nullable, scenario != ScopedCase::Mapped);
             if (scenario == ScopedCase::Disabled) peer.expect_no_read();
             else peer.expect_released();
         } else {
@@ -707,7 +707,7 @@ TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
         });
         EXPECT_EQ(exports, 1u);
         ASSERT_TRUE(read);
-        EXPECT_EQ(read->output, control.output);
+        EXPECT_EQ(read->output(), control.output());
         EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
     };
     ASSERT_NO_FATAL_FAILURE(decline("SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.v = a.k"));
@@ -748,7 +748,7 @@ TEST_F(PlanHandoff, DecliningAfterGroupExportKeepsTheOriginalBoundSumAndScan) {
     EXPECT_EQ(bindings, 1u);
     EXPECT_EQ(exports, 1u);
     ASSERT_TRUE(read);
-    EXPECT_EQ(read->output, control.native_blocks.front().output_schema);
+    EXPECT_EQ(read->output(), control.native_blocks.front().output_schema);
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control));
 }
 
@@ -1530,7 +1530,7 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
             ASSERT_EQ(bool(wire), !admitted);
             if (wire) {
                 EXPECT_EQ(wire->explain, explain);
-                EXPECT_EQ(wire->output, wire->query.native_blocks.at(wire->query.native_root - 1).output_schema);
+                EXPECT_EQ(wire->output(), logical_scalar_schema(expected));
                 EXPECT_EQ(encode_native_query(wire->query), encode_native_query(frontend(table, sql)));
                 continue;
             }
@@ -1604,7 +1604,7 @@ TEST_F(PlanHandoff, PreSubmissionChecksPolicyMappingAndPinnedIdentityWithoutDisp
     receiver.parquet_read_schema = scalar_storage_schema(receiver.schema);
     const auto mapped = choose({}, {});
     ASSERT_TRUE(mapped);
-    EXPECT_FALSE(mapped->output.at(0).nullable);
+    EXPECT_FALSE(mapped->output().at(0).nullable);
     receiver.parquet_read_schema.clear();
     ++receiver.snapshot->snapshot_id;
     EXPECT_THROW(choose({}, {}), NativeQueryPlanningError);

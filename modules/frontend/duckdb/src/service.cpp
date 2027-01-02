@@ -44,7 +44,6 @@ public:
             const auto &key = options_.projection_key;
             wire::ProjectionGrant grant;
             std::optional<wire::SignedProjection> projection;
-            LogicalSchema output;
             bool explain = request->has_explain_sql();
             ConsumeProjection consume;
             const auto capture = [&](const ProjectionBinding &binding) {
@@ -62,7 +61,9 @@ public:
                 if (payload.ByteSizeLong() > projection_wire::max_payload) return false;
                 explain = explain || binding.explain;
                 projection = projection_wire::seal(*key, grant, payload, explain);
-                output = binding.output;
+                // seal() owns the signed bytes. Reuse the exact encoded
+                // columns for the cursor response only after acceptance.
+                if (!explain) reply->mutable_schema()->Swap(payload.mutable_output());
                 return true;
             };
             auto read = bind_read(sql, [&](const std::vector<std::string> &names) {
@@ -84,17 +85,16 @@ public:
                 return bindings;
             }, consume, options_.managed_schema);
             if (context->IsCancelled()) throw NetworkError("cancelled before submission");
-            if (read) {
-                explain = explain || read->explain;
-                output = std::move(read->output);
-            }
+            if (read) explain = explain || read->explain;
             if (explain) {
                 reply->set_explanation(projection ?
                     master_.explain_projection(partitions, options_.role, std::move(*projection)) :
                     master_.explain_plan(options_.role, partitions, encode_native_query(read->query)));
                 return;
             }
-            for (const auto &field : output) *reply->add_schema() = protobuf::to_wire(field);
+            if (read) {
+                for (const auto &field : read->output()) *reply->add_schema() = protobuf::to_wire(field);
+            }
             if (reply->ByteSizeLong() > 512 * 1024) throw std::invalid_argument("result schema too large");
             // A lost response belongs to the Master's existing consumer lease.
             reply->set_query_id(projection ?

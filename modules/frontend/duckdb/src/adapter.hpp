@@ -9,8 +9,10 @@
 namespace lemo::duckdb_frontend {
 struct PreparedRead {
     NativeQuery query;
-    LogicalSchema output;
     bool explain = false;
+    const LogicalSchema &output() const {
+        return query.native_blocks.at(query.native_root - 1).output_schema;
+    }
 };
 using ResolveSources = std::function<std::vector<SourceBinding>(const std::vector<std::string> &)>;
 // Synchronous, in-process only. All references expire with the Binder.

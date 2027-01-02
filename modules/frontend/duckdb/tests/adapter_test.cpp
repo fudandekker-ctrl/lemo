@@ -40,7 +40,7 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
             });
             ASSERT_EQ(bool(read), !accepted);
             if (!read) continue;
-            EXPECT_EQ(read->output, expected);
+            EXPECT_EQ(read->output(), expected);
             EXPECT_EQ(read->explain, explain);
             const auto query = decode_native_query(encode_native_query(read->query));
             const auto &root = query.native_blocks.at(0);
@@ -56,6 +56,42 @@ TEST(DuckDBFrontend, BoundProjectionPublishesOriginalFieldTypesAndDeduplicatedAl
     EXPECT_EQ(offers, 4u);
 }
 
+TEST(DuckDBFrontend, DeclinedJoinReusesBoundPositionsAcrossUnequalInputs) {
+    const auto resolve = [](const std::vector<std::string> &names) {
+        EXPECT_EQ(names, (std::vector<std::string>{"orders", "items"}));
+        auto items = table("items");
+        items.snapshot->table_id = "item-id";
+        items.source_schema.push_back({47, "qty", {LogicalTypeId::Integer}, false});
+        return std::vector<SourceBinding>{table("orders"), items};
+    };
+    const std::string sql = "SELECT b.qty AS x, a.v AS x, b.v, b.qty FROM orders a "
+                            "JOIN items b ON b.k = a.k WHERE b.v IS NOT NULL";
+    const auto control = prepare_read(sql, resolve);
+    unsigned offers = 0;
+    const auto read = bind_read(sql, resolve, [&](const ProjectionBinding &binding) {
+        ++offers;
+        EXPECT_TRUE(binding.right);
+        EXPECT_EQ(binding.output, control.output());
+        return false;
+    });
+    ASSERT_EQ(offers, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+    const auto &block = read->query.native_blocks.front();
+    ASSERT_TRUE(block.filter);
+    ASSERT_EQ(block.projections.size(), 4u);
+    EXPECT_EQ(read->output()[1].name, "x_1");
+    EXPECT_FALSE(read->output()[0].nullable);
+    EXPECT_TRUE(read->output()[1].nullable);
+    const std::vector<uint32_t> sides{2, 1, 2, 2}, fields{47, 29, 29, 47};
+    for (size_t i = 0; i < sides.size(); ++i) {
+        const auto &column = block.projections[i].expression;
+        ASSERT_TRUE(column);
+        EXPECT_EQ(column->relation_id, sides[i]);
+        EXPECT_EQ(column->column_id, fields[i]);
+    }
+}
+
 TEST(DuckDBFrontend, SharedJoinKeepsBothReaderAliasesWhenTheGrantDeclines) {
     const std::string sql = "WITH q(x,y) AS (SELECT v,k FROM orders o) "
         "SELECT b.x AS value_b, a.y, a.x AS value_a FROM q a JOIN q b ON b.y = a.y";
@@ -69,7 +105,7 @@ TEST(DuckDBFrontend, SharedJoinKeepsBothReaderAliasesWhenTheGrantDeclines) {
             ++offers;
             EXPECT_FALSE(offer.right);
             EXPECT_EQ(offer.source.alias, "o");
-            EXPECT_EQ(offer.output, control.output);
+            EXPECT_EQ(offer.output, control.output());
             return accept;
         });
         EXPECT_EQ(offers, 1u);
@@ -123,7 +159,7 @@ TEST(DuckDBFrontend, SharedGroupsKeepOneSourceAndBothReaderBindingsOnDecline) {
         EXPECT_EQ(offers, 1u);
         ASSERT_EQ(bool(read), !accept);
         if (!read) continue;
-        EXPECT_EQ(read->output, expected);
+        EXPECT_EQ(read->output(), expected);
         EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
     }
 }
@@ -163,7 +199,7 @@ TEST(DuckDBFrontend, GroupedOfferPreservesRepeatedAliasesAndDeclinesIntoOriginal
         EXPECT_EQ(calls, 1u);
         ASSERT_EQ(bool(result), !accept);
         if (!result) continue;
-        EXPECT_EQ(result->output, expected);
+        EXPECT_EQ(result->output(), expected);
         EXPECT_EQ(encode_native_query(result->query), encode_native_query(control.query));
     }
 }
@@ -195,7 +231,7 @@ TEST(DuckDBFrontend, GroupedColumnAggregatesKeepNullabilityAndAliasesWhenExportI
     });
     ASSERT_TRUE(read);
     EXPECT_EQ(offers, 1u);
-    EXPECT_EQ(read->output, expected);
+    EXPECT_EQ(read->output(), expected);
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
 }
 
@@ -212,7 +248,7 @@ TEST(DuckDBFrontend, GroupKeyAlonePreservesRepeatedAliasesOnOfferAndDecline) {
     });
     ASSERT_TRUE(read);
     EXPECT_EQ(offers, 1u);
-    EXPECT_EQ(read->output, expected);
+    EXPECT_EQ(read->output(), expected);
     EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
 }
 
