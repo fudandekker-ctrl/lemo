@@ -849,7 +849,7 @@ std::optional<OptimizedRead> native_query_detail::fragment::restore_projection(d
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const ProjectionSources &sources,
         NativePlanningRuntime &runtime, uint32_t partitions, FragmentReadProof &proof,
         const p::SourceDomainSplitProvider &split, const NativePlanningCancellation &cancellation,
-        std::vector<size_t> *references, JoinStrategy strategy) {
+        std::vector<size_t> *references, JoinStrategy strategy, bool reuse_hash_partitioning) {
     proof = {};
     cancellation.check();
     require(partitions && fits_plan_partition_limit(partitions), "invalid projection partition count");
@@ -872,7 +872,8 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     auto restored = input.plan().restore(connection, proxy, output, other ? &*other : nullptr);
     cancellation.check();
     std::optional<size_t> routing_key;
-    std::optional<size_t> right_key;
+    std::optional<size_t> right_key, left_group, right_group;
+    std::optional<uint32_t> join_group;
     if (right) {
         const auto &left_schema = relation.definition.schema;
         const auto &right_schema = right->definition.schema;
@@ -882,6 +883,17 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         right_key = shape->join_keys->second;
         require(left_schema.at(*routing_key).type == LogicalType{LogicalTypeId::BigInt} &&
             right_schema.at(*right_key).type == LogicalType{LogicalTypeId::BigInt}, "invalid join keys");
+        if (shape->grouped()) {
+            // Validate even a hidden key and SUM arguments before acquisition.
+            for (const auto ordinal : shape->columns) {
+                const auto &field = ordinal < left_schema.size() ? left_schema[ordinal] :
+                    right_schema.at(ordinal - left_schema.size());
+                require(field.type == LogicalType{LogicalTypeId::BigInt}, "invalid grouped Join input");
+            }
+            join_group = static_cast<uint32_t>(shape->columns.front());
+            if (*join_group < left_schema.size()) left_group = *join_group;
+            else right_group = *join_group - left_schema.size();
+        }
         for (size_t i = 0; i < output.size(); ++i) {
             const auto [type, nullable] = shape->output_type(i, left_schema, &right_schema);
             require(output[i].type == type && output[i].nullable == nullable, "invalid join output");
@@ -903,18 +915,19 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     // Recheck the entire bound identity and install receiver statistics
     // on the same port before the Binder copies the tree for optimization.
     std::vector<NativeTaskSource> scans;
-    scans.push_back(native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key));
-    if (right) scans.push_back(native_query_detail::bind_fixed_source(connection, *right, fixed, false, {}, right_key));
+    scans.push_back(native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key, left_group));
+    if (right) scans.push_back(native_query_detail::bind_fixed_source(connection, *right, fixed, false, {}, right_key, right_group));
     auto read = optimize_restored_projection(connection, input, restored, fixed.at(relation.table), output, references);
     cancellation.check();
     require(read && (right ? !read->group_ordinal : read->group_ordinal == routing_key),
         "restored projection no longer meets the accepted contract");
     FragmentReadProof candidate;
-    candidate.group_ordinal = read->group_ordinal;
+    candidate.group_ordinal = right ? join_group : read->group_ordinal;
     native_query_detail::fragment::Distribution distribution{partitions};
     if (right) {
         candidate.join_keys.emplace(*routing_key, *right_key);
         distribution.strategy = strategy;
+        distribution.reuse_hash_partitioning = reuse_hash_partitioning;
         if (strategy == JoinStrategy::BroadcastRight)
             distribution.broadcast = NativeBroadcastJoin{right->id, relation.id};
     }

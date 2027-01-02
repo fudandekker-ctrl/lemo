@@ -34,7 +34,8 @@ namespace lemo::native_query_detail {
 // Register exactly one already authorized relation against the fixed catalog
 // on this connection. The caller retains the read lease.
 NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, const TableCatalog &,
-    bool analysis_only, const NativePlanningOptions &, std::optional<size_t> routing_key = {});
+    bool analysis_only, const NativePlanningOptions &, std::optional<size_t> routing_key = {},
+    std::optional<size_t> group_key = {});
 
 namespace fragment {
 struct OptimizedRead {

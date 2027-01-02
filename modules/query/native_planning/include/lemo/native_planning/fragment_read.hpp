@@ -25,6 +25,7 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
 struct FragmentReadProof {
     std::shared_ptr<const ExecutionPlanValidation> validation;
     std::optional<NativeTaskSource> eliminated_scan;
+    // Original scan positions in left-then-right order, before optimization.
     std::optional<uint32_t> group_ordinal = {};
     std::optional<std::pair<size_t, size_t>> join_keys = {};
 };
@@ -39,7 +40,8 @@ using ProjectionSources = std::variant<std::reference_wrapper<const TableCatalog
 ExecutionPlan compile_bound_projection(const BoundProjectionRead &, const ProjectionSources &,
     NativePlanningRuntime &, uint32_t partitions, FragmentReadProof &,
     const physical::SourceDomainSplitProvider &, const NativePlanningCancellation & = {},
-    std::vector<size_t> *references = nullptr, JoinStrategy strategy = JoinStrategy::Auto);
+    std::vector<size_t> *references = nullptr, JoinStrategy strategy = JoinStrategy::Auto,
+    bool reuse_hash_partitioning = true);
 
 // Call the split provider once per surviving source. A proven empty single-
 // table projection needs no splits. Unsupported plans return nullopt before

@@ -525,6 +525,17 @@ TEST(DistributedNdv, BoundJoinKeepsEachSidesKeyAndSnapshotWithoutGroupSampling) 
         EXPECT_EQ(demands[i].join_key, i < 2);
         EXPECT_FALSE(demands[i].collect_files);
     }
+    columns.join->ordinals = {0, 0, 1};
+    columns.join->right_group_ordinal = 0;
+    const auto grouped = ndv_demands(columns, fixed, tables);
+    ASSERT_EQ(grouped.size(), 4u);
+    EXPECT_EQ(grouped[2].field, 11u);
+    EXPECT_EQ(grouped[2].snapshot.snapshot_id, 44);
+    EXPECT_TRUE(grouped[2].key);
+    EXPECT_FALSE(grouped[2].join_key || grouped[2].collect_files);
+    columns.group_ordinal = 1;
+    EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
+    columns.group_ordinal.reset();
     columns.join->right_key = 2;
     EXPECT_TRUE(ndv_demands(columns, fixed, tables).empty());
 }

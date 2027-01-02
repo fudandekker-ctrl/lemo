@@ -1275,9 +1275,12 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                     auto output = projection_output(planner, source->definition.schema, *projection,
                         right ? &right->definition.schema : nullptr);
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
-                        if (right)
-                            require(can_offer_projection(*planner.plan->children.front()->children.back(),
-                                scope.inputs.back(), *projection), "unexpected right scan");
+                        if (right) {
+                            const auto &input = *planner.plan->children.front();
+                            const auto &join = projection->grouped() ? *input.children.front() : input;
+                            require(can_offer_projection(*join.children.back(), scope.inputs.back(), *projection),
+                                "unexpected right scan");
+                        }
                         // A consumed LP bypasses validate_native_query.
                         validate_schema(output);
                         validate_native_binding_environment(connection, environment);

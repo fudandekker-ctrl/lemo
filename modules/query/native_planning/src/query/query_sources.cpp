@@ -55,7 +55,7 @@ d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t por
     return d::make_uniq<d::SubqueryRef>(std::move(statement));
 }
 NativeTaskSource register_source(d::Connection &connection, NativeTaskSource logical, const TableDefinition &fixed,
-        const NativePlanningOptions &options, std::optional<size_t> routing_key) {
+        const NativePlanningOptions &options, std::optional<size_t> routing_key, std::optional<size_t> group_key) {
     auto physical=logical;
     auto layout=options.source_layout?options.source_layout(logical.identity,fixed):std::optional<NativeSourceLayout>{};
     if(layout) {
@@ -81,9 +81,11 @@ NativeTaskSource register_source(d::Connection &connection, NativeTaskSource log
         const auto &field = fixed.schema.at(index);
         const auto found = fixed.statistics->columns.find(field.id);
         // DuckDB may introduce an internal compression function below
-        // GROUP BY when a key has tight bounds. Exchange lineage requires
+        // GROUP BY when a key has tight bounds. Join and grouping can use
+        // different keys of the same input. Exchange lineage requires
         // a direct scan column. Keep cardinality and all other ranges.
-        const bool usable = routing_key != index && found != fixed.statistics->columns.end() &&
+        const bool usable = routing_key != index && group_key != index &&
+            found != fixed.statistics->columns.end() &&
             statistics_has_exact_range(found->second, field.type);
         log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
             record.field("source_port",uint64_t(logical.port)).field("column_id",uint64_t(field.id))
@@ -109,7 +111,7 @@ NativeTaskSource register_source(d::Connection &connection, NativeTaskSource log
                     .field("evidence",statistics_unavailable_name(fixed.statistics->column_evidence.unavailable));
                 return;
             }
-            if (routing_key == index) record.field("reason", "direct_routing_key");
+            if (routing_key == index || group_key == index) record.field("reason", "direct_routing_key");
             const auto &column=found->second;
             record.field("has_minimum",uint64_t(column.minimum.has_value()))
                 .field("has_maximum",uint64_t(column.maximum.has_value()))
@@ -139,10 +141,10 @@ NativeTaskSource register_source(d::Connection &connection, NativeTaskSource log
 }
 NativeTaskSource bind_fixed_source(d::Connection &connection, const BoundRelation &relation,
         const TableCatalog &fixed, bool analysis_only, const NativePlanningOptions &options,
-        std::optional<size_t> routing_key) {
+        std::optional<size_t> routing_key, std::optional<size_t> group_key) {
     const auto &actual = require_fixed_native_source(relation, fixed, analysis_only);
     return register_source(connection, {relation.id, relation.table, scalar_storage_schema(actual.schema)},
-        actual, options, routing_key);
+        actual, options, routing_key, group_key);
 }
 
 std::vector<NativeTaskSource> bind_sources(d::Connection &connection, const NativeQuery &query,

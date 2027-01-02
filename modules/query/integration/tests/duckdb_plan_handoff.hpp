@@ -238,11 +238,10 @@ protected:
         EXPECT_EQ(conversions.load(), 1u);
     }
 
-    void authenticated_join(bool stale) {
-        auto left = orders(false);
-        auto right = left;
-        right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
-        TableCatalog fixed{{"orders", left}, {"items", right}};
+    void receive_join(const TableCatalog &fixed, const std::string &sql, bool stale, size_t stages,
+            std::shared_ptr<const BoundProjectionRead> &received) {
+        const auto &left = fixed.at("orders");
+        auto right = fixed.at("items");
         if (stale) ++right.snapshot->snapshot_id;
         FixedReadPeer peer(root / "join-journal", fixed);
         auto manager = std::make_shared<MetadataReadManager>(peer.endpoint);
@@ -272,7 +271,7 @@ protected:
                     EXPECT_EQ(input.right()->definition.snapshot->snapshot_id, stale ? 45 : 44);
                     auto job = compiler.compile_master_projection(input, partitions, principal, check, false);
                     EXPECT_EQ(job.snapshots.size(), 2u);
-                    EXPECT_EQ(job.stages.size(), 3u);
+                    EXPECT_EQ(job.stages.size(), stages);
                     EXPECT_EQ(job.stages.back().tasks.size(), 4u);
                     peer.expect_held();
                     std::lock_guard<std::mutex> lock(mutex);
@@ -286,8 +285,7 @@ protected:
             "reader", {"orders", "items"}, {}, 4, export_bound_projection, key});
         std::ostringstream result;
         const auto explain = [&] {
-            duckdb_frontend::run_query(frontend.endpoint().str(),
-                "EXPLAIN SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.k = a.k", result);
+            duckdb_frontend::run_query(frontend.endpoint().str(), "EXPLAIN " + sql, result);
         };
         if (stale) {
             EXPECT_THROW(explain(), std::exception);
@@ -300,14 +298,21 @@ protected:
         EXPECT_EQ(imports.load(), 1u);
         EXPECT_EQ(reads.authorizations.load(), 1u);
         peer.expect_released();
-        if (stale) return;
-        // The same authenticated tree must tolerate a different receiver
-        // split policy and distribution without consulting the frontend.
+        std::lock_guard<std::mutex> lock(mutex);
+        received = std::move(imported);
+        EXPECT_EQ(bool(received), !stale);
+    }
+
+    void authenticated_join(bool stale) {
+        auto left = orders(false);
+        auto right = left;
+        right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
+        TableCatalog fixed{{"orders", left}, {"items", right}};
         std::shared_ptr<const BoundProjectionRead> input;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            input = std::move(imported);
-        }
+        ASSERT_NO_FATAL_FAILURE(receive_join(fixed,
+            "SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.k = a.k", stale, 3, input));
+        if (stale) return;
+        // Reuse the authenticated tree under different split policies.
         ASSERT_TRUE(input);
         const std::string expected = "SELECT * FROM (VALUES (3,1,3),(3,1,3),(3,1,3),(3,1,3),(NULL,2,NULL)) t(v,k,v2)";
         const auto packed = application->compile_projection_job(*input, fixed, 1, [] {});
@@ -329,6 +334,80 @@ protected:
         const auto broadcast = application->compile_projection_job(*input, fixed, 4, [] {}, options);
         ASSERT_NO_FATAL_FAILURE(expect_execution("bound-broadcast", broadcast, {ExchangeKind::Broadcast},
             expected, {}));
+    }
+
+    enum class JoinGroup { LeftKey, RightKey, RightValue, Hidden };
+
+    void authenticated_grouped_join(JoinGroup group) {
+        auto left = orders(false);
+        auto right = orders_definition();
+        right.snapshot = SourceSnapshot{"items-id", 8, "file:///items.metadata.json", 44};
+        // The right key is v (ordinal 1), while the left key is k (ordinal 0).
+        // Region 10 must combine contributions from both customer IDs.
+        const auto write = [&](const std::string &name, const std::string &rows) {
+            auto file = root / (name + ".parquet");
+            oracle->query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + rows +
+                ") t(k,v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET, FIELD_IDS {k:11, v:29})");
+            right.files.push_back(file);
+            right.file_statistics[file.string()].data_bytes = fs::file_size(file);
+        };
+        write("items-first", "(10,1),(NULL,2),(8,NULL)");
+        write("items-last", "(20,1),(10,2)");
+        const bool rekey = group == JoinGroup::RightValue || group == JoinGroup::Hidden;
+        const std::string by = rekey ? "b.k" : group == JoinGroup::LeftKey ? "a.k" : "b.v";
+        const auto sql = "SELECT SUM(a.v) AS total, COUNT(*) AS n, SUM(a.v) AS again" +
+            (group == JoinGroup::Hidden ? std::string{} : ", " + by + " AS g") +
+            " FROM orders a JOIN items b ON b.v = a.k GROUP BY " + by;
+        TableCatalog fixed{{"orders", left}, {"items", right}};
+        std::shared_ptr<const BoundProjectionRead> input;
+        ASSERT_NO_FATAL_FAILURE(receive_join(fixed, sql, false, rekey ? 4 : 3, input));
+        ASSERT_TRUE(input);
+        // Exact narrow bounds must not turn a routing column into a cast.
+        auto &stats = fixed.at("items").statistics.emplace();
+        stats.rows = 5;
+        for (const auto id : {11u, 29u}) {
+            auto &column = stats.columns[id];
+            column.type = {LogicalTypeId::BigInt};
+            column.minimum = id == 11 ? 8 : 1;
+            column.maximum = id == 11 ? 20 : 2;
+            column.range_exact = true;
+            column.range_evidence = {StatisticsOrigin::ParquetFooter, StatisticsUnavailable::None};
+        }
+        const std::string expected = group == JoinGroup::Hidden ?
+            "SELECT * FROM (VALUES (6,3,6),(6,2,6),(NULL,1,NULL)) t(total,n,again)" : rekey ?
+            "SELECT * FROM (VALUES (6,3,6,10),(6,2,6,20),(NULL,1,NULL,NULL)) t(total,n,again,g)" :
+            "SELECT * FROM (VALUES (12,4,12,1),(NULL,2,NULL,2)) t(total,n,again,g)";
+        NativePlanningOptions options;
+        options.source_small_file_packing = false;
+        options.join_strategy = JoinStrategy::Shuffle;
+        ProjectionColumns columns;
+        const auto hash = application->compile_projection_job(*input, fixed, 4, [] {}, options, {}, &columns);
+        ASSERT_TRUE(columns.join);
+        EXPECT_EQ(columns.join->left_key, 0u);
+        EXPECT_EQ(columns.join->right_key, 1u);
+        if (group == JoinGroup::LeftKey) {
+            EXPECT_EQ(columns.group_ordinal, 0u);
+            EXPECT_FALSE(columns.join->right_group_ordinal);
+        } else {
+            EXPECT_FALSE(columns.group_ordinal);
+            EXPECT_EQ(columns.join->right_group_ordinal, rekey ? 0u : 1u);
+        }
+        const Exchanges fused{ExchangeKind::Hash, ExchangeKind::Hash};
+        const Exchanges regroup{ExchangeKind::Hash, ExchangeKind::Hash, ExchangeKind::Hash};
+        ASSERT_NO_FATAL_FAILURE(expect_execution("join-group", hash, rekey ? regroup : fused, expected, {}));
+        if (group == JoinGroup::LeftKey) {
+            options.reuse_hash_partitioning = false;
+            const auto fresh = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+            ASSERT_NO_FATAL_FAILURE(expect_execution("no-reuse", fresh, regroup, expected, {}));
+        }
+        if (group == JoinGroup::RightValue) {
+            const auto local = application->compile_projection_job(*input, fixed, 1, [] {});
+            ASSERT_NO_FATAL_FAILURE(expect_execution("local-group", local, {}, expected, {}));
+            options.join_strategy = JoinStrategy::BroadcastRight;
+            const auto broadcast = application->compile_projection_job(*input, fixed, 4, [] {}, options);
+            ASSERT_NO_FATAL_FAILURE(expect_execution("broadcast-group", broadcast,
+                {ExchangeKind::Broadcast, ExchangeKind::Hash}, expected, {}));
+        }
     }
 
     void authenticated_explain(bool master_scan, bool grouped = false) {
@@ -452,6 +531,22 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, JoinGroupReusesLeftEqualityOnlyWhenEnabled) {
+    authenticated_grouped_join(JoinGroup::LeftKey);
+}
+
+TEST_F(PlanHandoff, JoinGroupReusesRightEqualityAtAnotherOrdinal) {
+    authenticated_grouped_join(JoinGroup::RightKey);
+}
+
+TEST_F(PlanHandoff, JoinGroupRepartitionsRightValueAfterHashOrBroadcast) {
+    authenticated_grouped_join(JoinGroup::RightValue);
+}
+
+TEST_F(PlanHandoff, JoinGroupKeepsHiddenRightKeyAndAllNullSum) {
+    authenticated_grouped_join(JoinGroup::Hidden);
+}
+
 TEST_F(PlanHandoff, AuthenticatedJoinUsesPinnedScansForLocalHashAndBroadcast) {
     authenticated_join(false);
 }
@@ -466,19 +561,25 @@ TEST_F(PlanHandoff, DecliningJoinExportRestoresBothScansAndOriginalCondition) {
     const auto resolve = [&](const auto &) {
         return std::vector<SourceBinding>{source_binding("orders", left), source_binding("items", right)};
     };
-    const std::string sql = "SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.v = a.k";
-    const auto control = duckdb_frontend::prepare_read(sql, resolve);
-    unsigned exports = 0;
-    const auto read = duckdb_frontend::bind_read(sql, resolve, [&](const auto &offer) {
-        ++exports;
-        EXPECT_FALSE(export_bound_projection(offer).empty());
-        return false;
-    });
-    EXPECT_EQ(exports, 1u);
-    ASSERT_TRUE(read);
-    EXPECT_EQ(read->output, control.output);
-    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+    const auto decline = [&](const std::string &sql) {
+        const auto control = duckdb_frontend::prepare_read(sql, resolve);
+        unsigned exports = 0;
+        const auto read = duckdb_frontend::bind_read(sql, resolve, [&](const auto &offer) {
+            ++exports;
+            EXPECT_FALSE(export_bound_projection(offer).empty());
+            return false;
+        });
+        EXPECT_EQ(exports, 1u);
+        ASSERT_TRUE(read);
+        EXPECT_EQ(read->output, control.output);
+        EXPECT_EQ(encode_native_query(read->query), encode_native_query(control.query));
+    };
+    ASSERT_NO_FATAL_FAILURE(decline("SELECT b.v, a.k, a.v FROM orders a JOIN items b ON b.v = a.k"));
+    ASSERT_NO_FATAL_FAILURE(decline("SELECT SUM(a.v) AS total, b.k, SUM(a.v) AS again "
+        "FROM orders a JOIN items b ON b.v = a.k GROUP BY b.k"));
     for (const auto *other : {
+            "SELECT a.k, COUNT(*) FROM orders a JOIN items b ON a.k = b.k GROUP BY a.k HAVING COUNT(*) > 1",
+            "SELECT a.k, b.v, COUNT(*) FROM orders a JOIN items b ON a.k = b.k GROUP BY a.k, b.v",
             "SELECT a.k FROM orders a LEFT JOIN items b ON a.k = b.k",
             "SELECT a.k FROM orders a JOIN items b ON a.k < b.k",
             "SELECT a.k FROM orders a JOIN items b ON a.k = b.k AND a.v = b.v",

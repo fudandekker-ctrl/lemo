@@ -68,25 +68,31 @@ std::vector<NdvDemand> ndv_demands(const ReadStatisticsInput &request, const Tab
     };
     if (const auto *projection = std::get_if<ProjectionColumns>(&request)) {
         if (projection->join) {
-            const auto side = [&](const std::string &name, size_t key, const std::vector<size_t> &columns) {
+            const auto side = [&](const std::string &name, size_t key, const std::vector<size_t> &columns,
+                                  std::optional<size_t> group) {
                 const auto bound = bindings.find(name);
                 const auto it = fixed.find(name);
                 if (bound == bindings.end() || it == fixed.end() || !it->second.snapshot) return false;
                 const auto &table = it->second;
                 if (key >= table.schema.size() || table.schema[key].type != LogicalType{LogicalTypeId::BigInt})
                     return false;
+                // Join multiplicity changes the group population. Track the
+                // source key for NDV, never request whole-input group samples.
+                if (group && (columns.empty() || columns.front() != *group || *group >= table.schema.size() ||
+                    table.schema[*group].type != LogicalType{LogicalTypeId::BigInt})) return false;
                 record(bound->second, *table.snapshot, table.schema[key].id, true, true);
                 for (auto ordinal : columns) {
                     if (ordinal >= table.schema.size()) return false;
                     const auto &field = table.schema[ordinal];
                     if (field.type == LogicalType{LogicalTypeId::BigInt})
-                        record(bound->second, *table.snapshot, field.id, false, false);
+                        record(bound->second, *table.snapshot, field.id, group == ordinal, false);
                 }
                 return true;
             };
             const auto &join = *projection->join;
-            if (!side(projection->table, join.left_key, projection->ordinals) ||
-                !side(join.table, join.right_key, join.ordinals)) return {};
+            if ((projection->group_ordinal && join.right_group_ordinal) ||
+                !side(projection->table, join.left_key, projection->ordinals, projection->group_ordinal) ||
+                !side(join.table, join.right_key, join.ordinals, join.right_group_ordinal)) return {};
             std::stable_partition(result.begin(), result.end(), [](const auto &d) { return d.key; });
             return result;
         }

@@ -138,7 +138,10 @@ fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, Log
       shared_(false), shared_join_(false), strategy_(JoinStrategy::Auto) {
     add_source(source);
     if (right) {
-        require_fragment(!aggregation_ && join_keys_.has_value(), "missing bound Join keys");
+        require_fragment(join_keys_.has_value(), "missing bound Join keys");
+        if (group_ordinal_)
+            require_fragment(*group_ordinal_ < source.definition.schema.size() + right->definition.schema.size(),
+                "invalid bound Join grouping key");
         add_source(*right);
         strategy_ = requested;
         if (requested == JoinStrategy::BroadcastRight) broadcast_ = NativeBroadcastJoin{right->id, source.id};
@@ -222,7 +225,8 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
         // A complete local Join may group on any key without a partitioning proof.
         require_fragment(contract.scope == scope || (fused && !hash && contract.scope == Scope::Single),
             "fragment Job changed the computation scope");
-        if (join_keys_) {
+        // A complete single-task plan may have no hash contract at all.
+        if (join_keys_ && contract.scope != Scope::Single) {
             const auto matches = [&](const NativeTaskSource &source, size_t position) {
                 return position < source.schema.size() &&
                     std::any_of(contract.keys.begin(), contract.keys.end(), [&](const auto &key) {
@@ -232,7 +236,12 @@ std::vector<const PlanStage *> fragment_job_detail::ReadContract::validate(
             require_fragment(contract.keys.size() == 2 && matches(sources_[0].input, join_keys_->first) &&
                 matches(sources_[1].input, join_keys_->second), "fragment Job changed the bound Join keys");
         }
-        if (group_ordinal_) {
+        if (join_keys_ && group_ordinal_ && fused && hash) {
+            const auto width = sources_.front().input.schema.size();
+            require_fragment(*group_ordinal_ == join_keys_->first ||
+                *group_ordinal_ == width + join_keys_->second, "fragment Job reused an unrelated Join key");
+        }
+        if (group_ordinal_ && !join) {
             const auto &input = sources_.front().input;
             require_fragment(*group_ordinal_ < input.schema.size() && contract.keys.size() == 1 &&
                 contract.keys.front() == NativeHashKey{input.port, *group_ordinal_},
@@ -429,7 +438,7 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
         std::vector<size_t> references;
         auto plan = compile_bound_projection(input, sources, *runtime_, partitions, proof,
             native_preparation_detail::fragment_split_provider(options, partitions), scope.cancellation(),
-            statistics ? &references : nullptr, options.join_strategy);
+            statistics ? &references : nullptr, options.join_strategy, options.reuse_hash_partitioning);
         const fragment_job_detail::ReadContract contract(input.source(), input.plan().output(), proof.group_ordinal,
             input.right(), options.join_strategy, proof.join_keys);
         if (statistics) {
@@ -438,6 +447,10 @@ CompiledQuery NativeReadPlanningApplication::compile_projection_job(const BoundP
                 const auto [left_key, right_key] = proof.join_keys.value();
                 statistics->join.emplace(ProjectionColumns::Join{right->table, left_key, right_key, {}});
                 const auto width = input.source().definition.schema.size();
+                if (statistics->group_ordinal && *statistics->group_ordinal >= width) {
+                    statistics->join->right_group_ordinal = *statistics->group_ordinal - width;
+                    statistics->group_ordinal.reset();
+                }
                 for (const auto ordinal : references) {
                     if (ordinal < width) statistics->ordinals.push_back(ordinal);
                     else statistics->join->ordinals.push_back(ordinal - width);

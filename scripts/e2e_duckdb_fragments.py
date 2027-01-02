@@ -296,6 +296,17 @@ def test_authenticated_join_preserves_input_order_and_multiplicity(e2e_command):
         assert sorted(rows) == sorted(expected), rows
 
 
+def test_authenticated_join_group_uses_post_join_rows(e2e_command):
+    # Customer 3 has two matches, both with NULL amounts. Customer 4
+    # contributes 12 and -1. A join on NULL would add an unwanted group.
+    sql = ('SELECT SUM(a.amount) AS total, b.amount AS g, COUNT(*) AS n, SUM(a.amount) AS again '
+           'FROM slice_source a JOIN "showdb.slice_source" b ON b.user_id = a.user_id GROUP BY b.amount')
+    with cluster(e2e_command, authenticated=True) as (instance, _):
+        _, rows = run_read(instance, sql, 'fragment', join=True)
+        expected = ['10\t4\t2\t10', '10\t10\t2\t10', '\\N\t\\N\t2\t\\N', '11\t12\t2\t11']
+        assert sorted(rows) == sorted(expected), rows
+
+
 def test_join_without_projection_key_keeps_standard_read(master):
     _, rows = run_read(master, 'SELECT a.user_id, b.amount FROM slice_source a '
                       'JOIN "showdb.slice_source" b ON a.user_id = b.user_id', 'standard')

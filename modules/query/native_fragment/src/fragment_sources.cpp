@@ -316,16 +316,16 @@ NativeProjectionPlan::NativeProjectionPlan(d::LogicalOperator &root, const Nativ
             for (auto &item : saved) *item.first = std::move(item.second);
         }
     } scans;
+    if (grouped) {
+        require((*slot)->children.size() == 1, "expected a unary aggregate");
+        slot = &(*slot)->children.front();
+    }
     if (right) {
         require((*slot)->type == Op::LOGICAL_COMPARISON_JOIN && (*slot)->children.size() == 2,
             "expected two frontend scans");
         scans.replace((*slot)->children[0], source);
         scans.replace((*slot)->children[1], *right);
     } else {
-        if (grouped) {
-            require((*slot)->children.size() == 1, "expected a unary aggregate");
-            slot = &(*slot)->children.front();
-        }
         while ((*slot)->type == Op::LOGICAL_FILTER && (*slot)->children.size() == 1)
             slot = &(*slot)->children.front();
         scans.replace(*slot, source);

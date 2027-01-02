@@ -196,7 +196,13 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
     if (output.size() != width()) return false;
     for (size_t i = 0; i < output.size(); ++i) {
         if (output[i].nullable) continue;
-        if (grouped() ? group_outputs.at(i) != GroupOutput::Count : !non_null.count(columns.at(i))) return false;
+        if (grouped()) {
+            const auto role = group_outputs.at(i);
+            if (role == GroupOutput::Count) continue;
+            // A strict inner equality proves both key columns non-null.
+            // SUM can still be NULL even when its grouping key cannot.
+            if (role != GroupOutput::Key || !non_null.count(columns.front())) return false;
+        } else if (!non_null.count(columns.at(i))) return false;
     }
     return true;
 }
@@ -204,11 +210,18 @@ bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) cons
 std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
         size_t left_width, size_t right_width) {
     using Op = d::LogicalOperatorType;
-    if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1 ||
-        root.children.front()->type != Op::LOGICAL_COMPARISON_JOIN) return {};
-    auto &join = root.children.front()->Cast<d::LogicalComparisonJoin>();
+    if (root.type != Op::LOGICAL_PROJECTION || root.expressions.empty() || root.children.size() != 1) return {};
+    auto *node = root.children.front().get();
+    d::LogicalAggregate *group = nullptr;
+    if (node->type == Op::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        if (node->children.size() != 1) return {};
+        group = &node->Cast<d::LogicalAggregate>();
+        node = node->children.front().get();
+    }
+    if (node->type != Op::LOGICAL_COMPARISON_JOIN) return {};
+    auto &join = node->Cast<d::LogicalComparisonJoin>();
     if (join.join_type != d::JoinType::INNER || join.children.size() != 2 || join.conditions.size() != 1 ||
-        !join.left_projection_map.empty() || !join.right_projection_map.empty() || !join.expressions.empty()) return {};
+        join.HasProjectionMap() || !join.expressions.empty()) return {};
     const auto &condition = join.conditions.front();
     if (!condition.IsComparison() || condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL) return {};
     const auto direct = [](const d::Expression &value) {
@@ -229,12 +242,18 @@ std::optional<DuckDBProjection> inspect_duckdb_join(d::LogicalOperator &root,
     const auto left = column_origin(lhs, columns), right = column_origin(rhs, columns);
     if (left >= left_width || right < left_width) return {};
     DuckDBProjection result;
+    if (group) {
+        auto shape = inspect_group(root, *group, columns);
+        if (!shape) return {};
+        result = std::move(*shape);
+    } else {
+        for (const auto &value : root.expressions) {
+            if (!direct(*value)) return {};
+            result.columns.push_back(column_origin(*value, columns));
+        }
+    }
     result.join_keys.emplace(left, right - left_width);
     result.non_null = {left, right};
-    for (const auto &value : root.expressions) {
-        if (!direct(*value)) return {};
-        result.columns.push_back(column_origin(*value, columns));
-    }
     return result;
 }
 

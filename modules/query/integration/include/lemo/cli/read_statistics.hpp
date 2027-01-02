@@ -19,6 +19,7 @@ struct ProjectionColumns {
         std::string table;
         size_t left_key, right_key;
         std::vector<size_t> ordinals;
+        std::optional<size_t> right_group_ordinal = {};
     };
     std::optional<Join> join = {};
 };
