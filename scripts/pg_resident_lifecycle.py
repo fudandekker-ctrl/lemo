@@ -3637,11 +3637,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     reuse_enabled = os.environ.get('LEMO_MASTER_READ_PLAN_REUSE_ENABLED') not in ('0', 'off', 'false')
     coordinator_log = fixture_root / 'coordinator.log'
 
-    def check_reused_since(offset, count):
-        with coordinator_log.open('rb') as stream:
-            stream.seek(offset)
-            observed = [json.loads(line) for line in stream
-                        if b'bound_result_reused' in line or b'spark_read.build_logical' in line]
+    def check_reused_since(offset, count, *, wait_for_compile=False):
+        # Serial Portal reads must see the end of compilation before sampling
+        # and taking the next offset. The coordinator drains logs asynchronously.
+        deadline = time.monotonic() + 5
+        while True:
+            with coordinator_log.open('rb') as stream:
+                stream.seek(offset)
+                observed = [json.loads(line) for line in stream
+                            if line.startswith(b'{') and line.endswith(b'\n') and
+                            (b'bound_result_reused' in line or b'spark_read.build_logical' in line
+                             or b'query.compile' in line)]
+            if not wait_for_compile or any(event.get('phase') == 'query.compile' for event in observed):
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(('missing query.compile', offset, observed))
+            time.sleep(.05)
         hits = [event['trace_parent'] for event in observed if event['event'] == 'bound_result_reused']
         assert len(hits) == len(set(hits)) == (count if reuse_enabled else 0), hits
         return sum(event.get('phase') == 'spark_read.build_logical' for event in observed)
@@ -3655,7 +3666,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             def check_read(sql, expected, hit):
                 offset = coordinator_log.stat().st_size
                 assert query(sql) == expected, sql
-                return check_reused_since(offset, int(hit))
+                return check_reused_since(offset, int(hit), wait_for_compile=True)
 
             try:
                 query('SET trace=on')
