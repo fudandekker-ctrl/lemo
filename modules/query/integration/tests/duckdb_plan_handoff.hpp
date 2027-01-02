@@ -1378,6 +1378,15 @@ TEST_F(PlanHandoff, CancelledOrStalePinCannotReachSplitting) {
     };
     EXPECT_THROW(compile_bound_projection(*input, stale_pin, *runtime, 1, proof, split), NativeQueryPlanningError);
     EXPECT_FALSE(proof.validation);
+    // Both mutations leave the registered proxy names and types unchanged.
+    for (bool change_id : {false, true}) {
+        stale = fixed;
+        auto &field = stale.at("orders").schema.back();
+        if (change_id) field.id += 100;
+        else field.nullable = !field.nullable;
+        EXPECT_THROW(compile_bound_projection(*input, stale_pin, *runtime, 1, proof, split), NativeQueryPlanningError);
+        EXPECT_FALSE(proof.validation);
+    }
     CancellationSource cancel;
     NativePlanningCancellationScope scope(CancellationContext{}.with(cancel.token()));
     ProjectionPin cancelled_pin = [&](duckdb::LogicalOperator &, const DuckDBProjection &) -> const TableCatalog & {
@@ -1388,7 +1397,7 @@ TEST_F(PlanHandoff, CancelledOrStalePinCannotReachSplitting) {
     EXPECT_THROW(compile_bound_projection(*input, cancelled_pin, *runtime, 1, proof, split, scope.cancellation()),
         Cancelled);
     EXPECT_FALSE(proof.validation);
-    EXPECT_EQ(pins, 2u);
+    EXPECT_EQ(pins, 4u);
     EXPECT_EQ(splits, 0u);
 }
 
@@ -1773,14 +1782,16 @@ TEST_F(PlanHandoff, IdenticalPlanUsesEachReceiversScanEstimate) {
         table.statistics.emplace().rows = rows;
         duckdb::DuckDB database(nullptr);
         duckdb::Connection receiver(database);
-        const auto proxy = native_source_definition({1, "orders", scalar_storage_schema(table.schema)});
-        register_native_fragment_source(receiver, proxy);
-        auto restored = input->plan().restore(receiver, proxy, logical_scalar_schema(expected));
+        native_query_detail::RestoredScan source(receiver, input->source());
+        auto restored = input->plan().restore(receiver, source.proxy(), logical_scalar_schema(expected));
         const auto shape = inspect_duckdb_projection(*restored.root, table.schema.size());
         ASSERT_TRUE(shape);
         // As in compile_bound_projection, estimates arrive only after the
         // LP is restored and inspected, on the same connection and port.
-        native_query_detail::bind_fixed_source(receiver, input->source(), fixed, false, {});
+        const auto task = std::move(source).bind(fixed);
+        EXPECT_EQ(task.port, 1u);
+        EXPECT_EQ(task.identity, "orders");
+        EXPECT_EQ(task.schema, scalar_storage_schema(table.schema));
         const auto read = native_query_detail::fragment::optimize_restored_projection(
             receiver, restored, *input, *shape, fixed);
         ASSERT_TRUE(read);

@@ -64,6 +64,27 @@ TEST(NativeSourceBridgeContract, FileDecimalCoverageDoesNotAuthorizeWholeSourceR
     EXPECT_NE(text.find(R"("usable":0)"), std::string::npos) << text;
 }
 
+TEST(NativeSourceBridgeContract, RestoredProxyRequiresAValidPinBeforePublishingTheScan) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    lemo::TableDefinition table({}, logical_schema);
+    table.empty_source = true;
+    table.snapshot = lemo::SourceSnapshot{"table", 1, "metadata", 2};
+    const lemo::BoundRelation relation{7, "fixed-source", "s", table};
+    bridge::RestoredScan scan(connection, relation);
+    EXPECT_EQ(scan.proxy().port, 7u);
+    refuses([&] { (void)bridge::logical_source(connection, 7); }, "source not registered");
+    table.statistics.emplace();
+    table.statistics->rows_known = true;
+    table.statistics->rows = 1;
+    refuses([&] { (void)std::move(scan).bind({{relation.table, table}}); }, "nonzero row statistics");
+    refuses([&] { (void)bridge::logical_source(connection, 7); }, "source not registered");
+    table.statistics->rows = 0;
+    const auto task = std::move(scan).bind({{relation.table, table}});
+    EXPECT_EQ(task.schema, lemo::scalar_storage_schema(logical_schema));
+    EXPECT_NO_THROW((void)bridge::logical_source(connection, task.port));
+}
+
 TEST(NativeSourceBridgeContract, PhysicalLayoutRejectsInvalidMappingAndFieldContracts) {
     d::DuckDB database(nullptr);
     const lemo::TableDefinition fixed({"metadata-only.parquet"}, logical_schema);

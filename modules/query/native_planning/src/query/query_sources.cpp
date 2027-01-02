@@ -55,38 +55,21 @@ d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t por
     return d::make_uniq<d::SubqueryRef>(std::move(statement));
 }
 namespace {
-struct PreparedSource {
-    NativeTaskSource physical;
-    QuerySourceState::Projection projection;
+struct SourceStatistics {
     std::optional<uint64_t> estimated_rows;
     NativeSourceRanges ranges;
 };
 
-PreparedSource prepare_fixed_source(const BoundRelation &relation, const TableCatalog &catalog,
-        bool analysis_only, const NativePlanningOptions &options,
-        std::optional<size_t> routing_key, std::optional<size_t> group_key) {
-    const auto &fixed = require_fixed_native_source(relation, catalog, analysis_only);
-    NativeTaskSource physical{relation.id, relation.table, scalar_storage_schema(fixed.schema)};
-    auto layout = options.source_layout ? options.source_layout(physical.identity, fixed) : std::optional<NativeSourceLayout>{};
-    if(layout) {
-        validate_table_storage_schema(layout->physical_schema);
-        require(layout->logical_to_physical.size()==physical.schema.size(),"native source layout mapping width");
-        std::set<uint32_t> used;
-        for(size_t index=0;index<physical.schema.size();++index) {
-            const auto position=layout->logical_to_physical[index];
-            require(position<layout->physical_schema.size() && used.insert(position).second,"native source layout mapping position");
-            const auto &field=layout->physical_schema[position];const auto &expected=physical.schema[index];
-            require(field.name==expected.name && field.type==expected.type && (!field.nullable || expected.nullable),
-                "native source layout logical field mismatch");
-        }
-    }
+SourceStatistics source_statistics(const TableDefinition &fixed, uint32_t port,
+        const NativeSourceLayout *layout = nullptr, std::optional<size_t> routing_key = {},
+        std::optional<size_t> group_key = {}) {
     std::optional<uint64_t> estimated_rows;
     if (fixed.statistics && fixed.statistics->rows_known) {
         require(!fixed.empty_source || fixed.statistics->rows == 0, "empty native source has nonzero row statistics");
         estimated_rows = fixed.statistics->rows;
     }
     NativeSourceRanges ranges;
-    if (fixed.statistics) for (size_t index = 0; index < physical.schema.size(); ++index) {
+    if (fixed.statistics) for (size_t index = 0; index < fixed.schema.size(); ++index) {
         const auto &field = fixed.schema.at(index);
         const auto found = fixed.statistics->columns.find(field.id);
         // DuckDB may introduce an internal compression function below
@@ -97,7 +80,7 @@ PreparedSource prepare_fixed_source(const BoundRelation &relation, const TableCa
             found != fixed.statistics->columns.end() &&
             statistics_has_exact_range(found->second, field.type);
         log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
-            record.field("source_port",uint64_t(physical.port)).field("column_id",uint64_t(field.id))
+            record.field("source_port",uint64_t(port)).field("column_id",uint64_t(field.id))
                 .field("column",field.name).field("usable",uint64_t(usable));
             if (fixed.snapshot && !fixed.file_statistics.empty()) {
                 uint64_t ranges = 0, nulls = 0, ndvs = 0;
@@ -139,37 +122,71 @@ PreparedSource prepare_fixed_source(const BoundRelation &relation, const TableCa
         };
         ranges.emplace(static_cast<uint32_t>(position), std::make_pair(bound(*column.minimum), bound(*column.maximum)));
     }
-    QuerySourceState::Projection projection;
-    if (layout) {
-        for (size_t index = 0; index < physical.schema.size(); ++index)
-            projection.emplace_back(layout->physical_schema[layout->logical_to_physical[index]].name,
-                physical.schema[index].name);
-        physical.schema = std::move(layout->physical_schema);
-    }
-    return {std::move(physical), std::move(projection), estimated_rows, std::move(ranges)};
+    return {estimated_rows, std::move(ranges)};
+}
+
+void install_source(d::Connection &connection, const NativeFragmentSource &source,
+        const SourceStatistics &statistics, QuerySourceState::Projection projection = {}) {
+    auto sources = connection.context->registered_state->GetOrCreate<QuerySourceState>(query_sources_key);
+    require(!sources->projections.count(source.port), "native query source already registered");
+    register_native_fragment_source(connection, source, statistics.estimated_rows, statistics.ranges);
+    sources->projections.emplace(source.port, std::move(projection));
 }
 } // namespace
 
-void check_fixed_source(const BoundRelation &relation, const TableCatalog &fixed) {
-    const auto source = prepare_fixed_source(relation, fixed, false, {}, {}, {});
-    validate_native_fragment_source(native_source_definition(source.physical), source.ranges);
+void check_fixed_source(const BoundRelation &relation, const TableCatalog &catalog) {
+    const auto &fixed = require_fixed_native_source(relation, catalog);
+    const auto stats = source_statistics(fixed, relation.id);
+    validate_native_fragment_source(native_source_definition(bound_task_source(relation)), stats.ranges);
+}
+
+RestoredScan::RestoredScan(d::Connection &connection, const BoundRelation &relation)
+    : connection_(connection), relation_(relation), task_(bound_task_source(relation)),
+      proxy_(native_source_definition(task_)) {
+    register_native_fragment_source(connection_, proxy_);
+}
+
+NativeTaskSource RestoredScan::bind(const TableCatalog &catalog, std::optional<size_t> routing_key,
+        std::optional<size_t> group_key) && {
+    // A proxy lacks field IDs, nullability and snapshot identity. Check
+    // the complete original relation before using any receiver statistics.
+    const auto &fixed = require_fixed_native_source(relation_, catalog);
+    install_source(connection_, proxy_, source_statistics(fixed, task_.port, nullptr, routing_key, group_key));
+    return std::move(task_);
 }
 
 NativeTaskSource bind_fixed_source(d::Connection &connection, const BoundRelation &relation,
-        const TableCatalog &fixed, bool analysis_only, const NativePlanningOptions &options,
-        std::optional<size_t> routing_key, std::optional<size_t> group_key) {
-    auto source = prepare_fixed_source(relation, fixed, analysis_only, options, routing_key, group_key);
-    auto sources = connection.context->registered_state->GetOrCreate<QuerySourceState>(query_sources_key);
-    require(!sources->projections.count(source.physical.port), "native query source already registered");
-    register_native_fragment_source(connection, native_source_definition(source.physical),
-        source.estimated_rows, source.ranges);
-    sources->projections.emplace(source.physical.port, std::move(source.projection));
-    return std::move(source.physical);
+        const TableCatalog &catalog, bool analysis_only, const NativePlanningOptions &options) {
+    const auto &fixed = require_fixed_native_source(relation, catalog, analysis_only);
+    auto physical = bound_task_source(relation);
+    auto layout = options.source_layout ? options.source_layout(physical.identity, fixed) : std::optional<NativeSourceLayout>{};
+    QuerySourceState::Projection projection;
+    if (layout) {
+        validate_table_storage_schema(layout->physical_schema);
+        require(layout->logical_to_physical.size() == physical.schema.size(), "native source layout mapping width");
+        projection.reserve(physical.schema.size());
+        std::set<uint32_t> used;
+        for (size_t index = 0; index < physical.schema.size(); ++index) {
+            const auto position = layout->logical_to_physical[index];
+            require(position < layout->physical_schema.size() && used.insert(position).second,
+                "native source layout mapping position");
+            const auto &field = layout->physical_schema[position];
+            const auto &expected = physical.schema[index];
+            require(field.name == expected.name && field.type == expected.type && (!field.nullable || expected.nullable),
+                "native source layout logical field mismatch");
+            projection.emplace_back(field.name, expected.name);
+        }
+    }
+    const auto stats = source_statistics(fixed, physical.port, layout ? &*layout : nullptr);
+    if (layout) physical.schema = std::move(layout->physical_schema);
+    install_source(connection, native_source_definition(physical), stats, std::move(projection));
+    return physical;
 }
 
 std::vector<NativeTaskSource> bind_sources(d::Connection &connection, const NativeQuery &query,
         const TableCatalog &fixed, const NativePlanningOptions &options) {
     std::vector<NativeTaskSource> sources;
+    sources.reserve(query.relational->relations.size());
     for (const auto &relation : query.relational->relations)
         sources.push_back(bind_fixed_source(connection, relation, fixed, query.native_analysis_only, options));
     return sources;

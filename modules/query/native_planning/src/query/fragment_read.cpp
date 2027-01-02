@@ -909,15 +909,12 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     const auto *pin = std::get_if<ProjectionPin>(&sources);
     // Both local capture and authenticated transfer own identity and schema
     // only. Recover the actual grouping key before exposing scan estimates.
-    const auto proxy = native_source_definition(native_query_detail::bound_task_source(relation));
-    register_native_fragment_source(connection, proxy);
+    native_query_detail::RestoredScan left_scan(connection, relation);
     const auto *right = input.right();
-    std::optional<NativeFragmentSource> other;
-    if (right) {
-        other = native_source_definition(native_query_detail::bound_task_source(*right));
-        register_native_fragment_source(connection, *other);
-    }
-    auto restored = input.plan().restore(connection, proxy, output, other ? &*other : nullptr);
+    std::optional<native_query_detail::RestoredScan> right_scan;
+    if (right) right_scan.emplace(connection, *right);
+    auto restored = input.plan().restore(connection, left_scan.proxy(), output,
+        right_scan ? &right_scan->proxy() : nullptr);
     cancellation.check();
     const auto origin = input.transferred() ? ProjectionOrigin::TransferredPlan : ProjectionOrigin::BoundPlan;
     const ProjectionRequest request{relation.definition, output, origin, nullptr,
@@ -950,8 +947,9 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     // Recheck the entire bound identity and install receiver statistics
     // on the same port before the Binder copies the tree for optimization.
     std::vector<NativeTaskSource> scans;
-    scans.push_back(native_query_detail::bind_fixed_source(connection, relation, fixed, false, {}, routing_key, left_group));
-    if (right) scans.push_back(native_query_detail::bind_fixed_source(connection, *right, fixed, false, {}, right_key, right_group));
+    scans.reserve(right ? 2 : 1);
+    scans.push_back(std::move(left_scan).bind(fixed, routing_key, left_group));
+    if (right_scan) scans.push_back(std::move(*right_scan).bind(fixed, right_key, right_group));
     auto read = native_query_detail::fragment::optimize_restored_projection(
         connection, restored, input, *shape, fixed, references);
     cancellation.check();

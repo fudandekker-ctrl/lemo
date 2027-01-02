@@ -493,7 +493,7 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 ## 原生规划的来源行数
 
-[prepare_fixed_source](../../modules/query/native_planning/src/query/query_sources.cpp) 提取固定来源已知的行数并检查空来源。只有实际注册扫描时才写入当前连接的规划统计状态。[source_cardinality](../../modules/query/native_fragment/src/fragment_sources.cpp) 返回只含估计行数的 NodeStatistics。缺失或 `rows_known=false` 保持未知，已知零与未知区分。
+[source_statistics](../../modules/query/native_planning/src/query/query_sources.cpp) 提取固定来源已知的行数并检查空来源。恢复 LP 时只预注册来源名称和类型，接收端核对固定字段与快照后再安装行数和可用列范围。普通绑定与恢复共用统计提取和安装，提前退出仅检查统计。[source_cardinality](../../modules/query/native_fragment/src/fragment_sources.cpp) 返回只含估计行数的 NodeStatistics。缺失或 `rows_known=false` 保持未知，已知零与未知区分。
 
 同连接相同端口的已知估计冲突拒绝；Schema 重注册不清除估计，不同连接隔离。该状态不增加 Source/Task wire 字段，不读取业务数据，不升级为 max/分布证明，也不成为快照权威。原生规划器由这些实际输入选择计划，内部状态与 GroupingSets 的承接合同见[物理计划](../design/planning/operators.md#内部宽整数与已展开-groupingsets)。
 

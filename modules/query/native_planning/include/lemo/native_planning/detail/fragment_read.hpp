@@ -40,8 +40,25 @@ inline NativeTaskSource bound_task_source(const BoundRelation &relation) {
 // Register exactly one already authorized relation against the fixed catalog
 // on this connection. The caller retains the read lease.
 NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, const TableCatalog &,
-    bool analysis_only, const NativePlanningOptions &, std::optional<size_t> routing_key = {},
-    std::optional<size_t> group_key = {});
+    bool analysis_only, const NativePlanningOptions &);
+
+// Register a schema-only proxy for LP restoration. Once the receiver pins
+// the table, install its statistics and hand the same fields to expansion.
+// The connection and bound relation outlive this synchronous compilation.
+class RestoredScan {
+public:
+    RestoredScan(duckdb::Connection &, const BoundRelation &);
+    RestoredScan(duckdb::Connection &, const BoundRelation &&) = delete;
+    RestoredScan(const RestoredScan &) = delete;
+    const NativeFragmentSource &proxy() const { return proxy_; }
+    NativeTaskSource bind(const TableCatalog &, std::optional<size_t> routing_key = {},
+        std::optional<size_t> group_key = {}) &&;
+private:
+    duckdb::Connection &connection_;
+    const BoundRelation &relation_;
+    NativeTaskSource task_;
+    NativeFragmentSource proxy_;
+};
 
 namespace fragment {
 // Synchronous view of a structurally eligible request. Never retain it in
