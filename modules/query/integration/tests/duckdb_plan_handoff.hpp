@@ -767,6 +767,27 @@ TEST_F(PlanHandoff, FilterOnlyColumnSurvivesGroupedBindingAndCannotDriveSampling
         "SELECT * FROM (VALUES (NULL,1),(1,2)) t(k,n)", {}));
 }
 
+TEST_F(PlanHandoff, ContradictionWithHiddenGroupKeySealsAnEmptyCountWithoutSplitting) {
+    const TableCatalog fixed{{"orders", orders(false)}};
+    const auto input = capture("SELECT COUNT(*) AS n FROM orders WHERE 1 = 0 GROUP BY k", fixed, 4);
+    ASSERT_TRUE(input);
+    FragmentReadProof proof;
+    const auto graph = compile_bound_projection(*input, fixed, *runtime, 4, proof,
+        [](physical::SourcePartitionDomain domain) {
+            ADD_FAILURE() << "eliminated group requested splits";
+            return physical::fixed_source_domain_partitions(domain);
+        });
+    EXPECT_EQ(proof.group_ordinal, 0u);
+    EXPECT_EQ(proof.eliminated_scans.size(), 1u);
+    EXPECT_EQ(graph.partition_count, 0u);
+    ASSERT_EQ(graph.snapshots.size(), 1u);
+    EXPECT_EQ(graph.snapshots.front().snapshot_id, 31u);
+    const auto job = application->compile_projection_job(*input, fixed, 4, [] {});
+    const StorageSchema count{{1, "n", {StorageTypeId::BigInt}, false}};
+    EXPECT_EQ(result_schema(job), count);
+    ASSERT_NO_FATAL_FAILURE(expect_empty_delivery(job, count));
+}
+
 TEST_F(PlanHandoff, GroupedEmptyInputProducesNoGlobalCount) {
     auto table = orders_definition();
     table.empty_source = true;

@@ -253,7 +253,10 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
         assert counts[2:] == [selected, selected], counts
 
         grouped = ('SELECT amount, COUNT(*) AS n FROM slice_source WHERE ' + predicate + ' GROUP BY amount')
-        _, groups = run_read(instance, grouped, 'fragment', inspect_scan=inspect_scan)
+        # Two selected identities need a Hash reader. A single selected
+        # identity is complete locally and has no Exchange.
+        _, groups = run_read(instance, grouped, 'fragment', inspect_scan=inspect_scan,
+                             group_partitions=2 if planner == 'master' else None)
         assert sorted(groups) == sorted([row.split('\t')[0] + '\t1' for row in expected]), groups
         assert counts[4:] == [selected, selected], counts
 
