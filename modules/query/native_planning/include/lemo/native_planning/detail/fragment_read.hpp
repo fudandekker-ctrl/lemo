@@ -31,6 +31,12 @@ private:
 
 namespace lemo::native_query_detail {
 
+// Use the bound fields for both LP proxies and the independent Job
+// contract. Physical layout and statistics come from the receiver's pin.
+inline NativeTaskSource bound_task_source(const BoundRelation &relation) {
+    return {relation.id, relation.table, scalar_storage_schema(relation.definition.schema)};
+}
+
 // Register exactly one already authorized relation against the fixed catalog
 // on this connection. The caller retains the read lease.
 NativeTaskSource bind_fixed_source(duckdb::Connection &, const BoundRelation &, const TableCatalog &,

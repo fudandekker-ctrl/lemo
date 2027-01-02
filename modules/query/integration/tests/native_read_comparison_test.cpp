@@ -840,6 +840,17 @@ TEST_F(NativeReadComparison, SharedJobKeepsOneSplitDomainAndTwoIndependentReads)
             EXPECT_EQ(range->begin, i * 2);
             EXPECT_EQ(range->end, i * 2 + 2);
         }
+        if (grouped) {
+            // The fixed scan, two CTE readers and two grouped outputs
+            // coexist on the same connection and need separate ports.
+            std::set<uint32_t> ports;
+            for (const auto &stage : plan.stages) {
+                ASSERT_TRUE(stage.native_fragment);
+                for (const auto &source : stage.native_fragment->sources)
+                    EXPECT_TRUE(ports.insert(source.port).second);
+            }
+            EXPECT_EQ(ports.size(), 5u);
+        }
         for (const auto &task : plan.stages.back().tasks) {
             ASSERT_EQ(task.input_ports.size(), 2u);
             EXPECT_NE(task.input_ports[0].port, task.input_ports[1].port);

@@ -457,8 +457,7 @@ d::LogicalOperator *group_boundary(d::LogicalOperator &root, bool reuse_join_dis
     return op;
 }
 
-uint32_t free_port(const std::vector<NativeTaskSource> &sources, uint32_t reserved = 0) {
-    uint32_t port = 1;
+uint32_t free_port(const std::vector<NativeTaskSource> &sources, uint32_t reserved, uint32_t port = 1) {
     while (port == reserved || std::any_of(sources.begin(), sources.end(),
             [&](const auto &source) { return source.port == port; })) ++port;
     return port;
@@ -613,16 +612,17 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
     require(node->type == K::LOGICAL_UNION && node->Cast<d::LogicalSetOperation>().setop_all &&
         node->children.size() == 2 && sources.size() == 2, "expected two optimized UNION ALL branches");
     const auto fixed_port = producer.native_fragment->sources.front().port;
-    auto used = sources;
     std::vector<NativeTaskSource> inputs;
+    inputs.reserve(node->children.size());
     plan.stages.push_back(std::move(producer));
     d::ColumnBindingReplacer replacer;
     for (size_t i = 0; i < node->children.size(); ++i) {
         auto &child = node->children[i];
         require(native_query_detail::grouping_cte_scope_detail::business_producer(*child, {}),
             "grouped branch cannot be materialized independently");
-        NativeTaskSource source{free_port(used, fixed_port), "group_result", native_intermediate_schema(child->types)};
-        used.push_back(source);
+        // Earlier outputs took the lowest available ports in branch order.
+        const auto port = free_port(sources, fixed_port, inputs.empty() ? 1u : inputs.back().port + 1);
+        NativeTaskSource source{port, "group_result", native_intermediate_schema(child->types)};
         auto branch = producer_plan(replace_input(connection, read, child, source, replacer),
             source.schema, read.logical.binding_environment);
         auto fragment = encode_template(connection, branch, {sources[i]}, source.schema);
@@ -869,7 +869,7 @@ BoundProjectionRead::BoundProjectionRead(const VerifiedProjection &input)
 BoundProjectionRead::BoundProjectionRead(d::LogicalOperator &root, const BoundRelation &source,
         const LogicalSchema &output, const std::string &environment)
     : source_{source.id, source.table, source.alias, TableDefinition({}, source.definition.schema)},
-      plan_(root, native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
+      plan_(root, native_source_definition(native_query_detail::bound_task_source(source)),
           output, environment) {
     source_.definition.snapshot = source.definition.snapshot;
 }
@@ -909,13 +909,12 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
     const auto *pin = std::get_if<ProjectionPin>(&sources);
     // Both local capture and authenticated transfer own identity and schema
     // only. Recover the actual grouping key before exposing scan estimates.
-    const auto proxy = native_source_definition({relation.id, relation.table,
-        scalar_storage_schema(relation.definition.schema)});
+    const auto proxy = native_source_definition(native_query_detail::bound_task_source(relation));
     register_native_fragment_source(connection, proxy);
     const auto *right = input.right();
     std::optional<NativeFragmentSource> other;
     if (right) {
-        other = native_source_definition({right->id, right->table, scalar_storage_schema(right->definition.schema)});
+        other = native_source_definition(native_query_detail::bound_task_source(*right));
         register_native_fragment_source(connection, *other);
     }
     auto restored = input.plan().restore(connection, proxy, output, other ? &*other : nullptr);

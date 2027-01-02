@@ -128,8 +128,7 @@ const PlanStage &shared_writer(const ExecutionPlan &plan, const PlanStage &resul
 
 void fragment_job_detail::ReadContract::add_source(const BoundRelation &relation) {
     require_fragment(relation.definition.snapshot.has_value(), "fragment Job requires a pinned source");
-    sources_.push_back({{relation.id, relation.table, scalar_storage_schema(relation.definition.schema)},
-        *relation.definition.snapshot});
+    sources_.push_back({native_query_detail::bound_task_source(relation), *relation.definition.snapshot});
 }
 
 fragment_job_detail::ReadContract::ReadContract(const BoundRelation &source, const LogicalSchema &output,
@@ -450,10 +449,10 @@ std::string export_bound_projection(const BoundProjectionView &binding) {
         const auto &other = *binding.right;
         require_fragment(other.id == 2 && other.table != source.table && other.definition.snapshot.has_value(),
             "expected a distinct second bound source");
-        right = native_source_definition({other.id, other.table, scalar_storage_schema(other.definition.schema)});
+        right = native_source_definition(native_query_detail::bound_task_source(other));
     }
     return NativeProjectionPlan(binding.plan,
-        native_source_definition({source.id, source.table, scalar_storage_schema(source.definition.schema)}),
+        native_source_definition(native_query_detail::bound_task_source(source)),
         binding.output, binding.environment, right ? &*right : nullptr).release_bytes();
 }
 
