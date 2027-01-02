@@ -1629,8 +1629,10 @@ TEST_F(PlanHandoff, BoundPlansAndSubmittedQueriesAgreeBeforeExpansion) {
         const auto query = frontend(table, sql);
         FragmentReadProof proof;
         const bool candidate = application->is_fragment_candidate(query, fixed, 1, {}, {});
-        const bool submitted = candidate && bool(try_compile_fragment_read(query, fixed, *runtime, 1, proof, split));
-        EXPECT_EQ(submitted, admitted);
+        std::optional<ExecutionPlan> submitted;
+        if (candidate) submitted = try_compile_fragment_read(query, fixed, *runtime, 1, proof, split);
+        EXPECT_EQ(submitted.has_value(), admitted);
+        if (submitted) EXPECT_TRUE(execution_plan_matches_validation(*submitted, proof.validation));
         EXPECT_EQ(bool(proof.validation), admitted);
         EXPECT_EQ(!proof.eliminated_scans.empty(), eliminated);
         EXPECT_EQ(calls, unsigned(admitted && !eliminated));

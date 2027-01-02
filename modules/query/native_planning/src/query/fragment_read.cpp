@@ -584,13 +584,22 @@ PlanStage grouped_reader(PlanStage &producer, NativeTaskFragment fragment, uint3
     return group;
 }
 
-ExecutionPlan finish_plan(ExecutionPlan plan, PlanStage result) {
+ExecutionPlan finish_plan(ExecutionPlan plan, PlanStage result, FragmentReadProof *job,
+        const NativePlanningCancellation &cancellation) {
     result.id = static_cast<uint32_t>(plan.stages.size());
     plan.stages.push_back(std::move(result));
     plan.result_stage = plan.stages.back().id;
     plan.partition_count = static_cast<uint32_t>(plan.stages.back().tasks.size());
     for (auto &stage : plan.stages)
         stage.shuffle_reads = analyze_physical_shuffle_reads(plan, stage).groups;
+
+    cancellation.check();
+    if (job) {
+        PlanValidationReuse reuse;
+        validate_plan_reusing(plan, {}, job->validation, reuse);
+    } else {
+        validate_plan(plan);
+    }
     return plan;
 }
 
@@ -645,13 +654,13 @@ PlanStage grouped_union(d::Connection &connection, OptimizedRead &read, Executio
 
 // The optimized tree owns computation. Task expansion can only see bound
 // ports, fixed storage facts, the result schema and distribution choices.
-ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &read,
+PlanStage expand_fragment_read(d::Connection &connection, OptimizedRead &read, ExecutionPlan &plan,
         std::vector<NativeTaskSource> sources, const TableCatalog &fixed, StorageSchema output,
         const Distribution &distribution, const p::SourceDomainSplitProvider &get_splits,
         const NativePlanningCancellation &cancellation) {
     const auto &[shuffle_buckets, strategy, broadcast, sharing, reuse_hash_partitioning] = distribution;
-    ExecutionPlan plan;
     std::vector<std::vector<PlanTask>> splits;
+    splits.reserve(sources.size());
     std::set<std::string> seen;
     for (const auto &source : sources) {
         const auto &table = fixed.at(source.identity);
@@ -674,9 +683,8 @@ ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &rea
     const bool reuse_join_distribution = !broadcast && (shuffle_buckets == 1 || reuse_hash_partitioning);
     auto *boundary = distributed_join ? group_boundary(*read.logical.root, reuse_join_distribution) : nullptr;
     if (shared && sharing == Sharing::GroupedUnion) {
-        result = grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
+        return grouped_union(connection, read, plan, std::move(*producer_stage), sources, std::move(output),
             shuffle_buckets);
-        return finish_plan(std::move(plan), std::move(result));
     }
     if (boundary) {
         const NativeTaskSource source{free_port(sources, reserved), "join_result",
@@ -739,7 +747,7 @@ ExecutionPlan expand_fragment_read(d::Connection &connection, OptimizedRead &rea
         plan.stages.push_back(std::move(result));
         result = grouped_reader(plan.stages.back(), std::move(*group), shuffle_buckets);
     }
-    return finish_plan(std::move(plan), std::move(result));
+    return result;
 }
 
 std::optional<ExecutionPlan> try_expand(d::Connection &connection,
@@ -771,13 +779,14 @@ std::optional<ExecutionPlan> try_expand(d::Connection &connection,
             root = read.logical.root.get();
         }
     }
+    ExecutionPlan plan;
+    PlanStage result;
     if (root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty()) {
         if (!job || (!row_local && !job->group_ordinal && !job->join_keys) || output_rows) return std::nullopt;
         require(sources.size() == (job->join_keys ? 2u : 1u) && distribution.sharing == Sharing::None &&
             (job->join_keys || (distribution.strategy == JoinStrategy::Auto && !distribution.broadcast)),
             "invalid empty projection");
         // Eliminating the scans skips splitting, not validation or leases.
-        ExecutionPlan plan;
         for (const auto &source : sources) {
             cancellation.check();
             const auto &table = fixed.at(source.identity);
@@ -786,20 +795,18 @@ std::optional<ExecutionPlan> try_expand(d::Connection &connection,
             plan.snapshots.push_back(*table.snapshot);
         }
         cancellation.check();
-        PlanStage result;
         result.native_fragment = encode_template(connection, read.logical, {}, scalar_storage_schema(output));
-        auto graph = finish_plan(std::move(plan), std::move(result));
         job->eliminated_scans = std::move(sources);
-        return graph;
+    } else {
+        if (output_rows) {
+            require(row_local, "output metric requires a row-local projection");
+            read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
+        }
+        // Own the final schema before getSplit can reuse the request storage.
+        result = expand_fragment_read(connection, read, plan, std::move(sources), fixed, scalar_storage_schema(output),
+            distribution, get_splits, cancellation);
     }
-
-    if (output_rows) {
-        require(row_local, "output metric requires a row-local projection");
-        read.logical.root = d::make_uniq<LogicalMetricsFilter>(std::move(*output_rows), std::move(read.logical.root));
-    }
-    // Own the final schema before getSplit can reuse the request storage.
-    return expand_fragment_read(connection, read, std::move(sources), fixed, scalar_storage_schema(output),
-        distribution, get_splits, cancellation);
+    return finish_plan(std::move(plan), std::move(result), job, cancellation);
 }
 
 std::optional<ExecutionPlan> build_fragment_read(FragmentReadProof *job, const native_query_detail::CheckedRead &checked,
@@ -957,8 +964,6 @@ ExecutionPlan compile_bound_projection(const BoundProjectionRead &input, const P
         distribution, split, cancellation, !candidate.join_keys && !candidate.group_ordinal, &candidate);
     cancellation.check();
     require(plan.has_value(), "restored projection lost its fragment");
-    PlanValidationReuse reuse;
-    validate_plan_reusing(*plan, {}, candidate.validation, reuse);
     if (references) {
         // The Binder copy matched both ordinal lists before optimization.
         // Keep repeated positions and columns used by eliminated predicates.
@@ -1013,7 +1018,6 @@ ExecutionPlan compile_fragment_read(const NativeQuery &query, const TableCatalog
     auto plan = build_fragment_read(nullptr, checked, fixed, runtime, shuffle_buckets, strategy,
         physical::fixed_source_domain_partitions, {}, {}, true, row_local_projection(query));
     require(plan.has_value(), "optimized empty result has no fragment source");
-    validate_plan(*plan);
     return std::move(*plan);
 }
 
@@ -1067,8 +1071,6 @@ std::optional<ExecutionPlan> TypedRead::compile(NativePlanningRuntime &runtime, 
         std::move(output_rows), cancellation, reuse_hash_partitioning, row_local_);
     cancellation.check();
     if (!plan) return std::nullopt;
-    PlanValidationReuse reuse;
-    validate_plan_reusing(*plan, {}, candidate.validation, reuse);
     proof = std::move(candidate);
     return plan;
 }
