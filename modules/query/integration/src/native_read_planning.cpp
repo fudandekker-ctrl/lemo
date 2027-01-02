@@ -1778,7 +1778,12 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<StorageSchema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
 
-    const auto checked = native_read_errors([&] { return native_query_detail::CheckedRead(query); });
+    const auto checked = native_read_errors([&] {
+        // Match scoped admission before walking the request. The planning
+        // scope checks again if cancellation arrived during validation.
+        if (check_cancelled) check_cancelled();
+        return native_query_detail::CheckedRead(query);
+    }, &check_cancelled);
     return compile_with_recipe(checked, std::move(fixed), std::move(query_conf), std::move(configure),
         identity, session, check_cancelled, storage_output_schema, jobs, table_write, bypass_cache, nullptr);
 }

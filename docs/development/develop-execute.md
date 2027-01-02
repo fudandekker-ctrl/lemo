@@ -285,7 +285,7 @@ WHERE amount IS NOT NULL
 
 **依据。** 对照 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `QueryExecution.lazyAnalyzed`、`CheckAnalysis`、`DataSourceV2Relation.create/newInstance` 和 `QueryExecutionSuite`、`DataSourceV2Suite` 中的失败、计划隔离、自连接及裁剪用例。这里复用单次请求的校验结果，保持引用身份独立，沿用同步调用与失败传播，无需引入跨阶段的惰性分析缓存。
 
-**待验收。** [片段入口](../../modules/query/integration/tests/native_read_comparison_test.cpp)核对独立调用时的拒绝和重新提交，[标准规划](../../modules/query/integration/tests/native_read_planning_test.cpp)核对分析模板拒绝及 UNION ALL 两支的映射隔离。[进程用例](../../scripts/e2e_duckdb_fragments.py)分别对 EXPLAIN 和执行记录入口校验、标准规划构建和结果复用次数。未编译、未运行。下一步核对哪些片段限制可以在 DuckDB 绑定前确定，保留来源错误和取消语义。
+**待验收。** [片段入口](../../modules/query/integration/tests/native_read_comparison_test.cpp)核对独立调用时的拒绝和重新提交，[标准规划](../../modules/query/integration/tests/native_read_planning_test.cpp)核对取消优先、分析模板拒绝及 UNION ALL 两支的映射与独立列身份。[DuckDB 进程用例](../../scripts/e2e_duckdb_fragments.py)分别对 EXPLAIN 和执行记录入口校验、标准规划构建和结果复用次数。[PG 常驻实例用例](../../scripts/pg_resident_lifecycle.py)复用已有的重复查询，要求首次构建一次，命中后零次，关闭复用时再次构建。未编译、未运行。下一步核对哪些片段限制可以在 DuckDB 绑定前确定，保留来源错误和取消语义。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP

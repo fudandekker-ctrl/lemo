@@ -3640,9 +3640,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     def check_reused_since(offset, count):
         with coordinator_log.open('rb') as stream:
             stream.seek(offset)
-            observed = [json.loads(line) for line in stream if b'bound_result_reused' in line]
+            observed = [json.loads(line) for line in stream
+                        if b'bound_result_reused' in line or b'spark_read.build_logical' in line]
         hits = [event['trace_parent'] for event in observed if event['event'] == 'bound_result_reused']
         assert len(hits) == len(set(hits)) == (count if reuse_enabled else 0), hits
+        return sum(event.get('phase') == 'spark_read.build_logical' for event in observed)
 
     if subcase in (None, 'native_execution_path'):
         if subcase is not None:
@@ -3653,7 +3655,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             def check_read(sql, expected, hit):
                 offset = coordinator_log.stat().st_size
                 assert query(sql) == expected, sql
-                check_reused_since(offset, int(hit))
+                return check_reused_since(offset, int(hit))
 
             try:
                 query('SET trace=on')
@@ -3661,8 +3663,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 # both paths. A CAST and a column keep the division in the Task.
                 ratio = ('SELECT user_id::DOUBLE PRECISION / 2::DOUBLE PRECISION '
                          'FROM business.orders WHERE user_id>998')
-                check_read(ratio, [['499.5']], False)
-                check_read(ratio, [['499.5']], True)
+                # Cold admission builds once. A real hit must bypass LP construction.
+                cold = check_read(ratio, [['499.5']], False)
+                warm = check_read(ratio, [['499.5']], True)
+                assert (cold, warm) == (1, int(not reuse_enabled)), (cold, warm)
                 repeated = 'SELECT user_id,user_id FROM business.orders WHERE user_id=999'
                 check_read(repeated, [['999', '999']], False)
                 check_read(repeated, [['999', '999']], True)

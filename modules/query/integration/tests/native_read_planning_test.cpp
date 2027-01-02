@@ -23,6 +23,7 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/fragment_read.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/catalyst/query_planning_tracker.hpp"
 #include "lemo/cli/native_read_application.hpp"
@@ -276,9 +277,17 @@ void independent_query_planning_owners() {
             identity(), session_identity(), check_cancelled, scalar_storage_schema(schema), nullptr, table_write);
     };
     CancellationSource early;early.cancel();bool configured=false;
-    rejects<Cancelled>([&]{compile([&](e::PlanningOwnerAccess &access) {
-        configured=true;return configuration(access);
-    },CancellationContext{}.with(early.token()));});
+    // An already cancelled request must win even over an invalid template.
+    for (bool analysis_only : {false, true}) {
+        query.native_analysis_only = analysis_only;
+        rejects<Cancelled>([&] {
+            compile([&](e::PlanningOwnerAccess &access) {
+                configured = true;
+                return configuration(access);
+            }, CancellationContext{}.with(early.token()));
+        });
+    }
+    query.native_analysis_only = false;
     check(!configured,"pre-cancelled native compilation entered configuration/binding");
     CancellationSource interrupted;
     rejects<Cancelled>([&] {
@@ -2162,7 +2171,38 @@ void mapped_required_read_contract() {
     root.output_schema = branch.output_schema;
     repeated.native_blocks.push_back(root);
     repeated.native_root = 3;
+    e::PlanningHeapHost owner;
     const auto repeat = [&](const TableDefinition &source) {
+        // The union output alone cannot detect a missing mapping on one side.
+        auto request = PlanningRequestContext::capture(context, sql::internal::SQLConf::create_native_safe());
+        owner.invoke([&](e::PlanningOwnerAccess &access) {
+            auto scope = request.activate_captured();
+            auto raw = std::make_unique<duckdb::Connection>(runtime->database());
+            configure_native_query_dialect(*raw, repeated);
+            auto connection = NativeReadConnectionAttachment::create(std::move(raw));
+            auto split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+                +[](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                    return p::fixed_source_domain_partitions(domain);
+                });
+            NativeFixedCatalogValue catalog(TableCatalog{{"orders", source}});
+            auto plan = catalog.build_query(connection, native_query_detail::CheckedRead(repeated),
+                std::move(split), false, {});
+            const auto scan_column = [&](c::LogicalPlan::Ptr node) {
+                while (node->children().size() == 1) node = node->children().front();
+                const auto scan = access.cast<const c::DataSourceRelation>(node);
+                check(bool(scan), "UNION ALL branch must read a fixed source");
+                const auto table = access.cast<const NativeQueryTable>(scan->table());
+                check(table && table->relation().definition.parquet_read_schema == source.parquet_read_schema,
+                    "each branch must use the current mapping");
+                return scan->output().at(0);
+            };
+            while (plan->children().size() == 1) plan = plan->children().front();
+            const auto branches = plan->children();
+            check(branches.size() == 2, "expected both UNION ALL inputs");
+            const auto left = scan_column(branches[0]);
+            const auto right = scan_column(branches[1]);
+            check(left->expr_id() != right->expr_id(), "repeated scans must have independent attributes");
+        });
         const auto result = application.compile(repeated, {{"orders", source}},
             sql::internal::SQLConf::create_native_safe(), configuration,
             identity(), session_identity(), [] {}, scalar_storage_schema(schema));
