@@ -359,6 +359,28 @@ protected:
     }
 };
 
+TEST_F(PlanHandoff, DecliningAfterGroupExportKeepsTheOriginalBoundSumAndScan) {
+    const auto table = orders_definition();
+    const std::string sql = "SELECT SUM(v) AS s, COUNT(*) AS n, k, SUM(v) AS again FROM orders GROUP BY k";
+    const auto control = frontend(table, sql);
+    unsigned exports = 0, bindings = 0;
+    const auto read = duckdb_frontend::bind_read(sql, [&](const auto &) {
+        ++bindings;
+        return std::vector<SourceBinding>{source_binding("orders", table)};
+    }, [&](const duckdb_frontend::ProjectionBinding &offer) {
+        ++exports;
+        // Like a payload exceeding the negotiated size, decline only after
+        // the exporter has temporarily adapted both SUM slots and the scan.
+        EXPECT_FALSE(export_bound_projection(offer).empty());
+        return false;
+    });
+    EXPECT_EQ(bindings, 1u);
+    EXPECT_EQ(exports, 1u);
+    ASSERT_TRUE(read);
+    EXPECT_EQ(read->output, control.native_blocks.front().output_schema);
+    EXPECT_EQ(encode_native_query(read->query), encode_native_query(control));
+}
+
 TEST_F(PlanHandoff, GroupByUsesOneBoundTreeForPackedFilesAndHashExchange) {
     TableCatalog fixed{{"orders", orders(false)}};
     const std::string sql = "SELECT SUM(k) AS s, v AS g, COUNT(*) AS n, SUM(k) AS s FROM orders GROUP BY v";

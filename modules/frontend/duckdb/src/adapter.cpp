@@ -564,14 +564,10 @@ LogicalSchema projection_output(const d::Planner &planner, const LogicalSchema &
     LogicalSchema output;
     output.reserve(planner.names.size());
     for (size_t i = 0; i < planner.names.size(); ++i) {
-        if (projection.grouped()) {
-            output.push_back(projection.group_field(i, planner.names[i].GetIdentifierName(), source));
-            continue;
-        }
-        const auto &field = source.at(projection.columns[i]);
-        const auto type = encode_duckdb_type(planner.types[i]);
-        require(type == field.type, "projection type mismatch");
-        output.push_back({static_cast<uint32_t>(i + 1), planner.names[i].GetIdentifierName(), type, field.nullable});
+        const auto [type, nullable] = projection.output_type(i, source);
+        if (!projection.grouped())
+            require(encode_duckdb_type(planner.types[i]) == type, "projection type mismatch");
+        output.push_back({static_cast<uint32_t>(i + 1), planner.names[i].GetIdentifierName(), type, nullable});
     }
     return output;
 }
@@ -1264,15 +1260,15 @@ std::optional<PreparedRead> bind_read(const std::string &sql, const ResolveSourc
                     std::any_of(planner.plan->expressions.begin(), planner.plan->expressions.end(),
                         [](const auto &expr) { return d::BoundCastExpression::IsCast(*expr); }))) projection.reset();
                 if (projection) {
-                    read.output = projection_output(planner, source->definition.schema, *projection);
+                    auto output = projection_output(planner, source->definition.schema, *projection);
                     if (consume && can_offer_projection(*planner.plan, scope.inputs.front(), *projection)) {
                         // A consumed LP bypasses validate_native_query.
-                        validate_schema(read.output);
+                        validate_schema(output);
                         validate_native_binding_environment(connection, environment);
-                        consumed = consume({*planner.plan, environment, *projection, *source, read.output, read.explain});
+                        consumed = consume({*planner.plan, environment, *projection, *source, output, read.explain});
                         if (consumed) return;
                     }
-                    if (projection->grouped()) read.output.clear();
+                    if (!projection->grouped()) read.output = std::move(output);
                 }
                 query.relational.emplace();
                 query.native_blocks.emplace_back();

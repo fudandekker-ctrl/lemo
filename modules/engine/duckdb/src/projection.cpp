@@ -168,12 +168,23 @@ std::optional<DuckDBProjection> inspect_group(d::LogicalOperator &root, d::Logic
 }
 } // namespace
 
-LogicalField DuckDBProjection::group_field(size_t output, std::string name, const LogicalSchema &source) const {
-    const auto role = group_outputs.at(output);
-    const auto type = role == GroupOutput::Sum ? LogicalType{LogicalTypeId::Decimal, 38, 0} :
-                                                LogicalType{LogicalTypeId::BigInt};
-    const bool nullable = role == GroupOutput::Key ? source.at(columns.at(0)).nullable : role == GroupOutput::Sum;
-    return {static_cast<uint32_t>(output + 1), std::move(name), type, nullable};
+std::pair<LogicalType, bool> DuckDBProjection::output_type(size_t output, const LogicalSchema &source) const {
+    if (grouped()) {
+        const auto role = group_outputs.at(output);
+        if (role == GroupOutput::Sum) return {{LogicalTypeId::Decimal, 38, 0}, true};
+        if (role == GroupOutput::Count) return {{LogicalTypeId::BigInt}, false};
+    }
+    const auto &field = source.at(columns.at(grouped() ? 0 : output));
+    return {field.type, field.nullable};
+}
+
+bool DuckDBProjection::proves_required_outputs(const LogicalSchema &output) const {
+    if (output.size() != width()) return false;
+    for (size_t i = 0; i < output.size(); ++i) {
+        if (output[i].nullable) continue;
+        if (grouped() ? group_outputs.at(i) != GroupOutput::Count : !non_null.count(columns.at(i))) return false;
+    }
+    return true;
 }
 
 std::optional<DuckDBProjection> inspect_duckdb_projection(d::LogicalOperator &root, size_t source_width,

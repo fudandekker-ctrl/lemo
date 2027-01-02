@@ -255,20 +255,15 @@ bool admits_projection(const DuckDBProjection &projection, const ProjectionReque
         for (const auto ordinal : projection.columns)
             if (table.schema.at(ordinal).type != LogicalType{LogicalTypeId::BigInt}) return false;
     }
-    const bool needs_proof = request.origin == ProjectionOrigin::TransferredPlan || !table.parquet_read_schema.empty();
     for (size_t i = 0; i < output.size(); ++i) {
-        if (projection.grouped()) {
-            if (output[i] != projection.group_field(i, output[i].name, table.schema)) return false;
-        } else {
-            const auto &field = table.schema.at(projection.columns[i]);
-            require(output[i].type == field.type, "projection type mismatch");
-            if (!output[i].nullable && field.nullable) return false;
-        }
-        // Recompute this before optimization. A non-null COUNT says
-        // nothing about a key, even if both outputs have type BIGINT.
-        if (needs_proof && !output[i].nullable && !projection.proves_non_null(i)) return false;
+        const auto [type, nullable] = projection.output_type(i, table.schema);
+        require(output[i].type == type, "projection type mismatch");
+        if (!output[i].nullable && nullable) return false;
+        if (projection.grouped() && (output[i].id != i + 1 || output[i].nullable != nullable)) return false;
     }
-    return true;
+    // Recompute the proof from the receiver's tree before optimization.
+    const bool needs_proof = request.origin == ProjectionOrigin::TransferredPlan || !table.parquet_read_schema.empty();
+    return !needs_proof || projection.proves_required_outputs(output);
 }
 
 } // namespace

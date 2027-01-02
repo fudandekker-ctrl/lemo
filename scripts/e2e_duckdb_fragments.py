@@ -21,7 +21,7 @@ ROWS = sorted(['1\t4\t4', '1\t6\t6', '2\t10\t10', '4\t12\t12', '4\t-1\t-1', '\\N
 
 
 @contextmanager
-def cluster(e2e_command, *, planner=None):
+def cluster(e2e_command, *, planner=None, pack_files=True):
     python, executable, metadata, extensions = e2e_command
     binary = Path(executable).resolve()
     with tempfile.TemporaryDirectory(prefix='duckdb-fragments-') as directory, ExitStack() as stack:
@@ -51,6 +51,8 @@ with channel(sys.argv[1]) as peer:
             key.write(os.urandom(32))
             key.flush()
             os.environ['LEMO_DUCKDB_PLAN_KEY_FILE'] = key.name
+        if not pack_files:
+            sources += ('--query-source-small-file-packing-enabled', 'off')
         with patch.dict(os.environ, LEMO_QUERY_TRACE_ENABLED='1'):
             settings = start_cluster(binary, root, children, sources, catalog=catalog, existing_source=bool(planner))
         if planner:
@@ -106,7 +108,8 @@ def submit_once(instance, peers, sql, route, sealed_empty, inspect_scan, group_p
         if inspect_scan:
             inspect_scan(sql, result, records, scan)
         assert scan['query_source_row_group_splitting_enabled'] == 'on', scan
-        assert scan['query_source_small_file_packing_enabled'] == 'on', scan
+        if group_partitions is None:
+            assert scan['query_source_small_file_packing_enabled'] == 'on', scan
         assert scan['query_source_partition_bytes'] == 128 << 20, scan
         assert scan['query_source_file_open_cost_bytes'] == 4 << 20, scan
         assert scan['single_source_partition'] == 'off' and scan['query_partitions'] > 0, scan
@@ -211,7 +214,11 @@ def test_authenticated_projection_prunes_identity_files_before_splitting(e2e_com
         assert counts[2:] == [selected, selected], counts
 
 
-def test_authenticated_group_combines_null_keys_on_both_sides_of_exchange(e2e_command):
+@pytest.mark.parametrize('partitions,pack_files', [
+    pytest.param(1, True, id='packed-local'),
+    pytest.param(3, False, id='unpacked-hash'),
+])
+def test_authenticated_group_combines_null_keys(e2e_command, partitions, pack_files):
     # The table is partitioned by user_id. The NULL amount group spans
     # identities 2 and 3, while amount 7 has only a NULL SUM argument.
     sql = ('SELECT COUNT(*) AS n, SUM(user_id) AS total, amount AS g, SUM(user_id) AS again '
@@ -221,17 +228,21 @@ def test_authenticated_group_combines_null_keys_on_both_sides_of_exchange(e2e_co
                 '1\t2147483648\t91\t2147483648']
 
     def inspect_group(statement, result, records, scan):
+        assert scan['query_source_small_file_packing_enabled'] == ('on' if pack_files else 'off'), scan
+        if pack_files:
+            assert scan['before_packing'] > scan['scan_partitions'], scan
+        else:
+            # Separate Iceberg identities cannot share a scan task here.
+            assert scan['before_packing'] == scan['scan_partitions'], scan
         assert sum(e.get('phase') == 'query.compile_projection' for e in records) == 1, statement
         if statement.startswith('EXPLAIN '):
             assert 'input duckdb_projection_v3' in result, result
         acquisition, = [e for e in records if e.get('event') == 'read_acquisition_shadow']
         assert not acquisition['has_predicate'] and not acquisition['snapshot_only'], acquisition
 
-    with cluster(e2e_command, planner='metadata') as (instance, _):
-        for partitions in (1, 3):
-            _, rows = run_read(instance, sql, 'fragment', inspect_scan=inspect_group,
-                               group_partitions=partitions)
-            assert sorted(rows) == sorted(expected), (partitions, rows)
+    with cluster(e2e_command, planner='metadata', pack_files=pack_files) as (instance, _):
+        _, rows = run_read(instance, sql, 'fragment', inspect_scan=inspect_group, group_partitions=partitions)
+        assert sorted(rows) == sorted(expected), (partitions, rows)
 
 
 def test_default_repeated_projection_uses_fragments(master):

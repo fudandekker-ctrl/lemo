@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace duckdb { class Expression; class LogicalOperator; }
@@ -20,15 +21,13 @@ struct DuckDBProjection {
     std::vector<GroupOutput> group_outputs;
     bool grouped() const { return !group_outputs.empty(); }
     size_t width() const { return grouped() ? group_outputs.size() : columns.size(); }
-    LogicalField group_field(size_t output, std::string name, const LogicalSchema &source) const;
+    // Public type and nullability follow the bound output position.
+    std::pair<LogicalType, bool> output_type(size_t output, const LogicalSchema &source) const;
     // Keep predicate references before optimization can remove a scan.
     std::vector<size_t> filter_columns;
     // Scan positions known to be non-null on every surviving row.
     std::set<size_t> non_null;
-    bool proves_non_null(size_t output) const {
-        if (grouped()) return group_outputs.at(output) == GroupOutput::Count;
-        return non_null.count(columns.at(output)) != 0;
-    }
+    bool proves_required_outputs(const LogicalSchema &output) const;
     Predicate predicate = Predicate::Simple;
     // Typed NULLs can still carry a type outside the scalar encoding.
     bool scalar_literals = true;
