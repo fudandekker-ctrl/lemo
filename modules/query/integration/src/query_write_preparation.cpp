@@ -9,7 +9,6 @@
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
 #include "lemo/query/native_job.hpp"
-#include "lemo/plan/statement.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -84,26 +83,21 @@ void bind_table_write_output_impl(CompiledQuery &query, TableOutput output,
         require(!query.result_action_factory && !query.preparation && !query.native_job->make_result_observer,
             "table write cannot replace an existing query-result action");
     }
-    auto candidate = query;
-    if (empty_write_runtime) bind_empty_table_write_input(candidate, *empty_write_runtime);
-    plan_table_output(candidate,output.schema,output.count_matched_rows);
-    auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),
-        [&](const auto &value) { return value.id == candidate.result_stage; });
-    output.port = candidate.result_port;
-    stage->table_output = std::move(output);
-    PlanValidationReuse reuse;
-    validate_plan_reusing(candidate,query.validation,candidate.validation,reuse);
-    if (candidate.native_job) {
-        auto job = std::make_shared<NativeJobCompilation>(*candidate.native_job);
+    // Finish all potentially throwing Job copies before changing the action.
+    // A prepared write owns its input exclusively. Only that path may adapt
+    // a source-free empty result, and it discards the input on failure.
+    auto job = query.native_job ? std::make_shared<NativeJobCompilation>(*query.native_job) : nullptr;
+    if (empty_write_runtime) bind_empty_table_write_input(query, *empty_write_runtime);
+    auto definition = table_output_detail::bind(query, std::move(output), job ? job->definition : nullptr);
+    if (job) {
         job->action = NativeJobCompilation::Action::TableWrite;
-        job->definition = candidate.validation;
-        candidate.native_job = std::move(job);
+        job->definition = definition;
+        query.native_job = std::move(job);
     }
-    // Table execution has always used its static plan. Read-result AQE/action
-    // owners cannot replace the writer's fixed output or publication contract.
-    candidate.adaptive.reset();
-    candidate.preparation = {};
-    query = std::move(candidate);
+    query.validation = std::move(definition);
+    // A static writer cannot install a read-result revision or preparation.
+    query.adaptive.reset();
+    query.preparation = {};
 }
 } // namespace
 

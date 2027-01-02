@@ -363,7 +363,16 @@ void native_range_contracts() {
     check(table_plan.stages.back().table_output.has_value() && table_plan.stages.back().table_output->schema==target);
     check(encode_native_task_fragment(*table_plan.stages.back().native_fragment)==native_bytes);
     for(const auto &task:table_plan.stages.back().tasks){const auto spec=plan_task_spec(table_plan,table_plan.stages.back(),task,{"native-range-table",4,task.id,0},"/tmp/native-range-table");check(required_task_protocol(spec)==lemo::current_task_protocol && spec.table_output && spec.table_output->schema==target);}
-    auto wrong_target=target;wrong_target[0].type={LogicalTypeId::Varchar};rejects([&]{auto candidate=plan;plan_table_output(candidate,wrong_target);});
+    auto wrong_target = target;
+    wrong_target[0].type = {LogicalTypeId::Varchar};
+    const auto *original_tasks = plan.stages.back().tasks.data();
+    EXPECT_THROW(plan_table_output(plan, wrong_target), std::invalid_argument);
+    EXPECT_FALSE(plan.stages.back().table_output);
+    EXPECT_EQ(plan.stages.back().tasks.data(), original_tasks);
+    EXPECT_EQ(encode_native_task_fragment(*plan.stages.back().native_fragment), native_bytes);
+    EXPECT_THROW(plan_table_output(table_plan, target), std::invalid_argument);
+    ASSERT_TRUE(table_plan.stages.back().table_output);
+    EXPECT_EQ(table_plan.stages.back().table_output->schema, target);
     auto bad=plan;bad.stages[3].tasks[0].inputs.pop_back();bad.stages[3].tasks[0].input_ports[0].inputs={0};rejects([&]{validate_plan(bad);});
     bad=plan;bad.stages[3].tasks[0].inputs[0].producer->partition=1;rejects([&]{validate_plan(bad);});
     bad=plan;std::swap(bad.stages[3].tasks[0],bad.stages[3].tasks[1]);rejects([&]{validate_plan(bad);});

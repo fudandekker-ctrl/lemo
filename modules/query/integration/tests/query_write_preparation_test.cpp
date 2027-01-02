@@ -247,7 +247,10 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     auto target = logical_scalar_schema(stage.native_fragment->output_schema);
     target.front().name = "renamed_target";
     target.front().id = 777;
+    const auto *tasks = query.stages.front().tasks.data();
+    const auto *ports = query.stages.front().tasks.front().output_ports.data();
     TableOutput output{0, target};
+    output.destination = "/warehouse/table/data/write-operation";
     auto wrong_port = output;
     wrong_port.port = 9;
     EXPECT_THROW(bind_table_write_output(query, wrong_port), std::invalid_argument);
@@ -260,8 +263,23 @@ TEST(QueryWritePreparation, TableOutputBindingPreservesNativePayloadAndFreezesWr
     EXPECT_EQ(query.native_job, job);
     EXPECT_EQ(query.validation, proof);
     EXPECT_FALSE(query.stages.front().table_output);
+    // Fail inside validation of the managed action, after the read and
+    // target types have both been accepted. The same query must be reusable.
+    auto wrong_destination = output;
+    wrong_destination.destination = "relative/operation";
+    EXPECT_THROW(bind_table_write_output(query, wrong_destination), std::invalid_argument);
+    EXPECT_FALSE(query.stages.front().table_output);
+    EXPECT_EQ(query.native_job, job);
+    EXPECT_EQ(query.validation, proof);
+    EXPECT_TRUE(execution_plan_matches_validation(query, proof));
+    EXPECT_EQ(query.stages.front().tasks.data(), tasks);
+    EXPECT_EQ(query.stages.front().tasks.front().output_ports.data(), ports);
+
     bind_table_write_output(query, output);
     ASSERT_TRUE(query.stages.front().table_output);
+    EXPECT_EQ(query.stages.front().table_output->destination, output.destination);
+    EXPECT_EQ(query.stages.front().tasks.data(), tasks);
+    EXPECT_EQ(query.stages.front().tasks.front().output_ports.data(), ports);
     EXPECT_EQ(query.stages.front().table_output->schema, target);
     EXPECT_EQ(encode_native_task_fragment(*query.stages.front().native_fragment), payload);
     ASSERT_TRUE(query.native_job);
