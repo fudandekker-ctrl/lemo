@@ -1072,6 +1072,51 @@ TEST(Dataset, ReplayUnchangedReadGroupsRetainsSnapshotAndValidation) {
     EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
 }
 
+TEST(Dataset, ReplayCarriesSurvivingTaskIdsAcrossTwoNarrowConsumers) {
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 3);
+    // Preserve sparse child IDs, independent of the parent's IDs and
+    // storage order. The first child is also a parent for the second.
+    for (uint32_t stage : {2u, 3u}) {
+        const auto &parent = plan.stages.back();
+        PlanStage child;
+        child.id = stage;
+        child.native_fragment = parent.native_fragment;
+        for (const auto &upstream : parent.tasks) {
+            PlanTask task;
+            task.id = 10 * stage + upstream.id;
+            task.inputs = {{{}, ProducerPartition{parent.id, upstream.id, 0, 0}}};
+            task.input_ports = {{child.native_fragment->sources.front().port, {0}, PartitionReadKind::Narrow, 0}};
+            task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+            child.tasks.push_back(std::move(task));
+        }
+        std::reverse(child.tasks.begin(), child.tasks.end());
+        plan.stages.push_back(std::move(child));
+        plan.result_stage = stage;
+    }
+    std::shared_ptr<const ExecutionPlanValidation> proof;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, proof, reuse);
+    const auto base = make_plan_snapshot_from_validation(plan, "narrow-chain", proof);
+    std::string reason;
+    const auto replay = replay_source_shuffle_read_boundaries(base, {{1, 1, {0, 2, 3}}}, proof, &reason);
+    ASSERT_TRUE(replay) << reason;
+    EXPECT_TRUE(execution_plan_matches_validation(replay->plan(), proof));
+    EXPECT_TRUE(same_adaptive_plan(base->plan(), plan));
+    const auto &first = replay->plan().stages.at(2).tasks;
+    const auto &second = replay->plan().stages.at(3).tasks;
+    ASSERT_EQ(first.size(), 2u);
+    ASSERT_EQ(second.size(), 2u);
+    for (uint32_t i = 0; i < 2; ++i) {
+        const auto &middle = first[1 - i];
+        const auto &result = second[i];
+        EXPECT_EQ(middle.id, 20u + 2 * i);
+        EXPECT_EQ(result.id, 50u + 2 * i);
+        ASSERT_TRUE(middle.inputs.at(0).producer && result.inputs.at(0).producer);
+        EXPECT_EQ(middle.inputs.at(0).producer->task_id, 2 * i);
+        EXPECT_EQ(result.inputs.at(0).producer->task_id, middle.id);
+    }
+}
+
 TEST(Dataset, ReplayConsumerUsesTheReboundSparseMapDomain) {
     const auto plan = sparse_map_plan(false);
     std::shared_ptr<const ExecutionPlanValidation> proof;
