@@ -16,7 +16,7 @@
 | [EXEC-09](#exec-09) 真实 SQL 对照 | 两种分片布局均命中隔离片段，标准读结果一致。已核对未接纳、拒绝、取消和交付失败 | 同机真实 Catalog 见 EXEC-11，跨机部署仍需验证 |
 | [EXEC-10](#exec-10) 单表规划 | LP 展开与 Job 校验均不回读关系块。独立校验来源字段、快照及公开结果 | 普通结构化请求仍需绑定，认证交接见 EXEC-13 |
 | [EXEC-11](#exec-11) 默认读路径 | 删除试点开关，单表投影与允许的过滤默认优先使用片段 | 补跨机故障、归档中断、资源与重复查询成本证据 |
-| [EXEC-12](#exec-12) 旧链依赖 | 命中片段时已跳过标准规划准备 | 共享宿主、AQE、写入和指标仍有独立依赖 |
+| [EXEC-12](#exec-12) 旧链依赖 | 命中片段时跳过标准准备，[输出和文件裁剪](#bound-column-reuse)复用 LP 检查结果 | 新增路径待验收。共享宿主、AQE、写入和指标仍有独立依赖 |
 | [EXEC-13](#exec-13) 前端计划交接 | 单表、两表内等值 Join、单键分组和[共享 CTE 的双分组及自连接](#bound-cte-groups)已接入绑定 LP | 待验收认证、策略回退、结果和交付失败 |
 
 ### 后续迁移顺序
@@ -191,7 +191,7 @@ WHERE amount IS NOT NULL
 
 | 对象 | 仍在使用它的代码 | 退出条件 |
 |---|---|---|
-| `NativeQueryBlock` 和表达式 | [前端](../../modules/frontend/duckdb/src/service.cpp)从根块返回结果列。[Master](../../modules/query/runtime/master/src/query/query_service.cpp)校验提交、保存请求、解码解释。[PG 计划句柄](../../modules/frontend/postgres/src/pg_plan_handle.hpp)也持有该类型 | 先按 [EXEC-13](#exec-13)证明单表交接。写入、分析、其他客户端和历史协议仍需分别迁移 |
+| `NativeQueryBlock` 和表达式 | [前端](../../modules/frontend/duckdb/src/service.cpp)仅在普通提交时从根块返回结果列，认证提交复用已签名载荷中的公开列。[Master](../../modules/query/runtime/master/src/query/query_service.cpp)校验提交、保存请求、解码解释。[PG 计划句柄](../../modules/frontend/postgres/src/pg_plan_handle.hpp)也持有该类型 | [EXEC-13](#exec-13)已让接纳的读绕开关系块。写入、分析、其他客户端和不适用的读仍需分别迁移 |
 | `SQLConf`、分区配置回调、计划和会话编号 | [读准备](../../modules/query/integration/src/query_preparation.cpp)仅在需要标准规划时调用 [prepare_standard_read](../../modules/query/integration/src/native_read_planning.cpp)，用于独立裁剪、配方复用和编译 | 已移出片段命中路径。标准链和显式指标仍有配置依赖 |
 | Catalyst、SparkPlan、PlanningRDD | [compile_with_recipe](../../modules/query/integration/src/native_read_planning.cpp)在未复用配方时构造 Catalyst 树。常规 [QueryExecution::to_rdd](../../modules/query/execution/src/query_execution.cpp)、AQE 候选和固定终态均有执行消费者。[写入准备](../../modules/query/integration/src/query_write_preparation.cpp)沿用通用编译入口 | 排序、聚合、Join、CTE、写入输入等仍需合法计划。逐类验证可选规则关闭、空输入及结果布局后再退役对应生成器 |
 | Dataset 描述、缓存与读取修订 | [缓存命令](../../modules/query/execution/src/datasources/v2/cache_table_exec.cpp)消费 Session 的 QueryExecution。[读取修订](../../modules/query/integration/src/native_coalesced_revision.cpp)仍读取 Shuffle RDD 血缘 | 未发现单表片段必须经过统一 Dataset 对象的依据。不能把数据集编号、缓存身份和 RDD 依赖一并删除。须验证缓存失效、固定版本重读和丢块补算 |
@@ -208,6 +208,15 @@ WHERE amount IS NOT NULL
 [请求准备](../../modules/query/integration/tests/query_preparation_test.cpp)、[Master 交付](../../modules/query/integration/tests/duckdb_fragment_read.hpp)、[规划反例](../../modules/query/integration/tests/native_read_comparison_test.cpp)和[配方与映射列](../../modules/query/integration/tests/native_read_planning_test.cpp)补充核对原有取消、规则关闭、未决选择器和共享宿主行为。未对这些组合逐一做进程级计数，未比较性能。
 
 **机制对照。** Spark 4.0.1 的 [QueryExecution](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L199-L246)在需要时准备执行计划并包装 SQLExecutionRDD。[SPARK-28346](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/QueryExecutionSuite.scala#L169-L212)核对各阶段计划的隔离。这里保留按需构造和阶段隔离，片段直接生成任务图。未运行上游测试。
+
+<a id="bound-column-reuse"></a>
+### 第二批 · 复用绑定列和过滤条件
+
+**前端输出。** [绑定适配](../../modules/frontend/duckdb/src/adapter.cpp)在提交前放弃已核对的双表内等值 Join 直接投影时，只转换 FROM 和 WHERE 子树。按左表宽度拆分输出位置，再按各自输入取得字段 ID、类型和可空性。分组、外连接及未核对输入顺序的查询沿用完整转换。普通请求只保存根块的结果 Schema。[认证提交](../../modules/frontend/duckdb/src/service.cpp)完成签名后，将同一组编码列转入游标响应。EXPLAIN 不携带结果列，超限回退不提前写入响应。
+
+**固定来源。** [计划检查](../../modules/engine/duckdb/src/projection.cpp)按每个过滤表达式所在位置记录列绑定。[文件裁剪](../../modules/query/integration/src/read/fixed_sources.cpp)同步使用该树上的原始谓词和列位置，不再重新识别投影、聚合与 Join。元数据端仍只接收单个 BIGINT 等值条件，Master 自行规划扫描时仍由原策略决定是否跨 Join 键传播。借用的表达式仅在原树有效时读取，不进入凭证、表描述、统计记录或任务图。Master 恢复后独立检查，绑定真实文件后再核对 Binder 副本。跨树比较列位置和条件数量，不比较表达式地址。
+
+**依据与待验收范围。** DuckDB 2.0.0 的 `LogicalGet::GetColumnBindings`、`LogicalJoin::GetColumnBindings` 和 `ExpressionIterator::EnumerateChildren` 分别提供扫描列绑定、连接两侧顺序和原表达式引用。核对了 `src/optimizer/pushdown/pushdown_get.cpp` 与 `test/optimizer/pushdown/{table_filter_pushdown,join_filter_pushdown}.test`。Lemo 只用这些绑定缩小候选文件范围，完整行过滤仍由 DuckDB 执行。[前端用例](../../modules/frontend/duckdb/tests/adapter_test.cpp)对照左右表宽度不同、重复字段 ID 与别名。[交接用例](../../modules/query/integration/tests/duckdb_plan_handoff.hpp)对照恢复前后谓词、分组隐藏列、等值传播开关、快照失效和取消。新增代码未编译，项目与上游用例均未运行。
 
 <a id="exec-13"></a>
 ## EXEC-13 · DuckDB 前端与 Master 共用一次绑定的 LP

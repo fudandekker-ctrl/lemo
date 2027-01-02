@@ -35,7 +35,7 @@
 
 [DuckDB Frontend](frontend.md#duckdb-frontend) 用固定来源的 Schema 建立临时表，解析并绑定业务 SQL。前端在提交前选定一种交接方式，临时表、Binder 和连接均留在前端。
 
-- [认证 LP](../reference/protocols/frontend-master.md#authenticated-duckdb-lp)由 `compile_master_projection` 接收，Master 复核授权和快照，在自己的连接恢复未优化计划并绑定真实扫描。执行和 EXPLAIN 共用该入口。[共享 CTE 双分组与自连接](../development/develop-execute.md#bound-cte-groups)以 CTE 定义编号关联两个独立引用，按定义输出位置核对共同分组键或连接键。只切分一个物理来源，跨任务时两个读口共用同一写端。
+- [认证 LP](../reference/protocols/frontend-master.md#authenticated-duckdb-lp)由 `compile_master_projection` 接收，Master 复核授权和快照，在自己的连接恢复未优化计划。[文件裁剪](../development/develop-execute.md#bound-column-reuse)同步复用该树上已核对的谓词和列位置。绑定真实扫描后独立复核 Binder 副本。执行和 EXPLAIN 共用该入口。[共享 CTE 双分组与自连接](../development/develop-execute.md#bound-cte-groups)以 CTE 定义编号关联两个独立引用，按定义输出位置核对共同分组键或连接键。只切分一个物理来源，跨任务时两个读口共用同一写端。
 - 普通读交接带字段身份的 NativeQuery，经 `compile_master_read` 尝试[单表片段](../reference/configuration.md#single-table-fragments)。未接纳的合法普通请求继续兼容规划。已提交的 LP 不切换路径。
 
 | 边界 | 需要保留的信息 | 决策归属 |
