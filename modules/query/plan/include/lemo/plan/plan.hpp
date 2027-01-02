@@ -214,6 +214,10 @@ class ExecutionPlanValidation;
 // a changed plan; derived caches are not part of the execution contract.
 bool execution_plan_matches_validation(const ExecutionPlan &,
     const std::shared_ptr<const ExecutionPlanValidation> &);
+// Read only the immutable template owned by this proof. A caller associating
+// it with a mutable plan must first establish execution_plan_matches_validation.
+std::shared_ptr<const StageTaskBase> validated_task_base(const ExecutionPlanValidation &,
+    uint32_t stage, uint32_t variant);
 class ExecutionPlanSnapshot;
 std::string describe_plan(const ExecutionPlanSnapshot &plan, size_t max_bytes = max_plan_description_bytes);
 struct PlanValidationReuse {

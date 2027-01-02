@@ -2234,7 +2234,11 @@ const PlanTask *ExecutionPlanSnapshot::find_task(uint32_t stage,uint32_t task) c
 const PhysicalShuffleReadAnalysis &ExecutionPlanSnapshot::shuffle_read_analysis(uint32_t stage) const {
     return validation_->stages.at(stage)->shuffle_analysis;
 }
+std::shared_ptr<const StageTaskBase> validated_task_base(const ExecutionPlanValidation &proof,
+        uint32_t stage, uint32_t variant) {
+    return proof.stages.at(stage)->task_bases.at(variant);
+}
 std::shared_ptr<const StageTaskBase> ExecutionPlanSnapshot::task_base(uint32_t stage, uint32_t variant) const {
-    return validation_->stages.at(stage)->task_bases.at(variant);
+    return validated_task_base(*validation_, stage, variant);
 }
 } // namespace lemo

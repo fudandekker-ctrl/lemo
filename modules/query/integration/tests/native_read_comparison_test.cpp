@@ -4733,9 +4733,20 @@ TEST_F(NativeReadExecutionComparison, SameFragmentLossReplacesOnlyAttemptWithAnd
 
 TEST_F(NativeReadExecutionComparison, FragmentRetryCountsOutputRowsOnceAcrossBothAttempts) {
     const auto compiled = fragment_job(pinned_file(input("counted", "(NULL,2),(1,3),(1,3),(4,0)")), true);
-    const auto &markers = compiled.stages.at(0).native_fragment->metrics;
+    const auto &stage = compiled.stages.at(0);
+    const auto &markers = stage.native_fragment->metrics;
     ASSERT_EQ(markers.size(), 1u);
     const auto &binding = markers.front().binding;
+    ASSERT_TRUE(compiled.validation && compiled.native_job);
+    ASSERT_EQ(compiled.native_job->definition, compiled.validation);
+    const auto base = validated_task_base(*compiled.native_job->definition, stage.id, 0);
+    const auto snapshot = make_plan_snapshot_from_validation(compiled, "counted", compiled.validation);
+    EXPECT_EQ(base, snapshot->task_base(stage.id, 0));
+    const auto &bindings = base->computation()->metrics();
+    ASSERT_EQ(bindings.size(), 1u);
+    EXPECT_EQ(bindings.front().accumulator, binding.accumulator);
+    EXPECT_EQ(bindings.front().definition.identity, binding.definition.identity);
+    EXPECT_THROW(validated_task_base(*compiled.validation, stage.id, 1), std::out_of_range);
     auto metric = std::dynamic_pointer_cast<execution::metric::SQLMetric>(util::AccumulatorContext::get(binding.accumulator));
     ASSERT_TRUE(metric);
     EXPECT_EQ(metric->native_row_count_identity(), binding.definition.identity);

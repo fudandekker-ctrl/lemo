@@ -101,27 +101,35 @@ std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::sh
     return value;
 }
 }
-static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery &query) {
+static void capture_metrics(NativeJobCompilation &compiled, const CompiledQuery &query,
+        const ExecutionPlanValidation *matched_definition = nullptr) {
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
     std::map<int64_t, execution::metric::SQLMetric::Ptr> original_row_counts;
     const auto retain_metrics = [&](const std::vector<TaskMetricsBinding> &bindings) {
         for (const auto &binding : bindings) {
-            auto original = std::dynamic_pointer_cast<execution::AggregatingAccumulator>(util::AccumulatorContext::get(binding.accumulator));
+            const auto registered = util::AccumulatorContext::get(binding.accumulator);
+            auto original = std::dynamic_pointer_cast<execution::AggregatingAccumulator>(registered);
             if (!original) {
-                auto counter = std::dynamic_pointer_cast<execution::metric::SQLMetric>(util::AccumulatorContext::get(binding.accumulator));
+                auto counter = std::dynamic_pointer_cast<execution::metric::SQLMetric>(registered);
                 require(counter && counter->native_row_count_identity() == binding.definition.identity,
                     "native Job has no authentic original SQL row-count metric");
                 original_row_counts.emplace(binding.accumulator, counter->sealed_handle());
                 continue;
             }
-            require(original && original->definition_identity() == binding.definition.identity, "native Job has no authentic original metric accumulator");
+            require(original->definition_identity() == binding.definition.identity, "native Job has no authentic original metric accumulator");
             original_metrics.emplace(binding.accumulator, original->sealed_handle());
         }
     };
     for (const auto &stage : query.stages) {
-        if (stage.native_fragment) retain_metrics(checked_stage_computation(stage,0)->metrics());
-        for (uint32_t variant = 1; variant <= stage.native_variants.size(); ++variant)
-            retain_metrics(checked_stage_computation(stage,variant)->metrics());
+        // The fragment caller already matched the entire graph. Reuse the
+        // complete binding list (including nested computations) even if the
+        // mutable Stage has no cache. Other callers still check their inputs.
+        for (uint32_t variant = stage.native_fragment ? 0 : 1; variant <= stage.native_variants.size(); ++variant) {
+            const auto computation = matched_definition
+                ? validated_task_base(*matched_definition, stage.id, variant)->computation()
+                : checked_stage_computation(stage, variant);
+            retain_metrics(computation->metrics());
+        }
     }
     std::vector<execution::AggregatingAccumulator::NativePtr> metrics_originals;
     for (auto &entry : original_metrics) metrics_originals.push_back(std::move(entry.second));
@@ -160,7 +168,7 @@ std::shared_ptr<NativeJobCompilation> fragment_job_detail::capture_fragment_job_
             scheduler::FragmentOrigin{stage.execution_stage, stage.output_port, stage.shuffle_id, stage.broadcast}, site,
             profile->id(), rdd::DeterministicLevel::DETERMINATE, metric_registration(context)});
     }
-    capture_metrics(*job, query);
+    capture_metrics(*job, query, job->definition.get());
     return job;
 }
 
